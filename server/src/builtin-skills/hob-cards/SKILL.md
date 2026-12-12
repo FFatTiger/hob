@@ -3,7 +3,7 @@ name: hob-cards
 description: 在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。
 metadata:
   title: 写卡片
-  # 2026-12-13 核过：425 动作标识、服务端校验、版本冲突和超限只读；426 分类合并、链接与回话分离、停轮和未闭合只读；427 合流 3593c2238 仅在 actions.ts 补单候选去重兜底，均不改变卡片写法
+  # 2026-12-13 核过：425 动作标识、服务端校验、版本冲突和超限只读；426 分类合并、链接与回话分离、停轮和未闭合只读；427 合流与 428 任务终止审批竞态/屏幕删除卡均不改变卡片写法
   checked: 2026-12-13
   sources: shared/cards.ts shared/inline-cards.ts server/src/cards.ts server/src/actions.ts
 ---

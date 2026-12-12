@@ -239,7 +239,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  */
 const GROUP_TOOL_NAMES = new Set([
   "read", "bash", "desktop_exec", "desktop_app", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
-  "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "desktop_files",
+  "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "desktop_files", "desktop_screen",
   "desktop_window", "desktop_screenshot", "desktop_action",
   "open_topic", "close_topic", "report_back",
 ]);
@@ -2095,7 +2095,9 @@ export class RouterManager {
     if (!screens.length) return;
     const pendingLoginScreens = new Set<string>();
     for (const approval of this.runtime.store.approvals()) {
-      if (approval.status !== "pending" || !approval.login) continue;
+      if (approval.status !== "pending" || !approval.login || approval.source !== "router") continue;
+      if (approval.assistantId !== assistantId) continue;
+      if (sessionKey(approval.assistantId, placeOf(approval)) !== key) continue;
       pendingLoginScreens.add(approval.login.screenId ?? this.runtime.desktopScreens.primaryScreenId(approval.assistantId));
     }
     for (const meta of screens) {
@@ -3850,6 +3852,21 @@ export class RouterManager {
   /** 当前活跃会话绑定的云桌面会话（如有）。 */
   sessionDesktop(assistantId: string, place?: Place): DesktopToolSession | undefined {
     return this.routers.get(sessionKey(assistantId, place))?.desktop;
+  }
+
+  /** 某块屏幕被删除后，将所有仍指向它的活跃 Router 会话切回各自默认主屏。 */
+  async resetDeletedDesktopScreen(screenId: string): Promise<void> {
+    const tasks: Promise<void>[] = [];
+    for (const state of this.routers.values()) {
+      if (state.desktop?.screenId !== screenId) continue;
+      const primaryId = this.runtime.desktopScreens.primaryScreenId(state.assistantId);
+      tasks.push(
+        state.desktop.switchScreen(primaryId).catch((error) => {
+          console.error(`已删屏幕回退主屏失败（${state.key} / ${screenId}）：`, error instanceof Error ? error.message : String(error));
+        }),
+      );
+    }
+    await Promise.all(tasks);
   }
 
   private suggestionKey(assistantId: string, place?: Place): string {

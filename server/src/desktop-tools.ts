@@ -208,10 +208,20 @@ export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopS
 }
 
 /** 当前正连着这块屏幕的活跃浏览器会话（用于删屏占用检查与 429 让位判定）。 */
-export function activeDesktopScreenConnections(runtime: HobRuntime, screenId: string): DesktopScreenUser[] {
+export function activeDesktopScreenConnections(
+  runtime: HobRuntime,
+  screenId: string,
+  options?: { ignoreJobId?: string; ignoreSession?: DesktopToolSession },
+): DesktopScreenUser[] {
   const entries = jobConnections.get(runtime)?.get(screenId);
   if (!entries) return [];
-  return [...entries.values()].map((entry) => entry.user);
+  const result: DesktopScreenUser[] = [];
+  for (const [session, entry] of entries) {
+    if (options?.ignoreSession && session === options.ignoreSession) continue;
+    if (options?.ignoreJobId && (entry.ownerJobId === options.ignoreJobId || entry.user.jobId === options.ignoreJobId)) continue;
+    result.push(entry.user);
+  }
+  return result;
 }
 
 /**
@@ -537,6 +547,7 @@ export class DesktopToolSession {
 
   get screenId(): string { return this.currentScreenId; }
   get ownerJobId(): string | undefined { return this._ownerJobId; }
+  get isDisposed(): boolean { return this.disposed; }
 
   private get sessionName(): string { return `${this.sessionBase}-g${this.generation}`; }
   private get cacheDir(): string { return join(this.runtime.home, "cache", "playwright", this.sessionName); }

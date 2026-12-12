@@ -743,6 +743,8 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 
 桌面文字输入：接管者的输入法提交和粘贴走 `POST /api/desktop/paste`，Hob 校验当前屏幕的接管者后转给 desktopd；desktopd 用 xclip 写入并读回确认 X 剪贴板，再发送 Ctrl+V，同屏提交串行。单次文本上限 512KB，提交会改变远端剪贴板；普通短 ASCII 和控制键仍走 RFB。
 
+多屏幕分配与管理（`server/src/desktop-screen-tools.ts`）：云桌面启用时，`start_job` 支持可选 `desktop` 选项（`primary` / `ephemeral` / `named`，省略沿用主屏；默认共享登录，独立屏幕隔离属性创建后不可变），`jobs.start` 按实际执行成员校验归属、状态与多屏能力（旧镜像主屏照常，非主屏明确报错不静默降级）并在立即启动的临时屏任务上预分配以复用 `JobManager` 的启动/销毁/续做链路不重复分配；助手（单聊、话题、群聊 via `GROUP_TOOL_NAMES`）与后台任务按权限注册统一 `desktop_screen(list/create/use/close)`（不进入 `sediment` 回顾与 `scriptToolList`/`check.script`），Worker 仅可自建和关闭自己名下临时屏，助手删除长期屏通过 `Approval.desktopScreenDelete` 确认卡经用户明确确认后在 `actions.ts` 复检占用并执行删除，普通切屏经 `DesktopToolSession.switchScreen` 切换且不删数据。
+
 ## 设置（settings.json / secrets.json）
 
 - 界面能改的东西都在 `HOB_HOME/system/settings.json`：`{ revision, settings: { general, providers, models, image, work } }`。

@@ -8,7 +8,7 @@ import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
 import { cardIsQuickChoice } from "../../shared/inline-cards.ts";
 import { newId, slugify } from "./ids.ts";
-import { placeOf } from "./place.ts";
+import { placeOf, sessionKey } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { clampDuty } from "./text.ts";
@@ -17,8 +17,9 @@ import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
+import { DesktopScreenError } from "./desktop-screens.ts";
 import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
-import type { PasskeyOutcome } from "./passkey.ts";
+import { disposePasskeySessionByKey, type PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
@@ -935,17 +936,88 @@ function approvalScreenId(approval: Approval): string {
 function checkApprovalScreen(runtime: HobRuntime, approval: Approval): { screenId: string } | { error: ActionResult } {
   const screenId = approvalScreenId(approval);
   const meta = runtime.desktopScreens.resolve(screenId);
+  const goneError = (): { error: ActionResult } => ({
+    error: { status: 409, body: { error: t("这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。") } },
+  });
   if (!meta || meta.assistantId !== approval.assistantId) {
-    return { error: { status: 409, body: { error: t("这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。") } } };
+    return goneError();
+  }
+  if (approval.source === "router") {
+    if (approval.groupId) {
+      const group = runtime.store.group(approval.groupId);
+      if (!group || !group.members.includes(approval.assistantId)) return goneError();
+    } else if (approval.topicId) {
+      if (!runtime.store.assistantTopic(approval.assistantId, approval.topicId)) return goneError();
+    }
+  }
+  if (meta.kind === "ephemeral" && meta.owner) {
+    if (approval.source === "router") {
+      const expectedKey = sessionKey(approval.assistantId, placeOf(approval));
+      if (meta.owner.kind !== "session" || meta.owner.sessionKey !== expectedKey) {
+        return goneError();
+      }
+    } else if (approval.source === "job") {
+      if (meta.owner.kind !== "job" || (approval.jobId && meta.owner.jobId !== approval.jobId)) {
+        return goneError();
+      }
+    }
   }
   return { screenId };
 }
 
-function approvalDesktopTarget(approval: Approval, screenId: string): LoginDesktopTarget {
+/** 审批执行通过后，在唤醒 Router 继续下一步浏览器动作前将对应会话绑定（及已打开会话）精确对齐到原屏幕。 */
+async function syncRouterScreenForLoginApproval(runtime: HobRuntime, approval: Approval, screenId: string): Promise<void> {
+  if (approval.source !== "router" || !approval.login) return;
+  const meta = runtime.desktopScreens.resolve(screenId);
+  if (!meta || meta.assistantId !== approval.assistantId) return;
+  const place = placeOf(approval);
+  const sKey = sessionKey(approval.assistantId, place);
+  if (meta.kind === "ephemeral" && meta.owner && (meta.owner.kind !== "session" || meta.owner.sessionKey !== sKey)) {
+    return;
+  }
+  runtime.desktopScreens.setSessionScreen(sKey, meta.id);
+  const liveDesktop = runtime.router.sessionDesktop(approval.assistantId, place);
+  if (liveDesktop && !liveDesktop.isDisposed && liveDesktop.screenId !== meta.id) {
+    await liveDesktop.switchScreen(meta.id);
+  }
+}
+
+/** 在异步审批执行前后核对审批与关联任务是否已终止，避免 stop/cancel 与在途审批竞态。 */
+function cancelIfJobStopped(runtime: HobRuntime, approval: Approval): ActionResult | undefined {
+  const latest = runtime.store.approval(approval.id);
+  const jobEnded = Boolean(approval.source === "job" && approval.jobId && runtime.jobs?.isStoppingOrEnded?.(approval.jobId));
+  if (!latest || latest.status !== "pending" || jobEnded) {
+    if (latest?.status === "pending") runtime.jobs?.expireApproval?.(approval.id);
+    return {
+      status: 409,
+      body: { error: jobEnded ? t("关联任务已结束，这个审批已失效") : t("这个审批已失效") },
+    };
+  }
+  return undefined;
+}
+
+function approvalDesktopTarget(runtime: HobRuntime, approval: Approval, screenId: string): LoginDesktopTarget {
   return {
     screenId,
     ...(approval.source === "job" && approval.jobId ? { ownerJobId: approval.jobId } : {}),
     place: placeOf(approval),
+    assertScreenUnchanged: () => {
+      const checked = checkApprovalScreen(runtime, approval);
+      if ("error" in checked) {
+        const errBody = checked.error.body as { error?: unknown } | undefined;
+        const message = typeof errBody?.error === "string"
+          ? errBody.error
+          : t("这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。");
+        throw new Error(message);
+      }
+      if (approval.source === "job" && approval.jobId && runtime.jobs?.isStoppingOrEnded?.(approval.jobId)) {
+        throw new Error(t("关联任务已结束，这个审批已失效"));
+      }
+      const latest = runtime.store.approval(approval.id);
+      if (!latest || latest.status !== "pending") {
+        throw new Error(t("这个审批已失效"));
+      }
+    },
   };
 }
 
@@ -983,6 +1055,9 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     if (option.key !== "A") return { status: 400, body: { error: "这张卡在等用户自己登录" } };
     const checked = checkApprovalScreen(runtime, approval);
     if ("error" in checked) return checked.error;
+    const cancelled = cancelIfJobStopped(runtime, approval);
+    if (cancelled) return cancelled;
+    await syncRouterScreenForLoginApproval(runtime, approval, checked.screenId);
     const answered: Approval = { ...approval, status: "answered", chosen: option.key, answeredAt: new Date().toISOString() };
     await settleLoginAnswer(runtime, approval, answered, `用户已在「${approval.login!.site}」完成登录。`);
     return { status: 200, body: { approval: answered } };
@@ -1005,6 +1080,7 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   if (option.key !== "A" && !candidate) return { status: 400, body: { error: "请选择要填写的账号" } };
   let reply: string;
   let nextFill = { ...fill, ...(selectedId ? { chosenId: selectedId } : {}) };
+  let approvedScreenId: string | undefined;
   if (option.key === "A") {
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
     reply = `用户没有允许在 ${fill.host} ${fill.passkey?.register ? "添加通行密钥" : fill.passkey ? "用通行密钥登录" : "填写登录"}。`;
@@ -1012,15 +1088,23 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     const checked = checkApprovalScreen(runtime, approval);
     if ("error" in checked) return checked.error;
     const { screenId } = checked;
-    const target = approvalDesktopTarget(approval, screenId);
+    approvedScreenId = screenId;
+    const target = approvalDesktopTarget(runtime, approval, screenId);
     const allowAlways = option.key === "C" || Boolean(option.always);
     if (fill.passkey?.register) {
       // 添加通行密钥：挂上空的认证器，马上告诉模型去点「添加」；网站创建好或超时以后再收尾（存钥匙、改卡、告诉模型）
       try {
         const text = await registerPasskey(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome, "register"), target);
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) {
+          await disposePasskeySessionByKey(runtime, approval.id);
+          return cancelled;
+        }
         nextFill = { ...nextFill, state: "filled", result: "认证器已挂上 · 等网站创建通行密钥" };
         reply = text;
       } catch (error) {
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
         nextFill = { ...nextFill, state: "failed", result: `没有挂上：${reason}` };
         reply = `用户允许了在 ${fill.host} 添加通行密钥，但没有挂上认证器：${reason}`;
@@ -1029,10 +1113,17 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
       // 用通行密钥登录：把这条登录的通行密钥挂到云桌面的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉模型）
       try {
         const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome), target);
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) {
+          await disposePasskeySessionByKey(runtime, approval.id);
+          return cancelled;
+        }
         rememberPasskeyApproval(runtime, candidate!, scope, allowAlways, screenId);
         nextFill = { ...nextFill, state: "filled", result: "通行密钥已挂上 · 等网站验证" };
         reply = text;
       } catch (error) {
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
         nextFill = { ...nextFill, state: "failed", result: `没有出示：${reason}` };
         reply = `用户允许了用通行密钥登录 ${fill.host}，但没有出示：${reason}`;
@@ -1040,6 +1131,8 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     } else {
       try {
         const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, target);
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) return cancelled;
         nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : result.kind === "totp" ? `验证码已填好 · ${allowAlways ? "以后都允许" : "这次允许"}` : allowAlways ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
         if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope);
         reply = result.kind === "username"
@@ -1048,12 +1141,17 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
             ? `用户允许了在 ${fill.host} 填两步验证码，Hob 已填好，接下来点验证按钮。`
             : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
       } catch (error) {
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
         nextFill = { ...nextFill, state: "failed", result: `没有填写：${reason}` };
         reply = `用户允许了在 ${fill.host} 登录，但没有填上：${reason}`;
       }
     }
   }
+  const finalCancelled = cancelIfJobStopped(runtime, approval);
+  if (finalCancelled) return finalCancelled;
+  if (approvedScreenId) await syncRouterScreenForLoginApproval(runtime, approval, approvedScreenId);
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, fillLogin: nextFill }, answeredAt: new Date().toISOString() };
   await settleLoginAnswer(runtime, approval, answered, reply);
   return { status: 200, body: { approval: answered } };
@@ -1064,7 +1162,7 @@ async function settlePasskeyApproval(runtime: HobRuntime, approval: Approval, ca
   const { result, tell } = await settlePasskeyOutcome(runtime, approval.assistantId, candidate, host, outcome, purpose);
   const current = runtime.store.approval(approval.id);
   const fill = current?.login?.fillLogin;
-  if (current && fill) {
+  if (current && current.status === "answered" && fill) {
     const next: Approval = { ...current, login: { ...current.login!, fillLogin: { ...fill, result } } };
     runtime.store.saveApproval(next);
     if (next.groupId) runtime.groups.publish(next.groupId);
@@ -1086,12 +1184,16 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     if (option.key !== "A") return { status: 400, body: { error: "这张卡在等用户自己登录" } };
     const checked = checkApprovalScreen(runtime, approval);
     if ("error" in checked) return checked.error;
+    const cancelled = cancelIfJobStopped(runtime, approval);
+    if (cancelled) return cancelled;
+    await syncRouterScreenForLoginApproval(runtime, approval, checked.screenId);
     const answered: Approval = { ...approval, status: "answered", chosen: option.key, answeredAt: new Date().toISOString() };
     await settleLoginAnswer(runtime, approval, answered, `用户已在「${site}」完成登录。`);
     return { status: 200, body: { approval: answered } };
   }
   let reply: string;
   let next: LoginEntryApproval;
+  let approvedScreenId: string | undefined;
   if (option.key === "A") {
     const withoutError = { ...entry };
     delete withoutError.error;
@@ -1105,7 +1207,8 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     if (notes.length > MAX_LOGIN_NOTES) return { status: 400, body: { error: t("备注最多 {n} 字", { n: MAX_LOGIN_NOTES }) } };
     const checked = checkApprovalScreen(runtime, approval);
     if ("error" in checked) return checked.error;
-    const target = approvalDesktopTarget(approval, checked.screenId);
+    approvedScreenId = checked.screenId;
+    const target = approvalDesktopTarget(runtime, approval, checked.screenId);
     const chosen = entry.providers.find((item) => item.provider === (input.provider ?? entry.providers[0]?.provider));
     const provider = chosen && runtime.plugins.credentialProviders(approval.assistantId, "save").find((item) => item.pluginId === chosen.provider);
     if (!chosen || !provider) {
@@ -1120,6 +1223,8 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     const baseName = siteNameOf(site, entry.host);
     const baseUri = savedUriFor(entry.host, entry.pageUrl);
     const existing = await findMatchingCredential(runtime, approval.assistantId, provider.pluginId, entry.pageUrl, entry.host, username).catch(() => undefined);
+    const cancelledBeforeSave = cancelIfJobStopped(runtime, approval);
+    if (cancelledBeforeSave) return cancelledBeforeSave;
     const name = existing?.name || baseName;
     const savedUris = existing?.uris.length ? existing.uris.map(credentialUriText) : [baseUri];
     const candidateUris = existing?.uris.length ? existing.uris : [baseUri];
@@ -1129,6 +1234,8 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       savedId = typeof saved.id === "string" ? saved.id : existing?.id ?? "";
       if (!savedId) throw new Error("密码管理器没有返回已保存条目的 id。");
     } catch (error) {
+      const cancelledOnSaveErr = cancelIfJobStopped(runtime, approval);
+      if (cancelledOnSaveErr) return cancelledOnSaveErr;
       // 没存上：卡上写原因，表单保持可填，不回模型；密码先脱敏再存给界面
       const message = `${provider.providerName} 没有保存：${hideSecrets(error, [password])}`;
       const failed: Approval = { ...approval, login: { ...approval.login!, entry: { ...entry, error: message } } };
@@ -1137,9 +1244,13 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       runtime.bus.emit({ type: "approval", approval: failed });
       return { status: 400, body: { error: message } };
     }
+    const cancelledBeforeFill = cancelIfJobStopped(runtime, approval);
+    if (cancelledBeforeFill) return cancelledBeforeFill;
     const candidate = { provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris: candidateUris };
     try {
       const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl, target);
+      const cancelledAfterFill = cancelIfJobStopped(runtime, approval);
+      if (cancelledAfterFill) return cancelledAfterFill;
       const withoutError = { ...entry };
       delete withoutError.error;
       next = { ...withoutError, provider: provider.pluginId, username, twoStep: result.kind === "username", state: "filled", result: result.kind === "username" ? "已填好用户名" : "已填好" };
@@ -1147,11 +1258,16 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
         ? `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，并填好用户名 ${username}，点下一步后再调一次 login 填密码。`
         : `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，并填好 ${username} 的账号和密码，接下来点登录按钮。`;
     } catch (error) {
+      const cancelledOnFillErr = cancelIfJobStopped(runtime, approval);
+      if (cancelledOnFillErr) return cancelledOnFillErr;
       const reason = hideSecrets(error, [password]);
       next = { ...entry, provider: provider.pluginId, username, state: "failed", result: reason };
       reply = `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，但没有填上：${reason}`;
     }
   }
+  const finalCancelled = cancelIfJobStopped(runtime, approval);
+  if (finalCancelled) return finalCancelled;
+  if (approvedScreenId) await syncRouterScreenForLoginApproval(runtime, approval, approvedScreenId);
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, entry: next }, answeredAt: new Date().toISOString() };
   await settleLoginAnswer(runtime, approval, answered, reply);
   return { status: 200, body: { approval: answered } };
@@ -1172,18 +1288,24 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
   const mode = newPasswordModeText(fill.mode);
   const characters = passwordCharactersText(fill.characters);
   const folderText = storedFolder || "未分类";
+  let approvedScreenId: string | undefined;
   if (option.key === "A") {
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
     reply = `用户没有允许在 ${fill.host} ${mode}。`;
   } else {
     const checked = checkApprovalScreen(runtime, approval);
     if ("error" in checked) return checked.error;
-    const target = approvalDesktopTarget(approval, checked.screenId);
+    approvedScreenId = checked.screenId;
+    const target = approvalDesktopTarget(runtime, approval, checked.screenId);
     try {
       await generateSaveAndFill(runtime, approval.assistantId, fill, folder, target);
+      const cancelled = cancelIfJobStopped(runtime, approval);
+      if (cancelled) return cancelled;
       nextFill = { ...nextFill, state: "filled", ...(fill.mode === "register" && folder ? { folder } : {}), result: `已填写，已存进 ${fill.providerName}「${folderText}」` };
       reply = `用户允许了在 ${fill.host} ${mode}，Hob 已生成 ${fill.length} 位新密码（${characters}），存进 ${fill.providerName}「${folderText}」的「${fill.name}」，并填好了密码框。接下来提交表单；网站不接受这个密码的话，照页面提示的要求再调一次 fill_new_password，会更新同一条，不会多存。`;
     } catch (error) {
+      const cancelled = cancelIfJobStopped(runtime, approval);
+      if (cancelled) return cancelled;
       const reason = error instanceof NewPasswordError && error.saved
         ? `新密码已经存进 ${error.providerName}「${error.itemName}」；${error.message}`
         : error instanceof Error ? error.message : String(error);
@@ -1191,6 +1313,9 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
       reply = `用户允许了在 ${fill.host} ${mode}，但没有完成：${reason}`;
     }
   }
+  const finalCancelled = cancelIfJobStopped(runtime, approval);
+  if (finalCancelled) return finalCancelled;
+  if (approvedScreenId) await syncRouterScreenForLoginApproval(runtime, approval, approvedScreenId);
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, fillNewPassword: nextFill }, answeredAt: new Date().toISOString() };
   store.saveApproval(answered);
   if (answered.groupId) runtime.groups.publish(answered.groupId);
@@ -1202,117 +1327,265 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
   return { status: 200, body: { approval: answered } };
 }
 
-/** 答复审批卡：记答案、写 always 规则、叫醒阻塞的 Worker 或把答案推回 Router。 */
-export async function answerApproval(runtime: HobRuntime, approvalId: string, input: AnswerApprovalBody): Promise<ActionResult> {
-  const { store, bus, router, jobs } = runtime;
-  const approval = store.approval(approvalId);
-  if (!approval) return { status: 404, body: { error: "审批不存在" } };
-  if (approval.status !== "pending") return { status: 409, body: { error: "这个审批已答复" } };
-  if (approval.app) return runtime.apps.answerAccess(approval, input.key);
-  if (approval.appRelease) return answerAppReleaseApproval(runtime, approval, input.key);
-  if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
-  if (approval.login?.fillNewPassword) return answerFillNewPasswordApproval(runtime, approval, input);
-  if (approval.login?.fillLogin) return answerFillLoginApproval(runtime, approval, input);
-  if (approval.login?.entry) return answerLoginEntryApproval(runtime, approval, input);
-  const questions = approval.questions?.length ? approval.questions : undefined;
-  // 多问题卡：每个问题都要答（选了选项或自己写了一句都算），补充说明可有可无
-  let answers: ApprovalAnswer[] = [];
-  let note = "";
-  if (questions) {
-    const read = readAnswers(questions, input);
-    if ("error" in read) return { status: 400, body: { error: read.error } };
-    answers = read.answers;
-    note = typeof input.text === "string" ? input.text.trim() : "";
-    if (note.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `补充说明最多 ${MAX_ANSWER_TEXT} 字` } };
+/** 答复长期云桌面屏幕删除确认卡：仅选 A 执行删除（仍复检归属与占用），选 B 保留。 */
+async function answerDesktopScreenDeleteApproval(
+  runtime: HobRuntime,
+  approval: Approval,
+  input: AnswerApprovalBody,
+): Promise<ActionResult> {
+  const { store, bus } = runtime;
+  const spec = approval.desktopScreenDelete;
+  if (!spec) return { status: 400, body: { error: "屏幕删除确认卡数据不完整" } };
+  if (input.key !== "A" && input.key !== "B") {
+    return { status: 400, body: { error: "没有这个选项" } };
+  }
+  const latest = store.approval(approval.id);
+  if (!latest || latest.status !== "pending") {
+    return { status: 409, body: { error: latest?.status === "expired" ? t("这个审批已失效") : "这个审批已答复" } };
+  }
+  const delegation = approval.source === "job"
+    ? undefined
+    : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
+  const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
+
+  if (input.key === "B") {
+    const answered: Approval = {
+      ...latest,
+      status: "answered",
+      chosen: "B",
+      answeredAt: new Date().toISOString(),
+    };
+    store.saveApproval(answered);
+    if (answered.groupId) runtime.groups.publish(answered.groupId);
+    bus.emit({ type: "approval", approval: answered });
+    await routeAnswer(
+      runtime,
+      approval,
+      `用户取消了删除长期屏幕「${spec.name}」（${spec.screenId}），该屏幕已保留。`,
+      delegationId,
+    );
+    return { status: 200, body: { approval: answered } };
   }
 
-  const option = questions ? undefined : input.key ? approval.options.find((item) => item.key === input.key) : undefined;
-  if (!questions && input.key && !option) return { status: 400, body: { error: "没有这个选项" } };
-  // 没选选项就是想自己写：空白和字数都有上限，不合格的不收
-  const text = typeof input.text === "string" ? input.text.trim() : "";
-  if (!questions && !option) {
-    if (!text) return { status: 400, body: { error: "其他想法不能为空" } };
-    if (text.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `其他想法最多 ${MAX_ANSWER_TEXT} 字` } };
+  const meta = runtime.desktopScreens.resolve(spec.screenId);
+  if (!meta) {
+    const answered: Approval = {
+      ...latest,
+      status: "answered",
+      chosen: "A",
+      answeredAt: new Date().toISOString(),
+    };
+    store.saveApproval(answered);
+    if (answered.groupId) runtime.groups.publish(answered.groupId);
+    bus.emit({ type: "approval", approval: answered });
+    await routeAnswer(
+      runtime,
+      approval,
+      `用户确认了删除长期屏幕「${spec.name}」（${spec.screenId}），该屏幕此前已删除。`,
+      delegationId,
+    );
+    return { status: 200, body: { approval: answered } };
   }
-  if (approval.login) {
-    const checked = checkApprovalScreen(runtime, approval);
-    if ("error" in checked) return checked.error;
+  if (meta.assistantId !== approval.assistantId || meta.kind !== "named") {
+    return { status: 409, body: { error: t("目标屏幕归属或类型不匹配，无法删除。") } };
+  }
+
+  const requestingDesktop = runtime.router.sessionDesktop(approval.assistantId, placeOf(approval));
+  try {
+    await runtime.desktopScreens.assertDeletable(meta.id, { ignoreSession: requestingDesktop });
+  } catch (error) {
+    if (error instanceof DesktopScreenError) {
+      return { status: error.status, body: { error: error.message } };
+    }
+    return { status: 502, body: { error: error instanceof Error ? error.message : String(error) } };
+  }
+
+  const primaryId = runtime.desktopScreens.primaryScreenId(approval.assistantId);
+  const switchedSelf = requestingDesktop?.screenId === meta.id;
+  if (switchedSelf) {
+    await requestingDesktop.switchScreen(primaryId);
+  }
+  try {
+    await runtime.desktopScreens.deleteScreen(meta.id);
+  } catch (error) {
+    if (switchedSelf && !requestingDesktop.isDisposed && runtime.desktopScreens.resolve(meta.id)) {
+      await requestingDesktop.switchScreen(meta.id).catch(() => undefined);
+    }
+    if (error instanceof DesktopScreenError) {
+      return { status: error.status, body: { error: error.message } };
+    }
+    return { status: 502, body: { error: error instanceof Error ? error.message : String(error) } };
+  }
+
+  // 同屏幕若还有其他待答删除确认卡，一并标记失效避免重复卡片滞留
+  for (const pending of store.pendingApprovals()) {
+    if (pending.id === approval.id || pending.status !== "pending") continue;
+    if (pending.desktopScreenDelete?.screenId !== meta.id) continue;
+    const expired: Approval = { ...pending, status: "expired" };
+    store.saveApproval(expired);
+    bus.emit({ type: "approval", approval: expired });
   }
 
   const answered: Approval = {
-    ...approval,
+    ...latest,
     status: "answered",
-    ...(questions
-      ? { answers, ...(note ? { answerText: note } : {}) }
-      : option
-        ? { chosen: option.key }
-        : { answerText: text }),
+    chosen: "A",
     answeredAt: new Date().toISOString(),
   };
   store.saveApproval(answered);
-  // 话题里的提问卡答了：左栏和话题卡上的「等你」跟着变
   if (answered.groupId) runtime.groups.publish(answered.groupId);
-  // 转交里 Router 问的：答案回到目标助手接着办，办完才算转交结束（任务里的提问由任务自己接着跑）
-  const delegation = approval.source === "job" ? undefined : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
-  const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
   bus.emit({ type: "approval", approval: answered });
-
-  if (option?.always) {
-    const assistant = store.assistant(approval.assistantId);
-    const remember = approval.ruleText?.trim() || option.label;
-    const ruleText = allowAlwaysRuleText(remember);
-    const matchesExisting = (text: string) => matchesRememberRule(text, remember);
-    const group = approval.groupId ? store.group(approval.groupId) : undefined;
-    const assistantTopic = !group && approval.topicId
-      ? store.assistantTopic(approval.assistantId, approval.topicId)
-      : undefined;
-    if (group?.parentId) {
-      const existing = store.groupRules(group.id).find((rule) => matchesExisting(rule.text));
-      setTopicRule(store.groupTopicConfigHost(group.id), {
-        ...(existing ? { id: existing.id } : {}),
-        text: ruleText,
-      });
-    } else if (assistantTopic) {
-      const existing = store.topicRules(approval.assistantId, assistantTopic.id).find((rule) => matchesExisting(rule.text));
-      setTopicRule(store.assistantTopicConfigHost(approval.assistantId, assistantTopic.id), {
-        ...(existing ? { id: existing.id } : {}),
-        text: ruleText,
-      });
-    } else {
-      const rules = group ? store.groupParentRules(group.id) : store.rules(approval.assistantId);
-      const existing = rules.find((rule) => matchesExisting(rule.text));
-      if (existing) {
-        existing.text = ruleText;
-        existing.changedAt = new Date().toISOString();
-      } else {
-        rules.push({ id: newId("r-"), text: ruleText, changedAt: new Date().toISOString() });
-      }
-      if (group) store.saveGroupRules(group.id, rules);
-      else store.saveRules(approval.assistantId, rules);
-    }
-    await router.addItem(approval.assistantId, {
-      kind: "note",
-      icon: "rule",
-      text: t("已记入{owner}的规则 · {rule}", {
-        owner: group ? (group.parentId ? t("这个话题") : "本群") : assistantTopic ? t("这个话题") : (assistant?.name ?? approval.assistantId),
-        rule: ruleText,
-      }),
-    }, placeOf(approval));
-    bus.emit({ type: "profile", assistantId: approval.assistantId });
-  }
-
-  // 回给模型：自己写的那句要说明是用户写的、没选给出的选项；多问题卡一行一个问题
-  const reply = approval.login && option?.key === "A"
-    ? `用户已在「${approval.login.site}」完成登录。`
-    : questions
-      ? answersText(approval, questions, answers, note)
-      : option
-        ? `用户选择了 ${option.key}：${option.label}`
-        : `用户没有选给出的选项，而是回复：${text}`;
-  if (approval.source === "job" && approval.jobId) jobs.resolveAsk(answered, option ? `用户选择了：${option.label}` : reply);
-  else await routeAnswer(runtime, approval, reply, delegationId);
-
+  await routeAnswer(
+    runtime,
+    approval,
+    `用户确认删除了长期屏幕「${meta.name ?? spec.name}」（${meta.id}），已删除并清除其浏览器数据。${switchedSelf ? `当前会话已切回主屏（${primaryId}）。` : ""}`,
+    delegationId,
+  );
   return { status: 200, body: { approval: answered } };
+}
+
+/** 答复审批卡：记答案、写 always 规则、叫醒阻塞的 Worker 或把答案推回 Router。 */
+export async function answerApproval(runtime: HobRuntime, approvalId: string, input: AnswerApprovalBody): Promise<ActionResult> {
+  const { store, bus, router, jobs } = runtime;
+  const initial = store.approval(approvalId);
+  if (!initial) return { status: 404, body: { error: "审批不存在" } };
+  if (initial.status !== "pending") {
+    return { status: 409, body: { error: initial.status === "expired" ? t("这个审批已失效") : "这个审批已答复" } };
+  }
+  const ownerJobId = initial.source === "job" ? initial.jobId : undefined;
+  if (ownerJobId && jobs?.isStoppingOrEnded?.(ownerJobId)) {
+    jobs.expireApproval(initial.id);
+    return { status: 409, body: { error: t("关联任务已结束，这个审批已失效") } };
+  }
+  const releaseAnswer = jobs?.beginApprovalAnswer?.(initial.id, ownerJobId);
+  if (releaseAnswer === null) {
+    return { status: 409, body: { error: t("这个审批正在处理中") } };
+  }
+  try {
+    const approval = store.approval(approvalId);
+    if (!approval) return { status: 404, body: { error: "审批不存在" } };
+    if (approval.status !== "pending") {
+      return { status: 409, body: { error: approval.status === "expired" ? t("这个审批已失效") : "这个审批已答复" } };
+    }
+    if (ownerJobId && jobs?.isStoppingOrEnded?.(ownerJobId)) {
+      jobs.expireApproval(approval.id);
+      return { status: 409, body: { error: t("关联任务已结束，这个审批已失效") } };
+    }
+    if (approval.app) return await runtime.apps.answerAccess(approval, input.key);
+    if (approval.appRelease) return await answerAppReleaseApproval(runtime, approval, input.key);
+    if (approval.desktopScreenDelete) return await answerDesktopScreenDeleteApproval(runtime, approval, input);
+    if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
+    if (approval.login?.fillNewPassword) return await answerFillNewPasswordApproval(runtime, approval, input);
+    if (approval.login?.fillLogin) return await answerFillLoginApproval(runtime, approval, input);
+    if (approval.login?.entry) return await answerLoginEntryApproval(runtime, approval, input);
+    const questions = approval.questions?.length ? approval.questions : undefined;
+    // 多问题卡：每个问题都要答（选了选项或自己写了一句都算），补充说明可有可无
+    let answers: ApprovalAnswer[] = [];
+    let note = "";
+    if (questions) {
+      const read = readAnswers(questions, input);
+      if ("error" in read) return { status: 400, body: { error: read.error } };
+      answers = read.answers;
+      note = typeof input.text === "string" ? input.text.trim() : "";
+      if (note.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `补充说明最多 ${MAX_ANSWER_TEXT} 字` } };
+    }
+
+    const option = questions ? undefined : input.key ? approval.options.find((item) => item.key === input.key) : undefined;
+    if (!questions && input.key && !option) return { status: 400, body: { error: "没有这个选项" } };
+    // 没选选项就是想自己写：空白和字数都有上限，不合格的不收
+    const text = typeof input.text === "string" ? input.text.trim() : "";
+    if (!questions && !option) {
+      if (!text) return { status: 400, body: { error: "其他想法不能为空" } };
+      if (text.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `其他想法最多 ${MAX_ANSWER_TEXT} 字` } };
+    }
+    let selfLoginScreenId: string | undefined;
+    if (approval.login) {
+      const checked = checkApprovalScreen(runtime, approval);
+      if ("error" in checked) return checked.error;
+      selfLoginScreenId = checked.screenId;
+    }
+
+    const answered: Approval = {
+      ...approval,
+      status: "answered",
+      ...(questions
+        ? { answers, ...(note ? { answerText: note } : {}) }
+        : option
+          ? { chosen: option.key }
+          : { answerText: text }),
+      answeredAt: new Date().toISOString(),
+    };
+    store.saveApproval(answered);
+    // 话题里的提问卡答了：左栏和话题卡上的「等你」跟着变
+    if (answered.groupId) runtime.groups.publish(answered.groupId);
+    // 转交里 Router 问的：答案回到目标助手接着办，办完才算转交结束（任务里的提问由任务自己接着跑）
+    const delegation = approval.source === "job" ? undefined : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
+    const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
+    bus.emit({ type: "approval", approval: answered });
+
+    if (option?.always) {
+      const assistant = store.assistant(approval.assistantId);
+      const remember = approval.ruleText?.trim() || option.label;
+      const ruleText = allowAlwaysRuleText(remember);
+      const matchesExisting = (text: string) => matchesRememberRule(text, remember);
+      const group = approval.groupId ? store.group(approval.groupId) : undefined;
+      const assistantTopic = !group && approval.topicId
+        ? store.assistantTopic(approval.assistantId, approval.topicId)
+        : undefined;
+      if (group?.parentId) {
+        const existing = store.groupRules(group.id).find((rule) => matchesExisting(rule.text));
+        setTopicRule(store.groupTopicConfigHost(group.id), {
+          ...(existing ? { id: existing.id } : {}),
+          text: ruleText,
+        });
+      } else if (assistantTopic) {
+        const existing = store.topicRules(approval.assistantId, assistantTopic.id).find((rule) => matchesExisting(rule.text));
+        setTopicRule(store.assistantTopicConfigHost(approval.assistantId, assistantTopic.id), {
+          ...(existing ? { id: existing.id } : {}),
+          text: ruleText,
+        });
+      } else {
+        const rules = group ? store.groupParentRules(group.id) : store.rules(approval.assistantId);
+        const existing = rules.find((rule) => matchesExisting(rule.text));
+        if (existing) {
+          existing.text = ruleText;
+          existing.changedAt = new Date().toISOString();
+        } else {
+          rules.push({ id: newId("r-"), text: ruleText, changedAt: new Date().toISOString() });
+        }
+        if (group) store.saveGroupRules(group.id, rules);
+        else store.saveRules(approval.assistantId, rules);
+      }
+      await router.addItem(approval.assistantId, {
+        kind: "note",
+        icon: "rule",
+        text: t("已记入{owner}的规则 · {rule}", {
+          owner: group ? (group.parentId ? t("这个话题") : "本群") : assistantTopic ? t("这个话题") : (assistant?.name ?? approval.assistantId),
+          rule: ruleText,
+        }),
+      }, placeOf(approval));
+      bus.emit({ type: "profile", assistantId: approval.assistantId });
+    }
+
+    if (selfLoginScreenId && option?.key === "A") {
+      await syncRouterScreenForLoginApproval(runtime, approval, selfLoginScreenId);
+    }
+
+    // 回给模型：自己写的那句要说明是用户写的、没选给出的选项；多问题卡一行一个问题
+    const reply = approval.login && option?.key === "A"
+      ? `用户已在「${approval.login.site}」完成登录。`
+      : questions
+        ? answersText(approval, questions, answers, note)
+        : option
+          ? `用户选择了 ${option.key}：${option.label}`
+          : `用户没有选给出的选项，而是回复：${text}`;
+    if (approval.source === "job" && approval.jobId) jobs.resolveAsk(answered, option ? `用户选择了：${option.label}` : reply);
+    else await routeAnswer(runtime, approval, reply, delegationId);
+
+    return { status: 200, body: { approval: answered } };
+  } finally {
+    releaseAnswer?.();
+  }
 }
 
 /** 改助手资料时能带的字段：没给就是不改。 */

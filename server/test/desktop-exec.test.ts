@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import type { DesktopScreen } from "../../shared/types.ts";
@@ -8,6 +9,7 @@ import { MULTI_SCREEN_CAPABILITIES } from "../src/desktop-screens.ts";
 import {
   DesktopToolSession,
   UPGRADE_DESKTOP_EXEC_ERROR,
+  desktopExecHeadersTimeoutMs,
   desktopScreenUsers,
   rememberFilledSecret,
 } from "../src/desktop-tools.ts";
@@ -98,6 +100,13 @@ async function startFakeExecDesktopd(options: {
         truncated: false,
         durationMs: 12,
       });
+    }
+
+    const shotMatch = /^\/api\/screens\/([a-z0-9-]{1,64})\/screenshot$/.exec(pathname);
+    if (shotMatch && req.method === "GET") {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(Buffer.from("png"));
+      return;
     }
 
     return sendJson(res, 404, { error: { code: "not_found", message: `not found: ${pathname}` } });
@@ -575,6 +584,99 @@ describe("desktop_exec 工具与权限边界", () => {
       await fake.close();
     }
   });
+
+  it("长命令按请求扩展 headersTimeout，短命令与其他工具不变，且能穿过全局 headersTimeout 限制", async () => {
+    expect(desktopExecHeadersTimeoutMs(60)).toBeUndefined();
+    expect(desktopExecHeadersTimeoutMs(280)).toBeUndefined();
+    expect(desktopExecHeadersTimeoutMs(281)).toBe(301_000);
+    expect(desktopExecHeadersTimeoutMs(300)).toBe(320_000);
+    expect(desktopExecHeadersTimeoutMs(600)).toBe(620_000);
+
+    let hangEntered!: () => void;
+    let hangDisconnected = false;
+    const fake = await startFakeExecDesktopd({
+      onExec: ({ body, res }) => {
+        const cmd = String(body?.command ?? "");
+        if (cmd.includes("hang-cancel")) {
+          res.on("close", () => { if (!res.writableEnded) hangDisconnected = true; });
+          hangEntered();
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (res.destroyed || res.writableEnded) return;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            execId: "ex-longrun1",
+            exitCode: 0,
+            signal: null,
+            timedOut: false,
+            stdout: `ok:${cmd}\n`,
+            stderr: "",
+            truncated: false,
+            durationMs: 1500,
+          }));
+        }, 1_500);
+        res.on("close", () => clearTimeout(timer));
+      },
+    });
+    const hob = makeHob({}, { memory: "off" });
+    const prevDispatcher = getGlobalDispatcher();
+    const shortGlobal = new Agent({ headersTimeout: 500 });
+    setGlobalDispatcher(shortGlobal);
+    try {
+      enableDesktop(hob, fake.url, fake.token);
+      const reqSpy = vi.spyOn(hob.runtime.desktop, "request");
+      const session = new DesktopToolSession(hob.runtime, "hob", false, "长命令测试", false, undefined, { jobId: "t-long" }, { ownerJobId: "t-long" });
+      try {
+        const execTool = session.execTool();
+
+        // 1. 默认 60s 短命令不传 headersTimeoutMs，仍受全局 500ms headersTimeout 限制
+        const shortRes = await execTool.execute("short-1", { command: "echo short" });
+        expect(shortRes.isError).toBe(true);
+        const shortExecCall = reqSpy.mock.calls.find(([p]) => p.endsWith("/exec"));
+        expect(shortExecCall?.[1]?.headersTimeoutMs).toBeUndefined();
+
+        // 2. 长命令 timeout=600 传 headersTimeoutMs=620000，穿过全局 500ms 限制成功完成
+        reqSpy.mockClear();
+        const longRes = await execTool.execute("long-1", { command: "echo long-600", timeout: 600 });
+        expect(longRes.isError).not.toBe(true);
+        expect(longRes.content[0].text).toBe("ok:echo long-600\n");
+        for (const [p, init] of reqSpy.mock.calls) {
+          if (p.endsWith("/exec")) expect(init?.headersTimeoutMs).toBe(620_000);
+          else expect(init?.headersTimeoutMs).toBeUndefined();
+        }
+
+        // 3. 其他工具（如 desktop_screenshot）不传 headersTimeoutMs
+        reqSpy.mockClear();
+        const shotTool = session.tools().find((tool) => tool.name === "desktop_screenshot")!;
+        const shotRes = await shotTool.execute("shot-1", {});
+        expect(shotRes.isError).not.toBe(true);
+        for (const [, init] of reqSpy.mock.calls) {
+          expect(init?.headersTimeoutMs).toBeUndefined();
+        }
+
+        // 4. 长命令（timeout=600 走按请求 dispatcher）执行中被用户中止仍立即断开并释放锁
+        const entered = new Promise<void>((resolve) => { hangEntered = resolve; });
+        const controller = new AbortController();
+        const pending = execTool.execute("long-abort", { command: "echo hang-cancel", timeout: 600 }, controller.signal);
+        await entered;
+        expect(desktopScreenUsers(hob.runtime).hob?.length).toBe(1);
+        controller.abort();
+        const abortedRes = await pending;
+        expect(abortedRes.isError).toBe(true);
+        expect(desktopScreenUsers(hob.runtime).hob).toBeUndefined();
+        await waitFor(() => hangDisconnected, 3_000);
+        expect(hangDisconnected).toBe(true);
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      setGlobalDispatcher(prevDispatcher);
+      await shortGlobal.close();
+      hob.close();
+      await fake.close();
+    }
+  }, 15_000);
 
   it("router-activity 与 transcript 为 desktop_exec 生成正确的中英文文案", () => {
     expect(activityLabel("desktop_exec", { command: "cd /tmp && ls -la\necho next" })).toBe("云桌面运行：ls -la");

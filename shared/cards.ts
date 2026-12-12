@@ -424,6 +424,13 @@ export interface CardActionDescriptor {
   elementId?: string;
 }
 
+/** 卡片答案已保存、等待确认进入目标助手会话的待投递事件。 */
+export interface CardPendingDelivery {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface CardRecord {
   id: string;
   owner: CardOwner;
@@ -446,6 +453,8 @@ export interface CardRecord {
   /** 助手最近一次在对话里看到字段改动的时间（发给模型后推进，保证每次改动只告诉一次）。 */
   valuesSeenAt?: string;
   result?: CardActionResult;
+  /** 答案已保存但尚未确认进入目标会话的待投递事件（确认送达后由服务端清掉）。 */
+  pendingDelivery?: CardPendingDelivery;
   feedback?: CardFeedback;
   /** 插件回调进行中时由服务端设置，其他页面据此暂时禁用操作。 */
   processing?: boolean;

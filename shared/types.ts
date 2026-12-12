@@ -43,6 +43,7 @@ export type {
   CardOwnerPlugin,
   CardOverflow,
   CardOverflowOption,
+  CardPendingDelivery,
   CardProgress,
   CardProgressStep,
   CardProgressStepStatus,

@@ -583,22 +583,22 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   } else {
     return { status: 400, body: { error: "卡片操作类型无效" } };
   }
+  const pendingDelivery = { id: newId("cev-"), text, createdAt: now };
   const answered: CardRecord = {
     ...record,
     status: "done",
     ...(mergedValues ? { values: mergedValues } : {}),
     valuesSeenAt: now,
     result,
+    pendingDelivery,
     updatedAt: now,
   };
   store.saveCard(answered);
-  bus.emit({ type: "card", card: answered });
-  try {
-    await router.answerEvent(record.owner.assistantId, text, placeOf(record));
-  } catch {
-    return { status: 503, body: { error: "卡片操作已保存，但没有送回助手" } };
-  }
-  return { status: 200, body: { card: answered } };
+  const publicAnswered = { ...answered };
+  delete publicAnswered.pendingDelivery;
+  bus.emit({ type: "card", card: publicAnswered });
+  await router.deliverCardAnswer(answered.id);
+  return { status: 200, body: { card: publicAnswered } };
 }
 
 /** 密钥填写卡（request_secret）：只写服务端凭据，值和原输入绝不进卡片记录或对话。 */
@@ -609,20 +609,20 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   const kind = typeof action.kind === "string" ? action.kind : "";
   if (kind === "cancel") {
     const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || t("取消");
+    const now = new Date().toISOString();
     const answered: CardRecord = {
       ...record,
       status: "done",
       result: { action, buttonText },
-      updatedAt: new Date().toISOString(),
+      pendingDelivery: { id: newId("cev-"), text: `用户取消了填写「${secretSpec.label}」。`, createdAt: now },
+      updatedAt: now,
     };
     store.saveCard(answered);
-    bus.emit({ type: "card", card: answered });
-    try {
-      await router.answerEvent(record.owner.assistantId, `用户取消了填写「${secretSpec.label}」。`, placeOf(record));
-    } catch {
-      return { status: 503, body: { error: "卡片操作已保存，但没有送回助手" } };
-    }
-    return { status: 200, body: { card: answered } };
+    const publicAnswered = { ...answered };
+    delete publicAnswered.pendingDelivery;
+    bus.emit({ type: "card", card: publicAnswered });
+    await router.deliverCardAnswer(answered.id);
+    return { status: 200, body: { card: publicAnswered } };
   }
 
   const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : {};
@@ -653,23 +653,23 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || t("保存");
   const cleanRecord = { ...record };
   delete cleanRecord.feedback;
+  const now = new Date().toISOString();
+  const reply = outcome.testResult
+    ? `用户已填写并保存「${outcome.label}」。${outcome.testResult}`
+    : `用户已填写并保存「${outcome.label}」。`;
   const answered: CardRecord = {
     ...cleanRecord,
     status: "done",
     result: { action, buttonText, fields: { secret: "••••••" }, values: { secret: "••••••" } },
-    updatedAt: new Date().toISOString(),
+    pendingDelivery: { id: newId("cev-"), text: reply, createdAt: now },
+    updatedAt: now,
   };
   store.saveCard(answered);
-  bus.emit({ type: "card", card: answered });
-  const reply = outcome.testResult
-    ? `用户已填写并保存「${outcome.label}」。${outcome.testResult}`
-    : `用户已填写并保存「${outcome.label}」。`;
-  try {
-    await router.answerEvent(record.owner.assistantId, reply, placeOf(record));
-  } catch {
-    return { status: 503, body: { error: t("密钥已保存，但没有送回助手") } };
-  }
-  return { status: 200, body: { card: answered } };
+  const publicAnswered = { ...answered };
+  delete publicAnswered.pendingDelivery;
+  bus.emit({ type: "card", card: publicAnswered });
+  await router.deliverCardAnswer(answered.id);
+  return { status: 200, body: { card: publicAnswered } };
 }
 
 /** 登录卡的答案记下以后：推给界面；任务里问的叫醒任务，其余回到助手（转交回合回到目标助手，群里回到群会话）。 */

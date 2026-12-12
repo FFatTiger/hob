@@ -75,6 +75,9 @@ export interface DeliverEventOptions {
   externalDriven?: boolean;
   bypassBusy?: boolean;
   files?: string[];
+  /** 卡片答案事件的稳定投递 id（用于群会话接收端去重与确认送达）。 */
+  deliveryId?: string;
+  onDelivered?: () => void;
 }
 
 /** 一条用户消息引出的一串助手回合，turns 是已经开了几个（按 @ 接力计，不含全员依次轮到的回合）。 */
@@ -896,13 +899,23 @@ export class GroupManager {
   }
 
   /** 给一个成员排一轮：同一成员同时被叫两次时排队，第二次的输入包含第一次之后的新条目。 */
-  private schedule(gid: string, assistantId: string, wave: Wave, triggerId: string, event?: EventText, workDone = true, allReplyTurn = false, eventFiles?: string[]): Promise<void> {
+  private schedule(
+    gid: string,
+    assistantId: string,
+    wave: Wave,
+    triggerId: string,
+    event?: EventText,
+    workDone = true,
+    allReplyTurn = false,
+    eventFiles?: string[],
+    delivery?: { id: string; onDelivered?: () => void },
+  ): Promise<void> {
     const key = `${gid}@${assistantId}`;
     const epoch = this.epochs.get(gid) ?? 0;
     wave.pending += 1;
     const previous = this.queues.get(key) ?? Promise.resolve();
     const next = previous
-      .then(() => this.runTurn(gid, assistantId, wave, epoch, triggerId, event, workDone, allReplyTurn, eventFiles))
+      .then(() => this.runTurn(gid, assistantId, wave, epoch, triggerId, event, workDone, allReplyTurn, eventFiles, delivery))
       .catch(() => undefined)
       .finally(() => {
         wave.pending = Math.max(0, wave.pending - 1);
@@ -1154,7 +1167,8 @@ export class GroupManager {
       memoryUserItems: [],
       memoryReplies: [],
     };
-    await this.schedule(gid, assistantId, wave, triggerId, text, workDone, false, options.files);
+    const delivery = options.deliveryId ? { id: options.deliveryId, ...(options.onDelivered ? { onDelivered: options.onDelivered } : {}) } : undefined;
+    await this.schedule(gid, assistantId, wave, triggerId, text, workDone, false, options.files, delivery);
   }
 
   /**
@@ -1176,9 +1190,24 @@ export class GroupManager {
     return this.timeline(gid).findLast(isRequestItem);
   }
 
-  private async runTurn(gid: string, assistantId: string, wave: Wave, epoch: number, triggerId: string, event?: EventText, workDone = true, allReplyTurn = false, eventFiles?: string[]): Promise<void> {
+  private async runTurn(
+    gid: string,
+    assistantId: string,
+    wave: Wave,
+    epoch: number,
+    triggerId: string,
+    event?: EventText,
+    workDone = true,
+    allReplyTurn = false,
+    eventFiles?: string[],
+    delivery?: { id: string; onDelivered?: () => void },
+  ): Promise<void> {
     const group = this.store.group(gid);
     if (!group || !group.members.includes(assistantId)) return;
+    if (delivery?.id && this.runtime.router.hasDeliveredEvent(assistantId, { groupId: gid }, delivery.id)) {
+      delivery.onDelivered?.();
+      return;
+    }
     if (event === reviewHandover && (group.ownerId !== assistantId || group.closedAt || !group.handover || group.handover.result || todosBusy(this.runtime, assistantId, { groupId: gid }))) return;
     // 用户按了停止：这一轮不再开始
     if ((this.epochs.get(gid) ?? 0) !== epoch) return;
@@ -1245,6 +1274,8 @@ export class GroupManager {
           ...(wave.externalDriven ? { externalDriven: true } : {}),
           bypassBusy: wave.bypassBusy,
           ...(recallQuery ? { memoryRecallQuery: recallQuery } : {}),
+          ...(delivery?.id ? { deliveryId: delivery.id } : {}),
+          ...(delivery?.onDelivered ? { onDelivered: delivery.onDelivered } : {}),
         },
       );
       text = turn.text;

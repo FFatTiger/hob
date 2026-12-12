@@ -607,6 +607,11 @@ describe("CardView", () => {
     expect(html).toContain('<td><span class="hc-badge hc-badge-danger">下月到期</span></td>');
     // 「10.4 元/个」这种带单位的数也算数字列：右对齐、不折成两行
     expect(html).toContain('<td class="num"><span>10.4 元/个</span></td>');
+
+    // 手机上分栏上下排；行组里的分栏是一行「标签 + 内容」，不被竖向排掉
+    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    expect(css).toContain(".hc-columns { flex-direction: column; }");
+    expect(css).toContain(".hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; }");
   });
 
   it("renders radio option rows with only left radio dot (no right checkmark) and deduplicates identical checker label", () => {

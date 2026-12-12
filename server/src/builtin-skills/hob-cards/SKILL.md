@@ -3,6 +3,8 @@ name: hob-cards
 description: 在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。
 metadata:
   title: 写卡片
+  # 2026-12-12 核过：421 让表格单元格混写徽标、行内徽标跟着文字排，技能里补上这两句
+  checked: 2026-12-12
   sources: shared/cards.ts shared/inline-cards.ts server/src/cards.ts server/src/actions.ts
 ---
 
@@ -59,6 +61,18 @@ metadata:
 ```
 
 `tone`：`success`、`info`、`warning`、`danger`、`neutral`（默认）。文字写在标签正文里；自闭合时写 `<badge text="已完成" tone="success" />`。
+
+写在列表项、段落、表格单元格里的文字后面时，徽标就跟着那段文字排在同一行，不用为它单独起一行：
+
+```markdown
+- 血常规：<badge tone="success">正常</badge>
+- 狂犬疫苗：<badge tone="warning">下月到期</badge>
+
+| 检查项 | 结果 |
+| --- | --- |
+| 体重 | 5.6 kg <badge tone="warning">建议控食</badge> |
+| 血常规 | <badge tone="success">正常</badge> |
+```
 
 ### 条目行 `<item>`
 
@@ -240,7 +254,7 @@ metadata:
 
 ### 表格、分割线、图片
 
-直接用标准 Markdown：GFM 表格（数字列自动右对齐，单元格里可以放 `<badge>`）、单独一行的 `---`、单独一行的 `![说明](https://...)`（只接受 `https://`）。
+直接用标准 Markdown：GFM 表格（数字列自动右对齐，单元格里可以写文字、`<badge>`，或者「文字 + 徽标」混着写）、单独一行的 `---`、单独一行的 `![说明](https://...)`（只接受 `https://`）。宽表在手机上可以在框里左右滑，右边还有列时边上会渐隐提示。
 
 表格适合几样东西按同样几个方面比；超过四五列或单元格要写长句时，改成 `<item>` 列表或气泡里说。
 

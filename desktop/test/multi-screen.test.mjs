@@ -39,6 +39,18 @@ function dockTokenFor(masterToken, id) {
   return crypto.createHmac("sha256", Buffer.from(masterToken, "utf8")).update(`dock:${id}`).digest("hex");
 }
 
+// 竞态测试用：核对屏的 mock 进程都被回收，没有孤儿残留
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+}
+function recordedPids(dataDir, screenIds) {
+  let entries = [];
+  try {
+    entries = fs.readFileSync(path.join(dataDir, "mock-pids.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  } catch {}
+  return entries.filter((e) => screenIds.includes(e.screen));
+}
+
 function writeExecutable(file, content) {
   fs.writeFileSync(file, content, { mode: 0o755 });
   fs.chmodSync(file, 0o755);
@@ -49,21 +61,17 @@ function createMockBinDir(rootDir, dataDir) {
   fs.mkdirSync(binDir, { recursive: true });
   const x11StateFile = path.join(dataDir, "mock-x11.json");
 
-  // Fake Xtigervnc: listen on -rfbport so VNC viewer sockets can connect if needed
+  // 并行安全的假 Xtigervnc：只保活进程，不绑 5901 这类固定 TCP 端口，
+  // 避免其他工作树并行跑测试时抢端口；记 pid 供竞态测试核对无孤儿进程。
   writeExecutable(
     path.join(binDir, "Xtigervnc"),
     `#!/usr/bin/env node
-import net from "node:net";
-const args = process.argv.slice(2);
-const idx = args.indexOf("-rfbport");
-const port = idx >= 0 ? Number(args[idx + 1]) : 0;
-const srv = net.createServer((sock) => {
-  sock.write("RFB 003.008\\n");
-  sock.on("error", () => {});
-});
-srv.listen(port, "127.0.0.1");
-process.on("SIGTERM", () => srv.close(() => process.exit(0)));
-process.on("SIGINT", () => srv.close(() => process.exit(0)));
+import fs from "node:fs";
+const pidLog = ${JSON.stringify(path.join(dataDir, "mock-pids.jsonl"))};
+fs.appendFileSync(pidLog, JSON.stringify({ proc: "Xtigervnc", pid: process.pid, screen: process.env.DESKTOP_SCREEN ?? null }) + "\\n");
+const timer = setInterval(() => {}, 60000);
+process.on("SIGTERM", () => { clearInterval(timer); process.exit(0); });
+process.on("SIGINT", () => { clearInterval(timer); process.exit(0); });
 `,
   );
 
@@ -71,6 +79,9 @@ process.on("SIGINT", () => srv.close(() => process.exit(0)));
     writeExecutable(
       path.join(binDir, daemon),
       `#!/usr/bin/env node
+import fs from "node:fs";
+const pidLog = ${JSON.stringify(path.join(dataDir, "mock-pids.jsonl"))};
+fs.appendFileSync(pidLog, JSON.stringify({ proc: ${JSON.stringify(daemon)}, pid: process.pid, screen: process.env.DESKTOP_SCREEN ?? null }) + "\\n");
 const timer = setInterval(() => {}, 60000);
 process.on("SIGTERM", () => { clearInterval(timer); process.exit(0); });
 process.on("SIGINT", () => { clearInterval(timer); process.exit(0); });
@@ -100,6 +111,13 @@ function load() {
   try { return JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch { return { windows: {}, history: [] }; }
 }
 if (args[0] === "getdisplaygeometry") {
+  // 竞态测试屏障：hold-start 存在时阻塞等待并写标记文件，释放后才返回几何信息
+  const holdFile = ${JSON.stringify(path.join(dataDir, "hold-start"))};
+  const markerFile = ${JSON.stringify(path.join(dataDir, "marker-x11"))};
+  if (fs.existsSync(holdFile)) {
+    fs.writeFileSync(markerFile, String(process.pid));
+    while (fs.existsSync(holdFile)) await new Promise((r) => setTimeout(r, 20));
+  }
   process.stdout.write("1280 800\\n");
   process.exit(0);
 }
@@ -187,6 +205,16 @@ function unregisterWindow() {
     delete st.windows["win-" + profile];
     fs.writeFileSync(x11StateFile, JSON.stringify(st, null, 2));
   } catch {}
+}
+
+// 记 pid（竞态测试核对 chromium 被回收）；hold-browser 存在时就绪前阻塞并写标记文件
+const pidLog = ${JSON.stringify(path.join(dataDir, "mock-pids.jsonl"))};
+fs.appendFileSync(pidLog, JSON.stringify({ proc: "chromium", pid: process.pid, screen: profile }) + "\\n");
+const holdFile = ${JSON.stringify(path.join(dataDir, "hold-browser"))};
+const markerFile = ${JSON.stringify(path.join(dataDir, "marker-browser"))};
+if (fs.existsSync(holdFile)) {
+  fs.writeFileSync(markerFile, String(process.pid));
+  while (fs.existsSync(holdFile)) await new Promise((r) => setTimeout(r, 20));
 }
 
 const wss = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/devtools/browser/mock" });
@@ -767,4 +795,116 @@ test("达到 DESKTOP_MAX_SCREENS 返回 429 时不写入残留 screen-meta", asy
   assert.equal(full.status, 429);
   assert.equal(full.json.error.code, "too_many_screens");
   assert.equal(fs.existsSync(path.join(dataDir, "screen-meta", "s2.json")), false);
+});
+
+test("损坏的 screen-meta 防降级：start/browser/start（含 dockToken）/PATCH meta 一律 500 bad_screen_meta", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hob-desktop-badmeta-"));
+  const dataDir = path.join(root, "data");
+  const metaDir = path.join(dataDir, "screen-meta");
+  fs.mkdirSync(metaDir, { recursive: true });
+  const broken = {
+    "bad-json-1": "{oops", // 非法 JSON
+    "bad-json-2": "\"just a string\"", // 非对象 JSON（字符串）
+    "bad-json-3": "[1,2,3]", // 非对象 JSON（数组）
+    "bad-version": JSON.stringify({ version: 2, isolated: false, ephemeral: false, title: "旧版本" }), // version !== 1
+  };
+  for (const [id, content] of Object.entries(broken)) fs.writeFileSync(path.join(metaDir, `${id}.json`), content);
+  const { binDir } = createMockBinDir(root, dataDir);
+  const srv = await startDesktopd({ dataDir, binDir });
+  t.after(async () => {
+    await srv.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  for (const id of Object.keys(broken)) {
+    const start = await srv.req("POST", `/api/screens/${id}/start`, { body: {} });
+    assert.equal(start.status, 500, `${id} start 应拒绝`);
+    assert.equal(start.json.error.code, "bad_screen_meta", `${id} start 错误码`);
+    const dockTok = dockTokenFor(srv.token, id);
+    const browserDock = await srv.req("POST", `/api/screens/${id}/browser/start`, { authToken: dockTok });
+    assert.equal(browserDock.status, 500, `${id} browser/start(dockToken) 应拒绝`);
+    assert.equal(browserDock.json.error.code, "bad_screen_meta", `${id} browser/start(dockToken) 错误码`);
+    const browserMaster = await srv.req("POST", `/api/screens/${id}/browser/start`, { body: {} });
+    assert.equal(browserMaster.status, 500, `${id} browser/start 应拒绝`);
+    assert.equal(browserMaster.json.error.code, "bad_screen_meta", `${id} browser/start 错误码`);
+    const patch = await srv.req("PATCH", `/api/screens/${id}/meta`, { body: { title: "改标题" } });
+    assert.equal(patch.status, 500, `${id} PATCH meta 应拒绝`);
+    assert.equal(patch.json.error.code, "bad_screen_meta", `${id} PATCH meta 错误码`);
+    // 绝不静默降级为共享屏：屏没在跑、profile 目录没被创建、损坏的 meta 原样保留
+    const health = await srv.req("GET", "/api/health");
+    const entry = health.json.screens.find((s) => s.id === id);
+    assert.equal(entry?.running, false, `${id} 不应在运行`);
+    assert.equal(fs.existsSync(path.join(dataDir, "profiles", id)), false, `${id} profile 目录不应被创建`);
+    assert.equal(fs.readFileSync(path.join(metaDir, `${id}.json`), "utf8"), broken[id], `${id} meta 不应被改写`);
+  }
+});
+
+test("并发 start/browser/start 与 DELETE 竞态：删除先介入不误报成功，最终零残留无孤儿进程", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hob-desktop-race-"));
+  const dataDir = path.join(root, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const { binDir } = createMockBinDir(root, dataDir);
+  const srv = await startDesktopd({ dataDir, binDir });
+  const holdStart = path.join(dataDir, "hold-start");
+  const holdBrowser = path.join(dataDir, "hold-browser");
+  t.after(async () => {
+    try { fs.rmSync(holdStart, { force: true }); fs.rmSync(holdBrowser, { force: true }); } catch {}
+    await srv.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // 正常启动不回归：没有删除介入时 start 与 browser/start 照常 200
+  assert.equal((await srv.req("POST", "/api/screens/ok/start", { body: {} })).status, 200);
+  assert.equal((await srv.req("POST", "/api/screens/ok/browser/start")).status, 200);
+
+  // 竞态 A：start 进行中 DELETE 先介入（xdotool 屏障）→ 不得误报 200
+  fs.writeFileSync(holdStart, "1");
+  const startA = srv.req("POST", "/api/screens/race-a/start", { body: { title: "竞态A" } });
+  await waitFor(() => fs.existsSync(path.join(dataDir, "marker-x11")), { label: "race-a xdotool 阻塞标记" });
+  const delA = srv.req("DELETE", "/api/screens/race-a");
+  // health 确认：race-a 变为 running:false，说明 DELETE 已进入 stopScreen（s.stopping 已置位）
+  await waitFor(async () => {
+    const health = await srv.req("GET", "/api/health");
+    return health.json.screens.find((s) => s.id === "race-a")?.running === false;
+  }, { label: "race-a stopScreen 确认" });
+  fs.rmSync(holdStart);
+  const startARes = await startA;
+  assert.equal(startARes.status, 409, "DELETE 先介入时 start 不得报成功");
+  assert.equal(startARes.json.error.code, "screen_stopping");
+  const delARes = await delA;
+  assert.equal(delARes.status, 200);
+  assert.deepEqual(delARes.json, { deleted: true });
+  assert.equal(fs.existsSync(path.join(dataDir, "profiles", "race-a")), false);
+  assert.equal(fs.existsSync(path.join(dataDir, "screen-meta", "race-a.json")), false);
+
+  // 竞态 B：browser 就绪中 DELETE 先介入（chromium 屏障）→ 不得误报 200
+  fs.writeFileSync(holdBrowser, "1");
+  const browserB = srv.req("POST", "/api/screens/race-b/browser/start");
+  await waitFor(() => fs.existsSync(path.join(dataDir, "marker-browser")), { label: "race-b chromium 阻塞标记" });
+  const delB = srv.req("DELETE", "/api/screens/race-b");
+  await waitFor(async () => {
+    const health = await srv.req("GET", "/api/health");
+    return health.json.screens.find((s) => s.id === "race-b")?.running === false;
+  }, { label: "race-b stopScreen 确认" });
+  fs.rmSync(holdBrowser);
+  const browserBRes = await browserB;
+  assert.equal(browserBRes.status, 409, "DELETE 先介入时 browser/start 不得报成功");
+  assert.equal(browserBRes.json.error.code, "screen_stopping");
+  const delBRes = await delB;
+  assert.equal(delBRes.status, 200);
+  assert.deepEqual(delBRes.json, { deleted: true });
+  assert.equal(fs.existsSync(path.join(dataDir, "profiles", "race-b")), false);
+  assert.equal(fs.existsSync(path.join(dataDir, "screen-meta", "race-b.json")), false);
+
+  // 无孤儿进程：竞态屏记录到的 mock 进程全部退出
+  const racePids = recordedPids(dataDir, ["race-a", "race-b"]);
+  assert.ok(racePids.length >= 6, `竞态屏应记录到足够多的 mock 进程，实际 ${racePids.length}`);
+  await waitFor(() => racePids.every((e) => !pidAlive(e.pid)), { timeoutMs: 8000, label: "竞态 mock 进程退出" });
+
+  // 正常屏不受竞态影响，仍在运行
+  const healthFinal = await srv.req("GET", "/api/health");
+  const ok = healthFinal.json.screens.find((s) => s.id === "ok");
+  assert.ok(ok && ok.running && ok.browserRunning, "ok 屏应仍正常运行");
+  assert.equal(healthFinal.json.screens.some((s) => s.id === "race-a" && s.running), false);
+  assert.equal(healthFinal.json.screens.some((s) => s.id === "race-b" && s.running), false);
 });

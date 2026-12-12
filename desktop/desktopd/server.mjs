@@ -1607,7 +1607,12 @@ const server = http.createServer(async (req, res) => {
       const [, id, action] = route;
       if (req.method === "POST" && action === "start") {
         const options = parseStartOptions(await readJson(req));
-        await ensureScreen(id, requestTimezone(req), options);
+        const s = await ensureScreen(id, requestTimezone(req), options);
+        // ensureScreen 返回到这里之间有事件循环空档：并发停屏/删屏可能已介入，
+        // 此时不能误报成功，统一按 409 拒绝。
+        if (s.stopping || deletingScreens.has(id) || screens.get(id) !== s) {
+          throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止或删除`);
+        }
         return sendJson(res, 200, {});
       }
       if (req.method === "POST" && action === "stop") {
@@ -1631,6 +1636,10 @@ const server = http.createServer(async (req, res) => {
         s.activeRequests++;
         try {
           await context.run(s, () => ensureBrowser(id, s.isolated));
+          // 浏览器就绪期间同样可能被并发停屏/删屏介入，复检后再决定返回码。
+          if (s.stopping || deletingScreens.has(id) || screens.get(id) !== s) {
+            throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止或删除`);
+          }
           return sendJson(res, 200, { cdp: `/cdp/${id}` });
         } finally {
           s.activeRequests--;

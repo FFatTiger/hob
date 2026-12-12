@@ -77,4 +77,137 @@ describe("427 卡片显示、键盘和读屏", () => {
       await context.close();
     }
   }, TIMEOUT);
+
+  it("2：超过 5 个选项和显式 dropdown 保留「自己写」入口，表单回车只在有提交按钮时走按钮处理", async () => {
+    const { context, page } = await openFixture("mode=interaction", { width: 1280, height: 900 });
+    try {
+      // 6 个选项自动变下拉：菜单里有「自己写」，选中后出现自定义输入框
+      const sixCard = page.getByTestId("six-custom");
+      const sixTrigger = sixCard.locator(".hc-select-button");
+      expect(await sixTrigger.getAttribute("aria-labelledby")).toBeTruthy();
+      await sixTrigger.click();
+      await page.getByRole("menuitemradio", { name: "自己写" }).click();
+      const customInput = sixCard.locator(".hc-custom-input");
+      await customInput.waitFor();
+      await customInput.fill("三楼茶水间");
+      await sixCard.getByRole("button", { name: "确认" }).click();
+
+      // 显式 display="dropdown"：菜单里同样有「自己写」
+      const expCard = page.getByTestId("explicit-dropdown-custom");
+      await expCard.locator(".hc-select-button").click();
+      await page.getByRole("menuitemradio", { name: "自己写" }).click();
+      const expCustom = expCard.locator(".hc-custom-input");
+      await expCustom.waitFor();
+      await expCustom.fill("步行");
+      await expCard.getByRole("button", { name: "提交" }).click();
+
+      // 没有提交按钮的表单：在输入框按回车不提交
+      const noSubmitCard = page.getByTestId("form-no-submit");
+      const noSubmitInput = noSubmitCard.locator("input.hc-input");
+      await noSubmitInput.fill("不要提交");
+      await noSubmitInput.press("Enter");
+
+      // 有明确提交按钮的表单：在输入框按回车走该按钮的同一套处理（tag=button，不是 tag=form）
+      const withSubmitCard = page.getByTestId("form-with-submit");
+      const withSubmitInput = withSubmitCard.locator("input.hc-input");
+      await withSubmitInput.fill("按回车提交");
+      await withSubmitInput.press("Enter");
+
+      const submits = JSON.parse((await page.getByTestId("submit-log").textContent()) ?? "[]") as Array<{ cardId: string; request: any }>;
+      expect(submits.map((s) => s.cardId)).toEqual(["six-custom", "explicit-dropdown-custom", "form-with-submit"]);
+      expect(submits[0]!.request.form_value).toMatchObject({ room: "__custom__", room__custom: "三楼茶水间" });
+      expect(submits[1]!.request.form_value).toMatchObject({ mode: "__custom__", mode__custom: "步行" });
+      expect(submits[2]!.request.action.tag).toBe("button");
+      expect(submits[2]!.request.button_text).toBe("保存说明");
+      expect(submits[2]!.request.form_value).toMatchObject({ note: "按回车提交" });
+    } finally {
+      await context.close();
+    }
+  }, TIMEOUT);
+
+  it("2：手机弹层打开聚焦当前选项、限制焦点在弹层内、完整 radio 语义、关闭还焦点，且另一设备提交时关闭", async () => {
+    const { context, page } = await openFixture("mode=interaction", { width: 390, height: 844 });
+    try {
+      const sixCard = page.getByTestId("six-custom");
+      const trigger = sixCard.locator(".hc-select-button");
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".hc-sheet");
+
+      // 打开时焦点放到当前选项（默认选中「三号」）
+      const initialFocus = await page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null;
+        return {
+          inSheet: Boolean(el?.closest(".hc-sheet")),
+          role: el?.getAttribute("role"),
+          checked: el?.getAttribute("aria-checked"),
+          text: el?.textContent?.trim(),
+        };
+      });
+      expect(initialFocus).toEqual({ inSheet: true, role: "radio", checked: "true", text: "三号" });
+
+      // radiogroup 与题目关联，且单选项有完整 radio 语义（含「自己写」）
+      const groupMeta = await page.evaluate(() => {
+        const group = document.querySelector<HTMLElement>(".hc-sheet-list")!;
+        const labelId = group.getAttribute("aria-labelledby");
+        const labelText = labelId ? document.getElementById(labelId)?.textContent?.trim() : "";
+        const radios = [...group.querySelectorAll<HTMLElement>('[role="radio"]')];
+        return {
+          role: group.getAttribute("role"),
+          labelText,
+          count: radios.length,
+          hasPressedAttr: radios.some((el) => el.hasAttribute("aria-pressed")),
+          lastText: radios[radios.length - 1]?.textContent?.trim(),
+        };
+      });
+      expect(groupMeta).toEqual({
+        role: "radiogroup",
+        labelText: "选一间会议室",
+        count: 7,
+        hasPressedAttr: false,
+        lastText: "自己写",
+      });
+
+      // 多次按 Tab / Shift+Tab，焦点始终留在弹层内，绝不跑到遮罩下的提交按钮
+      for (let i = 0; i < 12; i += 1) {
+        await page.keyboard.press("Tab");
+        const inSheet = await page.evaluate(() => Boolean(document.activeElement?.closest(".hc-sheet")));
+        expect(inSheet, `第 ${i + 1} 次 Tab 焦点跑出弹层`).toBe(true);
+      }
+      await page.keyboard.press("Shift+Tab");
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest(".hc-sheet")))).toBe(true);
+
+      // Escape 关闭弹层，焦点还给触发按钮
+      await page.keyboard.press("Escape");
+      await page.waitForSelector(".hc-sheet", { state: "detached" });
+      expect(await trigger.evaluate((el) => document.activeElement === el)).toBe(true);
+
+      // 再次打开弹层并用方向键+回车选中「四号」，关闭后焦点还给触发按钮
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".hc-sheet");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".hc-sheet", { state: "detached" });
+      expect(await trigger.textContent()).toContain("四号");
+      expect(await trigger.evaluate((el) => document.activeElement === el)).toBe(true);
+
+      // 再次打开弹层并选「自己写」，弹层关闭后出现自定义输入框并自动聚焦
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".hc-sheet");
+      await page.getByRole("radio", { name: "自己写" }).click();
+      await page.waitForSelector(".hc-sheet", { state: "detached" });
+      const mobileCustomInput = sixCard.locator(".hc-custom-input");
+      await mobileCustomInput.waitFor();
+      expect(await mobileCustomInput.evaluate((el) => document.activeElement === el)).toBe(true);
+
+      // 弹层开着时另一设备把卡片提交：弹层自动关闭
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".hc-sheet");
+      await page.evaluate(() => document.querySelector<HTMLButtonElement>('[data-testid="remote-complete"]')?.click());
+      await page.waitForSelector(".hc-sheet", { state: "detached" });
+    } finally {
+      await context.close();
+    }
+  }, TIMEOUT);
 });

@@ -1,6 +1,6 @@
 import { t, tIn } from "../../../shared/i18n.ts";
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState, Fragment, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, Fragment, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { CardElement, CardRecord } from "../../../shared/types.ts";
 import type { CardActionRequest } from "../../../shared/cards.ts";
 import { cardIsQuickChoice, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices, trendXPositions } from "../../../shared/inline-cards.ts";
@@ -404,28 +404,205 @@ function cardFailureText(error: unknown, action: "save" | "submit"): CardFailure
   return { text: action === "save" ? t("没保存上：{reason}", { reason }) : t("没交上：{reason}", { reason }), final: false };
 }
 
-function CardMenuField({ element, value, fallbackValue, onChange, disabled }: { element: any; value: unknown; fallbackValue?: unknown; onChange: (value: unknown) => void; disabled: boolean }) {
+interface ChoiceOption {
+  value: string;
+  text: string;
+  isCustom?: boolean;
+}
+
+/** 统一生成单选/多选/下拉的选项列表（允许「自己写」时追加自定义项）。 */
+function buildSelectOptions(element: any): ChoiceOption[] {
+  const options: ChoiceOption[] = (element.options ?? []).map((option: any) => ({
+    value: String(option.value),
+    text: cardText(option.text),
+  }));
+  if (element.tag === "select_static" && element.allow_custom) {
+    options.push({ value: CUSTOM_OPTION_VALUE, text: t("自己写"), isCustom: true });
+  }
+  return options;
+}
+
+/** 统一生成「自己写」输入框：快捷单选带行内提交按钮，普通单选（下拉/胶囊/选项行）复用同一个输入框。 */
+function CardCustomInput({
+  element,
+  value,
+  disabled,
+  quickChoice,
+  onChange,
+  onSubmit,
+}: {
+  element: any;
+  value: unknown;
+  disabled: boolean;
+  quickChoice?: boolean;
+  onChange?: (value: string) => void;
+  onSubmit?: () => void;
+}) {
+  const placeholder = cardText(element.custom_placeholder) || t("自己写这个问题的答案");
+  const ariaLabel = cardLabel(element) ? `${cardLabel(element)} - ${t("自己写")}` : placeholder;
+  if (disabled) {
+    return <div className="hc-input hc-custom-input hc-custom-readonly">{value === undefined || value === "" ? <span className="hc-empty">{t("（没填）")}</span> : String(value)}</div>;
+  }
+  if (quickChoice) {
+    return <div className="hc-inline-form hc-custom-input">
+      <div className="hc-inline-input">
+        <input
+          className="hc-input"
+          type="text"
+          aria-label={ariaLabel}
+          disabled={disabled}
+          autoFocus
+          placeholder={placeholder}
+          value={value === undefined ? "" : String(value)}
+          onChange={(event) => onChange?.(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && String(value ?? "").trim()) { event.preventDefault(); onSubmit?.(); } }}
+        />
+      </div>
+      <button type="button" className="hob-btn hob-btn-primary" disabled={!String(value ?? "").trim()} onClick={() => onSubmit?.()}>{t("提交")}</button>
+    </div>;
+  }
+  return <input
+    className="hc-input hc-custom-input"
+    type="text"
+    aria-label={ariaLabel}
+    disabled={disabled}
+    autoFocus
+    placeholder={placeholder}
+    value={value === undefined ? "" : String(value)}
+    onChange={(event) => onChange?.(event.target.value)}
+  />;
+}
+
+/** 单选组键盘导航：方向键 / Home / End 在选项之间移动焦点。 */
+function onRadioGroupKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+  const keys = ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"];
+  if (!keys.includes(event.key)) return;
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]:not([disabled])')];
+  if (!items.length) return;
+  const current = items.indexOf(document.activeElement as HTMLElement);
+  event.preventDefault();
+  let nextIndex = 0;
+  if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = items.length - 1;
+  else if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIndex = current < 0 ? 0 : (current + 1) % items.length;
+  else nextIndex = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+  items[nextIndex]?.focus();
+}
+
+function findFormSubmitButton(elements: any[]): any | undefined {
+  for (const el of elements) {
+    if (!el) continue;
+    if (el.tag === "button" && el.form_action_type === "submit") return el;
+    if (el.tag === "column_set") {
+      for (const col of el.columns ?? []) {
+        const hit = findFormSubmitButton(col.elements ?? []);
+        if (hit) return hit;
+      }
+    } else if (el.tag === "collapsible_panel" || el.tag === "interactive_container") {
+      const hit = findFormSubmitButton(el.elements ?? []);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+function CardMenuField({
+  element,
+  options: providedOptions,
+  value,
+  fallbackValue,
+  onChange,
+  disabled,
+  labelId,
+}: {
+  element: any;
+  options?: ChoiceOption[];
+  value: unknown;
+  fallbackValue?: unknown;
+  onChange: (value: unknown) => void;
+  disabled: boolean;
+  labelId?: string;
+}) {
   const menu = useMenu();
   const [sheetOpen, setSheetOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const restoreFocusRef = useRef(true);
+  const valueId = useId();
+  const sheetTitleId = useId();
   const multi = element.tag === "multi_select_static";
-  const options = element.options ?? [];
+  const options = providedOptions ?? buildSelectOptions(element);
   const selected: string[] | string = multi ? (Array.isArray(value) ? value.map(String) : []) : String(value ?? "");
-  const labels = (Array.isArray(selected) ? selected : [selected]).map((item: string) => cardText(options.find((option: any) => option.value === item)?.text)).filter(Boolean);
+  const labels = (Array.isArray(selected) ? selected : [selected]).map((item: string) => options.find((option) => option.value === item)?.text).filter(Boolean) as string[];
   const fallbackText = fallbackValue !== undefined && fallbackValue !== null && fallbackValue !== ""
     ? (Array.isArray(fallbackValue) ? fallbackValue.join("、") : String(fallbackValue))
     : "";
   const displayText = labels.length ? labels.join("、") : fallbackText;
-  const label = displayText ? <span>{displayText}</span> : <span className="hc-empty">{cardText(element.placeholder) || t("请选择")}</span>;
+  const label = displayText ? <span id={valueId}>{displayText}</span> : <span id={valueId} className="hc-empty">{cardText(element.placeholder) || t("请选择")}</span>;
   const title = cardLabel(element) || t("请选择");
 
+  const closeSheet = (restoreFocus: boolean) => {
+    restoreFocusRef.current = restoreFocus;
+    setSheetOpen(false);
+  };
+
+  // 另一台设备把卡片提交/锁定时，立刻关掉打开的弹层和菜单
   useEffect(() => {
-    if (!sheetOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.stopPropagation(); setSheetOpen(false); }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [sheetOpen]);
+    if (!disabled) return;
+    if (sheetOpen) closeSheet(false);
+    if (menu.menu) menu.close();
+  }, [disabled, sheetOpen]);
+
+  // 打开手机弹层时聚焦当前选项，限制焦点在弹层内，关掉后还给触发按钮
+  useEffect(() => {
+    if (sheetOpen) {
+      wasOpenRef.current = true;
+      const sheet = sheetRef.current;
+      if (sheet) {
+        const activeOpt = sheet.querySelector<HTMLElement>('.hc-sheet-opt[aria-checked="true"]:not([disabled])');
+        const firstOpt = sheet.querySelector<HTMLElement>(".hc-sheet-opt:not([disabled])");
+        (activeOpt ?? firstOpt ?? sheet.querySelector<HTMLElement>(".hc-sheet-close"))?.focus();
+      }
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeSheet(true);
+          return;
+        }
+        if (event.key !== "Tab") return;
+        const container = sheetRef.current;
+        if (!container) return;
+        const focusables = [...container.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+        if (!focusables.length) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !container.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      };
+      window.addEventListener("keydown", onKey, true);
+      return () => window.removeEventListener("keydown", onKey, true);
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const shouldRestore = restoreFocusRef.current;
+      restoreFocusRef.current = true;
+      if (shouldRestore && !disabled) triggerRef.current?.focus();
+    }
+  }, [sheetOpen, disabled]);
 
   const toggleOption = (optionValue: string, closeAfter: boolean) => {
     if (Array.isArray(selected)) {
@@ -435,47 +612,69 @@ function CardMenuField({ element, value, fallbackValue, onChange, disabled }: { 
       onChange(optionValue);
       if (closeAfter) {
         menu.close();
-        setSheetOpen(false);
+        closeSheet(optionValue !== CUSTOM_OPTION_VALUE);
       }
     }
   };
 
   return <>
     <button
+      ref={triggerRef}
       type="button"
       className={`hc-select-button${disabled && displayText ? " has-value" : ""}`}
       disabled={disabled}
+      aria-labelledby={labelId ? `${labelId} ${valueId}` : undefined}
+      aria-label={labelId ? undefined : title}
       aria-expanded={sheetOpen || menu.menu?.id === element.name}
       onClick={(event) => {
         if (isNarrowViewport()) setSheetOpen(true);
         else menu.toggle(element.name || element.tag, event.currentTarget);
       }}
     >{label}<Icon name="down" size={15} /></button>
-    {menu.menu ? createPortal(<div className="amenu hc-card-menu" ref={menu.box} role="menu">
-      {options.map((option: any) => {
+    {menu.menu ? createPortal(<div className="amenu hc-card-menu" ref={menu.box} role="menu" aria-label={title}>
+      {options.map((option) => {
         const active = Array.isArray(selected) ? selected.includes(option.value) : selected === option.value;
-        return <button type="button" role="menuitem" className={active ? "selected" : ""} key={option.value} onClick={() => toggleOption(option.value, true)}>{active ? <Icon name="check" size={14} /> : <span className="hc-menu-empty" />}{cardText(option.text)}</button>;
+        return <button
+          type="button"
+          role={multi ? "menuitemcheckbox" : "menuitemradio"}
+          aria-checked={active}
+          className={active ? "selected" : ""}
+          key={option.value}
+          onClick={() => toggleOption(option.value, true)}
+        >{active ? <Icon name="check" size={14} /> : option.isCustom ? <Icon name="edit" size={13} /> : <span className="hc-menu-empty" />}{option.text}</button>;
       })}
     </div>, document.body) : null}
     {sheetOpen ? createPortal(
-      <div className="hc-sheet-mask" role="dialog" aria-modal="true" aria-label={title} onPointerDown={(event) => { if (event.target === event.currentTarget) setSheetOpen(false); }}>
-        <div className="hc-sheet">
+      <div className="hc-sheet-mask" role="dialog" aria-modal="true" aria-labelledby={sheetTitleId} onPointerDown={(event) => { if (event.target === event.currentTarget) closeSheet(true); }}>
+        <div className="hc-sheet" ref={sheetRef}>
           <div className="hc-sheet-handle" aria-hidden="true" />
           <div className="hc-sheet-head">
-            <div className="hc-sheet-title">
+            <div className="hc-sheet-title" id={sheetTitleId}>
               <span>{title}</span>
               {multi && Array.isArray(selected) && selected.length ? <small>{t("已选 {count} 项", { count: selected.length })}</small> : null}
             </div>
-            <button type="button" className="hc-sheet-close" onClick={() => setSheetOpen(false)}>{multi ? t("完成") : t("取消")}</button>
+            <button type="button" className="hc-sheet-close" onClick={() => closeSheet(true)}>{multi ? t("完成") : t("取消")}</button>
           </div>
-          <div className="hc-sheet-list" role={multi ? "group" : "radiogroup"} aria-label={title}>
-            {options.map((option: any) => {
+          <div
+            className="hc-sheet-list"
+            role={multi ? "group" : "radiogroup"}
+            aria-labelledby={sheetTitleId}
+            onKeyDown={multi ? undefined : onRadioGroupKeyDown}
+          >
+            {options.map((option) => {
               const active = Array.isArray(selected) ? selected.includes(option.value) : selected === option.value;
-              return <button type="button" className={`hc-sheet-opt${active ? " active" : ""}`} aria-pressed={active} key={option.value} onClick={() => toggleOption(option.value, !multi)}>
+              return <button
+                type="button"
+                role={multi ? "checkbox" : "radio"}
+                aria-checked={active}
+                className={`hc-sheet-opt${active ? " active" : ""}`}
+                key={option.value}
+                onClick={() => toggleOption(option.value, !multi)}
+              >
                 <span className={multi ? `hc-check-box${active ? " on" : ""}` : `hc-radio-dot${active ? " on" : ""}`} aria-hidden="true">
                   {multi && active ? <Icon name="check" size={12} w={2.4} /> : null}
                 </span>
-                <span className="hc-sheet-opt-text">{cardText(option.text)}</span>
+                <span className="hc-sheet-opt-text">{option.isCustom ? <span className="hc-option-custom-label"><Icon name="edit" size={13} />{option.text}</span> : option.text}</span>
               </button>;
             })}
           </div>
@@ -948,6 +1147,7 @@ function CardInputControl({
   customValue,
   onCustomChange,
   onCustomSubmit,
+  labelId,
 }: {
   element: any;
   value: unknown;
@@ -960,6 +1160,7 @@ function CardInputControl({
   customValue?: unknown;
   onCustomChange?: (value: string) => void;
   onCustomSubmit?: () => void;
+  labelId?: string;
 }) {
   const [show, setShow] = useState(false);
   const text = value === undefined ? "" : String(value);
@@ -974,85 +1175,96 @@ function CardInputControl({
     return <label className="hc-checker"><span>{rowText}</span><input type="checkbox" checked={Boolean(isDone ? value : (value ?? element.checked))} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /></label>;
   }
   if (element.tag === "select_static") {
-    const options = element.options ?? [];
+    const presetOptions = element.options ?? [];
+    const choiceOptions = buildSelectOptions(element);
     const selected = String(value ?? "");
     const allowCustom = Boolean(element.allow_custom);
     const customSelected = allowCustom && selected === CUSTOM_OPTION_VALUE;
+    const customNode = customSelected ? <CardCustomInput
+      element={element}
+      value={customValue}
+      disabled={disabled}
+      quickChoice={quickChoice}
+      onChange={onCustomChange}
+      onSubmit={onCustomSubmit}
+    /> : null;
+    const groupAria = labelId ? { "aria-labelledby": labelId } : { "aria-label": cardLabel(element) || t("请选择") };
     if (quickChoice) {
-      const totalChars = options.reduce((sum: number, option: any) => sum + cardText(option.text).length, 0) + (allowCustom ? 3 : 0);
-      const hasLong = options.some((option: any) => cardText(option.text).length > 10);
-      const stack = options.length + (allowCustom ? 1 : 0) > 4 || hasLong || totalChars > 26;
-      const quickCustomInput = customSelected ? (
-        disabled
-          ? <div className="hc-input hc-custom-input hc-custom-readonly">{customValue === undefined || customValue === "" ? <span className="hc-empty">{t("（没填）")}</span> : String(customValue)}</div>
-          : <div className="hc-inline-form hc-custom-input">
-              <div className="hc-inline-input">
-                <input
-                  className="hc-input"
-                  type="text"
-                  disabled={disabled}
-                  autoFocus
-                  placeholder={cardText(element.custom_placeholder) || t("自己写这个问题的答案")}
-                  value={customValue === undefined ? "" : String(customValue)}
-                  onChange={(event) => onCustomChange?.(event.target.value)}
-                  onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && String(customValue ?? "").trim()) { event.preventDefault(); onCustomSubmit?.(); } }}
-                />
-              </div>
-              <button type="button" className="hob-btn hob-btn-primary" disabled={!String(customValue ?? "").trim()} onClick={() => onCustomSubmit?.()}>{t("提交")}</button>
-            </div>
-      ) : null;
+      const totalChars = choiceOptions.reduce((sum, option) => sum + option.text.length, 0);
+      const hasLong = choiceOptions.some((option) => option.text.length > 10);
+      const stack = choiceOptions.length > 4 || hasLong || totalChars > 26;
       return <>
-        <div className={`hc-quick-choices${stack ? " stack" : ""}`}>
-          {options.map((option: any) => {
+        <div className={`hc-quick-choices${stack ? " stack" : ""}`} role="radiogroup" {...groupAria} onKeyDown={onRadioGroupKeyDown}>
+          {choiceOptions.map((option) => {
             const active = selected === option.value;
             const chosen = isDone && active;
-            return <button type="button" className={`hob-btn${chosen ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(option.text)}</button>;
+            return <button
+              type="button"
+              className={`hob-btn${chosen ? " hc-btn-chosen" : ""}`}
+              role="radio"
+              aria-checked={active}
+              disabled={disabled}
+              onClick={() => onChange(option.value)}
+              key={option.value}
+            >{option.isCustom ? <Icon name={chosen ? "check" : "edit"} size={13} /> : chosen ? <Icon name="check" size={14} /> : null}{option.text}</button>;
           })}
-          {allowCustom ? <button type="button" className={`hob-btn${isDone && customSelected ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><Icon name={isDone && customSelected ? "check" : "edit"} size={13} />{t("自己写")}</button> : null}
         </div>
-        {quickCustomInput}
+        {customNode}
         {fallbackDisplay}
       </>;
     }
-    if (element.display === "dropdown" || (element.display !== "chips" && options.length > 5)) {
-      return <CardMenuField element={element} value={value} fallbackValue={value === CUSTOM_OPTION_VALUE ? customValue : unmatchedValue} onChange={onChange} disabled={disabled} />;
+    if (element.display === "dropdown" || (element.display !== "chips" && presetOptions.length > 5)) {
+      return <>
+        <CardMenuField
+          element={element}
+          options={choiceOptions}
+          value={value}
+          fallbackValue={unmatchedValue}
+          onChange={onChange}
+          disabled={disabled}
+          labelId={labelId}
+        />
+        {customNode}
+        {fallbackDisplay}
+      </>;
     }
-    const short = element.display === "chips" || options.every((option: any) => cardText(option.text).length <= 8);
-    const customInput = customSelected ? (
-      disabled
-        ? <div className="hc-input hc-custom-input hc-custom-readonly">{customValue === undefined || customValue === "" ? <span className="hc-empty">{t("（没填）")}</span> : String(customValue)}</div>
-        : <input
-            className="hc-input hc-custom-input"
-            type="text"
-            disabled={disabled}
-            autoFocus
-            placeholder={cardText(element.custom_placeholder) || t("自己写这个问题的答案")}
-            value={customValue === undefined ? "" : String(customValue)}
-            onChange={(event) => onCustomChange?.(event.target.value)}
-          />
-    ) : null;
+    const short = element.display === "chips" || presetOptions.every((option: any) => cardText(option.text).length <= 8);
     if (short) {
       return <>
-        <div className="hc-options">
-          {options.map((option: any) => {
+        <div className="hc-options" role="radiogroup" {...groupAria} onKeyDown={onRadioGroupKeyDown}>
+          {choiceOptions.map((option) => {
             const active = selected === option.value;
-            return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}>{isDone && active ? <Icon name="check" size={13} /> : null}{cardText(option.text)}</button>;
+            return <button
+              type="button"
+              role="radio"
+              aria-checked={active}
+              className={`hob-chip${active ? " on" : ""}`}
+              disabled={disabled}
+              onClick={() => onChange(option.value)}
+              key={option.value}
+            >{option.isCustom ? <Icon name={isDone && active ? "check" : "edit"} size={12} /> : isDone && active ? <Icon name="check" size={13} /> : null}{option.text}</button>;
           })}
-          {allowCustom ? <button type="button" className={`hob-chip${customSelected ? " on" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><Icon name={isDone && customSelected ? "check" : "edit"} size={12} />{t("自己写")}</button> : null}
         </div>
-        {customInput}
+        {customNode}
         {fallbackDisplay}
       </>;
     }
     return <>
-      <div className="hc-option-rows">
-        {options.map((option: any) => {
+      <div className="hc-option-rows" role="radiogroup" {...groupAria} onKeyDown={onRadioGroupKeyDown}>
+        {choiceOptions.map((option) => {
           const active = selected === option.value;
-          return <button type="button" className={`hc-option-row${active ? " active" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}><span className="hc-option-row-main"><span className={`hc-radio-dot${active ? " on" : ""}`} aria-hidden="true" /><span>{cardText(option.text)}</span></span></button>;
+          return <button
+            type="button"
+            role="radio"
+            aria-checked={active}
+            className={`hc-option-row${option.isCustom ? " hc-option-custom" : ""}${active ? " active" : ""}`}
+            disabled={disabled}
+            onClick={() => onChange(option.value)}
+            key={option.value}
+          ><span className="hc-option-row-main"><span className={`hc-radio-dot${active ? " on" : ""}`} aria-hidden="true" />{option.isCustom ? <span className="hc-option-custom-label"><Icon name="edit" size={13} />{option.text}</span> : <span>{option.text}</span>}</span></button>;
         })}
-        {allowCustom ? <button type="button" className={`hc-option-row hc-option-custom${customSelected ? " active" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><span className="hc-option-row-main"><span className={`hc-radio-dot${customSelected ? " on" : ""}`} aria-hidden="true" /><span className="hc-option-custom-label"><Icon name="edit" size={13} />{t("自己写")}</span></span></button> : null}
       </div>
-      {customInput}
+      {customNode}
       {fallbackDisplay}
     </>;
   }
@@ -1062,13 +1274,13 @@ function CardInputControl({
     if (compact) {
       const selected = Array.isArray(value) ? value.map(String) : [];
       return <>
-        <div className="hc-options">{options.map((option: any) => { const active = selected.includes(option.value); return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(active ? selected.filter((item) => item !== option.value) : [...selected, option.value])} key={option.value}>{active ? <Icon name="check" size={13} /> : null}{cardText(option.text)}</button>; })}</div>
+        <div className="hc-options" role="group" aria-labelledby={labelId} aria-label={labelId ? undefined : cardLabel(element)}>{options.map((option: any) => { const active = selected.includes(option.value); return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(active ? selected.filter((item) => item !== option.value) : [...selected, option.value])} key={option.value}>{active ? <Icon name="check" size={13} /> : null}{cardText(option.text)}</button>; })}</div>
         {fallbackDisplay}
       </>;
     }
-    return <CardMenuField element={element} value={value} fallbackValue={unmatchedValue} onChange={onChange} disabled={disabled} />;
+    return <CardMenuField element={element} value={value} fallbackValue={unmatchedValue} onChange={onChange} disabled={disabled} labelId={labelId} />;
   }
-  if (element.tag === "overflow") return <CardMenuField element={element} value={value} fallbackValue={unmatchedValue} onChange={onChange} disabled={disabled} />;
+  if (element.tag === "overflow") return <CardMenuField element={element} value={value} fallbackValue={unmatchedValue} onChange={onChange} disabled={disabled} labelId={labelId} />;
   if (["date_picker", "picker_time", "picker_datetime"].includes(element.tag)) {
     if (disabled && text === MASKED_VALUE) return <input className="hc-input" type="text" disabled value={MASKED_VALUE} />;
     return element.tag === "date_picker" ? <CardDateControl element={element} value={value} onChange={onChange} disabled={disabled} /> : <input className="hc-input" type={element.tag === "picker_time" ? "time" : "datetime-local"} disabled={disabled} value={text} onChange={(event) => onChange(event.target.value)} />;
@@ -1080,7 +1292,7 @@ function CardInputControl({
   if (element.input_type === "multiline_text") return <textarea className="hc-input hc-area" disabled={disabled} value={text} placeholder={cardText(element.placeholder)} maxLength={element.max_length} onChange={(event) => onChange(event.target.value)} />;
   if (element.tag === "input" && element.name === "to" && text.includes("<") && text.endsWith(">")) return <div className="hc-input hc-recipient"><span>{text}</span><Icon name="close" size={13} /></div>;
   const password = element.input_type === "password";
-  const field = <span className="hc-input-wrap"><input className="hc-input" disabled={disabled} type={password && (disabled || !show) ? "password" : "text"} value={text} placeholder={cardText(element.placeholder)} maxLength={element.max_length} onChange={(event) => onChange(event.target.value)} onBlur={onCommit} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && onCommit) { event.preventDefault(); onCommit(); } }} />{password ? <button type="button" className="hc-eye" disabled={disabled} aria-label={t("显示密码")} onClick={() => setShow((current) => !current)}><Icon name="eye" size={16} /></button> : null}</span>;
+  const field = <span className="hc-input-wrap"><input className="hc-input" disabled={disabled} type={password && (disabled || !show) ? "password" : "text"} value={text} placeholder={cardText(element.placeholder)} maxLength={element.max_length} onChange={(event) => onChange(event.target.value)} onBlur={onCommit} onKeyDown={(event) => { if (event.key !== "Enter") return; if (event.nativeEvent.isComposing) { event.preventDefault(); return; } if (onCommit) { event.preventDefault(); onCommit(); } }} />{password ? <button type="button" className="hc-eye" disabled={disabled} aria-label={t("显示密码")} onClick={() => setShow((current) => !current)}><Icon name="eye" size={16} /></button> : null}</span>;
   // 「生成」是输入框旁边独立的按钮（效果图 1），不在输入框里面
   if (password && element.generate) return <span className="hc-input-row">{field}<button type="button" className="hc-generate" disabled={disabled} onClick={() => onChange(generatedPassword())}><Icon name="dice" size={15} />{t("生成")}</button></span>;
   return field;
@@ -1146,6 +1358,7 @@ function actionFor(element: any, value?: unknown): Record<string, unknown> {
 }
 
 function CardElementView({ element, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, quickChoice, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { element: any; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; quickChoice?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
+  const labelId = useId();
   const field = typeof element.name === "string" ? element.name : undefined;
   const interactive = ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag);
   const inForm = Boolean(formElements);
@@ -1188,6 +1401,14 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
   if (element.tag === "table") return <CardTableView columns={element.columns ?? []} rows={element.rows ?? []} disabled={disabled} />;
   if (element.tag === "form") {
     const children: any[] = element.elements ?? [];
+    const submitButton = findFormSubmitButton(children);
+    const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (disabled || !submitButton) return;
+      const url = submitButton.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url;
+      if (url) openUrl(url);
+      else submit(submitButton, children);
+    };
     const incomplete = Boolean(disableIncompleteSubmit && !isFormComplete(children, values));
     const inlineForm = children.length === 2
       && children[0]?.tag === "input"
@@ -1199,7 +1420,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
       const btnEl = children[1];
       const inputName = typeof inputEl.name === "string" ? inputEl.name : "text";
       return (
-        <form className="hc-form hc-inline-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}>
+        <form className="hc-form hc-inline-form" onSubmit={handleFormSubmit}>
           <div className="hc-inline-input">
             <CardInputControl element={inputEl} value={values[inputName]} unmatchedValue={unmatchedValues[inputName]} onChange={(value) => setValue(inputName, value)} disabled={disabled} isDone={isDone} />
           </div>
@@ -1207,7 +1428,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
         </form>
       );
     }
-    return <form className="hc-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}><CardElementList elements={children} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></form>;
+    return <form className="hc-form" onSubmit={handleFormSubmit}><CardElementList elements={children} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></form>;
   }
   if (element.tag === "column_set") return <div className="hc-columns">{(element.columns ?? []).map((column: any, index: number) => <div className="hc-column" key={index} style={typeof column.weight === "number" && column.weight > 0 ? { flex: column.weight } : undefined}><CardElementList elements={column.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div>)}</div>;
   if (element.tag === "collapsible_panel") return <CardCollapse title={cardText(element.header?.title)} expanded={Boolean(element.expanded)}><CardElementList elements={element.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></CardCollapse>;
@@ -1234,7 +1455,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
         if (value !== CUSTOM_OPTION_VALUE) submit({ ...element, value: undefined }, undefined, value);
         return;
       }
-      if (!inForm && element.tag !== "input") submit({ ...element, value: undefined }, undefined, value);
+      if (!inForm && element.tag !== "input" && !(element.tag === "select_static" && value === CUSTOM_OPTION_VALUE)) submit({ ...element, value: undefined }, undefined, value);
     };
     const commit = inForm || isQuickSelect ? undefined : () => { if (element.tag === "input") submit({ ...element, value: undefined }, undefined, values[field]); };
     const isChoiceGroup = element.tag === "select_static" || element.tag === "multi_select_static" || element.tag === "overflow" || element.tag === "checker";
@@ -1244,7 +1465,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
     const checkerRowText = element.tag === "checker" ? (cardText(element.text) || fieldLabel || element.name || "") : "";
     const showLabel = element.tag === "checker" ? Boolean(fieldLabel && fieldLabel !== checkerRowText) : true;
     return <Wrapper className={`hc-field${errors[field] ? " has-error" : ""}`}>
-      {showLabel ? <span className="hc-label">
+      {showLabel ? <span className="hc-label" id={labelId}>
         <span>{fieldLabel}{element.required && !isDone && !isQuickSelect ? <b>*</b> : null}</span>
         {element.min_length !== undefined ? <span className="hc-aside">{t("至少 {count} 位", { count: element.min_length })}</span> : element.tag === "multi_select_static" ? <span className="hc-aside">{t("可多选")}</span> : null}
       </span> : null}
@@ -1261,6 +1482,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
         customValue={values[`${field}__custom`]}
         onCustomChange={(value) => setValue(`${field}__custom`, value)}
         onCustomSubmit={isQuickSelect ? () => submit({ ...element, value: undefined }, undefined, CUSTOM_OPTION_VALUE) : undefined}
+        labelId={showLabel ? labelId : undefined}
       />
       {errors[field] ? <span className="hc-error" role="alert"><Icon name="alert" size={13} /><span>{errors[field]}</span></span> : null}
     </Wrapper>;

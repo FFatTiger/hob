@@ -404,6 +404,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await waitFor(() => !desktopScreenUsers(hob.runtime).hob, 15_000);
 
     // 另一位助手的会话换了会话名，它接的是自己屏幕的浏览器（经自己的转发入口占用自己那块屏幕）
+    hob.runtime.store.saveAssistant({ ...hob.runtime.store.assistant("hob")!, id: "other", name: "其他助手", primary: false });
     const other = new DesktopToolSession(hob.runtime, "other");
     try {
       const env = await other.preparePlaywrightCli();
@@ -415,6 +416,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       expect(desktopScreenUsers(hob.runtime)).toEqual({ other: [{ assistantId: "other", place: {} }] });
     } finally {
       await other.dispose();
+      hob.runtime.store.deleteAssistant("other");
     }
     expectNoSecrets();
   }, 180_000);

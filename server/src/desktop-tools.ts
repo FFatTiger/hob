@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { Type } from "typebox";
@@ -15,6 +15,9 @@ import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
 
 const TAKEN = "用户正在操作云桌面，等用户操作完再试；着急的话，用 ask_user 问一声。";
+const SCREEN_SWITCHED = "当前会话已切换云桌面屏幕，请重新执行命令。";
+const CDP_GENERATION_PATH_RE = /^\/cdp\/[a-z0-9-]{1,64}\/g\d+$/;
+const PLAYWRIGHT_CACHE_ENTRY_RE = /^hob-[a-f0-9]+(?:-g\d+)?$/;
 const point = Type.Object({ x: Type.Integer(), y: Type.Integer() });
 const action = Type.Object({
   type: Type.Union([Type.Literal("click"), Type.Literal("move"), Type.Literal("drag"), Type.Literal("type"), Type.Literal("key"), Type.Literal("scroll"), Type.Literal("wait")]),
@@ -26,7 +29,7 @@ const action = Type.Object({
 });
 
 type Release = () => void;
-type Claim = () => Release;
+type Claim = (screen?: string) => Release;
 
 async function readJsonBody(request: IncomingMessage, limit: number): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -47,7 +50,11 @@ type RelayConnection = {
   release: Release;
 };
 
-const jobConnections = new WeakMap<HobRuntime, Map<string, Map<DesktopToolSession, { title: string; user: DesktopScreenUser }>>>();
+const jobConnections = new WeakMap<
+  HobRuntime,
+  Map<string, Map<DesktopToolSession, { title: string; user: DesktopScreenUser; ownerJobId?: string }>>
+>();
+const activeSessions = new WeakMap<HobRuntime, Set<DesktopToolSession>>();
 
 export function hasActiveDesktopSessions(runtime: HobRuntime): boolean {
   const map = jobConnections.get(runtime);
@@ -58,9 +65,52 @@ export function hasActiveDesktopSessions(runtime: HobRuntime): boolean {
   return false;
 }
 
+export function activePlaywrightCacheDirs(runtime: HobRuntime): Set<string> {
+  const dirs = new Set<string>();
+  for (const session of activeSessions.get(runtime) ?? []) {
+    for (const dir of session.activeCacheDirs()) dirs.add(dir);
+  }
+  return dirs;
+}
+
+/** 启动时清扫 HOB_HOME/cache/playwright/ 中无活跃会话残留的旧缓存目录（绝不误删活跃会话目录）。 */
+export async function cleanupStalePlaywrightCaches(runtime: HobRuntime): Promise<void> {
+  const root = join(runtime.home, "cache", "playwright");
+  if (!existsSync(root)) return;
+  const activeDirs = activePlaywrightCacheDirs(runtime);
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return;
+  }
+  const withDaemons: string[] = [];
+  for (const name of entries) {
+    if (!PLAYWRIGHT_CACHE_ENTRY_RE.test(name)) continue;
+    const dir = join(root, name);
+    if (activeDirs.has(dir)) continue;
+    if (existsSync(join(dir, "ms-playwright", "daemon"))) {
+      withDaemons.push(dir);
+    } else {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  for (const dir of withDaemons) {
+    if (activePlaywrightCacheDirs(runtime).has(dir)) continue;
+    await closePlaywrightSessions(dir).catch(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+  }
+}
+
 export interface DesktopToolUser {
   jobId?: string;
   place?: Place;
+}
+
+export interface DesktopToolSessionOptions {
+  screenId?: string;
+  ownerJobId?: string;
 }
 
 /**
@@ -99,8 +149,8 @@ export function pageFunction<F extends (...args: never[]) => unknown>(fn: F): F 
 /** 这个助手的屏幕上 Hob 刚填进去的密码：只放在 Hob 进程的内存里，用来从浏览器命令的输出里抹掉。 */
 const filledSecrets = new WeakMap<HobRuntime, Map<string, string[]>>();
 
-export function rememberFilledSecret(runtime: HobRuntime, assistantId: string, ...secrets: string[]): void {
-  const screen = desktopProfile(assistantId);
+export function rememberFilledSecret(runtime: HobRuntime, screenId: string, ...secrets: string[]): void {
+  const screen = desktopProfile(screenId);
   let byScreen = filledSecrets.get(runtime);
   if (!byScreen) filledSecrets.set(runtime, byScreen = new Map());
   const list = byScreen.get(screen) ?? [];
@@ -113,8 +163,8 @@ export function redactSecrets(text: string, secrets: string[]): string {
   return secrets.filter(Boolean).reduce((result, secret) => /^\d{6,8}$/.test(secret) ? result.replace(new RegExp(`(?<!\\d)${secret}(?!\\d)`, "g"), "••••") : result.split(secret).join("••••"), text);
 }
 
-export function filledSecretsFor(runtime: HobRuntime, assistantId: string): string[] {
-  return [...(filledSecrets.get(runtime)?.get(desktopProfile(assistantId)) ?? [])];
+export function filledSecretsFor(runtime: HobRuntime, screenId: string): string[] {
+  return [...(filledSecrets.get(runtime)?.get(desktopProfile(screenId)) ?? [])];
 }
 
 /** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据。 */
@@ -129,28 +179,43 @@ export function clearFilledSecrets(runtime: HobRuntime, screenId: string): void 
 /**
  * A local-only CDP WebSocket relay. The child process receives only the local
  * endpoint and a short-lived local token; the cloud desktop token stays here.
+ *
+ * The relay dynamically tracks the session's current screen and generation so
+ * screen switches reuse the same local listener while immediately rejecting
+ * any stale generation requests with 409 Conflict.
  */
 class BrowserRelay {
   private readonly server: Server;
   private readonly sockets = new Set<RelayConnection>();
   private readonly pending = new Set<RelayConnection>();
   private readonly token = randomBytes(32).toString("base64url");
-  private readonly path = `/cdp/${randomBytes(18).toString("base64url")}`;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   private readonly unsubscribe: () => void;
   private port?: number;
   private closed = false;
 
-  constructor(private readonly runtime: HobRuntime, private readonly screen: string, private readonly check: () => void, private readonly claim: Claim) {
+  constructor(
+    private readonly runtime: HobRuntime,
+    private readonly getScreen: () => string,
+    private readonly getGeneration: () => number,
+    private readonly check: (screen?: string) => void,
+    private readonly claim: Claim,
+  ) {
     this.server = createServer((request, response) => { void this.status(request, response); });
     this.server.on("upgrade", (request, socket, head) => { void this.upgrade(request, socket, head); });
     this.unsubscribe = runtime.bus.subscribe((event) => {
-      if (event.type === "desktop-control" && event.screen === screen && event.taken) this.closeConnections();
+      if (event.type === "desktop-control" && event.screen === this.getScreen() && event.taken) {
+        this.closeConnections(TAKEN);
+      }
     });
   }
 
+  private currentPath(): string {
+    return `/cdp/${this.getScreen()}/g${this.getGeneration()}`;
+  }
+
   async start(): Promise<{ endpoint: string; token: string }> {
-    if (this.port !== undefined) return { endpoint: this.endpoint(), token: this.token };
+    if (this.port !== undefined) return this.current();
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => { this.server.off("listening", onListening); reject(error); };
       const onListening = () => { this.server.off("error", onError); resolve(); };
@@ -161,28 +226,45 @@ class BrowserRelay {
     const address = this.server.address();
     if (!address || typeof address === "string") throw new Error("本地浏览器转发入口没有启动。");
     this.port = address.port;
-    return { endpoint: this.endpoint(), token: this.token };
+    return this.current();
   }
 
-  private endpoint(): string {
+  current(): { endpoint: string; token: string } {
     if (this.port === undefined) throw new Error("本地浏览器转发入口没有启动。");
-    return `ws://127.0.0.1:${this.port}${this.path}`;
+    return { endpoint: `ws://127.0.0.1:${this.port}${this.currentPath()}`, token: this.token };
   }
 
   private async status(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    if (request.url !== this.path || request.headers.authorization !== `Bearer ${this.token}`) {
-      response.writeHead(401).end("浏览器转发凭据无效。");
+    if (request.headers.authorization !== `Bearer ${this.token}`) {
+      response.writeHead(401, { "content-type": "text/plain; charset=utf-8" }).end("浏览器转发凭据无效。");
+      return;
+    }
+    const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    const screen = this.getScreen();
+    const generation = this.getGeneration();
+    const expectedPath = `/cdp/${screen}/g${generation}`;
+    if (pathname !== expectedPath) {
+      if (CDP_GENERATION_PATH_RE.test(pathname)) {
+        response.writeHead(409, { "content-type": "text/plain; charset=utf-8" }).end(SCREEN_SWITCHED);
+      } else {
+        response.writeHead(401, { "content-type": "text/plain; charset=utf-8" }).end("浏览器转发凭据无效。");
+      }
       return;
     }
     try {
       if (this.closed) throw new Error("浏览器转发会话已结束。");
-      this.check();
+      this.check(screen);
       await this.runtime.desktop.request("/api/health");
+      if (this.closed) throw new Error("浏览器转发会话已结束。");
+      if (this.getScreen() !== screen || this.getGeneration() !== generation) throw new Error(SCREEN_SWITCHED);
       // 浏览器命令的输出和它写的快照文件先送到这里，把 Hob 填进页面的密码抹掉再还给命令行（密码不出 Hob 进程）
       if (request.method === "POST") {
-        const body = await readJsonBody(request, 16 * 1024 * 1024) as { texts?: unknown };
-        const secrets = filledSecretsFor(this.runtime, this.screen);
-        const texts = Array.isArray(body.texts) ? body.texts : [];
+        const body = await readJsonBody(request, 16 * 1024 * 1024);
+        if (this.getScreen() !== screen || this.getGeneration() !== generation) throw new Error(SCREEN_SWITCHED);
+        const secrets = filledSecretsFor(this.runtime, screen);
+        const texts = body && typeof body === "object" && !Array.isArray(body) && Array.isArray((body as { texts?: unknown }).texts)
+          ? (body as { texts: unknown[] }).texts
+          : [];
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: texts.map((text) => typeof text === "string" ? redactSecrets(text, secrets) : text) }));
         return;
       }
@@ -200,21 +282,33 @@ class BrowserRelay {
     socket.destroy();
   }
 
-  private async upgrade(request: import("node:http").IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+  private async upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    if (url.pathname !== this.path) { socket.destroy(); return; }
     const authorization = request.headers.authorization;
     if (authorization !== `Bearer ${this.token}`) { this.reject(socket, "401 Unauthorized", "浏览器转发凭据无效。"); return; }
     if (this.closed) { this.reject(socket, "410 Gone", "浏览器转发会话已结束。"); return; }
+    const screen = this.getScreen();
+    const generation = this.getGeneration();
+    const expectedPath = `/cdp/${screen}/g${generation}`;
+    if (url.pathname !== expectedPath) {
+      if (CDP_GENERATION_PATH_RE.test(url.pathname)) {
+        this.reject(socket, "409 Conflict", SCREEN_SWITCHED);
+      } else {
+        socket.destroy();
+      }
+      return;
+    }
 
     let release: Release | undefined;
     let upstream: WebSocket | undefined;
     const pending: RelayConnection = { socket, release: () => release?.() };
     this.pending.add(pending);
     try {
-      release = this.claim();
-      const started = await (await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(this.screen)}/browser/start`, { method: "POST" })).json() as { cdp?: unknown };
-      if (started.cdp !== `/cdp/${this.screen}`) throw new Error("云桌面返回了无效的浏览器地址。");
+      release = this.claim(screen);
+      const started = await this.runtime.desktopScreens.ensureScreenReady(screen, "browser") as { cdp?: unknown };
+      if (this.closed || socket.destroyed) throw new Error("浏览器转发会话已结束。");
+      if (this.getScreen() !== screen || this.getGeneration() !== generation) throw new Error(SCREEN_SWITCHED);
+      if (started.cdp !== `/cdp/${screen}`) throw new Error("云桌面返回了无效的浏览器地址。");
       const connection = this.runtime.desktop.connection();
       const endpoint = new URL(started.cdp, connection.url);
       endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
@@ -227,7 +321,8 @@ class BrowserRelay {
         upstream!.once("open", ready);
       });
       if (this.closed || socket.destroyed) throw new Error("浏览器转发会话已结束。");
-      this.check();
+      if (this.getScreen() !== screen || this.getGeneration() !== generation) throw new Error(SCREEN_SWITCHED);
+      this.check(screen);
       this.pending.delete(pending);
       const connectionState: RelayConnection = { upstream, release };
       this.sockets.add(connectionState);
@@ -258,7 +353,7 @@ class BrowserRelay {
     }
   }
 
-  private closeConnections(): void {
+  closeConnections(reason = TAKEN): void {
     for (const connection of [...this.pending]) {
       connection.release();
       connection.socket?.destroy();
@@ -267,7 +362,7 @@ class BrowserRelay {
     this.pending.clear();
     for (const connection of [...this.sockets]) {
       connection.release();
-      connection.client?.close(4001, TAKEN);
+      connection.client?.close(4001, reason);
       connection.upstream?.close();
     }
     this.sockets.clear();
@@ -277,7 +372,7 @@ class BrowserRelay {
     if (this.closed) return;
     this.closed = true;
     this.unsubscribe();
-    this.closeConnections();
+    this.closeConnections(TAKEN);
     this.wss.close();
     if (this.port !== undefined) await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }
@@ -310,11 +405,17 @@ export function browserShellEnv(
 
 export class DesktopToolSession {
   private relay?: BrowserRelay;
+  private lastCliEnv?: PlaywrightCliEnvironment;
   private readonly active = new Set<Promise<unknown>>();
   private disposed = false;
   private inUse = false;
   private connectionCount = 0;
-  private readonly sessionName = `hob-${randomBytes(12).toString("hex")}`;
+  private readonly screenConnectionCounts = new Map<string, number>();
+  private readonly sessionBase = `hob-${randomBytes(12).toString("hex")}`;
+  private currentScreenId: string;
+  private generation = 1;
+  private readonly _ownerJobId?: string;
+  private readonly trackedCacheDirs = new Set<string>();
 
   constructor(
     private readonly runtime: HobRuntime,
@@ -324,68 +425,157 @@ export class DesktopToolSession {
     private readonly router = false,
     private readonly screenshotDir = join(runtime.home, "assistants", assistantId, "work", "screenshots"),
     private readonly user?: DesktopToolUser,
-  ) {}
+    options?: DesktopToolSessionOptions,
+  ) {
+    this.currentScreenId = options?.screenId ?? desktopProfile(assistantId);
+    this._ownerJobId = options?.ownerJobId ?? user?.jobId;
+    this.trackedCacheDirs.add(this.cacheDir);
+    let sessions = activeSessions.get(runtime);
+    if (!sessions) activeSessions.set(runtime, sessions = new Set());
+    sessions.add(this);
+  }
 
-  private get screen(): string { return desktopProfile(this.assistantId); }
+  get screenId(): string { return this.currentScreenId; }
+  get ownerJobId(): string | undefined { return this._ownerJobId; }
+
+  private get sessionName(): string { return `${this.sessionBase}-g${this.generation}`; }
   private get cacheDir(): string { return join(this.runtime.home, "cache", "playwright", this.sessionName); }
   private get screenUser(): DesktopScreenUser {
+    const jobId = this.user?.jobId ?? this._ownerJobId;
     return {
       assistantId: this.assistantId,
-      ...(this.user?.jobId ? { jobId: this.user.jobId } : {}),
+      ...(jobId ? { jobId } : {}),
       place: this.user?.place ? { ...this.user.place } : {},
     };
   }
 
-  private check(): void {
+  activeCacheDirs(): ReadonlySet<string> {
+    return this.trackedCacheDirs;
+  }
+
+  private isUsingScreen(screenId: string): boolean {
+    return (this.screenConnectionCounts.get(screenId) ?? 0) > 0;
+  }
+
+  private check(screenId = this.currentScreenId): void {
     if (this.disposed) throw new Error("任务已结束。");
     const desktop = this.runtime.desktop.view();
     if (!desktop.enabled || !desktop.url || !desktop.tokenConfigured) throw new Error("云桌面没有开启。");
-    if (this.runtime.desktopControl.state("", this.screen).taken) throw new Error(TAKEN);
-    const sessions = jobConnections.get(this.runtime)?.get(this.screen) ?? [];
+    if (this.runtime.desktopControl.state("", screenId).taken) throw new Error(TAKEN);
+    const sessions = jobConnections.get(this.runtime)?.get(screenId) ?? [];
     for (const [session, entry] of sessions) {
-      if (session === this || !session.inUse || !entry.title) continue;
+      if (session === this || !session.inUse || !session.isUsingScreen(screenId) || !entry.title) continue;
+      if (this._ownerJobId && entry.ownerJobId && this._ownerJobId === entry.ownerJobId) continue;
       throw new Error(`任务「${entry.title}」正在用浏览器，等它做完，或者用 reply_job 让它停下来。`);
     }
   }
 
-  private claim(): Release {
-    this.check();
+  private claim(screenId = this.currentScreenId): Release {
+    this.check(screenId);
+    const nextScreenCount = (this.screenConnectionCounts.get(screenId) ?? 0) + 1;
+    this.screenConnectionCounts.set(screenId, nextScreenCount);
     this.connectionCount += 1;
     this.inUse = true;
     let sessions = jobConnections.get(this.runtime);
     if (!sessions) jobConnections.set(this.runtime, sessions = new Map());
-    let screenSessions = sessions.get(this.screen);
-    if (!screenSessions) sessions.set(this.screen, screenSessions = new Map());
+    let screenSessions = sessions.get(screenId);
+    if (!screenSessions) sessions.set(screenId, screenSessions = new Map());
     const added = !screenSessions.has(this);
-    screenSessions.set(this, { title: this.jobTitle ?? "", user: this.screenUser });
+    screenSessions.set(this, {
+      title: this.jobTitle ?? "",
+      user: this.screenUser,
+      ...(this._ownerJobId ? { ownerJobId: this._ownerJobId } : {}),
+    });
     if (added) this.runtime.desktopEvents?.emit();
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.connectionCount -= 1;
-      if (this.connectionCount) return;
-      this.inUse = false;
-      const current = jobConnections.get(this.runtime)?.get(this.screen);
+      this.connectionCount = Math.max(0, this.connectionCount - 1);
+      const remaining = (this.screenConnectionCounts.get(screenId) ?? 1) - 1;
+      if (remaining > 0) {
+        this.screenConnectionCounts.set(screenId, remaining);
+        return;
+      }
+      this.screenConnectionCounts.delete(screenId);
+      if (this.connectionCount === 0) this.inUse = false;
+      const current = jobConnections.get(this.runtime)?.get(screenId);
       const removed = current?.delete(this) ?? false;
-      if (current && !current.size) jobConnections.get(this.runtime)?.delete(this.screen);
+      if (current && !current.size) jobConnections.get(this.runtime)?.delete(screenId);
       if (removed) this.runtime.desktopEvents?.emit();
     };
   }
 
-  /** Prepare the per-session environment injected into every bash invocation. */
+  /** Synchronously return the current generation's Playwright CLI environment. */
+  cliEnvironment(): PlaywrightCliEnvironment {
+    if (this.relay) {
+      const relay = this.relay.current();
+      const env: PlaywrightCliEnvironment = {
+        PLAYWRIGHT_MCP_CDP_ENDPOINT: relay.endpoint,
+        PLAYWRIGHT_MCP_CDP_HEADERS: `Authorization: Bearer ${relay.token}`,
+        PLAYWRIGHT_CLI_SESSION: this.sessionName,
+        HOB_PLAYWRIGHT_CACHE_HOME: this.cacheDir,
+      };
+      this.lastCliEnv = env;
+      return env;
+    }
+    if (this.disposed && this.lastCliEnv) return { ...this.lastCliEnv };
+    if (this.disposed) throw new Error("任务已结束。");
+    throw new Error("本地浏览器转发入口没有启动。");
+  }
+
+  /** Start the per-session local BrowserRelay once and return the current generation's environment. */
   async preparePlaywrightCli(): Promise<PlaywrightCliEnvironment> {
     if (this.disposed) throw new Error("任务已结束。");
     const desktop = this.runtime.desktop.view();
     if (!desktop.enabled || !desktop.url || !desktop.tokenConfigured) throw new Error("云桌面没有开启。");
-    this.relay ??= new BrowserRelay(this.runtime, this.screen, () => this.check(), () => this.claim());
-    const relay = await this.relay.start();
-    return {
-      PLAYWRIGHT_MCP_CDP_ENDPOINT: relay.endpoint,
-      PLAYWRIGHT_MCP_CDP_HEADERS: `Authorization: Bearer ${relay.token}`,
-      PLAYWRIGHT_CLI_SESSION: this.sessionName,
-      HOB_PLAYWRIGHT_CACHE_HOME: this.cacheDir,
-    };
+    this.relay ??= new BrowserRelay(
+      this.runtime,
+      () => this.currentScreenId,
+      () => this.generation,
+      (screen) => this.check(screen),
+      (screen) => this.claim(screen),
+    );
+    await this.relay.start();
+    return this.cliEnvironment();
+  }
+
+  /**
+   * 切换本会话绑定的云桌面屏幕：
+   * - 校验目标屏幕合法且归属本助手；
+   * - 递增代次，立刻关闭旧屏 CDP 连接释放占用锁，使旧代次路径返回 409；
+   * - 优雅停止旧代次 playwright-cli daemon 并清理旧缓存目录。
+   */
+  async switchScreen(nextScreenId: string): Promise<void> {
+    if (this.disposed) throw new Error("任务已结束。");
+    const meta = this.runtime.desktopScreens.resolve(nextScreenId);
+    if (!meta) throw new Error("目标云桌面屏幕不存在。");
+    if (meta.assistantId !== this.assistantId) throw new Error("不能切换到其他助手的云桌面屏幕。");
+    if (meta.id === this.currentScreenId) return;
+
+    const prevCacheDir = this.cacheDir;
+    this.currentScreenId = meta.id;
+    this.generation += 1;
+    this.trackedCacheDirs.add(this.cacheDir);
+    if (this.relay) this.lastCliEnv = this.cliEnvironment();
+    this.relay?.closeConnections(SCREEN_SWITCHED);
+
+    const cleanup = (async () => {
+      try {
+        await closePlaywrightSessions(prevCacheDir);
+      } catch (error) {
+        console.error("关闭旧屏幕浏览器命令会话失败：", error);
+        rmSync(prevCacheDir, { recursive: true, force: true });
+      } finally {
+        this.trackedCacheDirs.delete(prevCacheDir);
+      }
+    })();
+    this.active.add(cleanup);
+    try {
+      await cleanup;
+    } finally {
+      this.active.delete(cleanup);
+    }
   }
 
   async withCurrentPage<T>(run: (page: Page) => Promise<T>): Promise<T> {
@@ -401,7 +591,13 @@ export class DesktopToolSession {
   async openCurrentPage(): Promise<{ page: Page; browser: Browser; close: () => Promise<void> }> {
     if (this.disposed) throw new Error("任务已结束。");
     this.check();
-    this.relay ??= new BrowserRelay(this.runtime, this.screen, () => this.check(), () => this.claim());
+    this.relay ??= new BrowserRelay(
+      this.runtime,
+      () => this.currentScreenId,
+      () => this.generation,
+      (screen) => this.check(screen),
+      (screen) => this.claim(screen),
+    );
     const relay = await this.relay.start();
     const browser = await chromium.connectOverCDP(relay.endpoint, { headers: { Authorization: `Bearer ${relay.token}` } });
     try {
@@ -469,20 +665,28 @@ export class DesktopToolSession {
     };
     return [
       make("desktop_screenshot", "桌面截图", "截取整个云桌面。", Type.Object({}), async (_params, signal) => {
-        await this.runtime.desktop.request(`/api/screens/${this.screen}/start`, { method: "POST", signal: bounded(signal) });
-        this.check();
+        const screen = this.currentScreenId;
+        await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
+        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
+        this.check(screen);
         signal?.throwIfAborted();
-        return Buffer.from(await (await this.runtime.desktop.request(`/api/screens/${this.screen}/screenshot`, { signal: bounded(signal) })).arrayBuffer());
+        return Buffer.from(await (await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/screenshot`, { signal: bounded(signal) })).arrayBuffer());
       }),
       make("desktop_action", "操作桌面", "按顺序执行桌面动作：click、move、drag、type、key、scroll、wait。", Type.Object({ actions: Type.Array(action, { minItems: 1, maxItems: 100 }) }), async ({ actions }, signal) => {
-        await this.runtime.desktop.request(`/api/screens/${this.screen}/start`, { method: "POST", signal: bounded(signal) });
-        const health = await (await this.runtime.desktop.request("/api/health", { signal: bounded(signal) })).json() as { screens: { id: string; browserRunning: boolean }[] };
-        this.check();
+        const screen = this.currentScreenId;
+        await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
+        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
+        const health = await (await this.runtime.desktop.request("/api/health", { signal: bounded(signal) })).json() as { screens?: { id: string; browserRunning: boolean }[] };
+        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
+        this.check(screen);
         signal?.throwIfAborted();
-        if (health.screens.some((item) => item.id === this.screen && item.browserRunning)) await this.runtime.desktop.request(`/api/screens/${this.screen}/browser/focus`, { method: "POST", signal: bounded(signal) });
-        this.check();
+        if (Array.isArray(health.screens) && health.screens.some((item) => item.id === screen && item.browserRunning)) {
+          await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/browser/focus`, { method: "POST", signal: bounded(signal) });
+        }
+        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
+        this.check(screen);
         signal?.throwIfAborted();
-        await this.runtime.desktop.request(`/api/screens/${this.screen}/input`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ actions }), signal: bounded(signal, 60_000) });
+        await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/input`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ actions }), signal: bounded(signal, 60_000) });
         return "桌面操作已完成。";
       }),
     ];
@@ -490,11 +694,24 @@ export class DesktopToolSession {
 
   async dispose(): Promise<void> {
     if (this.disposed) return;
+    if (this.relay) {
+      try { this.lastCliEnv = this.cliEnvironment(); } catch { /* relay 未启动 */ }
+    }
     this.disposed = true;
     await Promise.allSettled([...this.active]);
     await this.relay?.dispose();
-    await closePlaywrightSessions(this.cacheDir).catch((error) => console.error("关闭浏览器命令会话失败：", error));
     this.relay = undefined;
+    const dirs = new Set([...this.trackedCacheDirs, this.cacheDir]);
+    this.trackedCacheDirs.clear();
+    for (const dir of dirs) {
+      await closePlaywrightSessions(dir).catch((error) => {
+        console.error("关闭浏览器命令会话失败：", error);
+        rmSync(dir, { recursive: true, force: true });
+      });
+    }
+    const sessions = activeSessions.get(this.runtime);
+    sessions?.delete(this);
+    if (sessions && !sessions.size) activeSessions.delete(this.runtime);
   }
 }
 
@@ -528,9 +745,11 @@ export async function openDesktopBrowserScreen(runtime: HobRuntime, screenId: st
   await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/browser/focus`, { method: "POST" });
 }
 
-/** 在云桌面里打开（或提到最前）这个助手的主屏浏览器，供用户接管并手动登录。 */
-export async function openDesktopBrowser(runtime: HobRuntime, assistantId: string): Promise<void> {
-  await openDesktopBrowserScreen(runtime, runtime.desktopScreens.primaryScreenId(assistantId));
+/** 在云桌面里打开（或提到最前）指定屏幕或助手主屏的浏览器，供用户接管并手动登录。 */
+export async function openDesktopBrowser(runtime: HobRuntime, screenOrAssistantId: string): Promise<void> {
+  const screenId = runtime.desktopScreens.resolve(screenOrAssistantId)?.id
+    ?? runtime.desktopScreens.primaryScreenId(screenOrAssistantId);
+  await openDesktopBrowserScreen(runtime, screenId);
 }
 
 export async function availableDesktopTools(
@@ -540,8 +759,9 @@ export async function availableDesktopTools(
   jobTitle?: string,
   screenshotDir?: string,
   user?: DesktopToolUser,
+  options?: DesktopToolSessionOptions,
 ): Promise<DesktopToolSession | undefined> {
   const desktop = runtime.desktop.view();
   if (!desktop.enabled || !desktop.url || !desktop.tokenConfigured) return undefined;
-  return new DesktopToolSession(runtime, profile, canSeeImages, jobTitle, false, screenshotDir, user);
+  return new DesktopToolSession(runtime, profile, canSeeImages, jobTitle, false, screenshotDir, user, options);
 }

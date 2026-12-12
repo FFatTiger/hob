@@ -14,6 +14,7 @@ import type {
   Group,
   Job,
   JobAppPublish,
+  JobDesktopConfig,
   JobsPage,
   JobRound,
   JobStatus,
@@ -29,7 +30,7 @@ import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
 import { resolveMovedPath } from "./layout.ts";
-import { availableDesktopTools, browserShellEnv, type DesktopToolSession } from "./desktop-tools.ts";
+import { availableDesktopTools, browserShellEnv, cleanupStalePlaywrightCaches, type DesktopToolSession } from "./desktop-tools.ts";
 import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
@@ -141,6 +142,8 @@ export interface StartJobInput {
   after?: string[];
   /** 发布应用到市场任务的关联参数 */
   appPublish?: JobAppPublish;
+  /** 本任务使用的云桌面屏幕配置（主屏 / 临时屏 / 长期屏） */
+  desktop?: JobDesktopConfig;
 }
 
 interface WorkerState {
@@ -470,6 +473,7 @@ export class JobManager {
       ...(!input.groupId && input.topicId ? { topicId: input.topicId } : {}),
       ...(input.startedBy ? { startedBy: input.startedBy } : {}),
       ...(input.appPublish ? { appPublish: input.appPublish } : {}),
+      ...(input.desktop ? { desktop: { ...input.desktop } } : {}),
     };
     this.store.saveJob(job);
     input.onEnqueued?.();
@@ -564,6 +568,89 @@ export class JobManager {
     await this.finish(job.id, "failed", undefined, message);
   }
 
+  private jobScreenName(title: string): string | undefined {
+    const trimmed = [...title.replace(/[\0\r\n]+/g, " ").trim()].slice(0, 40).join("");
+    return trimmed || undefined;
+  }
+
+  private async resolveWorkerDesktopScreen(job: Job, sediment: boolean): Promise<string | undefined> {
+    const view = this.runtime.desktop.view();
+    if (!view.enabled || !view.url || !view.tokenConfigured) return undefined;
+
+    const config = job.desktop;
+    if (!config || config.mode === "primary") {
+      return this.runtime.desktopScreens.primaryScreenId(job.assistantId);
+    }
+
+    if (sediment) {
+      // 沉淀轮：不分配新临时屏；原临时屏或已销毁的长期屏不报错，跳过云桌面会话
+      if (config.mode === "ephemeral") return undefined;
+      const target = config.screenId ? this.runtime.desktopScreens.resolve(config.screenId) : undefined;
+      if (!target || target.kind !== "named" || target.assistantId !== job.assistantId) return undefined;
+      return target.id;
+    }
+
+    if (config.mode === "named") {
+      const target = config.screenId ? this.runtime.desktopScreens.resolve(config.screenId) : undefined;
+      if (!target || target.kind !== "named" || target.assistantId !== job.assistantId) {
+        throw new Error("原任务使用的长期屏幕已被删除。");
+      }
+      return target.id;
+    }
+
+    const existing = config.screenId ? this.runtime.desktopScreens.resolve(config.screenId) : undefined;
+    if (
+      existing
+      && existing.kind === "ephemeral"
+      && existing.assistantId === job.assistantId
+      && existing.owner?.kind === "job"
+      && existing.owner.jobId === job.id
+    ) {
+      return existing.id;
+    }
+
+    const created = await this.runtime.desktopScreens.createScreen({
+      assistantId: job.assistantId,
+      kind: "ephemeral",
+      name: this.jobScreenName(job.title),
+      loginIsolation: config.loginIsolation ?? "shared",
+      owner: { kind: "job", jobId: job.id, title: job.title },
+    });
+    const current = this.store.job(job.id) ?? job;
+    const { destroyedAt: _destroyedAt, ...prevDesktop } = current.desktop ?? config;
+    const updated: Job = {
+      ...current,
+      desktop: { ...prevDesktop, mode: "ephemeral", screenId: created.id, loginIsolation: created.loginIsolation },
+    };
+    this.store.saveJob(updated);
+    this.bus.emit({ type: "job", job: updated });
+    return created.id;
+  }
+
+  private async destroyJobEphemeralScreens(job: Job): Promise<boolean> {
+    const screenIds = new Set<string>();
+    for (const meta of this.runtime.desktopScreens.listForAssistant(job.assistantId)) {
+      if (meta.kind === "ephemeral" && meta.owner?.kind === "job" && meta.owner.jobId === job.id) {
+        screenIds.add(meta.id);
+      }
+    }
+    const primaryJobScreen = job.desktop?.mode === "ephemeral" ? job.desktop.screenId : undefined;
+    if (primaryJobScreen) {
+      const meta = this.runtime.desktopScreens.resolve(primaryJobScreen);
+      if (meta?.kind === "ephemeral") screenIds.add(meta.id);
+    }
+    let primaryDestroyed = Boolean(primaryJobScreen && !this.runtime.desktopScreens.resolve(primaryJobScreen));
+    for (const screenId of screenIds) {
+      try {
+        await this.runtime.desktopScreens.deleteScreen(screenId, { ignoreJobId: job.id });
+        if (screenId === primaryJobScreen) primaryDestroyed = true;
+      } catch (error) {
+        console.error(`销毁任务临时云桌面屏幕失败（${job.id} / ${screenId}）：`, error instanceof Error ? error.message : String(error));
+      }
+    }
+    return primaryDestroyed;
+  }
+
   /**
    * 开会话：任务这一轮和沉淀那一轮共用这一段，模型、提示词、技能、工具、自定义工具都一样。
    * 沉淀另要 write、edit（助手没开「改文件」也要有）；report、ask_user 开会话时就定好按沉淀处理，
@@ -594,22 +681,27 @@ export class JobManager {
     if (abilities.image) customTools.push(registerImageTool(this.runtime, job.id));
     if (abilities.exec) customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd));
     customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers));
-    const desktop = await availableDesktopTools(
-      this.runtime,
-      job.assistantId,
-      !!this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"),
-      job.title,
-      join(this.store.workDir(job.id), "screenshots"),
-      { jobId: job.id, place: placeOf(job) },
-    );
-    const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
-    customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled));
-    if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
-    const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
-    if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
-    if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
-    if (desktop) customTools.push(...desktop.tools());
-    const cliEnvironment = desktop ? await desktop.preparePlaywrightCli() : undefined;
+    const screenId = await this.resolveWorkerDesktopScreen(job, sediment);
+    const desktop = screenId
+      ? await availableDesktopTools(
+          this.runtime,
+          job.assistantId,
+          !!this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"),
+          job.title,
+          join(this.store.workDir(job.id), "screenshots"),
+          { jobId: job.id, place: placeOf(job) },
+          { screenId, ownerJobId: job.id },
+        )
+      : undefined;
+    try {
+      const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
+      customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled));
+      if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
+      const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
+      if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
+      if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
+      if (desktop) customTools.push(...desktop.tools());
+      if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));
     const memoryProvider = this.runtime.settings.memory().provider;
@@ -716,11 +808,16 @@ export class JobManager {
         });
         scriptRevokes.add(credential.revoke);
         const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(job.assistantId)];
+        const cliEnvironment = desktop?.cliEnvironment();
         return { command, cwd, env: this.runtime.scriptTools.environment(proxyEnvironment(browserShellEnv(env, cliEnvironment, this.runtime.memory), this.runtime.settings.settings.general), credential.token, binDirs) };
       },
       toolSearch,
     });
     return { session: opened.session, manager: opened.manager, mcpServers: pluginToolDisplayNames(this.runtime.plugins), scriptRevokes, ...(desktop ? { desktop } : {}) };
+    } catch (error) {
+      await desktop?.dispose();
+      throw error;
+    }
   }
 
   private async launch(job: Job, followUp?: string): Promise<void> {
@@ -733,12 +830,22 @@ export class JobManager {
     this.bus.emit({ type: "job", job: running });
 
     const { session, manager, mcpServers, desktop, scriptRevokes } = await this.openWorkerSession(running);
-    if (this.store.job(running.id)?.status !== "running") { session.dispose(); await desktop?.dispose(); return; }
+    const latestJob = this.store.job(running.id);
+    if (latestJob?.status !== "running") {
+      session.dispose();
+      await desktop?.dispose();
+      const destroyed = await this.destroyJobEphemeralScreens(latestJob ?? running);
+      if (latestJob && latestJob.desktop?.mode === "ephemeral" && destroyed && !latestJob.desktop.destroyedAt) {
+        const marked: Job = { ...latestJob, desktop: { ...latestJob.desktop, destroyedAt: new Date().toISOString() } };
+        this.store.saveJob(marked);
+        this.bus.emit({ type: "job", job: marked });
+      }
+      return;
+    }
 
-    // 开会话的这段时间里沉淀可能做完了：带上存着的沉淀状态
-    const latest = this.store.job(running.id)?.sediment;
+    // 开会话的这段时间里沉淀可能做完了，临时屏 id 也可能已落盘：以存储里最新任务为准
     const worker: WorkerState = {
-      job: latest ? { ...running, sediment: latest } : running,
+      job: latestJob,
       session,
       manager,
       askedFollowUp: false,
@@ -1022,7 +1129,12 @@ export class JobManager {
     this.followUps.delete(jobId);
     worker?.scriptRevokes?.forEach((revoke) => revoke());
     await worker?.desktop?.dispose();
-    await this.settle(job, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
+    const latestJob = this.store.job(jobId) ?? job;
+    const primaryDestroyed = await this.destroyJobEphemeralScreens(latestJob);
+    const settledJob: Job = latestJob.desktop?.mode === "ephemeral" && primaryDestroyed && !latestJob.desktop.destroyedAt
+      ? { ...latestJob, desktop: { ...latestJob.desktop, destroyedAt: new Date().toISOString() } }
+      : latestJob;
+    await this.settle(settledJob, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
 
     if (worker?.session) {
       worker.session.dispose();
@@ -1156,6 +1268,12 @@ export class JobManager {
     await this.finishing.get(jobId);
     const target = this.store.job(jobId);
     if (!target) throw new Error("没有这个任务。");
+    if (ENDED.includes(target.status) && target.desktop?.mode === "named") {
+      const targetScreen = target.desktop.screenId ? this.runtime.desktopScreens.resolve(target.desktop.screenId) : undefined;
+      if (!targetScreen || targetScreen.kind !== "named" || targetScreen.assistantId !== target.assistantId) {
+        throw new Error("原任务使用的长期屏幕已被删除。");
+      }
+    }
     const markExternal = Boolean(options?.externalDriven);
     // 用户绕过助手直接对任务说的话，助手也要知道：任务之后来问、交结果时它才对得上
     if (source === "user") void this.runtime.router.remember(target.startedBy ?? target.assistantId, `用户给任务「${target.title}」（${target.id}）追加了回复：${text}`, placeOf(target)).catch((error) => console.error("记进助手会话失败：", error));
@@ -1163,8 +1281,52 @@ export class JobManager {
     const job = this.store.job(jobId);
     if (!job) throw new Error("没有这个任务。");
     if (ENDED.includes(job.status)) {
+      if (job.desktop?.mode === "named") {
+        const targetScreen = job.desktop.screenId ? this.runtime.desktopScreens.resolve(job.desktop.screenId) : undefined;
+        if (!targetScreen || targetScreen.kind !== "named" || targetScreen.assistantId !== job.assistantId) {
+          throw new Error("原任务使用的长期屏幕已被删除。");
+        }
+      }
       const cleanedAt = job.workCleaned?.at;
       const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, workCleaned: _workCleaned, ...rest } = job;
+      let nextDesktop = rest.desktop;
+      let ephemeralNote = "";
+      let createdEphemeralId: string | undefined;
+      if (rest.desktop?.mode === "ephemeral") {
+        const hadPreviousScreen = Boolean(rest.desktop.screenId || rest.desktop.destroyedAt);
+        const desktopView = this.runtime.desktop.view();
+        const desktopEnabled = desktopView.enabled && !!desktopView.url && desktopView.tokenConfigured;
+        if (desktopEnabled) {
+          const existing = rest.desktop.screenId ? this.runtime.desktopScreens.resolve(rest.desktop.screenId) : undefined;
+          if (
+            existing
+            && existing.kind === "ephemeral"
+            && existing.assistantId === job.assistantId
+            && existing.owner?.kind === "job"
+            && existing.owner.jobId === job.id
+          ) {
+            const { destroyedAt: _destroyedAt, ...desktopRest } = rest.desktop;
+            nextDesktop = { ...desktopRest, screenId: existing.id };
+          } else {
+            const created = await this.runtime.desktopScreens.createScreen({
+              assistantId: job.assistantId,
+              kind: "ephemeral",
+              name: this.jobScreenName(job.title),
+              loginIsolation: rest.desktop.loginIsolation ?? "shared",
+              owner: { kind: "job", jobId: job.id, title: job.title },
+            });
+            createdEphemeralId = created.id;
+            const { destroyedAt: _destroyedAt, ...desktopRest } = rest.desktop;
+            nextDesktop = { ...desktopRest, screenId: created.id, loginIsolation: created.loginIsolation };
+            if (hadPreviousScreen) {
+              ephemeralNote = "上一轮使用的临时云桌面屏幕已在任务结束时销毁，本轮已分配新的临时屏幕，原有标签页需重新打开。\n\n";
+            }
+          }
+        } else {
+          const { destroyedAt: _destroyedAt, screenId: _screenId, ...desktopRest } = rest.desktop;
+          nextDesktop = desktopRest;
+        }
+      }
       const previous = job.rounds ?? [];
       // 这一轮的报告另存一份：下一轮写报告会覆盖原文件。原文件不在了就不存，不让续做因此失败
       const savedReport = reportPath && existsSync(reportPath) ? join(dirname(reportPath), `report.round-${previous.length + 1}.md`) : undefined;
@@ -1176,6 +1338,7 @@ export class JobManager {
       const rounds = [...previous, ended];
       const queued: Job = {
         ...rest,
+        ...(nextDesktop ? { desktop: nextDesktop } : {}),
         ...(markExternal || rest.externalDriven ? { externalDriven: true } : {}),
         rounds,
         status: "queued",
@@ -1187,13 +1350,16 @@ export class JobManager {
         await this.runtime.router.addItem(job.assistantId, { kind: "job", jobId, round: rounds.length }, placeOf(job));
       } catch (error) {
         this.store.saveJob(job);
+        if (createdEphemeralId) {
+          await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: job.id }).catch(() => undefined);
+        }
         throw error;
       }
       if (cleanedAt) this.store.workDir(jobId, job.assistantId);
       const cleanedNote = cleanedAt
         ? `这个任务的工作目录在 ${monthDayText(this.runtime.settings.settings.general.timezone, new Date(cleanedAt))} 清理过，之前下载、解包、编译的中间文件已经没了，交付文件还在。需要的东西重新获取。\n\n`
         : "";
-      this.followUps.set(jobId, `${cleanedNote}${interrupted ? `上一轮回顾停了，${reviewedSkillsText(interrupted)}\n` : ""}${source === "router" ? `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」` : "用户"}接着说（${monthDayTimeText(this.runtime.settings.settings.general.timezone)}）：${text}`);
+      this.followUps.set(jobId, `${cleanedNote}${ephemeralNote}${interrupted ? `上一轮回顾停了，${reviewedSkillsText(interrupted)}\n` : ""}${source === "router" ? `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」` : "用户"}接着说（${monthDayTimeText(this.runtime.settings.settings.general.timezone)}）：${text}`);
       this.bus.emit({ type: "job", job: queued });
       this.publishBusy(queued);
       this.queue.push(jobId);
@@ -1233,6 +1399,10 @@ export class JobManager {
 
   isActive(jobId: string): boolean {
     return this.workers.has(jobId) || this.finishing.has(jobId) || this.sediments.has(jobId);
+  }
+
+  workerDesktop(jobId: string): DesktopToolSession | undefined {
+    return this.workers.get(jobId)?.desktop;
   }
 
   /** 钉住或取消钉住任务工作目录；已清理过的任务不能再打开。 */
@@ -1699,6 +1869,7 @@ export class JobManager {
     }
     this.queue = [];
     this.followUps.clear();
+    void cleanupStalePlaywrightCaches(this.runtime);
   }
 
   disposeAll(): void {

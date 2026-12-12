@@ -1240,8 +1240,8 @@ export class RouterManager {
     state.knowledgeNames = (await boundKnowledge(this.runtime, assistant.id)).map((collection) => collection.name);
     const desktop = this.runtime.desktop.view();
     const desktopEnabled = desktop.enabled && !!desktop.url && desktop.tokenConfigured;
-    let cliEnvironment: Awaited<ReturnType<DesktopToolSession["preparePlaywrightCli"]>> | undefined;
     if (desktopEnabled) {
+      const screenId = this.runtime.desktopScreens.sessionScreen(state.key, assistant.id);
       state.desktop = new DesktopToolSession(
         this.runtime,
         assistant.id,
@@ -1250,8 +1250,9 @@ export class RouterManager {
         true,
         undefined,
         { place },
+        { screenId },
       );
-      cliEnvironment = await state.desktop.preparePlaywrightCli();
+      await state.desktop.preparePlaywrightCli();
     }
     const abilities = assistant.abilities ?? { exec: true, write: true, image: true };
     const directToolNames = ["read", ...(abilities.exec ? ["bash"] : []), ...(abilities.write ? ["edit", "write"] : [])];
@@ -1383,6 +1384,7 @@ export class RouterManager {
         });
         (state.scriptRevokes ??= new Set()).add(credential.revoke);
         const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(assistant.id)];
+        const cliEnvironment = state.desktop?.cliEnvironment();
         return { command, cwd, env: this.runtime.scriptTools.environment(proxyEnvironment(browserShellEnv(env, cliEnvironment, this.runtime.memory), this.runtime.settings.settings.general), credential.token, binDirs) };
       },
     });
@@ -1956,7 +1958,7 @@ export class RouterManager {
     state.scriptRevokes?.forEach((revoke) => revoke());
     state.scriptRevokes?.clear();
     state.session?.dispose();
-    void state.desktop?.dispose();
+    const desktop = state.desktop;
     state.desktop = undefined;
     state.session = undefined;
     state.manager = undefined;
@@ -1968,6 +1970,30 @@ export class RouterManager {
     state.knownEntryCount = undefined;
     state.knownAssistantCount = undefined;
     this.itemCache.delete(state.key);
+    const disposed = desktop ? desktop.dispose().catch((error) => console.error("关闭桌面会话失败：", error)) : Promise.resolve();
+    if (!state.disposed && !this.disposed) {
+      void disposed.then(() => this.cleanupSessionEphemeralScreens(state.key, state.assistantId));
+    }
+  }
+
+  private async cleanupSessionEphemeralScreens(key: string, assistantId: string): Promise<void> {
+    const live = this.routers.get(key);
+    if (this.disposed || live?.disposed || live?.session || live?.opening || live?.desktop) return;
+    const screens = this.runtime.desktopScreens.listForAssistant(assistantId).filter(
+      (meta) => meta.kind === "ephemeral" && meta.owner?.kind === "session" && meta.owner.sessionKey === key,
+    );
+    if (!screens.length) return;
+    const pendingLoginScreens = new Set<string>();
+    for (const approval of this.runtime.store.approvals()) {
+      if (approval.status !== "pending" || !approval.login) continue;
+      pendingLoginScreens.add(approval.login.screenId ?? this.runtime.desktopScreens.primaryScreenId(approval.assistantId));
+    }
+    for (const meta of screens) {
+      if (pendingLoginScreens.has(meta.id)) continue;
+      await this.runtime.desktopScreens.deleteScreen(meta.id).catch((error) => {
+        console.error(`清理会话临时云桌面屏幕失败（${meta.id}）：`, error instanceof Error ? error.message : String(error));
+      });
+    }
   }
 
   /**

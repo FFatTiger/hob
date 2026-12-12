@@ -385,8 +385,15 @@ export class DesktopScreenManager {
 
   /** 主动拉取一次 desktopd /api/health 刷新能力与上限缓存。 */
   async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number }> {
+    signal?.throwIfAborted();
     const response = await this.runtime.desktop.request("/api/health", { signal });
-    const data = await response.json().catch(() => ({})) as {
+    signal?.throwIfAborted();
+    const raw: unknown = await response.json();
+    signal?.throwIfAborted();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("云桌面健康检查返回了无效响应。");
+    }
+    const data = raw as {
       capabilities?: unknown;
       maxScreens?: unknown;
       screens?: unknown;

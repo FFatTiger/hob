@@ -420,10 +420,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try { await runtime.desktopScreens.ensureScreenReady(id, "screen"); return c.json({ ok: true }); }
     catch (error) { return desktopErr(c, error, 502); }
   });
+  const readJsonObject = async (c: { req: { json(): Promise<unknown> } }): Promise<Record<string, unknown>> => {
+    const parsed = await c.req.json().catch(() => null);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  };
   app.delete("/api/desktop/screens/:id", async (c) => {
     const id = c.req.param("id");
     if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
-    const body = await c.req.json().catch(() => ({})) as { client?: unknown };
+    const body = await readJsonObject(c);
     const queryClient = c.req.query("client");
     const allowReleaseClient = typeof queryClient === "string" && queryClient
       ? queryClient
@@ -446,21 +450,23 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(runtime.desktopControl.state(c.req.query("client") ?? "", screen));
   });
   app.post("/api/desktop/control", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { client?: string; action?: string; screen?: string };
+    const body = await readJsonObject(c);
+    const client = typeof body.client === "string" ? body.client : "";
+    const action = typeof body.action === "string" ? body.action : "";
     const screen = typeof body.screen === "string" ? body.screen : "hob";
     if (!validScreen(screen)) return c.json({ error: "屏幕不存在。" }, 404);
     try {
-      if (body.action === "take") {
-        runtime.desktopControl.take(body.client ?? "", screen);
-      } else if (body.action === "release") {
-        runtime.desktopControl.release(body.client ?? "", screen);
+      if (action === "take") {
+        runtime.desktopControl.take(client, screen);
+      } else if (action === "release") {
+        runtime.desktopControl.release(client, screen);
         await runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/browser/sync`, { method: "POST" });
       } else throw new Error("操作无效。");
-      return c.json(runtime.desktopControl.state(body.client ?? "", screen));
+      return c.json(runtime.desktopControl.state(client, screen));
     } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
   });
   app.post("/api/desktop/paste", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { client?: unknown; screen?: unknown; text?: unknown };
+    const body = await readJsonObject(c);
     if (typeof body.client !== "string" || typeof body.screen !== "string" || !validScreen(body.screen) || typeof body.text !== "string" || !body.text || body.text.includes("\0") || new TextEncoder().encode(body.text).length > 512 * 1024) return c.json({ error: "文字或屏幕无效。" }, 400);
     if (!runtime.desktopControl.state(body.client, body.screen).mine) return c.json({ error: "当前设备没有接管云桌面。" }, 403);
     try {
@@ -470,7 +476,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
   // 用户接管时打开同一 profile 的 CDP 浏览器，浏览器和页面在接管期间保持不变。
   app.post("/api/desktop/browser", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { screen?: unknown; assistantId?: unknown };
+    const body = await readJsonObject(c);
     let screenId = "";
     if (typeof body.screen === "string" && body.screen.trim()) {
       const target = body.screen.trim();

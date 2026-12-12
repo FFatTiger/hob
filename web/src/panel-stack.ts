@@ -68,6 +68,7 @@ export interface PanelDeskScreen {
   assistantId: string;
   meta: DesktopScreenMeta;
   running: boolean;
+  keepRunning: boolean;
   status: PanelDeskStatus;
   usedBy?: DesktopScreenUser;
 }
@@ -78,6 +79,7 @@ export interface PanelDeskState {
   meta?: DesktopScreenMeta;
   /** 屏幕没休眠：右栏显示小屏（预览连接），不管当前对话用没用 */
   awake: boolean;
+  keepRunning: boolean;
   status: PanelDeskStatus;
   usedBy?: DesktopScreenUser;
   watch: string[];
@@ -127,7 +129,7 @@ export function panelDesk(
   stack: readonly PanelPage[], sel: string | null, gsel: string | null,
   groups: readonly { id: string; parentId?: string; ownerId: string; members: string[] }[],
   desktop: {
-    screens: readonly { id: string; running: boolean }[];
+    screens: readonly { id: string; running: boolean; keepRunning?: boolean }[];
     profiles: Record<string, string>;
     catalog?: readonly DesktopScreenMeta[];
     users?: Record<string, readonly DesktopScreenUser[]>;
@@ -137,7 +139,8 @@ export function panelDesk(
   multiTopic = false,
   selectedScreenId?: string | null,
 ): PanelDeskState {
-  const isRunning = (screenId?: string) => !!screenId && desktop.screens.some((screen) => screen.id === screenId && screen.running);
+  const screenById = new Map(desktop.screens.map((screen) => [screen.id, screen]));
+  const isRunning = (screenId?: string) => !!screenId && Boolean(screenById.get(screenId)?.running);
   const usersOf = (screenId?: string) => (screenId ? desktop.users?.[screenId] ?? [] : []);
 
   const memberOpen = stack.some((page) => page.kind === "member");
@@ -168,7 +171,9 @@ export function panelDesk(
   };
 
   const entries: PanelDeskScreen[] = allMeta.map((meta) => {
+    const live = screenById.get(meta.id);
     const running = isRunning(meta.id);
+    const keepRunning = meta.kind !== "ephemeral" && Boolean(live?.keepRunning ?? meta.keepRunning);
     const users = usersOf(meta.id);
     const activeHere = running && users.some(matchesHere);
     const elsewhereUser = running && !activeHere ? users.find((user) => !matchesHere(user)) : undefined;
@@ -186,6 +191,7 @@ export function panelDesk(
       assistantId: meta.assistantId,
       meta,
       running,
+      keepRunning,
       status,
       ...(elsewhereUser ? { usedBy: elsewhereUser } : {}),
     };
@@ -203,12 +209,13 @@ export function panelDesk(
   const manual = selectedScreenId ? visibleScreens.find((entry) => entry.id === selectedScreenId) : undefined;
   const activeEntry = visibleScreens.find((entry) => entry.status === "active");
   const elsewhereEntry = visibleScreens.find((entry) => entry.status === "elsewhere");
+  const keepEntry = visibleScreens.find((entry) => entry.status === "idle" && entry.keepRunning);
   const idleEntry = visibleScreens.find((entry) => entry.status === "idle");
   const primaryEntry = visibleScreens.find((entry) => entry.meta.kind === "primary") ?? visibleScreens[0];
-  const picked = manual ?? activeEntry ?? elsewhereEntry ?? idleEntry ?? primaryEntry;
+  const picked = manual ?? activeEntry ?? elsewhereEntry ?? keepEntry ?? idleEntry ?? primaryEntry;
 
   if (!picked) {
-    return { aid: ids[0]!, awake: false, status: "off", watch, activeWatch, screens: visibleScreens };
+    return { aid: ids[0]!, awake: false, keepRunning: false, status: "off", watch, activeWatch, screens: visibleScreens };
   }
 
   return {
@@ -216,6 +223,7 @@ export function panelDesk(
     screenId: picked.id,
     meta: picked.meta,
     awake: picked.running,
+    keepRunning: picked.keepRunning,
     status: picked.status,
     ...(picked.usedBy ? { usedBy: picked.usedBy } : {}),
     watch,

@@ -47,7 +47,7 @@ const MAX_SCREENS = Number(process.env.DESKTOP_MAX_SCREENS || 6);
 const IDLE_MS = Number(process.env.DESKTOP_IDLE_MINUTES || 30) * 60000;
 const rawOrphanMinutes = process.env.DESKTOP_EPHEMERAL_ORPHAN_MINUTES;
 const ORPHAN_MINUTES = rawOrphanMinutes === undefined || rawOrphanMinutes === "" ? 60 : Number(rawOrphanMinutes);
-const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "exec", "desktop-apps", "windows"];
+const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-keep-running", "system-packages", "exec", "desktop-apps", "windows"];
 const AUTO_RESTORE_PACKAGES = parseBoolEnv(process.env.DESKTOP_AUTO_RESTORE_PACKAGES, true);
 const RUNTIME_DIR = process.env.DESKTOP_RUNTIME_DIR || (DATA_DIR === "/data" ? DEFAULT_RUNTIME_DIR : path.join(DATA_DIR, "runtime"));
 const BROWSER = process.env.DESKTOP_BROWSER || (fs.existsSync("/app/browser-kind") ? fs.readFileSync("/app/browser-kind", "utf8").trim() : "chromium");
@@ -592,10 +592,14 @@ function readScreenMeta(id) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.version !== SCREEN_META_VERSION || typeof raw.isolated !== "boolean" || typeof raw.ephemeral !== "boolean") {
     throw new HttpError(500, "bad_screen_meta", `屏幕元数据格式不对：${metaFile}`);
   }
+  if (raw.keepRunning !== undefined && typeof raw.keepRunning !== "boolean") {
+    throw new HttpError(500, "bad_screen_meta", `屏幕元数据 keepRunning 字段格式不对：${metaFile}`);
+  }
   const title = raw.title === undefined || raw.title === null ? null : (typeof raw.title === "string" ? normalizeTitle(raw.title) : null);
+  const keepRunning = raw.ephemeral ? false : raw.keepRunning === true;
   const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : null;
   const stoppedAt = typeof raw.stoppedAt === "string" ? raw.stoppedAt : null;
-  return { version: SCREEN_META_VERSION, isolated: raw.isolated, ephemeral: raw.ephemeral, title, createdAt, stoppedAt };
+  return { version: SCREEN_META_VERSION, isolated: raw.isolated, ephemeral: raw.ephemeral, keepRunning, title, createdAt, stoppedAt };
 }
 
 function readScreenMetaSafe(id) {
@@ -610,10 +614,12 @@ function readScreenMetaSafe(id) {
 function writeScreenMeta(id, meta) {
   const { metaFile } = resolveSafeMetaFile(id);
   fs.mkdirSync(SCREEN_META_DIR, { recursive: true, mode: 0o700 });
+  const ephemeral = Boolean(meta.ephemeral);
   const record = {
     version: SCREEN_META_VERSION,
     isolated: Boolean(meta.isolated),
-    ephemeral: Boolean(meta.ephemeral),
+    ephemeral,
+    keepRunning: ephemeral ? false : Boolean(meta.keepRunning),
     title: normalizeTitle(meta.title),
     createdAt: typeof meta.createdAt === "string" ? meta.createdAt : new Date().toISOString(),
     stoppedAt: typeof meta.stoppedAt === "string" ? meta.stoppedAt : null,
@@ -642,6 +648,10 @@ function parseStartOptions(body) {
   if (Object.hasOwn(body, "ephemeral") && body.ephemeral !== undefined) {
     if (typeof body.ephemeral !== "boolean") throw new HttpError(400, "bad_request", "ephemeral 须为布尔值");
     opts.ephemeral = body.ephemeral;
+  }
+  if (Object.hasOwn(body, "keepRunning") && body.keepRunning !== undefined) {
+    if (typeof body.keepRunning !== "boolean") throw new HttpError(400, "bad_request", "keepRunning 须为布尔值");
+    opts.keepRunning = body.keepRunning;
   }
   if (Object.hasOwn(body, "title") && body.title !== undefined) {
     if (body.title !== null && typeof body.title !== "string") throw new HttpError(400, "bad_request", "title 须为字符串或 null");
@@ -676,18 +686,30 @@ function prepareScreenMeta(id, opts = {}) {
 
   const isolated = existingMeta ? existingMeta.isolated : (running ? Boolean(running.isolated) : (opts.isolated ?? false));
   const ephemeral = existingMeta ? existingMeta.ephemeral : (running ? Boolean(running.ephemeral) : (opts.ephemeral ?? false));
+  if (ephemeral && opts.keepRunning === true) {
+    throw new HttpError(409, "ephemeral_keep_running_forbidden", "临时屏幕不允许开启保持运行");
+  }
+  const keepRunning = ephemeral
+    ? false
+    : opts.keepRunning !== undefined
+      ? opts.keepRunning
+      : existingMeta
+        ? Boolean(existingMeta.keepRunning)
+        : Boolean(running?.keepRunning);
   const title = opts.hasTitle ? opts.title : (existingMeta ? existingMeta.title : (running ? running.title : null));
-  const shouldPersist = Boolean(existingMeta) || opts.isolated !== undefined || opts.ephemeral !== undefined || opts.hasTitle;
+  const shouldPersist = Boolean(existingMeta) || opts.isolated !== undefined || opts.ephemeral !== undefined || opts.keepRunning !== undefined || opts.hasTitle;
 
   return {
     isolated,
     ephemeral,
+    keepRunning,
     title,
     persist: () => {
       if (!shouldPersist) return null;
       return writeScreenMeta(id, {
         isolated,
         ephemeral,
+        keepRunning,
         title,
         createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
         stoppedAt: null,
@@ -701,6 +723,7 @@ function screenList() {
     const s = screens.get(id);
     const meta = readScreenMetaSafe(id);
     const appSummary = appManager.screenAppsSummary(id);
+    const ephemeral = !!(s?.ephemeral ?? meta?.ephemeral);
     return {
       id,
       running: !!s && !s.stopping,
@@ -708,7 +731,8 @@ function screenList() {
       viewers: s?.viewers || 0,
       lastActiveAt: s?.lastActiveAt || null,
       isolated: !!(s?.isolated ?? meta?.isolated),
-      ephemeral: !!(s?.ephemeral ?? meta?.ephemeral),
+      ephemeral,
+      keepRunning: ephemeral ? false : Boolean(s?.keepRunning ?? meta?.keepRunning),
       ...appSummary,
     };
   });
@@ -779,10 +803,13 @@ function ensureScreen(id, timezone = TZ, opts = {}) {
     return Promise.reject(e);
   }
   if (existing) {
+    const keepChanged = Boolean(existing.keepRunning) !== Boolean(plan.keepRunning);
     existing.timezone = timezone;
     existing.title = plan.title;
+    existing.keepRunning = plan.keepRunning;
     try { plan.persist(); } catch (e) { return Promise.reject(e); }
     touch(existing);
+    if (keepChanged) publish();
     return existing.ready;
   }
   if (screens.size >= MAX_SCREENS) return Promise.reject(new HttpError(429, "too_many_screens", "屏幕数量已达上限"));
@@ -792,7 +819,7 @@ function ensureScreen(id, timezone = TZ, opts = {}) {
   while (used.has(number)) number++;
   const s = {
     id, number, display: `:${number}`, vncPort: 5900 + number, timezone,
-    isolated: plan.isolated, ephemeral: plan.ephemeral, title: plan.title,
+    isolated: plan.isolated, ephemeral: plan.ephemeral, keepRunning: plan.keepRunning, title: plan.title,
     filesDir: screenFilesRoot(DATA_DIR, id),
     children: new Set(), services: new Set(), viewers: 0, cdpClients: 0, activeRequests: 1, sockets: new Set(), inputQueue: Promise.resolve(),
   };
@@ -890,6 +917,7 @@ setInterval(() => {
       && !s.viewers
       && !s.cdpClients
       && !s.activeRequests
+      && !s.keepRunning
       && appManager.managedAppsRunningCount(s.id) === 0
       && Date.now() - Date.parse(s.lastActiveAt) >= IDLE_MS
     ) {
@@ -1504,6 +1532,7 @@ const server = http.createServer(async (req, res) => {
   const execRoute = /^\/api\/screens\/([^/]+)\/exec(?:\/([^/]+)\/kill)?$/.exec(pathname);
   const filesRoute = /^\/api\/screens\/([^/]+)\/files(?:\/content)?$/.exec(pathname);
   const windowRoute = matchWindowRoute(pathname);
+  const keepRunningRoute = /^\/api\/screens\/([^/]+)\/keep-running$/.exec(pathname);
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
   const deleteRoute = /^\/api\/screens\/([^/]+)$/.exec(pathname);
   const packageDeleteRoute = /^\/api\/packages\/([^/]+)$/.exec(pathname);
@@ -1633,6 +1662,41 @@ const server = http.createServer(async (req, res) => {
       const result = await packageManager.removePackage(pkgName, { uninstall });
       return sendJson(res, 200, result);
     }
+    if (req.method === "PUT" && keepRunningRoute) {
+      if (!isMaster) throw new HttpError(401, "unauthorized", "仅限总令牌访问");
+      const id = keepRunningRoute[1];
+      if (!PROFILE_RE.test(id)) throw new HttpError(400, "bad_profile", "无效的屏幕 ID");
+      if (deletingScreens.has(id)) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+      const body = await readJson(req);
+      if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.keepRunning !== "boolean") {
+        throw new HttpError(400, "bad_request", "keepRunning 须为布尔值");
+      }
+      const options = parseStartOptions(body);
+      if (deletingScreens.has(id)) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+      const running = screens.get(id);
+      if (running?.stopping) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止`);
+      const existingMeta = readScreenMeta(id);
+      const plan = prepareScreenMeta(id, options);
+      if (plan.ephemeral) {
+        throw new HttpError(409, "ephemeral_keep_running_forbidden", "临时屏幕不允许开启保持运行");
+      }
+      const updated = writeScreenMeta(id, {
+        isolated: plan.isolated,
+        ephemeral: false,
+        keepRunning: plan.keepRunning,
+        title: plan.title,
+        createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
+        stoppedAt: running ? null : (existingMeta?.stoppedAt ?? null),
+      });
+      if (running && !running.stopping) {
+        running.keepRunning = updated.keepRunning;
+        running.title = updated.title;
+        // 关闭保持运行时重置活跃时间，从此刻起恢复正常空闲回收，不立即杀进程
+        if (!updated.keepRunning) touch(running);
+      }
+      publish();
+      return sendJson(res, 200, { id, keepRunning: updated.keepRunning });
+    }
     if (req.method === "PATCH" && metaRoute) {
       const id = metaRoute[1];
       if (!PROFILE_RE.test(id)) throw new HttpError(400, "bad_profile", "无效的屏幕 ID");
@@ -1658,6 +1722,7 @@ const server = http.createServer(async (req, res) => {
       const updated = writeScreenMeta(id, {
         isolated: existingMeta ? existingMeta.isolated : Boolean(running?.isolated),
         ephemeral: existingMeta ? existingMeta.ephemeral : Boolean(running?.ephemeral),
+        keepRunning: existingMeta ? Boolean(existingMeta.keepRunning) : Boolean(running?.keepRunning),
         title,
         createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
         stoppedAt: running ? null : (existingMeta?.stoppedAt ?? null),

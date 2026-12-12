@@ -2133,6 +2133,7 @@ export interface DesktopScreenMeta {
   name?: string;
   purpose?: string;
   loginIsolation: DesktopLoginIsolation;
+  keepRunning?: boolean;
   owner?: DesktopScreenOwner;
   instanceId?: string;
   createdAt?: Iso;
@@ -2146,9 +2147,15 @@ export interface DesktopScreen {
   lastActiveAt: string | null;
   isolated?: boolean;
   ephemeral?: boolean;
+  keepRunning?: boolean;
   managedAppsRunning?: number;
   managedAppsTotal?: number;
   managedAppNames?: string[];
+}
+
+export interface DesktopScreenKeepRunningResult {
+  screenId: string;
+  keepRunning: boolean;
 }
 
 export type DesktopAppRestartPolicy = "on-failure" | "always" | "never";

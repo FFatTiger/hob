@@ -912,10 +912,10 @@ function CardBarsView({ element }: { element: any }) {
   const { display, span, zeroAt } = prepareBarItems(items, unit, sort);
   if (span <= 0) return null;
   const hasNegative = display.some((item) => item.value < 0);
-  return <div className="hc-bars" role="img" aria-label={title || t("条形图")}>
+  return <div className="hc-bars" role="group" aria-label={title ? (unit ? `${title} (${unit})` : title) : (unit ? `${t("条形图")} (${unit})` : t("条形图"))}>
     {title ? <div className="hc-bars-title">{title}</div> : null}
-    <div className="hc-bars-list">
-      {display.map((item, index) => <div className="hc-bars-row" key={index}>
+    <div className="hc-bars-list" role="list">
+      {display.map((item, index) => <div className="hc-bars-row" role="listitem" key={index}>
         <div className="hc-bars-head">
           <span className="hc-bars-name">{item.label}</span>
           <span className="hc-bars-value">{item.valueText}</span>
@@ -1054,11 +1054,12 @@ function CardTrendView({ element }: { element: any }) {
     })}
   </svg>;
 
-  return <div className={`hc-trend hc-trend-${style}`} ref={ref} role="img" aria-label={title || t("趋势图")}>
+  const trendLabel = title ? (unit ? `${title} (${unit})` : title) : (unit ? `${t("趋势图")} (${unit})` : t("趋势图"));
+  return <div className={`hc-trend hc-trend-${style}`} ref={ref} role="group" aria-label={trendLabel}>
     {title ? <div className="hc-trend-title">{title}</div> : null}
-    <div className="hc-trend-body" style={{ height }}>
+    <div className="hc-trend-body" aria-hidden="true" style={{ height }}>
       {plot}
-      <div className="hc-trend-yaxis" aria-hidden="true" style={{ width: gutter }}>
+      <div className="hc-trend-yaxis" style={{ width: gutter }}>
         <span ref={probeRef} className="hc-trend-probe" style={{ top: 0 }}>{widestTick}</span>
         {ticks.map((tick, index) => <span key={index} className={index === 1 ? "mid" : undefined} style={{ top: `${yAt(tick)}px` }}>{tickTexts[index]}</span>)}
       </div>
@@ -1070,12 +1071,29 @@ function CardTrendView({ element }: { element: any }) {
         style={{ left: `${xPositions[index] ?? 0}px` }}
       >{point.label}</span> : null)}
     </div>
-    {prepared.length > 1 ? <div className="hc-trend-legend">
+    {prepared.length > 1 ? <div className="hc-trend-legend" aria-hidden="true">
       {prepared.map((item, index) => <span className="hc-trend-legend-item" key={index}>
         <span className="hc-share-dot" style={{ background: SHARE_COLORS[index % SHARE_COLORS.length] }} aria-hidden="true" />
         <span>{item.label ?? `${index + 1}`}</span>
       </span>)}
     </div> : null}
+    {prepared.length === 1 ? <ul className="sr-only">
+      {prepared[0]!.points.map((point, index) => <li key={index}>{point.label}：{point.valueText}</li>)}
+    </ul> : <table className="sr-only">
+      <caption>{trendLabel}</caption>
+      <thead>
+        <tr>
+          <th scope="col" />
+          {prepared.map((item, idx) => <th scope="col" key={idx}>{item.label ?? `${idx + 1}`}</th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {xLabels.map((point, rowIdx) => <tr key={rowIdx}>
+          <th scope="row">{point.label}</th>
+          {prepared.map((item, sIdx) => <td key={sIdx}>{item.points[rowIdx]?.valueText ?? "—"}</td>)}
+        </tr>)}
+      </tbody>
+    </table>}
   </div>;
 }
 

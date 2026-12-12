@@ -210,4 +210,131 @@ describe("427 卡片显示、键盘和读屏", () => {
       await context.close();
     }
   }, TIMEOUT);
+
+  it("4：浅色与深色各配色主题下全部小字徽标对比度 >= 4.5:1，趋势图与条形图对读屏可读", async () => {
+    const { context, page } = await openFixture("mode=a11y&theme=light&palette=default");
+    try {
+      const palettes = ["default", "ocean", "forest", "dusk", "rose"] as const;
+      const themes = ["light", "dark"] as const;
+      for (const theme of themes) {
+        for (const palette of palettes) {
+          await page.evaluate(({ theme, palette }) => {
+            document.documentElement.classList.toggle("dark", theme === "dark");
+            if (palette === "default") delete document.documentElement.dataset.palette;
+            else document.documentElement.dataset.palette = palette;
+          }, { theme, palette });
+
+          const ratios = await page.getByTestId("badges-all-tones").evaluate((box) => {
+            const parseRgba = (color: string): [number, number, number, number] => {
+              const canvas = document.createElement("canvas");
+              canvas.width = 1;
+              canvas.height = 1;
+              const ctx = canvas.getContext("2d")!;
+              ctx.clearRect(0, 0, 1, 1);
+              ctx.fillStyle = color;
+              ctx.fillRect(0, 0, 1, 1);
+              const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+              return [r!, g!, b!, a! / 255];
+            };
+            const over = (fg: [number, number, number, number], bg: [number, number, number]): [number, number, number] => [
+              fg[0] * fg[3] + bg[0] * (1 - fg[3]),
+              fg[1] * fg[3] + bg[1] * (1 - fg[3]),
+              fg[2] * fg[3] + bg[2] * (1 - fg[3]),
+            ];
+            const effectiveBg = (el: HTMLElement): [number, number, number] => {
+              const layers: [number, number, number, number][] = [];
+              let cur: HTMLElement | null = el;
+              while (cur) {
+                const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+                if (bg[3] > 0) layers.push(bg);
+                if (bg[3] >= 1) break;
+                cur = cur.parentElement;
+              }
+              let acc: [number, number, number] = [255, 255, 255];
+              for (let i = layers.length - 1; i >= 0; i -= 1) acc = over(layers[i]!, acc);
+              return acc;
+            };
+            const lum = (rgb: [number, number, number]) => {
+              const [r, g, b] = rgb.map((v) => {
+                const c = v / 255;
+                return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+              });
+              return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+            };
+            return [...box.querySelectorAll<HTMLElement>(".hc-badge")].map((badge) => {
+              const bg = effectiveBg(badge);
+              const fgRaw = parseRgba(getComputedStyle(badge).color);
+              const fg = over(fgRaw, bg);
+              const [l1, l2] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+              return { cls: badge.className, ratio: (l1! + 0.05) / (l2! + 0.05) };
+            });
+          });
+          expect(ratios.length).toBeGreaterThanOrEqual(5);
+          for (const item of ratios) {
+            expect(item.ratio, `${theme}/${palette} ${item.cls} 对比度不足`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+
+      // 读屏结构：单线趋势图
+      const singleTrend = await page.getByTestId("a11y-trend-single").evaluate((box) => {
+        const root = box.querySelector<HTMLElement>(".hc-trend")!;
+        const bodyHidden = root.querySelector(".hc-trend-body")?.getAttribute("aria-hidden");
+        const srItems = [...root.querySelectorAll(".sr-only li")].map((li) => li.textContent?.trim());
+        const srRect = root.querySelector<HTMLElement>(".sr-only")!.getBoundingClientRect();
+        return {
+          role: root.getAttribute("role"),
+          ariaLabel: root.getAttribute("aria-label"),
+          bodyHidden,
+          srItems,
+          srVisibleSize: { w: srRect.width, h: srRect.height },
+        };
+      });
+      expect(singleTrend.role).toBe("group");
+      expect(singleTrend.ariaLabel).toContain("气温变化");
+      expect(singleTrend.ariaLabel).toContain("℃");
+      expect(singleTrend.bodyHidden).toBe("true");
+      expect(singleTrend.srItems).toEqual(["周一：10 ℃", "周二：—", "周三：20 ℃"]);
+      expect(singleTrend.srVisibleSize.w).toBeLessThanOrEqual(1);
+      expect(singleTrend.srVisibleSize.h).toBeLessThanOrEqual(1);
+
+      // 读屏结构：多线趋势图
+      const multiTrend = await page.getByTestId("a11y-trend-multi").evaluate((box) => {
+        const root = box.querySelector<HTMLElement>(".hc-trend")!;
+        const headers = [...root.querySelectorAll(".sr-only thead th")].map((th) => th.textContent?.trim());
+        const rows = [...root.querySelectorAll(".sr-only tbody tr")].map((tr) =>
+          [...tr.querySelectorAll("th,td")].map((cell) => cell.textContent?.trim()),
+        );
+        return { role: root.getAttribute("role"), headers, rows };
+      });
+      expect(multiTrend.role).toBe("group");
+      expect(multiTrend.headers).toEqual(["", "堂食", "外卖"]);
+      expect(multiTrend.rows).toEqual([
+        ["周一", "12 单", "20 单"],
+        ["周二", "15 单", "18 单"],
+        ["周三", "11 单", "24 单"],
+      ]);
+
+      // 读屏结构：条形图不再用 role="img" 遮住文本，只隐藏装饰条
+      const bars = await page.getByTestId("a11y-bars").evaluate((box) => {
+        const root = box.querySelector<HTMLElement>(".hc-bars")!;
+        const list = root.querySelector<HTMLElement>(".hc-bars-list")!;
+        const items = [...root.querySelectorAll<HTMLElement>(".hc-bars-row")].map((row) => ({
+          role: row.getAttribute("role"),
+          name: row.querySelector(".hc-bars-name")?.textContent?.trim(),
+          value: row.querySelector(".hc-bars-value")?.textContent?.trim(),
+          trackHidden: row.querySelector(".hc-bars-track")?.getAttribute("aria-hidden"),
+        }));
+        return { role: root.getAttribute("role"), listRole: list.getAttribute("role"), items };
+      });
+      expect(bars.role).toBe("group");
+      expect(bars.listRole).toBe("list");
+      expect(bars.items).toEqual([
+        { role: "listitem", name: "华东仓", value: "420 箱", trackHidden: "true" },
+        { role: "listitem", name: "华南仓", value: "310 箱", trackHidden: "true" },
+      ]);
+    } finally {
+      await context.close();
+    }
+  }, TIMEOUT);
 });

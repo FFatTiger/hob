@@ -10484,12 +10484,17 @@ main.home { align-items: flex-start; }
   flex: none;
 }
 .hc-badge-line { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
-.hc-badge-success { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
-.hc-badge-active { color: color-mix(in srgb, var(--live) 70%, var(--text)); background: color-mix(in srgb, var(--live) 14%, transparent); }
-.dark .hc-badge-active { color: var(--live); background: color-mix(in srgb, var(--live) 16%, transparent); }
-.hc-badge-warning { color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent); }
-.hc-badge-danger { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
-.hc-badge-neutral { color: var(--text2); background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
+/* 小字徽标（12px）在浅色与深色各配色主题下均满足 >= 4.5:1 对比度 */
+.hc-badge-success { color: color-mix(in srgb, var(--ok) 63%, var(--text)); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.dark .hc-badge-success { color: color-mix(in srgb, var(--ok) 70%, var(--text)); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.hc-badge-active { color: color-mix(in srgb, var(--live) 52%, var(--text)); background: color-mix(in srgb, var(--live) 14%, transparent); }
+.dark .hc-badge-active { color: color-mix(in srgb, var(--live) 72%, var(--text)); background: color-mix(in srgb, var(--live) 16%, transparent); }
+.hc-badge-warning { color: color-mix(in srgb, var(--warn) 82%, var(--text)); background: color-mix(in srgb, var(--warn) 13%, transparent); }
+.dark .hc-badge-warning { color: color-mix(in srgb, var(--warn) 92%, var(--text)); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.hc-badge-danger { color: color-mix(in srgb, var(--danger) 82%, var(--text)); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.dark .hc-badge-danger { color: color-mix(in srgb, var(--danger) 80%, var(--text)); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.hc-badge-neutral { color: color-mix(in srgb, var(--text2) 82%, var(--text)); background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
+.dark .hc-badge-neutral { color: color-mix(in srgb, var(--text2) 80%, var(--text)); background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
 
 .hc-stats {
   display: grid;
@@ -10768,6 +10773,7 @@ main.home { align-items: flex-start; }
 
 /* 趋势（折线 / 柱子）：刻度由组件算，浅色与深色共用占比组件的色板 */
 .hc-trend {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);

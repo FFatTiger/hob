@@ -102,11 +102,41 @@ function InteractionFixture() {
   </>;
 }
 
+const A11Y_CARDS = [
+  makeRecord(
+    "badges-all-tones",
+    [
+      '<card title="各色徽标" badge="成功" tone="success">',
+      '<badge tone="success" text="已完成" />',
+      '<badge tone="active" text="进行中" />',
+      '<badge tone="warning" text="需关注" />',
+      '<badge tone="danger" text="已逾期" />',
+      '<badge tone="neutral" text="普通" />',
+      "</card>",
+    ].join("\n"),
+  ),
+  makeRecord(
+    "a11y-trend-single",
+    '<card title="单线走势"><trend title="气温变化" labels="周一|周二|周三" values="10||20" unit="℃" /></card>',
+  ),
+  makeRecord(
+    "a11y-trend-multi",
+    '<card title="双线走势"><trend title="订单对比" unit="单" labels="周一|周二|周三"><series label="堂食" values="12|15|11" /><series label="外卖" values="20|18|24" /></trend></card>',
+  ),
+  makeRecord(
+    "a11y-bars",
+    '<card title="出库对比"><bars title="各仓出库" unit="箱"><part label="华东仓" value="420" /><part label="华南仓" value="310" /></bars></card>',
+  ),
+];
+
 function Fixture() {
   const params = new URLSearchParams(location.search);
   const mode = params.get("mode") || "charts";
   const theme = params.get("theme");
-  if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
+  const palette = params.get("palette");
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  if (palette && palette !== "default") document.documentElement.dataset.palette = palette;
+  else delete document.documentElement.dataset.palette;
   return <div style={{ maxWidth: 560, margin: "24px auto", display: "flex", flexDirection: "column", gap: 16 }}>
     {mode === "charts" ? CHARTS.map((record) => (
       <div key={record.id} data-testid={record.id}>
@@ -114,6 +144,11 @@ function Fixture() {
       </div>
     )) : null}
     {mode === "interaction" ? <InteractionFixture /> : null}
+    {mode === "a11y" ? A11Y_CARDS.map((record) => (
+      <div key={record.id} data-testid={record.id}>
+        <CardView record={record} fresh={false} readOnly />
+      </div>
+    )) : null}
   </div>;
 }
 

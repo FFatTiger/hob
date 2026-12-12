@@ -116,7 +116,7 @@ function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defau
   return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
 }
 import { currentLocale } from "../../shared/i18n.ts";
-import { cardIsQuickChoice, parseReply } from "../../shared/inline-cards.ts";
+import { cardIsQuickChoice, cardNeedsRecord, parseReply } from "../../shared/inline-cards.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
@@ -135,6 +135,7 @@ import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 import { CARDS_V2_ENTRIES, cardsV2Records } from "./mock-cards-v2.ts";
 import { CHARTS_SCENES } from "./mock-cards-charts.ts";
+import { CARD_SHOWCASE_DATA, SHOWCASE_MODEL_LABELS, type ShowcaseModelKey } from "./mock-card-showcase.ts";
 import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.28.0" };
@@ -214,7 +215,12 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "charts-stat" | "charts-stat-dark" | "charts-stat-mixed"
   | "charts-edge-trend" | "charts-edge-bars" | "charts-edge-timeline"
   // 416：卡片三种状态演示（问题卡、快捷提问、活卡片）
-  | "card-states" | "card-states-dark";
+  | "card-states" | "card-states-dark"
+  // 418：真实模型卡片展示集（每个模型一个对话，浅色/深色各一）
+  | "card-showcase-glm" | "card-showcase-glm-dark"
+  | "card-showcase-deepseek" | "card-showcase-deepseek-dark"
+  | "card-showcase-gemini" | "card-showcase-gemini-dark"
+  | "card-showcase-qwen" | "card-showcase-qwen-dark";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -254,6 +260,14 @@ export const SCENE_UI: Record<
   "charts-edge-timeline": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "card-states": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "card-states-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "card-showcase-glm": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-showcase-glm-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "card-showcase-deepseek": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-showcase-deepseek-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "card-showcase-gemini": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-showcase-gemini-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "card-showcase-qwen": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-showcase-qwen-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -3061,6 +3075,79 @@ cp now.txt "$seen"`,
     ];
   }
 
+  const showcaseMatch = scene.match(/^card-showcase-(glm|deepseek|gemini|qwen)(?:-dark)?$/);
+  if (showcaseMatch) {
+    // 票 418：真实模型卡片展示集，照真实链路 parseReply + cardNeedsRecord 挂接交互卡记录
+    const modelKey = showcaseMatch[1] as ShowcaseModelKey;
+    const entries = CARD_SHOWCASE_DATA[modelKey] ?? [];
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.duty = SHOWCASE_MODEL_LABELS[modelKey];
+      hob.last = { text: `${SHOWCASE_MODEL_LABELS[modelKey]} · ${entries.length} 条真实回复`, at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    const timeline: Item[] = [];
+    const keys: Array<"A" | "B" | "C"> = ["A", "B", "C"];
+    entries.forEach((entry, idx) => {
+      const userAt = minsAgo((entries.length - idx) * 4 + 1);
+      const replyAt = minsAgo((entries.length - idx) * 4);
+      timeline.push({ kind: "user", id: `sc-${modelKey}-${entry.id}-u`, at: userAt, text: entry.user });
+      if (entry.reply) {
+        const parsed = parseReply(entry.reply);
+        let cardIdx = 0;
+        const cardIds = parsed.segments.flatMap((seg) => {
+          if (seg.type !== "card") return [];
+          const ci = cardIdx++;
+          if (!cardNeedsRecord(seg.card)) return [null];
+          const cardId = `mock-sc-${modelKey}-${entry.id}-${ci}`;
+          cards[cardId] = {
+            id: cardId,
+            owner: { type: "assistant", assistantId: "hob" },
+            card: seg.card,
+            status: "open",
+            createdAt: replyAt,
+          };
+          return [cardId];
+        });
+        timeline.push({
+          kind: "assistant",
+          id: `sc-${modelKey}-${entry.id}-a`,
+          at: replyAt,
+          text: entry.reply,
+          ...(cardIds.some(Boolean) ? { cards: cardIds } : {}),
+        });
+      }
+      if (entry.askUser) {
+        const apId = `ap-sc-${modelKey}-${entry.id}`;
+        approvals[apId] = {
+          id: apId,
+          assistantId: "hob",
+          title: entry.askUser.title,
+          ...(entry.askUser.detail ? { detail: entry.askUser.detail } : {}),
+          options: entry.askUser.options.slice(0, 3).map((opt, oi) => ({
+            key: keys[oi]!,
+            label: opt.label,
+          })),
+          status: "pending",
+          source: "router",
+          createdAt: replyAt,
+        };
+        timeline.push({ kind: "question", id: `sc-${modelKey}-${entry.id}-q`, at: replyAt, approvalId: apId });
+      }
+      if (entry.showPage) {
+        const noteText = entry.showPage.summary
+          ? `调用了 show_page：「${entry.showPage.title}」（${entry.showPage.summary}）`
+          : `调用了 show_page：「${entry.showPage.title}」`;
+        timeline.push({ kind: "note", id: `sc-${modelKey}-${entry.id}-p`, at: replyAt, icon: "info", text: noteText });
+      }
+    });
+    items.hob = timeline;
+  }
+
   if (
     scene === "share-ring" || scene === "share-ring-dark"
     || scene === "share-bar" || scene === "share-bar-dark"
@@ -4086,7 +4173,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -6701,7 +6788,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       };
     },
     items: async (assistantId, query) => {
-      const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[assistantId] ?? [], query);
+      const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[assistantId] ?? [], query, scene.startsWith("card-showcase-") ? 120 : 50);
       const pageIds = new Set(slice.map((item) => item.id));
       const starredIds = stars.filter((s) => s.conversation.kind === "assistant" && s.conversation.id === assistantId && pageIds.has(s.itemId)).map((s) => s.itemId);
       return {

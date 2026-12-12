@@ -250,9 +250,33 @@ describe("对话卡片出处", () => {
     expect(fillLoginFilled).toContain("Hob 从 密码库 取出密码直接填进登录页。");
     expect(fillLoginFilled).toContain("forum.example.net");
     expect(fillLoginFilled).toContain("lin@example.com");
-    expect(fillLoginFilled).toContain("reader@example.net");
     expect(fillLoginFilled).toContain("已登录 · 这次允许");
-    expect(fillLoginFilled).toContain("hc-btn-chosen");
+    expect(fillLoginFilled).not.toContain("reader@example.net");
+    expect(fillLoginFilled).not.toContain("qacts");
+    expect(fillLoginFilled).not.toContain("不允许");
+    expect(fillLoginFilled).not.toContain("我自己登录");
+
+    const fillLoginSameUser = renderApproval({
+      ...fillLoginBase,
+      id: "q-fill-same-user",
+      login: {
+        ...fillLoginBase.login!,
+        fillLogin: {
+          host: "cloud.example.org",
+          state: "pending",
+          candidates: [
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org"] },
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org"] },
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-2", name: "云盘（备用）", username: "13800138000", uris: ["https://cloud.example.org"] },
+          ],
+        },
+      },
+    });
+    expect(fillLoginSameUser).toContain('<span class="key">1</span>');
+    expect(fillLoginSameUser).toContain('<span class="key">2</span>');
+    expect(fillLoginSameUser).not.toContain('<span class="key">3</span>');
+    expect(fillLoginSameUser).toContain("云盘（个人） · Bitwarden");
+    expect(fillLoginSameUser).toContain("云盘（备用） · Bitwarden");
 
     const fillLoginExpired = renderApproval({ ...fillLoginBase, status: "expired" });
     expect(fillLoginExpired).toContain("hc-ended-tag");
@@ -260,6 +284,7 @@ describe("对话卡片出处", () => {
     expect(fillLoginExpired).toContain("forum.example.net");
     expect(fillLoginExpired).toContain("lin@example.com");
     expect(fillLoginExpired).not.toContain("opt chosen");
+    expect(fillLoginExpired).not.toContain("qacts");
 
     const entryBase: Approval = {
       id: "q-entry",

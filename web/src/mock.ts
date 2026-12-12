@@ -1899,6 +1899,7 @@ cp now.txt "$seen"`,
       { kind: "user", id: "bubble-user-file", at: minsAgo(1), text: "帮我看看这份报告", files: ["/mock/u-k2m9xq-季度报告.pdf"] },
       { kind: "user", id: "bubble-user-2", at: minsAgo(1), text: "画个简单的表格给我，有几种方式？" },
       asst("bubble-table", minsAgo(0), "主要有四种：\n\n| 方式 | 适合什么情况 | 能不能改 |\n| --- | --- | --- |\n| 聊天里直接画 | 简单的表，看一眼就行 | 让我重画 |\n| 发 Excel 或 CSV 文件 | 要下载、自己改或者算 | 能 |\n| 做成页面 | 能排序、筛选，以后还要更新 | 能 |\n| 做成图片 | 要转发给别人或者发朋友圈 | 不能 |\n\n想要哪种？告诉我放什么内容。"),
+      { kind: "user", id: "bubble-album-4", at: minsAgo(0), text: "这四张帮我挑一张当封面", files: ["/mock/photo.jpg", "/mock/photo2.jpg", "/mock/desktop.jpg", "/mock/avatar-gen/fitness-2-pass.png"] },
     ];
   }
 
@@ -1983,6 +1984,48 @@ cp now.txt "$seen"`,
     const photo = { provider: "vault", providerName: "密码库", id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], hasPasskey: true, rpIds: ["photo.example.org"] };
     approvals["ap-login-passkey"] = { ...base, id: "ap-login-passkey", title: "用通行密钥登录 photo.example.org", detail: "Hob 从 密码库 取出 photo.example.org 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", login: { site: "摄影社区", reason: "看最新的约拍贴", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: ["photo.example.org"] }, candidates: [photo] } } };
     approvals["ap-add-passkey"] = { ...base, id: "ap-add-passkey", title: "在 photo.example.org 添加通行密钥", detail: "Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 密码库 里的这条登录，助手看不到私钥。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: "摄影社区", reason: "给账号加一个通行密钥", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: [], register: true }, candidates: [photo] } } };
+    // 428：同一个用户名对应两条不同条目（待答）、以及答完「这个网站以后都允许」以后的登录批准卡
+    approvals["ap-login-same-account"] = {
+      ...base,
+      id: "ap-login-same-account",
+      title: "在 cloud.example.org 登录",
+      detail: "Hob 从 Bitwarden 取出密码，直接填进登录页，助手看不到。",
+      login: {
+        site: "Example 云盘",
+        reason: "同步本周资料",
+        fillLogin: {
+          host: "cloud.example.org",
+          state: "pending",
+          candidates: [
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org"] },
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-2", name: "云盘（备用）", username: "13800138000", uris: ["https://cloud.example.org"] },
+          ],
+        },
+      },
+    };
+    approvals["ap-login-answered"] = {
+      ...base,
+      id: "ap-login-answered",
+      status: "answered",
+      chosen: "C",
+      answeredAt: minsAgo(0),
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 Bitwarden、密码库 取出密码，直接填进登录页，助手看不到。",
+      login: {
+        site: "Example 门户",
+        reason: "查看公告栏",
+        fillLogin: {
+          host: "portal.example.org",
+          state: "filled",
+          chosenId: "bitwarden:bw-a1",
+          result: "已登录 · 以后都允许",
+          candidates: [
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-a1", name: "门户（个人）", username: "13900139000@example.org", uris: ["https://portal.example.org"] },
+            { provider: "vault", providerName: "密码库", id: "v-a1", name: "门户（团队）", username: "13900139000@example.org", uris: ["https://portal.example.org"] },
+          ],
+        },
+      },
+    };
     items.hob = [
       { kind: "user", id: "lc-1", at: minsAgo(5), text: "去 Example 论坛看看有没有新私信" },
       { kind: "question", id: "lc-2", at: minsAgo(4), approvalId: "ap-login-approve" },
@@ -1990,7 +2033,10 @@ cp now.txt "$seen"`,
       { kind: "question", id: "lc-4", at: minsAgo(2), approvalId: "ap-login-self" },
       { kind: "user", id: "lc-5u", at: minsAgo(1), text: "登录摄影社区看看最新的约拍贴" },
       { kind: "question", id: "lc-5", at: minsAgo(1), approvalId: "ap-login-passkey" },
-      { kind: "question", id: "lc-6", at: minsAgo(0), approvalId: "ap-add-passkey" },
+      { kind: "question", id: "lc-6", at: minsAgo(1), approvalId: "ap-add-passkey" },
+      { kind: "user", id: "lc-7u", at: minsAgo(0), text: "去云盘同步一下资料，再顺手看一眼门户公告" },
+      { kind: "question", id: "lc-7", at: minsAgo(0), approvalId: "ap-login-same-account" },
+      { kind: "question", id: "lc-8", at: minsAgo(0), approvalId: "ap-login-answered" },
     ];
   }
 
@@ -7995,6 +8041,24 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       } else if (answer.key) ap.chosen = answer.key;
       else ap.answerText = (answer.text ?? "").trim();
       ap.answeredAt = new Date().toISOString();
+      if (ap.login?.fillLogin && ap.login.fillLogin.state !== "self") {
+        const fill = ap.login.fillLogin;
+        if (answer.candidateId) fill.chosenId = answer.candidateId;
+        else if (!fill.chosenId && fill.candidates.length === 1) fill.chosenId = `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}`;
+        if (answer.key === "A") {
+          fill.state = "rejected";
+          fill.result = "已拒绝";
+        } else if (fill.passkey?.register) {
+          fill.state = "filled";
+          fill.result = "认证器已挂上 · 等网站创建通行密钥";
+        } else if (fill.passkey) {
+          fill.state = "filled";
+          fill.result = "通行密钥已挂上 · 等网站验证";
+        } else {
+          fill.state = "filled";
+          fill.result = answer.key === "C" ? "已登录 · 以后都允许" : "已登录 · 这次允许";
+        }
+      }
       const option = ap.options.find((o) => o.key === answer.key);
       if (option?.always && ap.ruleText) {
         const rules = (db.rules[ap.assistantId] ??= []);

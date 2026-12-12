@@ -79,8 +79,6 @@ export interface HobRuntime {
   scriptTools: ScriptToolCredentials;
   home: string;
   config: HobConfig;
-  /** 正在排空准备重启：不再启动新的后台活，等手上的对话和任务结束 */
-  draining: boolean;
   store: Store;
   bus: Bus;
   knowledge: KnowledgeStore;
@@ -252,7 +250,6 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     scriptTools: new ScriptToolCredentials(),
     home: options.home,
     config: options.config,
-    draining: false,
     store,
     bus,
     avatars,
@@ -353,7 +350,6 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     store,
     settings,
     bus,
-    isDraining: () => runtime.draining,
     isJobActive: (jobId) => runtime.jobs.isActive(jobId),
     isCacheBusy: (name) => {
       if (name === "plugin-sources") return plugins.store.sources.list().some((s) => plugins.store.sources.isRefreshing(s.id));

@@ -32,7 +32,7 @@ function deferred<T = void>() {
 }
 
 function makeTempHome(fauxModelId = "faux-1") {
-  const home = mkdtempSync(join(tmpdir(), "hob-drain-resume-"));
+  const home = mkdtempSync(join(tmpdir(), "hob-restart-resume-"));
   applyEngineEnv(process.env, home);
   const modelRef = `hob-faux/${fauxModelId}`;
   const defaults = defaultSettings("Asia/Shanghai");
@@ -194,7 +194,7 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
       },
     ]);
     const job = await server.runtime.jobs.start("hob", { title: "耗时任务", instruction: "生成报表" });
-    await waitFor(() => server.runtime.jobs.hasActiveWork());
+    await waitFor(() => server.runtime.jobs.isActive(job.id));
 
     await server.close();
     jobGate.resolve();
@@ -210,5 +210,33 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
     expect(stored?.status).toBe("failed");
     expect(stored?.statusReason).toBe("Hob 重启，任务中断");
     expect(stored?.endedAt).toBeDefined();
+  });
+
+  it("立即关闭（SIGINT/SIGTERM 路径）仍记录被打断的回合，行为不变", async () => {
+    const { home, faux, pi } = makeTempHome();
+    const prevEnvPassword = process.env.HOB_PASSWORD;
+    process.env.HOB_PASSWORD = "test";
+    const server = await startHob({ home, port: 0, pi });
+    cleanups.push(async () => {
+      if (prevEnvPassword === undefined) delete process.env.HOB_PASSWORD;
+      else process.env.HOB_PASSWORD = prevEnvPassword;
+      rmSync(home, { recursive: true, force: true });
+    });
+    server.runtime.assistantLook.autoWrite = false;
+
+    const gate = deferred<void>();
+    faux.setResponses([
+      async () => {
+        await gate.promise;
+        return text("来不及说完");
+      },
+    ]);
+
+    await server.runtime.router.send("hob", { text: "正在说一半" });
+    await waitFor(() => server.runtime.router.isBusy("hob"));
+
+    await server.close();
+    gate.resolve();
+    expect(existsSync(join(home, "system", "interrupted-turns.json"))).toBe(true);
   });
 });

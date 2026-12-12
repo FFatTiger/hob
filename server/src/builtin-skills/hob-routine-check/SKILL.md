@@ -3,8 +3,8 @@ name: hob-routine-check
 description: 给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。
 metadata:
   title: 写检查脚本
-  # 2026-12-12 核过：412 删了 send_card 工具，和检查脚本无关
-  checked: 2026-12-12
+  # 2026-12-13 核过：423 去掉了重启前等待逻辑，和检查脚本无关
+  checked: 2026-12-13
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

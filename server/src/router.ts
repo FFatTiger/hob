@@ -192,21 +192,6 @@ interface PendingEvent {
   waiters: ((success: boolean) => void)[];
 }
 
-/** 排队回合的原始输入：写进关机记录，会话文件为空（模型第一次响应还没落盘）时重启靠它续上。 */
-interface QueuedNote {
-  text: string;
-  quote?: { itemId: string; text: string };
-  files?: string[];
-}
-
-/** 排空期间排下、还没开始的一轮：run 到点开这一轮（和正常开始同一条路）；note 写进关机记录。 */
-interface QueuedTurn {
-  run: () => Promise<unknown>;
-  note: QueuedNote;
-  userInitiated?: boolean;
-  externalDriven?: boolean;
-}
-
 export type NewItem = Item extends infer T ? (T extends Item ? Omit<T, "id" | "at"> : never) : never;
 
 /** 自定义消息不会经过普通用户输入的图片缩放。无法内联的文件仍以路径交给接手助手。 */
@@ -318,8 +303,6 @@ interface RouterState {
   eventDispatch?: Promise<void>;
   /** 正在判断这一轮停没停下来（abortOrForget）：这期间排着的事件先不送 */
   stopping?: number;
-  /** 排空期间排下、还没开始的一轮：排空取消或重启后按顺序开起来 */
-  queuedTurns?: QueuedTurn[];
   knowledgeNames?: string[];
   delegationReply?: string[];
   terminatingTools?: Set<string>;
@@ -401,8 +384,6 @@ interface ShutdownTurnRecord {
   stoppedAt: string;
   userInitiated?: boolean;
   externalDriven?: boolean;
-  /** 排空期间排下、还没开始的回合的原始输入：会话文件为空时重启靠它续上 */
-  pending?: QueuedNote[];
 }
 
 interface ResumeTask {
@@ -540,7 +521,7 @@ function inspectInterruptedSession(
     }
   }
 
-  // 还没开成回合的用户消息（排空期间排的队、或发出后被打断在送模型之前）：逐条按顺序找
+  // 还没开成回合的用户消息（发出后被打断在送模型之前）：逐条按顺序找
   const undeliveredUsers: UndeliveredUser[] = [];
   for (let i = 0; i < branch.length; i += 1) {
     const entry = branch[i]!;
@@ -873,7 +854,6 @@ export class RouterManager {
   private pendingResumes = new Map<string, { assistantId: string; place: Place; cancelled: boolean; userInitiated?: boolean; externalDriven?: boolean }>();
   private resumeQueue: Promise<void> = Promise.resolve();
   private recoveringPromise?: Promise<void>;
-  private idleCompacting = false;
 
   private liveUpdate(assistantId: string, callId: string, args: Record<string, unknown>, flush = false, place?: Place): void {
     const key = sessionKey(assistantId, place);
@@ -1323,8 +1303,8 @@ export class RouterManager {
     const toolSearch = pluginTools.some(tool => tool.exposure === "deferred");
     if (toolSearch) allowedTools.push("tool_search");
     await this.runtime.scriptTools.start();
-    // 会话文件先建空：引擎看到空文件会马上写头并设 flushed=true，之后的自定义条目（用户消息、任务卡、排空期间的事件）才会立刻落盘，
-    // 不然在第一条模型回复落盘之前，插件加载触发 releaseSessions() 或排空重启都会把内存里的条目丢掉
+    // 会话文件先建空：引擎看到空文件会马上写头并设 flushed=true，之后的自定义条目（用户消息、任务卡、事件）才会立刻落盘，
+    // 不然在第一条模型回复落盘之前，插件加载触发 releaseSessions() 或重启都会把内存里的条目丢掉
     if (!existingManager && !existsSync(file)) {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, "");
@@ -2074,7 +2054,6 @@ export class RouterManager {
     if (
       state.opening ||
       state.running > 0 ||
-      state.queuedTurns?.length ||
       state.pendingEvents?.length ||
       state.session?.isStreaming ||
       state.session?.isCompacting ||
@@ -2161,7 +2140,7 @@ export class RouterManager {
   }
 
   private async compactIfIdle(state: RouterState, now = Date.now()): Promise<void> {
-    if (this.runtime.draining || !this.canCompactIdle(state, now)) return;
+    if (!this.canCompactIdle(state, now)) return;
     const session = state.session!;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
     const modelRef = this.currentModelRef(state);
@@ -2218,55 +2197,48 @@ export class RouterManager {
    * 一个一个来：整理要调一次模型，不同时压好几个。
    */
   async compactIdleSessions(now = Date.now()): Promise<void> {
-    if (this.runtime.draining) return;
-    this.idleCompacting = true;
-    try {
-      const sessions: { assistantId: string; place?: Place }[] = [
-        ...this.store.assistants().flatMap((assistant) => [
-          { assistantId: assistant.id },
-          ...this.store
-            .assistantTopics(assistant.id)
-            .filter((topic) => !topic.closedAt)
-            .map((topic) => ({ assistantId: assistant.id, place: { topicId: topic.id } })),
-        ]),
+    const sessions: { assistantId: string; place?: Place }[] = [
+      ...this.store.assistants().flatMap((assistant) => [
+        { assistantId: assistant.id },
         ...this.store
-          .groups()
-          .filter((group) => !group.closedAt)
-          .flatMap((group) => group.members.map((assistantId) => ({ assistantId, place: { groupId: group.id } }))),
-      ];
-      for (const { assistantId, place } of sessions) {
-        if (this.runtime.draining) break;
-        const key = sessionKey(assistantId, place);
-        const state = this.routers.get(key);
-        if (state?.session) {
-          await this.compactIfIdle(state, now);
-          continue;
-        }
-        const file = this.sessionFile(assistantId, place);
-        const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-        if (changedAt === undefined || now - changedAt < IDLE_COMPACTION_IDLE_MS || this.idleChecked.get(key) === changedAt) continue;
-        if (this.hasIdleWorkFor(assistantId, place)) continue;
-        if (!needsIdleCompactionFromTail(file, now)) {
-          this.idleChecked.set(key, changedAt);
-          continue;
-        }
-        this.idleChecked.set(key, changedAt);
-        const opened = await this.ensure(assistantId, place).catch((error) => {
-          console.error(`闲置会话检查失败：${key}`, error);
-          return undefined;
-        });
-        if (!opened) continue;
-        await this.compactIfIdle(opened, now);
-        const afterMtime = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-        if (afterMtime !== undefined) this.idleChecked.set(key, afterMtime);
-        opened.releaseAfterTurn = true;
-        this.maybeRelease(opened);
-        if (!opened.session && !opened.opening && opened.running === 0 && !opened.releaseAfterTurn) {
-          this.routers.delete(key);
-        }
+          .assistantTopics(assistant.id)
+          .filter((topic) => !topic.closedAt)
+          .map((topic) => ({ assistantId: assistant.id, place: { topicId: topic.id } })),
+      ]),
+      ...this.store
+        .groups()
+        .filter((group) => !group.closedAt)
+        .flatMap((group) => group.members.map((assistantId) => ({ assistantId, place: { groupId: group.id } }))),
+    ];
+    for (const { assistantId, place } of sessions) {
+      const key = sessionKey(assistantId, place);
+      const state = this.routers.get(key);
+      if (state?.session) {
+        await this.compactIfIdle(state, now);
+        continue;
       }
-    } finally {
-      this.idleCompacting = false;
+      const file = this.sessionFile(assistantId, place);
+      const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+      if (changedAt === undefined || now - changedAt < IDLE_COMPACTION_IDLE_MS || this.idleChecked.get(key) === changedAt) continue;
+      if (this.hasIdleWorkFor(assistantId, place)) continue;
+      if (!needsIdleCompactionFromTail(file, now)) {
+        this.idleChecked.set(key, changedAt);
+        continue;
+      }
+      this.idleChecked.set(key, changedAt);
+      const opened = await this.ensure(assistantId, place).catch((error) => {
+        console.error(`闲置会话检查失败：${key}`, error);
+        return undefined;
+      });
+      if (!opened) continue;
+      await this.compactIfIdle(opened, now);
+      const afterMtime = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+      if (afterMtime !== undefined) this.idleChecked.set(key, afterMtime);
+      opened.releaseAfterTurn = true;
+      this.maybeRelease(opened);
+      if (!opened.session && !opened.opening && opened.running === 0 && !opened.releaseAfterTurn) {
+        this.routers.delete(key);
+      }
     }
   }
 
@@ -2602,7 +2574,7 @@ export class RouterManager {
     try {
       const state = await this.ensure(assistantId, fallback);
       // 同步把事件放进 pendingEvents 并把 running 加 1，避免返回后（调用方的 pendingNotifications 清空）
-      // 到 pushEvent 二次 ensure 完成之间出现「两边都不忙」的空档，被排空轮询提前判成空闲
+      // 到 pushEvent 二次 ensure 完成之间出现「两边都不忙」的空档
       void this.enqueueEvent(state, text, details, undefined, onOutcome).catch((error) => {
         console.error(`事件投递失败（${sessionKey(assistantId, fallback)}）：`, error);
       });
@@ -2729,8 +2701,6 @@ export class RouterManager {
       console.error(`事件投递失败：会话未打开（${state.key}）`);
       return false;
     }
-    // 同 deliver：排不排空以事件到达那一刻为准
-    const draining = this.runtime.draining;
     try {
       this.touch(state);
       this.armStall(state);
@@ -2765,17 +2735,6 @@ export class RouterManager {
         if (memoryInitial) this.markMemoryInitialInjected(state);
         if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
         await session.waitForIdle();
-      } else if (draining) {
-        // 排空期间不开始新的一轮：事件正文已存进会话（不叫模型），排着等重启后（或排空取消后）再开
-        await session.sendCustomMessage(message, { triggerTurn: false });
-        if (memoryInitial) this.markMemoryInitialInjected(state);
-        if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
-        this.enqueueQueuedTurn(state, {
-          run: () => this.pushEventNow(state, text, details, knowledgeQuery, onOutcome),
-          note: { text: this.eventText(text, details) },
-          userInitiated: Boolean(details?.userInitiated),
-          externalDriven: Boolean(details?.externalDriven || details?.webhookId),
-        });
       } else {
         state.turnWorkDone = details?.workDone !== false;
         state.turnOnOutcome = onOutcome;
@@ -3123,7 +3082,6 @@ export class RouterManager {
     const received = () => { state.turnUserItem = id; };
     this.setInFlight(assistantId, target, true);
     void this.deliver(state, basePrompt, {
-      ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
       knowledgeQuery: body.text,
       memoryRecallQuery: body.text,
@@ -3228,7 +3186,7 @@ export class RouterManager {
   private async deliver(
     state: RouterState,
     text: string,
-    options: { quote?: { itemId: string; text: string }; files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean } = {},
+    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean } = {},
   ): Promise<TurnOutcome | undefined> {
     this.clearSuggestions(state.assistantId, state.place);
     const previousDelivery = state.pendingDelivery;
@@ -3238,8 +3196,6 @@ export class RouterManager {
 
     this.touch(state);
     state.running += 1;
-    // 排不排空以消息到达那一刻为准：下面的 await 期间排空才开始的话，这条消息照样开轮
-    const draining = this.runtime.draining;
     this.setInFlight(state.assistantId, state.place, true);
     const rawUserText = options.memoryUserText?.trim();
     if (!state.session?.isStreaming) {
@@ -3307,20 +3263,6 @@ export class RouterManager {
         }
         queued = true;
         releaseDelivery();
-      } else if (draining) {
-        // 排空期间不开始新的一轮：消息已经存进对话、照常显示，排着等重启后（或排空取消后）再开
-        this.enqueueQueuedTurn(state, {
-          run: () => this.deliver(state, text, options),
-          note: {
-            text: rawUserText ?? "",
-            ...(options.quote ? { quote: options.quote } : {}),
-            ...(options.files?.length ? { files: options.files } : {}),
-          },
-          userInitiated: true,
-          externalDriven: false,
-        });
-        queued = true;
-        releaseDelivery();
       } else {
         // 新开独立回合：直接覆盖回合来源标志，避免继承上轮残留的 turnUserInitiated / turnExternalDriven
         state.turnWorkDone = options.workDone ?? true;
@@ -3383,34 +3325,6 @@ export class RouterManager {
       this.setActivity(state, null);
     }
     if (state) await this.abortOrForget(state);
-  }
-
-  /** 排空期间排下的回合：先不开新的一轮，记下来，排空取消或重启后按顺序开。 */
-  private enqueueQueuedTurn(state: RouterState, item: QueuedTurn): void {
-    (state.queuedTurns ??= []).push(item);
-  }
-
-  /** 排空取消：恢复正常运行，排着的回合马上按顺序开起来，不丢。 */
-  async flushQueuedTurns(): Promise<void> {
-    for (const state of [...this.routers.values()]) {
-      const queued = state.queuedTurns;
-      if (!queued?.length) continue;
-      while (queued.length) {
-        if (state.disposed || this.routers.get(state.key) !== state) break;
-        const item = queued.shift()!;
-        await item.run().catch((error) => console.error("排队的回合开轮失败：", error));
-      }
-    }
-  }
-
-  /** 排空超时：还在跑的对话回合都停在步骤边界（工具在跑就等它返回，有上限），记下来重启后续跑。 */
-  async stopBusyTurns(): Promise<void> {
-    for (const state of [...this.routers.values()]) {
-      if (state.disposed) continue;
-      // 不走 stop()：stalled 是「用户按了停止」的标记，关机记录会跳过它；
-      // 这里只要停在步骤边界，剩下交给 recordShutdownTurns 记、重启后续
-      if (state.running > 0 || state.session?.isStreaming) await this.abortOrForget(state);
-    }
   }
 
   /**
@@ -3893,13 +3807,12 @@ export class RouterManager {
     };
   }
 
-  /** 正常关机前记录仍在跑（或排队待续）的会话，供下次启动更准确地判断被打断的回合。 */
+  /** 正常关机前记录仍在跑的会话，供下次启动更准确地判断被打断的回合。 */
   recordShutdownTurns(): void {
     const records = new Map<string, ShutdownTurnRecord>();
     const now = new Date().toISOString();
     for (const state of this.routers.values()) {
       if (state.stalled || state.disposed) continue;
-      const queued = state.queuedTurns ?? [];
       if (state.running > 0 || state.session?.isStreaming || Boolean(state.opening)) {
         records.set(state.key, {
           assistantId: state.assistantId,
@@ -3907,17 +3820,6 @@ export class RouterManager {
           stoppedAt: now,
           userInitiated: state.turnUserInitiated,
           externalDriven: state.turnExternalDriven,
-          ...(queued.length ? { pending: queued.map((item) => item.note) } : {}),
-        });
-      } else if (queued.length) {
-        // 排空期间排下、一轮都没开始的会话：也记下来，重启后从这里续
-        records.set(state.key, {
-          assistantId: state.assistantId,
-          place: placeOf(state.place),
-          stoppedAt: now,
-          userInitiated: queued[0].userInitiated,
-          externalDriven: queued[0].externalDriven,
-          pending: queued.map((item) => item.note),
         });
       }
     }
@@ -3933,30 +3835,12 @@ export class RouterManager {
     }
     const file = join(systemDir(this.runtime.home), SHUTDOWN_TURNS_FILE);
     if (!records.size) {
-      // 排空超时时先记过一次，关机时再记可能一条不剩：留着先前的记录
-      return;
-    }
-    // 与本次关机已写入的记录合并（排空超时与关机各记一次，新的覆盖同会话的旧记录）
-    const merged = new Map<string, ShutdownTurnRecord>();
-    try {
-      const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
-      if (Array.isArray(raw)) {
-        for (const item of raw) {
-          if (!item || typeof item !== "object") continue;
-          const rec = item as ShutdownTurnRecord;
-          if (typeof rec.assistantId !== "string") continue;
-          merged.set(sessionKey(rec.assistantId, placeOf(rec.place)), rec);
-        }
-      }
-    } catch { /* 旧记录坏了就用这次的 */ }
-    for (const [key, rec] of records) merged.set(key, rec);
-    if (!merged.size) {
       rmSync(file, { force: true });
       return;
     }
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify([...merged.values()], null, 2)}\n`);
+    writeFileSync(tmp, `${JSON.stringify([...records.values()], null, 2)}\n`);
     renameSync(tmp, file);
   }
 
@@ -3977,7 +3861,6 @@ export class RouterManager {
           stoppedAt: typeof rec.stoppedAt === "string" ? rec.stoppedAt : "",
           ...(typeof rec.userInitiated === "boolean" ? { userInitiated: rec.userInitiated } : {}),
           ...(typeof rec.externalDriven === "boolean" ? { externalDriven: rec.externalDriven } : {}),
-          ...(Array.isArray(rec.pending) && rec.pending.length ? { pending: rec.pending.filter((item) => item && typeof item.text === "string") } : {}),
         });
       }
       return map;
@@ -4099,31 +3982,6 @@ export class RouterManager {
                 alreadyDeclinedResume: false,
               },
             });
-          } else if (fromShutdown && shutdownRecord?.pending?.length) {
-            // 会话文件还是空的（停在模型第一次响应落盘之前）：关机记录里的原始输入就是续跑的依据
-            const at = parseEntryTimestamp(shutdownRecord.stoppedAt) ?? now;
-            detected.push({
-              ...target,
-              key,
-              inspection: {
-                danglingTools: [],
-                interruptedReason: "user_message",
-                interruptedToolNames: [],
-                turnOrigin: {
-                  userInitiated: shutdownRecord.userInitiated !== false && !shutdownRecord.externalDriven,
-                  externalDriven: Boolean(shutdownRecord.externalDriven),
-                },
-                undeliveredUsers: shutdownRecord.pending.map((item) => ({
-                  text: item.text,
-                  ...(item.quote ? { quote: item.quote } : {}),
-                  ...(item.files?.length ? { files: item.files } : {}),
-                  timestamp: at,
-                })),
-                lastUserMessageAt: at,
-                alreadyNoted: false,
-                alreadyDeclinedResume: false,
-              },
-            });
           } else if (inFlight) {
             this.setInFlight(target.assistantId, target.place, false);
           }
@@ -4145,16 +4003,6 @@ export class RouterManager {
           isGroup: Boolean(target.place.groupId),
           ...(shutdownRecord ? { shutdownRecord } : {}),
         });
-        // 关机记录里有排着的输入（排空期间排的队）：以它为准，比会话文件里找到的更全（含每条没送到的）
-        if (shutdownRecord?.pending?.length) {
-          const at = parseEntryTimestamp(shutdownRecord.stoppedAt) ?? now;
-          inspection.undeliveredUsers = shutdownRecord.pending.map((item) => ({
-            text: item.text,
-            ...(item.quote ? { quote: item.quote } : {}),
-            ...(item.files?.length ? { files: item.files } : {}),
-            timestamp: at,
-          }));
-        }
         if (inspection.danglingTools.length > 0) {
           for (const tool of inspection.danglingTools) {
             manager.appendMessage({
@@ -4300,52 +4148,6 @@ export class RouterManager {
         this.setInFlight(assistantId, place, false);
       }
     }
-  }
-
-  hasActiveWork(): boolean {
-    if (this.idleCompacting || this.pendingResumes.size > 0) return true;
-    for (const state of this.routers.values()) {
-      if (
-        state.opening ||
-        state.running > 0 ||
-        state.session?.isStreaming ||
-        state.session?.isCompacting ||
-        state.compactionPromise
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  busyDetails(): string[] {
-    const out: string[] = [];
-    for (const state of this.routers.values()) {
-      const active =
-        Boolean(state.opening) ||
-        state.running > 0 ||
-        Boolean(state.session?.isStreaming) ||
-        Boolean(state.session?.isCompacting) ||
-        Boolean(state.compactionPromise);
-      if (!active) continue;
-      const assistantName = this.store.assistant(state.assistantId)?.name ?? state.assistantId;
-      const where = state.place.groupId
-        ? `群「${this.store.group(state.place.groupId)?.name ?? state.place.groupId}」`
-        : state.place.topicId
-          ? `话题「${this.store.assistantTopic(state.assistantId, state.place.topicId)?.name ?? state.place.topicId}」`
-          : "主对话";
-      const what = state.compactionPromise || state.session?.isCompacting
-        ? "闲置整理中"
-        : state.activity?.label || (state.opening ? "正在打开会话" : "对话轮次进行中");
-      out.push(`助手「${assistantName}」（${where}，${what}）`);
-    }
-    for (const pending of this.pendingResumes.values()) {
-      if (pending.cancelled) continue;
-      const assistantName = this.store.assistant(pending.assistantId)?.name ?? pending.assistantId;
-      out.push(`助手「${assistantName}」（重启待续回合）`);
-    }
-    if (this.idleCompacting) out.push("闲置会话检查中");
-    return out;
   }
 
   /** 进程退出或测试收尾：释放所有 Router 会话。 */

@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
 // 首页重画几次（票 188）：手机上从群里回到列表，首页那一大片不该跟着重画
 interface Probe {
@@ -10,14 +9,13 @@ interface Probe {
   __where: () => { mobile: string; gsel: string | null };
 }
 
-let server: ViteDevServer;
+let server: TestViteServer;
 let browser: Browser;
 let page: Page;
 const BROWSER_TEST_TIMEOUT = 90_000;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
-  await server.listen();
+  server = await startTestVite("hob-rerender-vite-");
   browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
   // 全仓库并行时浏览器和约 155 个 Vitest worker 竞争 CPU，模块渲染可能超过 15 秒。
@@ -27,9 +25,7 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); await server?.close(); });
 
 async function fixture() {
-  const address = server.httpServer!.address();
-  if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-  await page.goto(`http://127.0.0.1:${address.port}/test/rerender-fixture.html?mock=1&scene=g-mobile`);
+  await page.goto(`${server.url}/test/rerender-fixture.html?mock=1&scene=g-mobile`);
   await page.waitForFunction(() => (window as unknown as Probe).__renders.home >= 1);
 }
 

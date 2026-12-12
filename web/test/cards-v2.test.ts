@@ -1,8 +1,7 @@
 import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 import { CARDS_V2_ENTRIES } from "../src/mock-cards-v2.ts";
 import { validateCard } from "../../server/src/cards.ts";
 import { createApp } from "../../server/src/http.ts";
@@ -13,7 +12,7 @@ const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1440, height: 900 };
 const TIMEOUT = 90_000;
 
-let server: ViteDevServer;
+let server: TestViteServer;
 let browser: Browser;
 let base: string;
 
@@ -56,11 +55,8 @@ describe("407 卡片改版演示数据校验", () => {
 
 describe("407 卡片样式与手机交互", () => {
   beforeAll(async () => {
-    server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
-    await server.listen();
-    const address = server.httpServer!.address();
-    if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-    base = `http://127.0.0.1:${address.port}`;
+    server = await startTestVite("hob-cards-v2-vite-");
+    base = server.url;
     browser = await launchTestBrowser();
   });
 
@@ -250,7 +246,7 @@ describe("407 卡片样式与手机交互", () => {
     const app = createApp(hob.runtime, { home: hob.home });
     const apiServer = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
     const detachWs = attachWebSockets(apiServer, hob.runtime);
-    let proxyVite: ViteDevServer | undefined;
+    let proxyVite: TestViteServer | undefined;
     try {
       await new Promise<void>((resolve) => {
         if (apiServer.listening) resolve();
@@ -259,10 +255,8 @@ describe("407 卡片样式与手机交互", () => {
       const apiAddr = apiServer.address();
       if (!apiAddr || typeof apiAddr === "string") throw new Error("API server address missing");
       const apiTarget = `http://127.0.0.1:${apiAddr.port}`;
-      proxyVite = await createServer({
+      proxyVite = await startTestVite("hob-cards-v2-proxy-", {
         server: {
-          port: 0,
-          host: "127.0.0.1",
           proxy: {
             "/api": {
               target: apiTarget,
@@ -279,10 +273,7 @@ describe("407 卡片样式与手机交互", () => {
           },
         },
       });
-      await proxyVite.listen();
-      const webAddr = proxyVite.httpServer!.address();
-      if (!webAddr || typeof webAddr === "string") throw new Error("Vite proxy port missing");
-      const url = `http://127.0.0.1:${webAddr.port}`;
+      const url = proxyVite.url;
 
       const threeCardsReply = [
         "先把这三张卡放这里：",
@@ -387,16 +378,13 @@ describe("407 卡片样式与手机交互", () => {
 });
 
 describe("420 卡片存值失败要说出来；演示页的值刷新后还在", () => {
-  let server: ViteDevServer;
+  let server: TestViteServer;
   let browser: Browser;
   let base: string;
 
   beforeAll(async () => {
-    server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
-    await server.listen();
-    const address = server.httpServer!.address();
-    if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-    base = `http://127.0.0.1:${address.port}`;
+    server = await startTestVite("hob-cards-v2-420-vite-");
+    base = server.url;
     browser = await launchTestBrowser();
   });
 
@@ -467,7 +455,7 @@ describe("420 卡片存值失败要说出来；演示页的值刷新后还在", 
     const app = createApp(hob.runtime, { home: hob.home });
     const apiServer = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
     const detachWs = attachWebSockets(apiServer, hob.runtime);
-    let proxyVite: ViteDevServer | undefined;
+    let proxyVite: TestViteServer | undefined;
     try {
       await new Promise<void>((resolve) => {
         if (apiServer.listening) resolve();
@@ -475,17 +463,12 @@ describe("420 卡片存值失败要说出来；演示页的值刷新后还在", 
       });
       const apiAddr = apiServer.address();
       if (!apiAddr || typeof apiAddr === "string") throw new Error("API server address missing");
-      proxyVite = await createServer({
+      proxyVite = await startTestVite("hob-cards-v2-420-proxy-", {
         server: {
-          port: 0,
-          host: "127.0.0.1",
           proxy: { "/api": { target: `http://127.0.0.1:${apiAddr.port}`, changeOrigin: true, ws: true } },
         },
       });
-      await proxyVite.listen();
-      const webAddr = proxyVite.httpServer!.address();
-      if (!webAddr || typeof webAddr === "string") throw new Error("Vite proxy port missing");
-      const url = `http://127.0.0.1:${webAddr.port}`;
+      const url = proxyVite.url;
 
       const reply = [
         "两张卡放这里：",

@@ -1323,6 +1323,12 @@ export class RouterManager {
     const toolSearch = pluginTools.some(tool => tool.exposure === "deferred");
     if (toolSearch) allowedTools.push("tool_search");
     await this.runtime.scriptTools.start();
+    // 会话文件先建空：引擎看到空文件会马上写头并设 flushed=true，之后的自定义条目（用户消息、任务卡、排空期间的事件）才会立刻落盘，
+    // 不然在第一条模型回复落盘之前，插件加载触发 releaseSessions() 或排空重启都会把内存里的条目丢掉
+    if (!existingManager && !existsSync(file)) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "");
+    }
     const groupId = place.groupId;
     const opened = await this.runtime.pi.open({
       file,
@@ -2065,7 +2071,15 @@ export class RouterManager {
 
   private maybeRelease(state: RouterState): void {
     if (!state.releaseAfterTurn) return;
-    if (state.opening || state.running > 0 || state.session?.isStreaming || state.session?.isCompacting || state.compactionPromise) return;
+    if (
+      state.opening ||
+      state.running > 0 ||
+      state.queuedTurns?.length ||
+      state.pendingEvents?.length ||
+      state.session?.isStreaming ||
+      state.session?.isCompacting ||
+      state.compactionPromise
+    ) return;
     state.releaseAfterTurn = false;
     this.close(state);
   }
@@ -2586,8 +2600,10 @@ export class RouterManager {
     }
     const fallback = place?.groupId ? undefined : place;
     try {
-      await this.ensure(assistantId, fallback);
-      void this.pushEvent(assistantId, text, details, undefined, fallback, onOutcome).catch((error) => {
+      const state = await this.ensure(assistantId, fallback);
+      // 同步把事件放进 pendingEvents 并把 running 加 1，避免返回后（调用方的 pendingNotifications 清空）
+      // 到 pushEvent 二次 ensure 完成之间出现「两边都不忙」的空档，被排空轮询提前判成空闲
+      void this.enqueueEvent(state, text, details, undefined, onOutcome).catch((error) => {
         console.error(`事件投递失败（${sessionKey(assistantId, fallback)}）：`, error);
       });
       return true;
@@ -2620,18 +2636,15 @@ export class RouterManager {
     return ({ queued: "排队中", running: "进行中", waiting: "等你回复", done: "已完成", stuck: "受阻", failed: "失败", stopped: "已停止" } as Record<JobStatus, string>)[status];
   }
 
-  /** 把事件放在 Hob 自己的队列里；等会话空闲后才交给 pi，避免引擎队列提前冻结正文。 */
-  private async pushEvent(
-    assistantId: string,
+  private enqueueEvent(
+    state: RouterState,
     text: string,
     details: EventDetails | undefined,
     knowledgeQuery?: string,
-    place?: Place,
     onOutcome?: (outcome: TurnOutcome) => void,
   ): Promise<boolean> {
-    this.setInFlight(assistantId, place, true);
-    const state = await this.ensure(assistantId, place);
-    return await new Promise<boolean>((resolve) => {
+    this.setInFlight(state.assistantId, state.place, true);
+    return new Promise<boolean>((resolve) => {
       const jobId = details?.job?.id;
       const existing = jobId ? state.pendingEvents?.find((event) => event.jobId === jobId) : undefined;
       if (existing) {
@@ -2646,6 +2659,20 @@ export class RouterManager {
       }
       this.drainEvents(state);
     });
+  }
+
+  /** 把事件放在 Hob 自己的队列里；等会话空闲后才交给 pi，避免引擎队列提前冻结正文。 */
+  private async pushEvent(
+    assistantId: string,
+    text: string,
+    details: EventDetails | undefined,
+    knowledgeQuery?: string,
+    place?: Place,
+    onOutcome?: (outcome: TurnOutcome) => void,
+  ): Promise<boolean> {
+    this.setInFlight(assistantId, place, true);
+    const state = await this.ensure(assistantId, place);
+    return await this.enqueueEvent(state, text, details, knowledgeQuery, onOutcome);
   }
 
   private drainEvents(state: RouterState): void {

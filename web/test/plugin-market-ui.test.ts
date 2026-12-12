@@ -1,18 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
-let server: ViteDevServer;
+let server: TestViteServer;
 let browser: Browser;
 let page: Page;
 let baseUrl: string;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
-  await server.listen();
-  const addr = server.httpServer?.address() as import("node:net").AddressInfo;
-  baseUrl = `http://127.0.0.1:${addr.port}`;
+  server = await startTestVite("hob-plugin-market-vite-");
+  baseUrl = server.url;
   browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
   page.setDefaultTimeout(30_000);

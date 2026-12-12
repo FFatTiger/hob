@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
 interface Probe {
   __renders: { items: number; staticItems: number; groupItems: number };
@@ -9,14 +8,13 @@ interface Probe {
   __updateJobDone: () => void;
 }
 
-let server: ViteDevServer;
+let server: TestViteServer;
 let browser: Browser;
 let page: Page;
 const BROWSER_TEST_TIMEOUT = 90_000;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
-  await server.listen();
+  server = await startTestVite("hob-chat-rerender-vite-");
   browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
   page.setDefaultTimeout(60_000);
@@ -29,9 +27,7 @@ afterAll(async () => {
 });
 
 async function openFixture() {
-  const address = server.httpServer!.address();
-  if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-  await page.goto(`http://127.0.0.1:${address.port}/test/chat-rerender-fixture.html?mock=1&scene=s1`);
+  await page.goto(`${server.url}/test/chat-rerender-fixture.html?mock=1&scene=s1`);
   await page.waitForSelector("textarea.ta");
   await page.waitForSelector("#isolated-list [data-item-id]");
   await page.waitForSelector("#static-list [data-item-id]");

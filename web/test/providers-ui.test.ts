@@ -1,15 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
-let server: ViteDevServer;
+let server: TestViteServer;
 let browser: Browser;
 let page: Page;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 31861, strictPort: true, host: "127.0.0.1" } });
-  await server.listen();
+  server = await startTestVite("hob-providers-ui-vite-");
   browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
   page.setDefaultTimeout(30_000);
@@ -18,7 +16,7 @@ afterAll(async () => { await browser?.close(); await server?.close(); });
 
 describe("服务商详情", () => {
   it("管理模型、思考档和连接修改，并保护默认模型", async () => {
-    await page.goto("http://127.0.0.1:31861/?mock=1&lang=zh-CN#/settings/providers");
+    await page.goto(`${server.url}/?mock=1&lang=zh-CN#/settings/providers`);
     await page.getByRole("button", { name: /我的代理/ }).click();
     expect(await page.getByRole("button", { name: "保存", exact: true }).count()).toBe(0);
     const gpt = page.locator(".provider-model").filter({ hasText: "GPT X" });
@@ -63,7 +61,7 @@ describe("服务商详情", () => {
   }, 90_000);
 
   it("服务商页把添加服务商放最上、Claude 不可用时收成一行，兼容接口保存放表单最后", async () => {
-    await page.goto("http://127.0.0.1:31861/?mock=1&lang=zh-CN#/settings/providers");
+    await page.goto(`${server.url}/?mock=1&lang=zh-CN#/settings/providers`);
     await page.waitForSelector(".claude-compact");
 
     // 「添加服务商」在「已配置的服务商」和「Claude 订阅」之上，且 Claude 不可用时不显示「保存」
@@ -105,7 +103,7 @@ describe("服务商详情", () => {
   }, 90_000);
 
   it("添加兼容接口只有一块模型列表，开关能加能去，新建隐藏标识、保存按名称生成、编辑时显示标识", async () => {
-    await page.goto("http://127.0.0.1:31861/?mock=1&lang=zh-CN#/settings/providers");
+    await page.goto(`${server.url}/?mock=1&lang=zh-CN#/settings/providers`);
     await page.getByRole("button", { name: "添加服务商" }).click();
     await page.getByRole("button", { name: /兼容接口/ }).click();
 
@@ -156,7 +154,7 @@ describe("服务商详情", () => {
   }, 90_000);
 
   it("只有一个可用模型时不标「请确认用途」，多个时才标", async () => {
-    await page.goto("http://127.0.0.1:31861/?mock=1&lang=zh-CN#/settings/models");
+    await page.goto(`${server.url}/?mock=1&lang=zh-CN#/settings/models`);
     await page.waitForSelector(".model-row");
     // 将可用模型设为 1 个未确认用途的模型
     await page.evaluate(async () => {

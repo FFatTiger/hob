@@ -11147,15 +11147,8 @@ main.home { align-items: flex-start; }
   .hc-progress-steps .hc-step:last-child::after { display: none; }
 
   /* 占比环形在手机上的两种排法：A 环左图例右（环缩小），B 环上图例下（默认） */
-  .hc-share-ring-m-a .hc-share-ring-body { gap: var(--sp-5); align-items: center; }
-  .hc-share-ring-m-a .hc-share-donut { width: 96px; height: 96px; }
-  .hc-share-ring-m-a .hc-share-center { padding: 0 var(--sp-3); }
-  .hc-share-ring-m-a .hc-share-total { font-size: 16px; }
-  .hc-share-ring-m-a .hc-share-total-sm { font-size: 13px; }
-  .hc-share-ring-m-a .hc-share-nums { flex-direction: column; align-items: flex-end; gap: 0; }
-  .hc-share-ring-m-a .hc-share-pct { min-width: 0; font-size: var(--fs-xs); }
-  .hc-share-ring-m-b .hc-share-ring-body { flex-direction: column; align-items: stretch; gap: var(--sp-6); }
-  .hc-share-ring-m-b .hc-share-donut { align-self: center; width: 136px; height: 136px; }
+  .hc-share-ring .hc-share-ring-body { flex-direction: column; align-items: stretch; gap: var(--sp-6); }
+  .hc-share-ring .hc-share-donut { align-self: center; width: 136px; height: 136px; }
 
   /* 宽表格（4 列及以上）在手机上横向滑动 + 第一列粘性固定，不丢行主语 */
   .hc-table-wrap { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }

@@ -542,12 +542,6 @@ export const SHARE_COLORS = [
   "var(--share-c7)",
 ] as const;
 
-function ringMobileLayout(): "a" | "b" {
-  if (typeof window === "undefined" || !window.location?.search) return "b";
-  const param = new URLSearchParams(window.location.search).get("ringmobile");
-  return param === "a" ? "a" : "b";
-}
-
 function CardShareView({ element }: { element: any }) {
   const rawItems = Array.isArray(element.items) ? element.items : [];
   if (!rawItems.length) return null;
@@ -594,9 +588,8 @@ function CardShareView({ element }: { element: any }) {
   const circumference = 2 * Math.PI * radius;
   const positiveCount = display.filter((item) => item.value > 0).length;
   let offset = 0;
-  const mobileVariant = ringMobileLayout();
 
-  return <div className={`hc-share hc-share-ring hc-share-ring-m-${mobileVariant}`}>
+  return <div className="hc-share hc-share-ring">
     {title ? <div className="hc-share-title">{title}</div> : null}
     <div className="hc-share-ring-body">
       <div className="hc-share-donut" role="img" aria-label={`${totalLabel} ${totalText}`}>

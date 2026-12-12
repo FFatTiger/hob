@@ -20,9 +20,13 @@ export function findChromeExecutable(): string | undefined {
 /** 启动供前端集成测试使用的 Chromium 实例。 */
 export function launchTestBrowser(extraArgs: string[] = []): Promise<Browser> {
   const executablePath = findChromeExecutable();
+  // macOS 上 Google Chrome 默认开启 MacAppCodeSignClone，每次启动都会把整个 .app 克隆到
+  // com.google.Chrome.code_sign_clone 并顺手清理旧目录；多 worker 并发起 Chrome 时克隆与清理会撞车，
+  // 导致子进程 dyld 找不到 Google Chrome Framework 而 SIGABRT。测试场景关掉即可，Playwright 会自动合并 --disable-features。
+  const darwinArgs = process.platform === "darwin" ? ["--disable-features=MacAppCodeSignClone"] : [];
   return chromium.launch({
     ...(executablePath ? { executablePath } : {}),
-    args: ["--no-sandbox", ...extraArgs],
+    args: ["--no-sandbox", ...darwinArgs, ...extraArgs],
   });
 }
 

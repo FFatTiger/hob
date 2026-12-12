@@ -267,11 +267,15 @@ function pluginCard(value: unknown): { card?: CardRecord["card"]; unsupported?: 
   return { card, unsupported: validation.value.unsupportedCount };
 }
 
+function nextCardVersion(record: CardRecord): number {
+  return (record.version ?? 0) + 1;
+}
+
 /** 把一张还开着的插件卡结算掉：锁成 done，写上结果或作废原因，推给界面。已经不是 open 的（用户刚答过）不动。 */
 export function settlePluginCard(runtime: HobRuntime, cardId: string, settlement: PluginCardSettlement): CardRecord | undefined {
   const current = runtime.store.card(cardId);
   if (!current || current.status !== "open") return undefined;
-  let next: CardRecord = { ...current, status: "done", updatedAt: new Date().toISOString() };
+  let next: CardRecord = { ...current, status: "done", version: nextCardVersion(current), updatedAt: new Date().toISOString() };
   if ("result" in settlement) {
     delete next.feedback;
     next.result = settlement.result;
@@ -309,7 +313,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
       return { status: 409, body: { error, card: settlePluginCard(runtime, record.id, { unavailable: error }) } };
     }
     if (!outcome.ok) {
-      const next: CardRecord = { ...record, feedback: { errors: outcome.errors }, updatedAt: new Date().toISOString() };
+      const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: outcome.errors }, updatedAt: new Date().toISOString() };
       runtime.store.saveCard(next);
       runtime.bus.emit({ type: "card", card: next });
       return { status: 200, body: { card: next } };
@@ -322,7 +326,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   const service = runtime.plugins.states(pluginId).find((item) => item.name === plugin.service);
   const unavailable = t("{plugin} 现在用不了", { plugin: plugin.pluginName });
   if (!installed?.enabled || !service || !["connected", "idle", "connecting"].includes(service.status)) {
-    const next = { ...record, feedback: { unavailable }, updatedAt: new Date().toISOString() };
+    const next = { ...record, version: nextCardVersion(record), feedback: { unavailable }, updatedAt: new Date().toISOString() };
     runtime.store.saveCard(next);
     runtime.bus.emit({ type: "card", card: next });
     return { status: 409, body: { error: unavailable, card: next } };
@@ -331,7 +335,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   pluginCardCalls.set(runtime, calls);
   if (record.processing || calls.has(record.id)) return { status: 409, body: { error: t("这张卡正在处理中") } };
   calls.add(record.id);
-  const processing: CardRecord = { ...record, processing: true, updatedAt: new Date().toISOString() };
+  const processing: CardRecord = { ...record, version: nextCardVersion(record), processing: true, updatedAt: new Date().toISOString() };
   runtime.store.saveCard(processing);
   runtime.bus.emit({ type: "card", card: processing });
   const action = { ...(input.action as Record<string, unknown>), ...(input.form_value ? { form_value: input.form_value } : {}) } as Record<string, unknown>;
@@ -361,7 +365,8 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     const nextPlugin = nextCard.config && recordObject(nextCard.config) && typeof nextCard.config.callback_tool === "string"
       ? { ...plugin, callbackTool: nextCard.config.callback_tool }
       : plugin;
-    const next: CardRecord = { ...record, card: nextCard, plugin: nextPlugin, updatedAt: new Date().toISOString() };
+    const latest = runtime.store.card(record.id) ?? processing;
+    const next: CardRecord = { ...record, card: nextCard, plugin: nextPlugin, version: nextCardVersion(latest), updatedAt: new Date().toISOString() };
     if (Object.keys(feedback).length) next.feedback = feedback;
     else delete next.feedback;
     runtime.store.saveCard(next);
@@ -371,7 +376,8 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     return { status: 200, body: { card: next } };
   } catch (error) {
     const message = redact(error instanceof Error ? error.message : String(error));
-    const next: CardRecord = { ...record, feedback: { toast: { type: "error", content: message } }, updatedAt: new Date().toISOString() };
+    const latest = runtime.store.card(record.id) ?? processing;
+    const next: CardRecord = { ...record, version: nextCardVersion(latest), feedback: { toast: { type: "error", content: message } }, updatedAt: new Date().toISOString() };
     runtime.store.saveCard(next);
     runtime.bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -380,7 +386,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     calls.delete(record.id);
     const current = runtime.store.card(record.id);
     if (current?.processing) {
-      const cleared = { ...current };
+      const cleared: CardRecord = { ...current, version: nextCardVersion(current), updatedAt: new Date().toISOString() };
       delete cleared.processing;
       runtime.store.saveCard(cleared);
       runtime.bus.emit({ type: "card", card: cleared });
@@ -547,6 +553,7 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
 
   const updated: CardRecord = {
     ...record,
+    version: nextCardVersion(record),
     values: nextValues,
     valuesUpdatedAt: now,
     valuesEditedAt: nextEditedAt,
@@ -693,6 +700,7 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   const pendingDelivery = { id: newId("cev-"), text, createdAt: now };
   const answered: CardRecord = {
     ...record,
+    version: nextCardVersion(record),
     status: "done",
     ...(mergedValues ? { values: mergedValues } : {}),
     valuesSeenAt: now,
@@ -719,6 +727,7 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
     const now = new Date().toISOString();
     const answered: CardRecord = {
       ...record,
+      version: nextCardVersion(record),
       status: "done",
       result: { action, buttonText },
       pendingDelivery: { id: newId("cev-"), text: `用户取消了填写「${secretSpec.label}」。`, createdAt: now },
@@ -735,7 +744,7 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : {};
   const rawValue = typeof fields.secret === "string" ? fields.secret : "";
   if (!rawValue.trim()) {
-    const next: CardRecord = { ...record, feedback: { errors: { secret: t("这是必填项") } }, updatedAt: new Date().toISOString() };
+    const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: { secret: t("这是必填项") } }, updatedAt: new Date().toISOString() };
     store.saveCard(next);
     bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -751,7 +760,7 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
     );
   } catch (error) {
     const message = (error instanceof Error ? error.message : String(error)).split(rawValue.trim()).join("[已隐藏]");
-    const next: CardRecord = { ...record, feedback: { errors: { secret: message } }, updatedAt: new Date().toISOString() };
+    const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: { secret: message } }, updatedAt: new Date().toISOString() };
     store.saveCard(next);
     bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -766,6 +775,7 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
     : `用户已填写并保存「${outcome.label}」。`;
   const answered: CardRecord = {
     ...cleanRecord,
+    version: nextCardVersion(record),
     status: "done",
     result: { action, buttonText, fields: { secret: "••••••" }, values: { secret: "••••••" } },
     pendingDelivery: { id: newId("cev-"), text: reply, createdAt: now },

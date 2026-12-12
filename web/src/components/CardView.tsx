@@ -1303,27 +1303,50 @@ export function CardView({
   const cardRef = useRef<HTMLDivElement>(null);
   const previousCard = useRef(record.card);
   const pendingDirtyRef = useRef<Record<string, unknown>>({});
+  // 每个字段最近一次本地改动的单调编号：只有对应那次请求回来才清掉，防止迟到响应回滚新输入
+  const editSeqRef = useRef(0);
+  const fieldEditSeqRef = useRef<Record<string, number>>({});
   // 没存上的改动：留在界面上（不回滚、不被别的设备推来的值盖掉），点「重试」时再发一次
   const unsavedRef = useRef<Record<string, unknown>>({});
   const retryRef = useRef<(() => void) | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastSyncedAtRef = useRef<string | undefined>(record.valuesUpdatedAt);
+  const lastSyncedVersionRef = useRef<number>(record.version ?? 0);
   const recordRef = useRef(record);
   recordRef.current = record;
 
   /** 把还没存上的值发给服务端；失败时在卡片底部留一行，等用户点重试。 */
   const persist = (delta: Record<string, unknown>) => {
     const merged = { ...unsavedRef.current, ...delta };
-    if (!Object.keys(merged).length) return;
+    const keys = Object.keys(merged);
+    if (!keys.length) return;
+    const sentSeq: Record<string, number> = {};
+    for (const name of keys) {
+      sentSeq[name] = fieldEditSeqRef.current[name] ?? 0;
+      delete unsavedRef.current[name];
+    }
     void saveCardValues(recordRef.current.id, merged).then((result) => {
+      if (recordRef.current.status !== "open") return;
       if (result.ok) {
-        for (const name of Object.keys(merged)) delete unsavedRef.current[name];
+        for (const name of keys) {
+          if (fieldEditSeqRef.current[name] === sentSeq[name]) {
+            delete fieldEditSeqRef.current[name];
+            delete unsavedRef.current[name];
+          }
+        }
         if (Object.keys(unsavedRef.current).length) return;
         retryRef.current = null;
         setFailure(null);
         return;
       }
-      Object.assign(unsavedRef.current, merged);
+      let keptAny = false;
+      for (const name of keys) {
+        if (fieldEditSeqRef.current[name] === sentSeq[name]) {
+          unsavedRef.current[name] = merged[name];
+          keptAny = true;
+        }
+      }
+      if (!keptAny) return;
       const next = cardFailureText(result.error, "save");
       retryRef.current = next.final ? null : () => persist({ ...unsavedRef.current });
       setFailure(next);
@@ -1374,20 +1397,32 @@ export function CardView({
     previousCard.current = record.card;
   }, [record.card]);
 
-  // 实时同步其他设备改过的字段值（不覆盖本机正在输入、还没存上的字段）
+  // 实时同步其他设备改过的字段值（不覆盖本机正在输入、还没存上的字段，也丢弃旧版本）
   useEffect(() => {
-    if (!record.values || record.valuesUpdatedAt === lastSyncedAtRef.current) return;
+    if (!record.values) return;
+    const incomingVer = record.version ?? 0;
+    if (incomingVer > 0) {
+      if (incomingVer < lastSyncedVersionRef.current) return;
+      if (incomingVer === lastSyncedVersionRef.current && record.valuesUpdatedAt === lastSyncedAtRef.current) return;
+      lastSyncedVersionRef.current = incomingVer;
+    } else if (record.valuesUpdatedAt === lastSyncedAtRef.current) {
+      return;
+    }
     lastSyncedAtRef.current = record.valuesUpdatedAt;
     setValues((current) => {
       const next = { ...current };
       for (const [k, v] of Object.entries(record.values!)) {
-        if (!Object.prototype.hasOwnProperty.call(pendingDirtyRef.current, k) && !Object.prototype.hasOwnProperty.call(unsavedRef.current, k)) {
+        if (
+          !Object.prototype.hasOwnProperty.call(fieldEditSeqRef.current, k) &&
+          !Object.prototype.hasOwnProperty.call(pendingDirtyRef.current, k) &&
+          !Object.prototype.hasOwnProperty.call(unsavedRef.current, k)
+        ) {
           next[k] = v;
         }
       }
       return next;
     });
-  }, [record.values, record.valuesUpdatedAt]);
+  }, [record.values, record.valuesUpdatedAt, record.version]);
 
   // 卸载前把还没发出的防抖改动、和存失败的改动立刻存掉
   useEffect(() => () => {
@@ -1406,6 +1441,8 @@ export function CardView({
   // 卡片已经交过或结束（别的设备交的、过了时间）：没存上的改动和提示都没意义了
   useEffect(() => {
     if (record.status === "open") return;
+    fieldEditSeqRef.current = {};
+    pendingDirtyRef.current = {};
     unsavedRef.current = {};
     retryRef.current = null;
     setFailure(null);
@@ -1422,6 +1459,8 @@ export function CardView({
     setValues((current) => ({ ...current, [name]: value }));
     setErrors((current) => { const next = { ...current }; delete next[name]; return next; });
     if (persistValues && record.status === "open") {
+      fieldEditSeqRef.current[name] = ++editSeqRef.current;
+      delete unsavedRef.current[name];
       pendingDirtyRef.current[name] = value;
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {

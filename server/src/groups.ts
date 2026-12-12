@@ -1534,6 +1534,7 @@ export class GroupManager {
         groupId: gid,
         card: prepared.card,
         ...(prepared.actions.length ? { actions: prepared.actions } : {}),
+        version: 1,
         status: "open",
         createdAt: new Date().toISOString(),
       };

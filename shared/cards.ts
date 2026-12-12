@@ -443,6 +443,8 @@ export interface CardRecord {
   card: Card;
   /** 建记录时由服务端生成的合法动作列表（旧记录可能没有）。 */
   actions?: CardActionDescriptor[];
+  /** 单调递增的版本号：每发生一次用户可见的状态或字段改动加 1（旧记录可能没有）。 */
+  version?: number;
   status: "open" | "done";
   /** 助手卡片的当前字段值（用户改字段时随时保存，刷新和跨设备同步都读它）。 */
   values?: Record<string, unknown>;
@@ -480,12 +482,18 @@ export interface CardActionRequest {
   action: Record<string, unknown>;
   /** 触发按钮或快捷选项的稳定标识。 */
   action_id?: string;
+  /** 客户端提交时所看到的卡片版本号，用于防止覆盖其他设备的较新改动。 */
+  version?: number;
+  /** 发起请求的页面实例标识，用于区分本页在途保存与其他设备的改动。 */
+  clientId?: string;
   form_value?: Record<string, unknown>;
   button_text?: string;
 }
 
 export interface CardValuesRequest {
   values: Record<string, unknown>;
+  /** 发起请求的页面实例标识。 */
+  clientId?: string;
 }
 
 export interface CardFeedback {

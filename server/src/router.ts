@@ -2415,7 +2415,7 @@ export class RouterManager {
   }
 
   async addCard(assistantId: string, record: CardRecord, place?: Place): Promise<Item> {
-    const card: CardRecord = redactDeep({ ...record, ...placeFields(place) });
+    const card: CardRecord = redactDeep({ ...record, version: record.version ?? 1, ...placeFields(place) });
     this.store.saveCard(card);
     const item = await this.addItem(assistantId, { kind: "card", cardId: card.id }, place);
     this.bus.emit({ type: "card", card });
@@ -2433,7 +2433,9 @@ export class RouterManager {
   }
 
   updateCard(record: CardRecord): void {
-    const safe = redactDeep(record);
+    const existing = this.store.card(record.id);
+    const nextVersion = Math.max((existing?.version ?? 0) + 1, record.version ?? 1);
+    const safe = redactDeep({ ...record, version: nextVersion });
     this.store.saveCard(safe);
     this.bus.emit({ type: "card", card: safe });
   }
@@ -2451,6 +2453,7 @@ export class RouterManager {
       ...placeFields(place),
       card: prepared.card,
       ...(prepared.actions.length ? { actions: prepared.actions } : {}),
+      version: 1,
       status: "open",
       createdAt: new Date().toISOString(),
     };

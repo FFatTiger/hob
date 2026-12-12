@@ -8,6 +8,10 @@ import {
   formatCardIssues,
   parseReply,
   prepareShareItems,
+  prepareBarItems,
+  prepareTrendSeries,
+  trendDomain,
+  trendLabelIndices,
   replyCards,
   replyPlainText,
   type ReplySegment,
@@ -551,5 +555,280 @@ describe("正文里的卡片：占比组件 <share>", () => {
     ].join("\n"));
     const plain = cardPlainText(cards(parsed.segments)[0]!.card);
     expect(plain).toBe(["展馆面积", "主展厅 90 ㎡（60%）", "特展室 45 ㎡（30%）", "互动区 15 ㎡（10%）"].join("\n"));
+  });
+});
+
+describe("正文里的卡片：趋势组件 <trend>", () => {
+  const trendReply = [
+    '<card title="订单走势">',
+    '<trend title="近四周订单" unit="单" labels="第1周|第2周|第3周|第4周" values="980|1,100|1,160|1,240" />',
+    '<trend style="bar" labels="6月|7月|8月" unit="℃">',
+    '<series label="室内" values="21|23|24" />',
+    '<series label="室外" values="14|18|17.5" />',
+    "</trend>",
+    "</card>",
+  ].join("\n");
+
+  it("一条线用 labels + values，几条线用 series，数值照原样保留", () => {
+    const res = parseReply(trendReply);
+    expect(res.issues).toEqual([]);
+    const card = cards(res.segments)[0]!.card;
+    expect(validateCard(card).ok).toBe(true);
+    expect(card.body.elements).toEqual([
+      {
+        tag: "trend",
+        title: "近四周订单",
+        unit: "单",
+        style: "line",
+        series: [{
+          points: [
+            { label: "第1周", value: 980, raw_value: "980" },
+            { label: "第2周", value: 1100, raw_value: "1,100" },
+            { label: "第3周", value: 1160, raw_value: "1,160" },
+            { label: "第4周", value: 1240, raw_value: "1,240" },
+          ],
+        }],
+      },
+      {
+        tag: "trend",
+        unit: "℃",
+        style: "bar",
+        series: [
+          { label: "室内", points: [{ label: "6月", value: 21, raw_value: "21" }, { label: "7月", value: 23, raw_value: "23" }, { label: "8月", value: 24, raw_value: "24" }] },
+          { label: "室外", points: [{ label: "6月", value: 14, raw_value: "14" }, { label: "7月", value: 18, raw_value: "18" }, { label: "8月", value: 17.5, raw_value: "17.5" }] },
+        ],
+      },
+    ]);
+  });
+
+  it("兼容 <line>、<chart type=\"line\"> 和 <point> 列表，并提示规范写法；没有时间轴的 <chart> 照旧是占比", () => {
+    for (const src of [
+      '<line labels="一|二|三" values="1|2|3" />',
+      '<trendline labels="一|二|三" values="1|2|3" />',
+      '<chart type="line" labels="一|二|三" values="1|2|3" />',
+      '<chart><series label="甲" values="1|2|3" /></chart>',
+      '<chart><point label="一" value="1" /><point label="二" value="2" /><point label="三" value="3" /></chart>',
+    ]) {
+      const res = parseReply(`<card title="t">${src}</card>`);
+      expect(cards(res.segments)[0]!.card.body.elements[0]).toMatchObject({ tag: "trend", style: "line" });
+      expect(res.issues.some((i) => i.code === "tag_alias" && i.message.includes("<trend>"))).toBe(true);
+      expect(validateCard(cards(res.segments)[0]!.card).ok).toBe(true);
+    }
+    const share = parseReply('<card title="t"><chart unit="GB"><part label="照片" value="120" /><part label="视频" value="80" /></chart></card>');
+    expect(cards(share.segments)[0]!.card.body.elements[0]).toMatchObject({ tag: "share", unit: "GB" });
+  });
+
+  it("点太少、数值写坏了、没写 labels 都不画图：照条目列出来并记 issue", () => {
+    const two = parseReply('<card title="t"><trend labels="周初|周末" values="3|9" unit="件" /></card>');
+    expect(cards(two.segments)[0]!.card.body.elements).toEqual([
+      { tag: "item", title: "周初", value: "3 件" },
+      { tag: "item", title: "周末", value: "9 件" },
+    ]);
+    expect(validateCard(cards(two.segments)[0]!.card).ok).toBe(true);
+
+    const bad = parseReply('<card title="t"><trend title="走势" unit="元" labels="一|二|三" values="12|约三十|18" /></card>');
+    expect(cards(bad.segments)[0]!.card.body.elements).toEqual([
+      { tag: "div", text: "走势" },
+      { tag: "item", title: "一", value: "12 元" },
+      { tag: "item", title: "二", value: "约三十 元" },
+      { tag: "item", title: "三", value: "18 元" },
+    ]);
+    expect(bad.issues.some((i) => i.code === "trend_invalid_values")).toBe(true);
+
+    const shortLabels = parseReply('<card title="t"><trend labels="一月|二月" values="1|2|3" /></card>');
+    expect(shortLabels.issues.some((i) => i.code === "trend_labels_short")).toBe(true);
+    const noLabels = parseReply('<card title="t"><trend values="1|2|3" /></card>');
+    expect(noLabels.issues.some((i) => i.code === "trend_labels_missing")).toBe(true);
+    expect(cards(noLabels.segments)[0]!.card.body.elements[0]).toMatchObject({ tag: "trend", series: [{ points: [{ label: "1" }, { label: "2" }, { label: "3" }] }] });
+
+    const empty = parseReply('<card title="t"><trend labels="一|二" /></card>');
+    expect(empty.issues.some((i) => i.code === "trend_empty")).toBe(true);
+  });
+
+  it("流式只写了一半的 <trend> 不闪出标签原文、不报缺结束标签", () => {
+    const partial = '如下：\n\n<card title="走势">\n<trend labels="一|二|三" values="1|2|3" />\n<trend labels="一月|二月" values="4|';
+    const res = parseReply(partial, { streaming: true });
+    expect(res.issues).toEqual([]);
+    const card = cards(res.segments)[0]!;
+    expect(card.streaming).toBe(true);
+    expect(card.card.body.elements.map((el) => el.tag)).toEqual(["trend"]);
+  });
+});
+
+describe("正文里的卡片：条形组件 <bars>", () => {
+  it("一组各自独立的数，可以排序、可以有负数", () => {
+    const reply = [
+      '<card title="各仓出库量">',
+      '<bars title="本周出库" unit="箱" sort="desc">',
+      '<part label="华东仓" value="420" sub="含两笔加急" />',
+      '<part label="华南仓" value="310" />',
+      '<part label="西北仓" value="-40" sub="退货冲抵" />',
+      "</bars>",
+      "</card>",
+    ].join("\n");
+    const res = parseReply(reply);
+    expect(res.issues).toEqual([]);
+    const card = cards(res.segments)[0]!.card;
+    expect(validateCard(card).ok).toBe(true);
+    expect(card.body.elements[0]).toEqual({
+      tag: "bars",
+      title: "本周出库",
+      unit: "箱",
+      sort: "desc",
+      items: [
+        { label: "华东仓", value: 420, raw_value: "420", note: "含两笔加急" },
+        { label: "华南仓", value: 310, raw_value: "310" },
+        { label: "西北仓", value: -40, raw_value: "-40", note: "退货冲抵" },
+      ],
+    });
+  });
+
+  it("兼容 <bar>、<ranking> 别名；一项、坏数值和全是 0 不画图", () => {
+    for (const tag of ["bar", "ranking"]) {
+      const res = parseReply(`<card title="t"><${tag} unit="件"><part label="甲" value="3" /><part label="乙" value="2" /></${tag}></card>`);
+      expect(cards(res.segments)[0]!.card.body.elements[0]).toMatchObject({ tag: "bars", unit: "件" });
+      expect(res.issues.some((i) => i.code === "tag_alias" && i.message.includes("<bars>"))).toBe(true);
+    }
+    const single = parseReply('<card title="t"><bars><part label="甲" value="3" /></bars></card>');
+    expect(cards(single.segments)[0]!.card.body.elements).toEqual([{ tag: "item", title: "甲", value: "3" }]);
+    const bad = parseReply('<card title="t"><bars unit="件"><part label="甲" value="3" /><part label="乙" value="不少" /></bars></card>');
+    expect(cards(bad.segments)[0]!.card.body.elements.every((el) => el.tag === "item")).toBe(true);
+    expect(bad.issues.some((i) => i.code === "bars_invalid_values" && i.message.includes("不是数字"))).toBe(true);
+    const zero = parseReply('<card title="t"><bars><part label="甲" value="0" /><part label="乙" value="0" /></bars></card>');
+    expect(zero.issues.some((i) => i.code === "bars_invalid_values" && i.message.includes("都是 0"))).toBe(true);
+    const invalidSort = parseReply('<card title="t"><bars sort="big"><part label="甲" value="3" /><part label="乙" value="2" /></bars></card>');
+    expect(invalidSort.issues.some((i) => i.code === "invalid_sort")).toBe(true);
+  });
+
+  it("流式只写了一半的 <bars> 不闪出标签原文", () => {
+    const res = parseReply('如下：\n\n<card title="出库">\n<bars unit="箱">\n<part label="华东仓" value="420" />\n<part lab', { streaming: true });
+    expect(res.issues).toEqual([]);
+    expect(cards(res.segments)[0]!.card.body.elements).toEqual([
+      { tag: "bars", unit: "箱", items: [{ label: "华东仓", value: 420, raw_value: "420" }] },
+    ]);
+  });
+});
+
+describe("正文里的卡片：时间线组件 <timeline>", () => {
+  it("时间 + 标题 + 说明 + 状态色，竖排按写的先后", () => {
+    const reply = [
+      '<card title="一次扩容的经过">',
+      '<timeline title="发生了什么">',
+      '<event time="12-12 10:20" title="监控告警" sub="磁盘占用升到 92%" tone="warning" />',
+      '<event time="12-12 10:42" title="扩容完成" tone="success" />',
+      '<event time="12-12 11:05" title="复核通过">回滚方案也补齐了</event>',
+      "</timeline>",
+      "</card>",
+    ].join("\n");
+    const res = parseReply(reply);
+    expect(res.issues).toEqual([]);
+    const card = cards(res.segments)[0]!.card;
+    expect(validateCard(card).ok).toBe(true);
+    expect(card.body.elements[0]).toEqual({
+      tag: "timeline",
+      title: "发生了什么",
+      events: [
+        { time: "12-12 10:20", title: "监控告警", note: "磁盘占用升到 92%", tone: "warning" },
+        { time: "12-12 10:42", title: "扩容完成", tone: "success" },
+        { time: "12-12 11:05", title: "复核通过", note: "回滚方案也补齐了" },
+      ],
+    });
+  });
+
+  it("兼容 <events>、when 属性；缺时间记一条；没有事件就忽略", () => {
+    const alias = parseReply('<card title="t"><events><event when="3-1" title="开工" /><event when="3-5" title="收尾" /></events></card>');
+    expect(cards(alias.segments)[0]!.card.body.elements[0]).toMatchObject({
+      tag: "timeline",
+      events: [{ time: "3-1", title: "开工" }, { time: "3-5", title: "收尾" }],
+    });
+    expect(alias.issues.some((i) => i.code === "tag_alias" && i.message.includes("<timeline>"))).toBe(true);
+
+    const noTime = parseReply('<card title="t"><timeline><event title="开工" /></timeline></card>');
+    expect(noTime.issues.some((i) => i.code === "event_missing_time")).toBe(true);
+    expect(cards(noTime.segments)[0]!.card.body.elements[0]).toMatchObject({ tag: "timeline", events: [{ time: "", title: "开工" }] });
+
+    const missingTitle = parseReply('<card title="t"><timeline><event time="10:20" /></timeline></card>');
+    expect(missingTitle.issues.some((i) => i.code === "event_missing_title")).toBe(true);
+
+    const empty = parseReply('<card title="t"><timeline title="空" /></card>');
+    expect(empty.issues.some((i) => i.code === "timeline_empty")).toBe(true);
+  });
+
+  it("流式只写了一半的 <timeline> 不闪出标签原文", () => {
+    const res = parseReply('如下：\n\n<card title="经过">\n<timeline>\n<event time="10:20" title="告警" />\n<event ti', { streaming: true });
+    expect(res.issues).toEqual([]);
+    expect(cards(res.segments)[0]!.card.body.elements).toEqual([
+      { tag: "timeline", events: [{ time: "10:20", title: "告警" }] },
+    ]);
+  });
+});
+
+describe("正文里的卡片：关键数字的小走势线 <stat trend>", () => {
+  it("trend 属性画成点数；少于 3 个点、写坏了就忽略并记一条", () => {
+    const ok = parseReply('<card title="t"><stat label="本周订单" value="1,240" trend="1120,1180,1200,1240" /></card>');
+    expect(ok.issues).toEqual([]);
+    expect(cards(ok.segments)[0]!.card.body.elements[0]).toMatchObject({ tag: "stat", label: "本周订单", trend: [1120, 1180, 1200, 1240] });
+    expect(validateCard(cards(ok.segments)[0]!.card).ok).toBe(true);
+
+    const short = parseReply('<card title="t"><stat label="a" value="1" trend="12,15" /></card>');
+    expect(short.issues.some((i) => i.code === "stat_trend_short")).toBe(true);
+    expect(cards(short.segments)[0]!.card.body.elements[0]).toEqual({ tag: "stat", label: "a", value: "1", tone: "neutral" });
+
+    const bad = parseReply('<card title="t"><stat label="a" value="1" trend="12,约十五,11" /></card>');
+    expect(bad.issues.some((i) => i.code === "stat_trend_invalid")).toBe(true);
+  });
+});
+
+describe("正文里的卡片：趋势、条形、时间线的文字摘要和刻度", () => {
+  it("文字摘要按「标签 数值」逐项写出来", () => {
+    const reply = [
+      '<card title="一周概览">',
+      '<trend title="订单走势" unit="单" labels="周一|周二|周三">',
+      '<series label="堂食" values="12|15|11" />',
+      '<series label="外卖" values="20|18|24" />',
+      "</trend>",
+      '<bars title="各店出杯" unit="杯"><part label="湖滨店" value="420" /><part label="山塘店" value="310" /></bars>',
+      '<timeline><event time="12-12 10:20" title="告警" note="磁盘到 92%" /><event time="12-12 10:42" title="扩容完成" /></timeline>',
+      "</card>",
+    ].join("\n");
+    const card = cards(parseReply(reply).segments)[0]!.card;
+    expect(cardPlainText(card)).toBe([
+      "一周概览",
+      "订单走势",
+      "堂食：周一 12 单、周二 15 单、周三 11 单",
+      "外卖：周一 20 单、周二 18 单、周三 24 单",
+      "各店出杯",
+      "湖滨店 420 杯",
+      "山塘店 310 杯",
+      "12-12 10:20 告警：磁盘到 92%",
+      "12-12 10:42 扩容完成",
+    ].join("\n"));
+    expect(cardHistorySummary(card)).toBe("（卡片「一周概览」：订单走势；堂食：周一 12 单、周二 15 单、周三 11 单）");
+  });
+
+  it("纵轴范围按数据上下留空，标签点多了隔几个显示一个", () => {
+    expect(trendDomain([{ points: [{ value: 20 }, { value: 26 }] }])).toEqual({ min: 19.28, max: 26.72 });
+    expect(trendDomain([{ points: [{ value: 5 }] }])).toEqual({ min: 4.5, max: 5.5 });
+    expect(trendDomain([{ points: [] }])).toEqual({ min: 0, max: 1 });
+    expect(trendLabelIndices(5)).toEqual([0, 1, 2, 3, 4]);
+    expect(trendLabelIndices(7)).toEqual([0, 2, 4, 6]);
+    expect(trendLabelIndices(30)).toEqual([0, 6, 12, 18, 24, 29]);
+    expect(trendLabelIndices(0)).toEqual([]);
+  });
+
+  it("条形长度按绝对值最大的那一项算满格，负数从零轴往左，可按大小排序", () => {
+    const { display, span, zeroAt } = prepareBarItems([
+      { label: "甲", value: 10, raw_value: "10" },
+      { label: "乙", value: -5, raw_value: "-5" },
+      { label: "丙", value: 5, raw_value: "5" },
+    ], "件", "desc");
+    expect(span).toBe(15);
+    expect(zeroAt).toBeCloseTo(2 / 3);
+    expect(display.map((item) => item.label)).toEqual(["甲", "丙", "乙"]);
+    expect(display[0]).toMatchObject({ valueText: "10 件", ratio: 2 / 3, start: 2 / 3 });
+    expect(display[2]).toMatchObject({ valueText: "-5 件", ratio: 1 / 3 });
+    expect(display[2]!.start).toBeCloseTo(1 / 3);
+    const asc = prepareBarItems([{ label: "甲", value: 10 }, { label: "乙", value: 2 }], undefined, "asc");
+    expect(asc.display.map((item) => item.label)).toEqual(["乙", "甲"]);
   });
 });

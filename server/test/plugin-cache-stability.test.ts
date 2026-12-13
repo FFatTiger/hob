@@ -266,9 +266,26 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
   const savedEnv = {
     PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
     PI_MEMORY_DIR: process.env.PI_MEMORY_DIR,
-    LORE_HOME: process.env.LORE_HOME,
+    PI_MEMORY_BACKEND: process.env.PI_MEMORY_BACKEND,
+    PI_MEMORY_RECALL_INJECT: process.env.PI_MEMORY_RECALL_INJECT,
+    PI_MEMORY_WATCH: process.env.PI_MEMORY_WATCH,
     PI_MEMORY_IMPORT_LEGACY: process.env.PI_MEMORY_IMPORT_LEGACY,
     PI_MEMORY_AUTO_CAPTURE: process.env.PI_MEMORY_AUTO_CAPTURE,
+    PI_MEMORY_AUTO_DREAM: process.env.PI_MEMORY_AUTO_DREAM,
+    PI_MEMORY_EMBEDDING_BASE_URL: process.env.PI_MEMORY_EMBEDDING_BASE_URL,
+    PI_MEMORY_EMBEDDING_MODEL: process.env.PI_MEMORY_EMBEDDING_MODEL,
+    PI_MEMORY_EMBEDDING_API_KEY: process.env.PI_MEMORY_EMBEDDING_API_KEY,
+    PI_MEMORY_EMBEDDING_TIMEOUT_MS: process.env.PI_MEMORY_EMBEDDING_TIMEOUT_MS,
+    PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL: process.env.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL,
+    PI_MEMORY_CAPTURE_EXTRACTOR_MODEL: process.env.PI_MEMORY_CAPTURE_EXTRACTOR_MODEL,
+    PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV: process.env.PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV,
+    PI_MEMORY_CAPTURE_EXTRACTOR_TIMEOUT_MS: process.env.PI_MEMORY_CAPTURE_EXTRACTOR_TIMEOUT_MS,
+    MEM0_API_KEY: process.env.MEM0_API_KEY,
+    MEM0_ORG_ID: process.env.MEM0_ORG_ID,
+    MEM0_PROJECT_ID: process.env.MEM0_PROJECT_ID,
+    MEM0_OSS_BASE_URL: process.env.MEM0_OSS_BASE_URL,
+    MEM0_OSS_API_KEY: process.env.MEM0_OSS_API_KEY,
+    LORE_HOME: process.env.LORE_HOME,
   };
 
   let home = "";
@@ -501,6 +518,106 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
       sameFirstMessage: true,
       isHistoryPrefix: true,
     });
+  }, 30_000);
+
+  it("本地记忆存在每日日志与 >2KB MEMORY.md 时，多轮不同查询下动态召回仅注入用户上下文，body.system 保持字节稳定", async () => {
+    const memDir = join(home, "system", "memory");
+    const formatDate = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const today = new Date();
+    const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+    const todayStr = formatDate(today);
+    const yesterdayStr = formatDate(yesterday);
+
+    const largeMemoryLines = [
+      "# Memory",
+      "",
+      "## Preferences",
+      `- ${memoryFact} <!-- m:id=mem_core00000001;c=${todayStr};status=active -->`,
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `- Preference item ${i + 1}: keep technical design documents concise with explicit rollback steps and benchmark tables for review round ${i + 1}. <!-- m:id=mem_pref000000${String(i).padStart(2, "0")};c=${todayStr};status=active -->`,
+      ),
+      "",
+      "## Architecture Decisions",
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `- Decision record ${i + 1}: isolate background job workers with bounded memory limits, structured JSON audit logs, and deterministic retry policy #${i + 1}. <!-- m:id=mem_arch000000${String(i).padStart(2, "0")};c=${todayStr};status=active -->`,
+      ),
+      "",
+      "## Deployment Runbooks",
+      `- Canary rollout requires verifying deploy-canary-token-alpha checksum and health endpoint before promoting traffic. <!-- m:id=mem_dep000000001;c=${todayStr};status=active -->`,
+      `- PostgreSQL archive retention follows postgres-wal-retention-beta policy with 14-day point-in-time recovery windows. <!-- m:id=mem_dep000000002;c=${todayStr};status=active -->`,
+      `- Redis failover requires redis-sentinel-quorum-gamma set to 2 out of 3 sentinel nodes across separate racks. <!-- m:id=mem_dep000000003;c=${todayStr};status=active -->`,
+      "",
+    ];
+    const largeMemory = largeMemoryLines.join("\n");
+    expect(Buffer.byteLength(largeMemory, "utf8")).toBeGreaterThan(2048);
+
+    writeFileSync(join(memDir, "MEMORY.md"), largeMemory);
+    writeFileSync(
+      join(memDir, `${yesterdayStr}.md`),
+      `# ${yesterdayStr}\n\n- Investigated daily-incident-kube-oom-yesterday caused by unbounded worker cache buffer.\n`,
+    );
+    writeFileSync(
+      join(memDir, `${todayStr}.md`),
+      `# ${todayStr}\n\n- Reviewed daily-standup-graphql-timeout-today mitigation plan with upstream gateway team.\n`,
+    );
+
+    const heavyAssistant: Assistant = {
+      ...runtime.store.assistant("hob")!,
+      id: "local-large-cache",
+      name: "架构顾问",
+      duty: "系统设计与发布评审",
+      primary: false,
+      pinned: false,
+      sprite: "page",
+    };
+    runtime.store.saveAssistant(heavyAssistant);
+    runtime.router.releaseSessions();
+
+    const start = captured.length;
+    const prompts = [
+      "第一轮：帮我核对 deploy-canary-token-alpha 的发布检查步骤",
+      "第二轮：回顾一下昨天 daily-incident-kube-oom-yesterday 的根因",
+      "第三轮：确认 postgres-wal-retention-beta 和 redis-sentinel-quorum-gamma 约定",
+      "第四轮：结合今天 daily-standup-graphql-timeout-today 给个下一步建议",
+    ];
+    for (const promptText of prompts) {
+      await runtime.router.send("local-large-cache", { text: promptText });
+      await runtime.router.waitIdle("local-large-cache", 20_000);
+    }
+
+    const turns = captured.slice(start);
+    expect(turns).toHaveLength(prompts.length);
+
+    // systemPrompt 含静态核心，绝不含动态 recall 或每日日志段落
+    const sys0 = extractSystemText(turns[0]!.body.system);
+    expect(sys0).toContain("## Long-term Memory");
+    expect(sys0).not.toContain("<!-- pi-memory-recall -->");
+    expect(sys0).not.toContain("## Recent Context");
+    expect(sys0).not.toContain("daily-incident-kube-oom-yesterday");
+    expect(sys0).not.toContain("daily-standup-graphql-timeout-today");
+
+    // 验证动态召回/每日日志确实通过用户上下文消息注入（PI_MEMORY_RECALL_INJECT=user 生效）
+    const allMessagesJson = JSON.stringify(turns.map((t) => t.body.messages));
+    expect(allMessagesJson).toContain("daily-incident-kube-oom-yesterday");
+    expect(allMessagesJson).toContain("daily-standup-graphql-timeout-today");
+    expect(allMessagesJson).toContain("deploy-canary-token-alpha");
+
+    // 4 轮不同查询之间 body.system 严格字节一致，缓存键与历史前缀完全稳定
+    for (let i = 0; i < turns.length - 1; i++) {
+      const cmp = compareContinuation(turns[i]!, turns[i + 1]!);
+      expect(cmp, `large local memory turn ${i + 1} -> ${i + 2}`).toMatchObject({
+        sameSystem: true,
+        sameTools: true,
+        sameFirstMessage: true,
+        sameConversationKey: true,
+        isHistoryPrefix: true,
+      });
+    }
   }, 30_000);
 
   it("Kioku 模式下多轮与 releaseSessions() 重开后 body.system 字节一致，episodes 仅首轮注入用户消息不进 system", async () => {

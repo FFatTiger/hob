@@ -1,5 +1,7 @@
 // 本地记忆（local / @tea-agent/pi-agent-memory）适配器：
-// 收编 PI_MEMORY_DIR、PI_MEMORY_IMPORT_LEGACY=1、PI_MEMORY_AUTO_CAPTURE=0、工具分类以及 MEMORY.md 纯解析。
+// 收编 PI_MEMORY_DIR、纯本地环境隔离（中和 PI_MEMORY_BACKEND / PI_MEMORY_EMBEDDING_* / PI_MEMORY_CAPTURE_EXTRACTOR_* / MEM0_* 与 settings.json 覆盖）、
+// 插件开关（PI_MEMORY_RECALL_INJECT=user、PI_MEMORY_WATCH=0、PI_MEMORY_AUTO_CAPTURE=0、PI_MEMORY_AUTO_DREAM=0、PI_MEMORY_IMPORT_LEGACY=1）、
+// 工具分类以及 MEMORY.md（含新格式 <!-- m:... --> 与 status=superseded 过滤）纯解析。
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +15,99 @@ export const LOCAL_MEMORY_MAX_BYTES = 2 * 1024 * 1024;
 const LOCAL_MEMORY_STAMP_RE =
   /^<!-- (?:(last updated: )?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})|HANDOFF (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})) \[([^\]\r\n]+)\] -->$/;
 const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})/;
+const LEGACY_ENTRY_MARKER_RE = /[ \t]*<!--\s*c:(\d{4}-\d{2}-\d{2})\s*-->[ \t]*$/;
+const EXTENDED_ENTRY_MARKER_RE = /[ \t]*<!--\s*m:([^>]+?)\s*-->[ \t]*$/;
+const ENTRY_MARKER_GLOBAL_RE = /[ \t]*<!--\s*(?:c:\d{4}-\d{2}-\d{2}|m:[^>]+?)\s*-->/g;
+const SECTION_META_COMMENT_RE = /^<!--\s*(?:created:\s*\d{4}-\d{2}-\d{2}|tags:\s*[^>]*?)\s*-->$/;
+const TOP_LEVEL_BULLET_RE = /^[-*+]\s+(.*)$/;
+const ANY_BULLET_RE = /^\s*(?:[-*+]|\d+\.)\s+(.*)$/;
+
+/** 启动时必须清洗的外部后端/向量/抽取器前缀（避免从终端继承并触发外呼 HTTP）。 */
+const LOCAL_MEMORY_SCRUB_ENV_PREFIXES = [
+  "PI_MEMORY_EMBEDDING_",
+  "PI_MEMORY_CAPTURE_EXTRACTOR_",
+  "MEM0_",
+] as const;
+
+/** 启动及扩展加载均强制锁定的本地记忆开关：纯本地模式、用户消息注入召回、禁用 watch/自动沉淀/自动 Dream、首次幂等导入旧数据。 */
+const LOCAL_MEMORY_LOCKED_ENV: Readonly<Record<string, string>> = {
+  PI_MEMORY_BACKEND: "local",
+  PI_MEMORY_RECALL_INJECT: "user",
+  PI_MEMORY_WATCH: "0",
+  PI_MEMORY_AUTO_CAPTURE: "0",
+  PI_MEMORY_AUTO_DREAM: "0",
+  PI_MEMORY_IMPORT_LEGACY: "1",
+};
+
+/**
+ * 扩展加载前显式置空的外部端点变量：
+ * `@tea-agent/pi-agent-memory` 的 `cfg.ts` 使用 `process.env[k] ?? settings.xxx`，
+ * 设为空串 "" 可同时中和环境残留与 `PI_CODING_AGENT_DIR/settings.json` 中的覆盖项，确保绝不触发外呼 HTTP。
+ */
+const LOCAL_MEMORY_NEUTRALIZE_ENV: Readonly<Record<string, string>> = {
+  PI_MEMORY_EMBEDDING_BASE_URL: "",
+  PI_MEMORY_EMBEDDING_MODEL: "",
+  PI_MEMORY_EMBEDDING_API_KEY: "",
+  PI_MEMORY_EMBEDDING_TIMEOUT_MS: "",
+  PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL: "",
+  PI_MEMORY_CAPTURE_EXTRACTOR_MODEL: "",
+  PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV: "",
+  PI_MEMORY_CAPTURE_EXTRACTOR_TIMEOUT_MS: "",
+  MEM0_API_KEY: "",
+  MEM0_ORG_ID: "",
+  MEM0_PROJECT_ID: "",
+  MEM0_OSS_BASE_URL: "",
+  MEM0_OSS_API_KEY: "",
+};
+
+const LOCAL_SCRUB_ENV_VARS = [
+  ...Object.keys(LOCAL_MEMORY_LOCKED_ENV),
+  ...Object.keys(LOCAL_MEMORY_NEUTRALIZE_ENV),
+];
+
+function scrubLocalMemoryEnv(env: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(env)) {
+    if (LOCAL_MEMORY_SCRUB_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+      delete env[key];
+    }
+  }
+}
+
+interface EntryMarkerInfo {
+  text: string;
+  created?: string;
+  superseded: boolean;
+}
+
+function splitEntryMetadata(raw: string): EntryMarkerInfo {
+  const ext = EXTENDED_ENTRY_MARKER_RE.exec(raw);
+  if (ext) {
+    let created: string | undefined;
+    let superseded = false;
+    for (const part of ext[1]!.split(";")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      const value = trimmed.slice(eq + 1).trim();
+      if (key === "c" && /^\d{4}-\d{2}-\d{2}$/.test(value)) created = value;
+      else if (key === "status" && value === "superseded") superseded = true;
+    }
+    const text = raw.slice(0, ext.index).replace(ENTRY_MARKER_GLOBAL_RE, "").trimEnd();
+    return { text, ...(created ? { created } : {}), superseded };
+  }
+  const legacy = LEGACY_ENTRY_MARKER_RE.exec(raw);
+  if (legacy) {
+    const text = raw.slice(0, legacy.index).replace(ENTRY_MARKER_GLOBAL_RE, "").trimEnd();
+    return { text, created: legacy[1], superseded: false };
+  }
+  return { text: raw.replace(ENTRY_MARKER_GLOBAL_RE, "").trimEnd(), superseded: false };
+}
+
+function stripInlineEntryMarkers(text: string): string {
+  return text.replace(ENTRY_MARKER_GLOBAL_RE, "");
+}
 
 export interface ParsedLocalMemoryEntry {
   title: string;
@@ -73,7 +168,154 @@ function countTopLevelH2(lines: readonly string[]): number {
   return count;
 }
 
-function splitUnstampedMarkdown(text: string): string[] {
+function hasTopLevelBullet(lines: readonly string[]): boolean {
+  let fence: FenceState | null = null;
+  for (const line of lines) {
+    const nextFence = updateFenceState(line, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+    if (!inFence && TOP_LEVEL_BULLET_RE.test(line)) return true;
+  }
+  return false;
+}
+
+interface RawChunk {
+  body: string;
+  stamp?: string;
+}
+
+/**
+ * 解析单个无戳 Markdown 片段（整篇无 ## 文档或单个 ## 章节正文）：
+ * - 含顶层无序列表条目（`@tea-agent/pi-agent-memory` 的 `- item <!-- m:... -->` 或手工列表）时，
+ *   按条拆分为独立记录，剥离 `<!-- m:... -->`/`<!-- c:... -->` 与 `<!-- created/tags -->` 元数据，
+ *   并排除 `status=superseded` 条目及其缩进续行；
+ * - 无列表条目时按原样保留（有 `##` 标题则保留整节；无 `##` 标题则按代码块外空行分段）。
+ */
+function parseSectionLines(sectionLines: readonly string[], heading?: string): RawChunk[] {
+  if (!hasTopLevelBullet(sectionLines)) {
+    const cleanedLines: string[] = [];
+    let fence: FenceState | null = null;
+    for (const line of sectionLines) {
+      const nextFence = updateFenceState(line, fence);
+      const inFence = fence !== null || nextFence !== null;
+      fence = nextFence;
+      if (inFence) {
+        cleanedLines.push(line);
+        continue;
+      }
+      if (SECTION_META_COMMENT_RE.test(line.trim())) continue;
+      cleanedLines.push(stripInlineEntryMarkers(line).trimEnd());
+    }
+    if (heading) {
+      const body = cleanedLines.join("\n").trim();
+      return body ? [{ body: `${heading}\n${body}` }] : [];
+    }
+    const chunks: RawChunk[] = [];
+    let current: string[] = [];
+    let paraFence: FenceState | null = null;
+    for (const line of cleanedLines) {
+      const nextFence = updateFenceState(line, paraFence);
+      const inFence = paraFence !== null || nextFence !== null;
+      paraFence = nextFence;
+      if (!inFence && line.trim() === "") {
+        if (current.length > 0) {
+          const joined = current.join("\n").trim();
+          if (joined) chunks.push({ body: joined });
+          current = [];
+        }
+      } else {
+        current.push(line);
+      }
+    }
+    const tail = current.join("\n").trim();
+    if (tail) chunks.push({ body: tail });
+    return chunks;
+  }
+
+  const chunks: RawChunk[] = [];
+  let fence: FenceState | null = null;
+  let proseLines: string[] = [];
+  let currentBullet: { lines: string[]; created?: string; superseded: boolean } | null = null;
+
+  const flushProse = () => {
+    const joined = proseLines.join("\n").trim();
+    proseLines = [];
+    if (!joined) return;
+    chunks.push({ body: heading && chunks.length === 0 ? `${heading}\n${joined}` : joined });
+  };
+
+  const flushBullet = () => {
+    if (!currentBullet) return;
+    const bullet = currentBullet;
+    currentBullet = null;
+    if (bullet.superseded) return;
+    while (bullet.lines.length > 0 && bullet.lines[bullet.lines.length - 1]!.trim() === "") {
+      bullet.lines.pop();
+    }
+    const joined = bullet.lines.join("\n").trim();
+    if (!joined) return;
+    chunks.push({
+      body: joined,
+      ...(bullet.created ? { stamp: bullet.created } : {}),
+    });
+  };
+
+  for (const line of sectionLines) {
+    const nextFence = updateFenceState(line, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+    if (inFence) {
+      if (currentBullet) {
+        if (!currentBullet.superseded) currentBullet.lines.push(line);
+      } else {
+        proseLines.push(line);
+      }
+      continue;
+    }
+    if (SECTION_META_COMMENT_RE.test(line.trim())) continue;
+
+    const bulletMatch = TOP_LEVEL_BULLET_RE.exec(line);
+    if (bulletMatch) {
+      flushProse();
+      flushBullet();
+      const info = splitEntryMetadata(bulletMatch[1]!);
+      const firstLine = info.text.trim();
+      currentBullet = {
+        lines: firstLine ? [firstLine] : [],
+        ...(info.created ? { created: info.created } : {}),
+        superseded: info.superseded,
+      };
+      continue;
+    }
+
+    if (line.trim() === "") {
+      if (currentBullet) {
+        if (!currentBullet.superseded) currentBullet.lines.push("");
+      } else if (proseLines.length > 0) {
+        proseLines.push("");
+      }
+      continue;
+    }
+
+    if (/^[ \t]+/.test(line)) {
+      if (currentBullet) {
+        if (!currentBullet.superseded) currentBullet.lines.push(stripInlineEntryMarkers(line).trimEnd());
+      } else {
+        proseLines.push(stripInlineEntryMarkers(line).trimEnd());
+      }
+      continue;
+    }
+
+    flushBullet();
+    proseLines.push(stripInlineEntryMarkers(line).trimEnd());
+  }
+
+  flushProse();
+  flushBullet();
+  return chunks;
+}
+
+function splitUnstampedMarkdown(text: string): RawChunk[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
   // 去掉开头的单个一级标题（如 "# Memory" / "# Long-Term Memory"）
@@ -87,52 +329,147 @@ function splitUnstampedMarkdown(text: string): string[] {
   const body = bodyLines.join("\n").trim();
   if (!body) return [];
 
-  // 若存在围栏代码块外的 ## 标题，优先按 ## 分块（不切开围栏代码块）
+  // 若存在围栏代码块外的 ## 标题，先按 ## 分节，再在节内按列表项拆条（不切开围栏代码块）
   if (countTopLevelH2(bodyLines) > 0) {
-    const chunks: string[] = [];
-    let current: string[] = [];
+    const chunks: RawChunk[] = [];
+    let currentHeading: string | undefined;
+    let currentLines: string[] = [];
     let fence: FenceState | null = null;
+    const flushSection = () => {
+      if (!currentHeading && currentLines.length === 0) return;
+      chunks.push(...parseSectionLines(currentLines, currentHeading));
+    };
     for (const line of bodyLines) {
       const nextFence = updateFenceState(line, fence);
       const inFence = fence !== null || nextFence !== null;
       fence = nextFence;
-      if (!inFence && /^##\s+/.test(line) && current.length > 0) {
-        const joined = current.join("\n").trim();
-        if (joined) chunks.push(joined);
-        current = [line];
+      if (!inFence && /^##\s+/.test(line)) {
+        flushSection();
+        currentHeading = line.trim();
+        currentLines = [];
       } else {
-        current.push(line);
+        currentLines.push(line);
       }
     }
-    const tail = current.join("\n").trim();
-    if (tail) chunks.push(tail);
+    flushSection();
     return chunks;
   }
 
-  // 无 ## 标题时按代码块外的连续空行分段（不切开围栏代码块内部的空行）
-  const chunks: string[] = [];
-  let current: string[] = [];
+  return parseSectionLines(bodyLines);
+}
+
+/**
+ * 清理用于一次性提示词（如首页动态）的本地 MEMORY.md：
+ * 剥离 `<!-- m:... -->` / `<!-- c:... -->` / `<!-- created:... -->` / `<!-- tags:... -->` 元数据，
+ * 排除 `status=superseded` 条目及其缩进续行，并裁掉被清空的空 `##` 章节。
+ */
+export function sanitizeLocalPromptMemory(markdown: string): string {
+  const normalized = markdown.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "").trim();
+  if (!normalized) return "";
+
+  const cleanLines = (lines: readonly string[]): string[] => {
+    const out: string[] = [];
+    let fence: FenceState | null = null;
+    let skippingSuperseded = false;
+    let supersededIndent = 0;
+
+    for (const line of lines) {
+      const nextFence = updateFenceState(line, fence);
+      const inFence = fence !== null || nextFence !== null;
+      fence = nextFence;
+      if (inFence) {
+        if (!skippingSuperseded) out.push(line);
+        continue;
+      }
+
+      const trimmed = line.trim();
+      if (SECTION_META_COMMENT_RE.test(trimmed)) continue;
+
+      const indent = line.length - line.trimStart().length;
+      if (skippingSuperseded) {
+        if (trimmed === "" || indent > supersededIndent) continue;
+        skippingSuperseded = false;
+      }
+
+      if (ANY_BULLET_RE.test(line)) {
+        const info = splitEntryMetadata(line);
+        if (info.superseded) {
+          skippingSuperseded = true;
+          supersededIndent = indent;
+          continue;
+        }
+        const cleaned = info.text.trimEnd();
+        if (cleaned.replace(/^\s*(?:[-*+]|\d+\.)\s*/, "").trim().length > 0) {
+          out.push(cleaned);
+        }
+        continue;
+      }
+
+      out.push(stripInlineEntryMarkers(line).trimEnd());
+    }
+
+    // 折叠连续空行并裁掉首尾空行
+    const compacted: string[] = [];
+    for (const line of out) {
+      if (line.trim() === "") {
+        if (compacted.length > 0 && compacted[compacted.length - 1] !== "") compacted.push("");
+      } else {
+        compacted.push(line);
+      }
+    }
+    while (compacted.length > 0 && compacted[compacted.length - 1] === "") compacted.pop();
+    return compacted;
+  };
+
+  const rawLines = normalized.split("\n");
+  const preambleRaw: string[] = [];
+  const sectionsRaw: Array<{ heading: string; lines: string[] }> = [];
+  let currentSection: { heading: string; lines: string[] } | null = null;
   let fence: FenceState | null = null;
-  for (const line of bodyLines) {
+
+  for (const line of rawLines) {
     const nextFence = updateFenceState(line, fence);
     const inFence = fence !== null || nextFence !== null;
     fence = nextFence;
-    if (!inFence && line.trim() === "") {
-      if (current.length > 0) {
-        const joined = current.join("\n").trim();
-        if (joined) chunks.push(joined);
-        current = [];
-      }
+    if (!inFence && /^##\s+/.test(line)) {
+      currentSection = { heading: line.trimEnd(), lines: [] };
+      sectionsRaw.push(currentSection);
+    } else if (currentSection) {
+      currentSection.lines.push(line);
     } else {
-      current.push(line);
+      preambleRaw.push(line);
     }
   }
-  const tail = current.join("\n").trim();
-  if (tail) chunks.push(tail);
-  return chunks;
+
+  const keptSections: string[] = [];
+  for (const section of sectionsRaw) {
+    const cleaned = cleanLines(section.lines);
+    if (cleaned.length === 0) continue;
+    keptSections.push(`${section.heading}\n${cleaned.join("\n")}`);
+  }
+
+  const cleanedPreamble = cleanLines(preambleRaw);
+  const preambleHasContent = cleanedPreamble.some((line) => line.trim() !== "" && !/^#\s+/.test(line.trim()));
+
+  if (keptSections.length === 0) {
+    return preambleHasContent ? cleanedPreamble.join("\n").trim() : "";
+  }
+
+  const parts: string[] = [];
+  if (cleanedPreamble.length > 0) parts.push(cleanedPreamble.join("\n"));
+  parts.push(...keptSections);
+  return parts.join("\n\n").trim();
 }
 
-/** 仅解析 MEMORY.md：按 pi-memory 时间戳注释拆条；兼容 overwrite 模式（单顶头 last updated + 多 ## 按章节拆条）；兜底按 ## 或空行分段且不切开围栏代码块。 */
+/**
+ * 仅解析 MEMORY.md：
+ * - 兼容旧 pi-memory 时间戳注释拆条及 overwrite 模式（单顶头 last updated + 多 ## 按章节拆条）；
+ * - 支持 `@tea-agent/pi-agent-memory` 新格式：剥离 `<!-- m:... -->` / `<!-- c:... -->` 元数据，
+ *   排除 `status=superseded` 条目，并按列表项（而非整节 `##`）拆分为独立条目，避免 Kioku 导入触发 50 KB 截断；
+ * - 哈希兼容性说明：单行旧条目经 legacy-import 迁入后剥离 `- ` 与元数据得到的正文与原正文一致，
+ *   `system/kioku/migrated-local.json` 的 SHA-256 哈希可自动继续命中；多行旧条目若在 legacy-import 中被拆为多条列表项，
+ *   其按条计算的哈希将不同于旧多行块哈希。
+ */
 export function parseLocalMemoryEntries(markdown: string): ParsedLocalMemoryEntry[] {
   const normalized = markdown.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "").trim();
   if (!normalized) return [];
@@ -153,7 +490,7 @@ export function parseLocalMemoryEntries(markdown: string): ParsedLocalMemoryEntr
       rawBlocks.push({ body: joined, stamp: currentStamp, isLastUpdated: currentIsLastUpdated });
     } else {
       for (const chunk of splitUnstampedMarkdown(joined)) {
-        rawBlocks.push({ body: chunk });
+        rawBlocks.push(chunk);
       }
     }
   };
@@ -177,7 +514,7 @@ export function parseLocalMemoryEntries(markdown: string): ParsedLocalMemoryEntr
   flush();
 
   // pi-memory overwrite 模式：整份文件仅顶部有一行 `<!-- last updated: ... -->`，下面有多个 `## ` 章节
-  const expanded: Array<{ body: string; stamp?: string }> = [];
+  const expanded: RawChunk[] = [];
   if (
     stampCount === 1 &&
     rawBlocks.length === 1 &&
@@ -187,11 +524,13 @@ export function parseLocalMemoryEntries(markdown: string): ParsedLocalMemoryEntr
   ) {
     const stamp = rawBlocks[0]!.stamp;
     for (const chunk of splitUnstampedMarkdown(rawBlocks[0]!.body)) {
-      expanded.push({ body: chunk, stamp });
+      expanded.push({ body: chunk.body, stamp: chunk.stamp ?? stamp });
     }
   } else {
     for (const block of rawBlocks) {
-      expanded.push({ body: block.body, ...(block.stamp ? { stamp: block.stamp } : {}) });
+      const cleaned = stripInlineEntryMarkers(block.body).trim();
+      if (!cleaned) continue;
+      expanded.push({ body: cleaned, ...(block.stamp ? { stamp: block.stamp } : {}) });
     }
   }
 
@@ -289,10 +628,19 @@ const LOCAL_PROMPT_LINES = [
 
 export class LocalMemoryAdapter implements MemoryProviderAdapter {
   readonly id = "local" as const;
-  readonly meta = { defaultPriority: 0 };
+  readonly meta = {
+    scrubEnvVars: LOCAL_SCRUB_ENV_VARS,
+    defaultPriority: 0,
+  };
 
   applyBootEnv(home: string, env: NodeJS.ProcessEnv): void {
+    scrubLocalMemoryEnv(env);
     env.PI_MEMORY_DIR = memoryDir(home);
+    Object.assign(env, LOCAL_MEMORY_LOCKED_ENV);
+  }
+
+  scrubShellEnv(env: NodeJS.ProcessEnv): void {
+    scrubLocalMemoryEnv(env);
   }
 
   isConfigured(): boolean {
@@ -306,8 +654,9 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
   async readPromptMemory(home: string): Promise<string | undefined> {
     const file = join(memoryDir(home), "MEMORY.md");
     if (isSymlinkPath(memoryDir(home)) || isSymlinkPath(file) || !existsSync(file)) return undefined;
-    const raw = readUtf8BoundedLines(file, 32 * 1024);
-    const text = raw?.trim();
+    const raw = readUtf8BoundedLines(file, 64 * 1024);
+    if (!raw) return undefined;
+    const text = sanitizeLocalPromptMemory(raw);
     return text ? text.slice(0, 8_000) : undefined;
   }
 
@@ -315,13 +664,15 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
     return ["memory_*"];
   }
 
-  getExtensionSpec(): MemoryExtensionSpec {
+  getExtensionSpec(home = ""): MemoryExtensionSpec {
     return {
       path: bundledPluginEntry("@tea-agent/pi-agent-memory"),
-      // 首次加载由插件幂等导入旧 pi-memory 数据；关闭插件自动沉淀，由助手按需显式调用工具写入
+      // 强制锁定纯本地模式：关闭 watch / 自动沉淀 / 自动 Dream、每轮动态召回注入到用户消息以保提示词缓存稳定、
+      // 首次加载幂等迁移旧 pi-memory 数据，并显式中和环境变量及 settings.json 中的外部后端/向量/抽取器配置。
       env: {
-        PI_MEMORY_IMPORT_LEGACY: "1",
-        PI_MEMORY_AUTO_CAPTURE: "0",
+        ...(home ? { PI_MEMORY_DIR: memoryDir(home) } : {}),
+        ...LOCAL_MEMORY_LOCKED_ENV,
+        ...LOCAL_MEMORY_NEUTRALIZE_ENV,
       },
     };
   }

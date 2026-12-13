@@ -14,7 +14,7 @@ Hob 的长期记忆让所有助手共用同一份记忆库：记住用户的背�
 ## 怎么用
 
 1. **选择提供者（设置 → 记忆）**：
-   - **本地记忆**：无需外部服务，由 `@tea-agent/pi-agent-memory` 驱动，数据保存在本地 `MEMORY.md` 及每日日志中，支持混合检索与每轮自动召回；首次加载时会自动幂等迁移旧版 `pi-memory` 数据并备份为 `MEMORY.pi-memory.bak`，点选保存即可启用。
+   - **本地记忆**：无需外部服务，由 `@tea-agent/pi-agent-memory` 驱动并强制锁定为纯本地模式（不发起任何外呼网络请求），数据保存在 `HOB_HOME/system/memory` 的 `MEMORY.md` 及每日日志中，使用内置 SQLite FTS5 关键词检索与每轮自动召回（动态召回注入用户上下文以保持提示词缓存稳定，并关闭文件监听与后台自动沉淀/Dream：`PI_MEMORY_BACKEND=local`、`PI_MEMORY_RECALL_INJECT=user`、`PI_MEMORY_WATCH=0`、`PI_MEMORY_AUTO_CAPTURE=0`、`PI_MEMORY_AUTO_DREAM=0`、`PI_MEMORY_IMPORT_LEGACY=1`，同时屏蔽 `PI_MEMORY_EMBEDDING_*` / `PI_MEMORY_CAPTURE_EXTRACTOR_*` / `MEM0_*`）；首次加载时会自动幂等迁移旧版 `pi-memory` 数据并备份为 `MEMORY.pi-memory.bak`，点选保存即可启用。
    - **Kioku**：填写服务地址，然后点「通过浏览器授权登录」（设备授权）或展开「手动填写 API Key」，完成后点「测试连接」并保存启用。
      - 接好 Kioku 后，可从这里看到权限（读写/只读）、允许场域、版本、「在 Kioku 中管理记忆」入口，以及待整理记忆提醒。
      - 若本地 `MEMORY.md` 里已有记录，会出现「导入本地记忆 → 一键导入到 Kioku」，原本地文件只读保留，随时可切回。

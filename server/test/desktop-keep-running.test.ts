@@ -2,18 +2,25 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { statSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "../../shared/i18n.ts";
 import type { DesktopScreen } from "../../shared/types.ts";
 import { desktopScreensPath } from "../src/config.ts";
+import {
+  DESKTOP_LOCALE_CAPABILITY,
+  DESKTOP_PROXY_CAPABILITY,
+} from "../src/desktop-proxy.ts";
 import {
   DESKTOP_KEEP_RUNNING_CAPABILITY,
   DesktopScreenManager,
   MULTI_SCREEN_CAPABILITIES,
 } from "../src/desktop-screens.ts";
 import { createApp } from "../src/http.ts";
+import "../src/i18n/en/index.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
 
 afterEach(() => {
+  setLocale("zh-CN");
   vi.restoreAllMocks();
 });
 
@@ -411,6 +418,147 @@ describe("极简保持运行：Hob HTTP 代理、持久化、满屏让位保护�
       expect(fake.screens.get("hob")?.keepRunning).toBe(true);
       expect(fake.screens.get(scA.id)?.keepRunning).toBe(true);
       expect(restarted.isKeepRunning(scB.id)).toBe(true);
+    } finally {
+      await fake.close();
+      hob.close();
+    }
+  });
+
+  it("主屏首次唤醒在 healthLoaded=false 时先探测能力以首启带 keepRunning，旧镜像零干扰", async () => {
+    const fake = await startFakeKeepDesktopd({
+      initialScreens: [
+        { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, keepRunning: false },
+      ],
+    });
+    const hob = makeHob();
+    enableDesktop(hob, fake.url, fake.token);
+
+    try {
+      await hob.runtime.desktopScreens.refreshHealth();
+      await hob.runtime.desktopScreens.setScreenKeepRunning("hob", true);
+
+      // 模拟 Hob 重启后 healthLoaded === false，desktopd 侧暂无 keepRunning 标记
+      fake.screens.set("hob", { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, keepRunning: false });
+      fake.requests.length = 0;
+
+      const coldMgr = new DesktopScreenManager(hob.runtime);
+      expect(coldMgr.isHealthLoaded()).toBe(false);
+      expect(coldMgr.isKeepRunning("hob")).toBe(true);
+
+      await coldMgr.ensureScreenReady("hob", "screen");
+      const startReq = fake.requests.find((r) => r.method === "POST" && r.pathname === "/api/screens/hob/start");
+      expect(startReq?.body?.keepRunning).toBe(true);
+      expect(fake.screens.get("hob")?.keepRunning).toBe(true);
+
+      // 切换为旧镜像（无 screen-keep-running 能力）：首次唤醒主屏仍成功且不发 keepRunning
+      fake.setCapabilities(null);
+      fake.screens.set("hob", { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null });
+      fake.requests.length = 0;
+
+      const legacyMgr = new DesktopScreenManager(hob.runtime);
+      expect(legacyMgr.isHealthLoaded()).toBe(false);
+      await legacyMgr.ensureScreenReady("hob", "screen");
+      const legacyStartReq = fake.requests.find((r) => r.method === "POST" && r.pathname === "/api/screens/hob/start");
+      expect(legacyStartReq).toBeDefined();
+      expect(legacyStartReq?.body && "keepRunning" in legacyStartReq.body).toBe(false);
+    } finally {
+      await fake.close();
+      hob.close();
+    }
+  });
+
+  it("英文环境下真实 HTTP 报错返回英文，且带代理/时区/语言的长期屏与保持运行共存持久化", async () => {
+    const fake = await startFakeKeepDesktopd({
+      capabilities: [
+        ...MULTI_SCREEN_CAPABILITIES,
+        DESKTOP_KEEP_RUNNING_CAPABILITY,
+        DESKTOP_PROXY_CAPABILITY,
+        DESKTOP_LOCALE_CAPABILITY,
+        "desktop-apps",
+      ],
+      initialScreens: [
+        { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, keepRunning: false },
+      ],
+    });
+    const hob = makeHob();
+    enableDesktop(hob, fake.url, fake.token);
+    const app = createApp(hob.runtime, { home: hob.home });
+
+    try {
+      const cookie = await signIn(app);
+      await hob.runtime.desktopScreens.refreshHealth();
+
+      // 1. 长期屏同时配置独立登录 + 代理 + 时区 + 语言，开启 keepRunning 时透传脱敏环境且不含凭据
+      const scEnv = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "named",
+        name: "东京代理台",
+        loginIsolation: "isolated",
+        proxy: { protocol: "http", host: "127.0.0.1", port: 18080, hasAuth: true },
+        proxyCredentials: { username: "jp-user", password: "jp-secret-password" },
+        timezone: "Asia/Tokyo",
+        lang: "en-US",
+      });
+      await hob.runtime.desktopScreens.setScreenKeepRunning(scEnv.id, true);
+      const keepReq = fake.requests.find((r) => r.method === "PUT" && r.pathname === `/api/screens/${scEnv.id}/keep-running`);
+      expect(keepReq?.body).toMatchObject({
+        keepRunning: true,
+        isolated: true,
+        ephemeral: false,
+        timezone: "Asia/Tokyo",
+        lang: "en-US",
+        proxy: { protocol: "http", host: "127.0.0.1", port: 18080, hasAuth: true },
+      });
+      expect(JSON.stringify(keepReq?.body ?? {})).not.toContain("jp-secret-password");
+      expect(keepReq?.body && "proxyUrl" in keepReq.body).toBe(false);
+
+      // 重启后 desktop-screens.json 同时保留代理、时区、语言和 keepRunning
+      const restarted = new DesktopScreenManager(hob.runtime);
+      const metaAfterRestart = restarted.resolve(scEnv.id);
+      expect(metaAfterRestart?.keepRunning).toBe(true);
+      expect(metaAfterRestart?.timezone).toBe("Asia/Tokyo");
+      expect(metaAfterRestart?.lang).toBe("en-US");
+      expect(metaAfterRestart?.proxy).toMatchObject({ protocol: "http", host: "127.0.0.1", port: 18080, hasAuth: true });
+
+      // 2. 切换服务端语言为英文：真实 HTTP 报错返回英文翻译
+      setLocale("en");
+      const ep = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "ephemeral", name: "Audit" });
+
+      const mismatchRes = await app.request("/api/desktop/screens/hob/keep-running", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ screenId: scEnv.id, keepRunning: true }),
+      });
+      expect(mismatchRes.status).toBe(400);
+      expect((await mismatchRes.json() as { error: string }).error).toBe("Request body screen ID does not match the path.");
+
+      const badTypeRes = await app.request("/api/desktop/screens/hob/keep-running", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ keepRunning: "yes" }),
+      });
+      expect(badTypeRes.status).toBe(400);
+      expect((await badTypeRes.json() as { error: string }).error).toBe("keepRunning must be a boolean.");
+
+      const epRes = await app.request(`/api/desktop/screens/${ep.id}/keep-running`, {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ keepRunning: true }),
+      });
+      expect(epRes.status).toBe(409);
+      expect((await epRes.json() as { error: string }).error).toBe("Temporary screens cannot be kept running.");
+
+      fake.setCapabilities([...MULTI_SCREEN_CAPABILITIES]);
+      await hob.runtime.desktopScreens.refreshHealth();
+      const legacyRes = await app.request("/api/desktop/screens/hob/keep-running", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ keepRunning: true }),
+      });
+      expect(legacyRes.status).toBe(409);
+      expect((await legacyRes.json() as { error: string }).error).toBe(
+        "This cloud desktop image does not support keeping screens running. Upgrade the hob-desktop image.",
+      );
     } finally {
       await fake.close();
       hob.close();

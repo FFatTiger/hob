@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setLocale } from "../../../shared/i18n.ts";
 import type { GroupSummary, Job } from "../../../shared/types.ts";
+import "../i18n/en/index.ts";
 
 const data = vi.hoisted(() => ({
   sel: "hob" as string | null, gsel: null as string | null, panelStack: [] as any[], nowWide: false,
@@ -28,6 +30,7 @@ import { Panel } from "./Panel.tsx";
 const job = (status: Job["status"]): Job => ({ id: "j", assistantId: "hob", title: "示例任务", instruction: "", status, createdAt: "2026-01-01T00:00:00Z", endedAt: status === "done" ? "2026-01-01T01:00:00Z" : undefined, stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
 
 beforeEach(() => {
+  setLocale("zh-CN");
   data.sel = "hob";
   data.gsel = null;
   data.panelStack = [];
@@ -401,4 +404,43 @@ it("右栏屏幕开启「保持运行」且无任务活跃时简洁显示保持�
   };
   const activeTaskHtml = renderToStaticMarkup(<Panel page={null} />);
   expect(activeTaskHtml).toContain('class="now-live-text">独立登录 · 实时</span>');
+});
+
+afterEach(() => {
+  setLocale("zh-CN");
+});
+
+it("单屏主屏处于休眠态时，开启「保持运行」在右栏底部入口显示「保持运行 · 已休眠」，未开启仍显示「已休眠」", () => {
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", keepRunning: true },
+    ],
+    screens: [
+      { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, keepRunning: true },
+    ],
+    users: {},
+    connected: true,
+  };
+  const asleepKeepZh = renderToStaticMarkup(<Panel page={null} />);
+  expect(asleepKeepZh).toContain("<span>云桌面</span><small>保持运行 · 已休眠</small>");
+
+  setLocale("en");
+  const asleepKeepEn = renderToStaticMarkup(<Panel page={null} />);
+  expect(asleepKeepEn).toContain("<span>Cloud desktop</span><small>Keep running · Asleep</small>");
+  setLocale("zh-CN");
+
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+    ],
+    screens: [
+      { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, keepRunning: false },
+    ],
+    users: {},
+    connected: true,
+  };
+  const asleepPlainZh = renderToStaticMarkup(<Panel page={null} />);
+  expect(asleepPlainZh).toContain("<span>云桌面</span><small>已休眠</small>");
 });

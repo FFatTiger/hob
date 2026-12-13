@@ -355,15 +355,22 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
       await localeOnlyPage.context().close();
     }
 
-    // 3. 桌面顶栏（DesktopView）验证：零新增常驻按钮或色块，主屏无「更多」按钮，非主屏「更多」菜单显示只读脱敏环境摘要
+    // 区域摘要和保持运行共用「更多」，切换屏幕后同时更新。
     const { page: deskPage, errors: deskErrors } = await newPage(DESKTOP);
     try {
       await deskPage.goto(`${server.url}/?mock=1&mock_desktop=env#/settings/desktop`, { waitUntil: "load" });
       await deskPage.locator("button", { hasText: "打开桌面" }).click();
       await deskPage.waitForSelector(".desktop-overlay .desktop-bar");
 
-      // 主屏：无「更多」按钮，且顶栏内没有新增代理/时区胶囊
-      expect(await deskPage.locator(".desktop-bar .desktop-more-btn").count()).toBe(0);
+      // 主屏只有保持运行，不能删除，也不显示代理摘要。
+      const more = deskPage.locator(".desktop-bar .desktop-more-btn");
+      const menu = deskPage.locator("#desktop-more-menu");
+      const toggle = menu.getByRole("menuitemcheckbox");
+      await more.click();
+      await toggle.waitFor();
+      expect(await menu.getByRole("menuitem").count()).toBe(0);
+      expect(await menu.locator("[data-desktop-more-env]").count()).toBe(0);
+      await deskPage.keyboard.press("Escape");
       expect(await deskPage.locator(".desktop-bar").textContent()).not.toContain("Asia/Tokyo");
       expect(await deskPage.locator(".desktop-bar").textContent()).not.toContain("socks5://");
 
@@ -382,7 +389,28 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
       expect(envText).toContain("socks5://tokyo-gw.example.test:1080");
       expect(envText).toContain("Asia/Tokyo");
       expect(envText).toContain("ja-JP");
-      expect(await deskPage.locator('#desktop-more-menu button[role="menuitem"]').count()).toBe(1);
+      expect(await menu.getByRole("menuitem").count()).toBe(1);
+      expect(await toggle.getAttribute("aria-checked")).toBe("false");
+      await toggle.click();
+      await menu.locator('[role="menuitemcheckbox"][aria-checked="true"]').waitFor();
+      expect(await menu.innerText()).toContain("Asia/Tokyo");
+
+      const selectScreen = async (name: string) => {
+        await deskPage.keyboard.press("Escape");
+        await deskPage.locator(".desktop-bar button.desktop-open").click();
+        await deskPage.getByRole("option", { name }).click();
+        await more.click();
+        await menu.waitFor();
+      };
+      await selectScreen("欧洲多语言");
+      expect(await toggle.getAttribute("aria-checked")).toBe("false");
+      expect(await menu.innerText()).toContain("Europe/Berlin");
+      expect(await menu.innerText()).not.toContain("Asia/Tokyo");
+      await selectScreen("临时比价");
+      expect(await toggle.count()).toBe(0);
+      expect(await menu.innerText()).toContain("America/Los_Angeles");
+      await selectScreen("东京站点验收台");
+      expect(await toggle.getAttribute("aria-checked")).toBe("true");
       expect(deskErrors).toEqual([]);
     } finally {
       await deskPage.context().close();

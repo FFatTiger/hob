@@ -566,7 +566,9 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     ? (activeEphemeralJobTitle ? t("「{where}」正在用", { where: activeEphemeralJobTitle }) : t("实时"))
     : usedWhere
       ? t("「{where}」正在用", { where: usedWhere })
-      : t("空闲");
+      : deskOf.keepRunning
+        ? t("保持运行")
+        : t("空闲");
   const deskLabel = (() => {
     const parts: string[] = [];
     if (deskOnly && assistant && deskOf.status === "active") parts.push(assistant.name);
@@ -654,7 +656,13 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
           label,
           item.meta.kind === "ephemeral" ? t("临时屏幕") : "",
           item.meta.loginIsolation === "isolated" ? t("独立登录") : "",
-          item.status === "active" ? t("实时") : item.running ? t("运行中") : t("已休眠"),
+          item.status === "active"
+            ? t("实时")
+            : item.keepRunning
+              ? (item.running ? t("保持运行") : t("保持运行 · 已休眠"))
+              : item.running
+                ? t("运行中")
+                : t("已休眠"),
         ].filter(Boolean).join(" · ");
         return (
           <button
@@ -684,7 +692,11 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     : deskOf.meta?.kind === "ephemeral"
       ? t("云桌面 · {name}", { name: deskOf.meta.name || t("临时") })
       : t("云桌面 · {name}", { name: t("主屏") });
-  const asleepMeta = deskOf.meta?.loginIsolation === "isolated" ? t("独立登录 · 已休眠") : t("已休眠");
+  const asleepMeta = [
+    deskOf.meta?.loginIsolation === "isolated" ? t("独立登录") : "",
+    deskOf.keepRunning ? t("保持运行") : "",
+    t("已休眠"),
+  ].filter(Boolean).join(" · ");
 
   const deskBlock = <>
       {desk || multiScreen ? (

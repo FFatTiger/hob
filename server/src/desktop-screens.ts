@@ -49,8 +49,10 @@ import type { HobRuntime } from "./runtime.ts";
 
 export const SCREEN_ID_RE = /^[a-z0-9-]{1,64}$/;
 export const MULTI_SCREEN_CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral"] as const;
+export const DESKTOP_KEEP_RUNNING_CAPABILITY = "screen-keep-running";
 export const UPGRADE_DESKTOP_IMAGE_ERROR = "当前云桌面镜像版本不支持多屏幕或独立登录，请升级 hob-desktop 镜像。";
 export const PROXY_REQUIRES_ISOLATION_ERROR = "配置出口代理的屏幕必须使用独立登录（isolated: true），不能与主屏共享登录。";
+export const UPGRADE_DESKTOP_KEEP_RUNNING_ERROR = "当前云桌面镜像版本不支持屏幕保持运行，请升级 hob-desktop 镜像。";
 
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const ORPHAN_EPHEMERAL_STALE_MS = 5 * 60_000;
@@ -93,6 +95,7 @@ interface DesktopScreensFile {
   version: 1;
   screens: StoredDesktopScreen[];
   sessionBindings: Record<string, string>;
+  keepRunning?: Record<string, boolean>;
 }
 
 export interface CreateDesktopScreenInput {
@@ -184,7 +187,11 @@ function trimTitle(value: string): string {
   return [...value.replace(/[\r\n]+/g, " ").trim()].slice(0, 64).join("");
 }
 
-function toMeta(record: StoredDesktopScreen, resolvedProxy?: DesktopScreenProxyInfo): DesktopScreenMeta {
+function toMeta(
+  record: StoredDesktopScreen,
+  resolvedProxy?: DesktopScreenProxyInfo,
+  keepRunning = false,
+): DesktopScreenMeta {
   const proxy = resolvedProxy ?? (record.proxy ? { ...record.proxy } : undefined);
   return {
     id: record.id,
@@ -193,6 +200,7 @@ function toMeta(record: StoredDesktopScreen, resolvedProxy?: DesktopScreenProxyI
     ...(record.name !== undefined ? { name: record.name } : {}),
     ...(record.purpose !== undefined ? { purpose: record.purpose } : {}),
     loginIsolation: record.loginIsolation,
+    ...(keepRunning && record.kind !== "ephemeral" ? { keepRunning: true } : {}),
     ...(record.owner !== undefined ? { owner: cloneOwner(record.owner) } : {}),
     ...(record.instanceId !== undefined ? { instanceId: record.instanceId } : {}),
     ...(proxy !== undefined ? { proxy } : {}),
@@ -281,6 +289,11 @@ export class DesktopScreenManager {
   /** 仅持久化长期屏（named）绑定；临时屏绑定仅存内存 */
   private readonly sessionBindings = new Map<string, string>();
   private readonly ephemeralSessionBindings = new Map<string, string>();
+  /** 开启了「保持运行」的主屏/长期屏 ID 集合（持久化在 desktop-screens.json） */
+  private readonly keepRunningScreens = new Set<string>();
+  /** 按屏幕 ID 串行化 keepRunning 写请求，避免并发乱序 */
+  private readonly keepRunningLocks = new Map<string, Promise<unknown>>();
+  private readonly keepRunningVersion = new Map<string, number>();
   private healthLoaded = false;
   private _capabilities?: string[];
   private _maxScreens?: number;
@@ -322,6 +335,16 @@ export class DesktopScreenManager {
           }
         }
       }
+      if (parsed.keepRunning && typeof parsed.keepRunning === "object" && !Array.isArray(parsed.keepRunning)) {
+        for (const [screenId, enabled] of Object.entries(parsed.keepRunning)) {
+          if (SCREEN_ID_RE.test(screenId) && enabled === true) {
+            const stored = this.screens.get(screenId);
+            if (!stored || stored.kind !== "ephemeral") {
+              this.keepRunningScreens.add(screenId);
+            }
+          }
+        }
+      }
     } catch (error) {
       console.error(`读取云桌面屏幕注册表失败（${this.filePath}）：`, error instanceof Error ? error.message : String(error));
     }
@@ -333,6 +356,9 @@ export class DesktopScreenManager {
       version: 1,
       screens: [...this.screens.values()],
       sessionBindings: Object.fromEntries(this.sessionBindings.entries()),
+      ...(this.keepRunningScreens.size > 0
+        ? { keepRunning: Object.fromEntries([...this.keepRunningScreens].sort().map((id) => [id, true])) }
+        : {}),
     };
     const tmp = `${this.filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
@@ -346,11 +372,13 @@ export class DesktopScreenManager {
   }
 
   private primaryMeta(assistantId: string): DesktopScreenMeta {
+    const id = this.primaryScreenId(assistantId);
     return {
-      id: this.primaryScreenId(assistantId),
+      id,
       assistantId,
       kind: "primary",
       loginIsolation: "shared",
+      ...(this.keepRunningScreens.has(id) ? { keepRunning: true } : {}),
     };
   }
 
@@ -378,7 +406,11 @@ export class DesktopScreenManager {
   }
 
   private recordToMeta(record: StoredDesktopScreen): DesktopScreenMeta {
-    return toMeta(record, this.resolveLiveProxyInfo(record.proxy));
+    return toMeta(
+      record,
+      this.resolveLiveProxyInfo(record.proxy),
+      record.kind !== "ephemeral" && this.keepRunningScreens.has(record.id),
+    );
   }
 
   /** 全量活跃合法屏幕：隐式主屏 + 注册表中 active 的长期/临时屏。 */
@@ -425,6 +457,11 @@ export class DesktopScreenManager {
     named.sort(compareCreated);
     ephemeral.sort(compareCreated);
     return [this.primaryMeta(assistantId), ...named.map((r) => this.recordToMeta(r)), ...ephemeral.map((r) => this.recordToMeta(r))];
+  }
+
+  isKeepRunning(screenId: string): boolean {
+    const meta = this.resolve(screenId);
+    return Boolean(meta && meta.kind !== "ephemeral" && this.keepRunningScreens.has(screenId));
   }
 
   /** 读取会话当前绑定的屏幕；目标不存在或归属不匹配时自动清掉失效绑定并回退主屏。 */
@@ -531,6 +568,10 @@ export class DesktopScreenManager {
 
   supportsScreenLocale(): boolean {
     return this.hasCapability(DESKTOP_LOCALE_CAPABILITY);
+  }
+
+  supportsKeepRunning(): boolean {
+    return this.hasCapability(DESKTOP_KEEP_RUNNING_CAPABILITY);
   }
 
   /** 按所需能力集合校验 desktopd 镜像能力；缺项时明确提示升级，绝不静默降级。 */
@@ -644,6 +685,103 @@ export class DesktopScreenManager {
   /** 返回当前多屏逻辑配额上限。 */
   screenQuotas() {
     return this.quotas();
+  }
+
+  private async withKeepRunningLock<T>(screenId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.keepRunningLocks.get(screenId) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(fn);
+    const tracked = run.then(() => undefined, () => undefined);
+    this.keepRunningLocks.set(screenId, tracked);
+    try {
+      return await run;
+    } finally {
+      if (this.keepRunningLocks.get(screenId) === tracked) {
+        this.keepRunningLocks.delete(screenId);
+      }
+    }
+  }
+
+  private keepRunningPayload(meta: DesktopScreenMeta, keepRunning: boolean): Record<string, unknown> {
+    const remoteProxy = meta.proxy && this.supportsScreenProxy() ? toRemoteDesktopProxyMeta(meta.proxy) : undefined;
+    return {
+      keepRunning,
+      isolated: meta.loginIsolation === "isolated",
+      ephemeral: false,
+      title: this.screenTitle(meta),
+      ...(this.supportsScreenLocale() && meta.timezone !== undefined ? { timezone: meta.timezone } : {}),
+      ...(this.supportsScreenLocale() && meta.lang !== undefined ? { lang: meta.lang } : {}),
+      ...(remoteProxy ? { proxy: remoteProxy } : {}),
+    };
+  }
+
+  /**
+   * 为主屏或长期屏设置「保持运行」状态：
+   * - 临时屏严格拒绝开启/修改；
+   * - 旧镜像缺少 screen-keep-running 能力时返回明确 409 升级提示；
+   * - 同屏写请求严格串行化，先同步落盘 desktopd 成功后再写入 Hob 注册表并广播。
+   */
+  async setScreenKeepRunning(
+    screenId: string,
+    keepRunning: boolean,
+    signal?: AbortSignal,
+  ): Promise<{ screenId: string; keepRunning: boolean }> {
+    if (!SCREEN_ID_RE.test(screenId)) {
+      throw new DesktopScreenError(400, "bad_screen_id", "屏幕 id 无效。");
+    }
+    if (typeof keepRunning !== "boolean") {
+      throw new DesktopScreenError(400, "bad_request", "keepRunning 须为布尔值。");
+    }
+    return await this.withKeepRunningLock(screenId, async () => {
+      signal?.throwIfAborted();
+      const meta = this.resolve(screenId);
+      if (!meta) {
+        throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
+      }
+      if (meta.kind === "ephemeral") {
+        throw new DesktopScreenError(409, "ephemeral_keep_running_forbidden", "临时屏幕不允许开启保持运行。");
+      }
+      if (!this.isDesktopConfigured()) {
+        throw new DesktopScreenError(409, "desktop_not_configured", "云桌面尚未启用或未配置。");
+      }
+      const reqSignal = signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+        : AbortSignal.timeout(15_000);
+      if (!this.healthLoaded) {
+        await this.refreshHealth(reqSignal);
+      }
+      if (!this.supportsKeepRunning()) {
+        throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_KEEP_RUNNING_ERROR);
+      }
+
+      await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/keep-running`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(this.keepRunningPayload(meta, keepRunning)),
+        signal: reqSignal,
+      });
+
+      // 远端成功后复检本地是否刚被并发删除，防止写入僵尸状态
+      const afterMeta = this.resolve(screenId);
+      if (!afterMeta || afterMeta.kind === "ephemeral") {
+        throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
+      }
+
+      this.keepRunningVersion.set(screenId, (this.keepRunningVersion.get(screenId) ?? 0) + 1);
+      if (keepRunning) this.keepRunningScreens.add(screenId);
+      else this.keepRunningScreens.delete(screenId);
+      this.save();
+
+      if (this.runtime.desktopEvents) {
+        const existingScreen = this.runtime.desktopEvents.screens.find((item) => item.id === screenId);
+        if (existingScreen) {
+          this.runtime.desktopEvents.screens = this.runtime.desktopEvents.screens.map((item) =>
+            item.id === screenId ? { ...item, keepRunning } : item,
+          );
+        }
+        this.runtime.desktopEvents.emit();
+      }
+      return { screenId, keepRunning };
+    });
   }
 
   /** 主动拉取一次 desktopd /api/health 刷新能力与上限缓存。 */
@@ -1379,6 +1517,7 @@ export class DesktopScreenManager {
     const bodyObj: Record<string, unknown> = {
       isolated: meta.loginIsolation === "isolated",
       ephemeral: meta.kind === "ephemeral",
+      ...(meta.kind !== "ephemeral" && this.supportsKeepRunning() ? { keepRunning: this.isKeepRunning(screenId) } : {}),
       title: this.screenTitle(meta),
       ...(meta.timezone !== undefined ? { timezone: meta.timezone } : {}),
       ...(meta.lang !== undefined ? { lang: meta.lang } : {}),
@@ -1446,15 +1585,19 @@ export class DesktopScreenManager {
     const list = (screens ?? this.runtime.desktopEvents.screens).filter((s) => s.running);
     return list.map((s) => {
       const base = this.describeScreenId(s.id);
+      const reasons: string[] = [];
+      if (s.keepRunning || this.isKeepRunning(s.id)) {
+        reasons.push("保持运行");
+      }
       if ((s.managedAppsRunning ?? 0) > 0) {
         const names = s.managedAppNames?.length ? `：${s.managedAppNames.join("、")}` : "";
-        return `${base}[常驻应用 ${s.managedAppsRunning} 个${names}]`;
+        reasons.push(`常驻应用 ${s.managedAppsRunning} 个${names}`);
       }
-      return base;
+      return reasons.length > 0 ? `${base}[${reasons.join("、")}]` : base;
     }).join("、");
   }
 
-  /** 挑选 1 块运行中且完全空闲（无观看者、无常驻应用、无活跃任务/CDP、未被接管、无待答登录卡）的最久未活动屏幕。 */
+  /** 挑选 1 块运行中且完全空闲（无观看者、未开启保持运行、无常驻应用、无活跃任务/CDP、未被接管、无待答登录卡）的最久未活动屏幕。 */
   private async pickIdleVictim(
     targetScreenId: string,
     signal?: AbortSignal,
@@ -1471,6 +1614,7 @@ export class DesktopScreenManager {
     const eligible = candidatesSource.filter((screen) => {
       if (!screen.running || screen.id === targetScreenId) return false;
       if (screen.viewers > 0) return false;
+      if (screen.keepRunning || this.isKeepRunning(screen.id)) return false;
       if ((screen.managedAppsRunning ?? 0) > 0) return false;
       if (this.runtime.desktopControl.state("", screen.id).taken) return false;
       if ((usersByScreen[screen.id]?.length ?? 0) > 0) return false;
@@ -1612,6 +1756,8 @@ export class DesktopScreenManager {
     clearLoginScreenCache(this.runtime, screenId);
     deleteScreenProxySecret(this.runtime.home, screenId);
     this.clearBindingsForScreens(new Set([screenId]));
+    this.keepRunningScreens.delete(screenId);
+    this.keepRunningVersion.set(screenId, (this.keepRunningVersion.get(screenId) ?? 0) + 1);
 
     const now = new Date().toISOString();
     const existing = this.screens.get(screenId);
@@ -1779,12 +1925,19 @@ export class DesktopScreenManager {
         changed = true;
       }
     }
+    for (const screenId of [...this.keepRunningScreens]) {
+      const meta = this.resolve(screenId);
+      if (!meta || meta.kind === "ephemeral") {
+        this.keepRunningScreens.delete(screenId);
+        changed = true;
+      }
+    }
 
     if (changed) {
       this.save();
       this.runtime.desktopEvents?.emit();
     }
-    if (this.runtime.desktopEvents?.connected && this.hasCapability("screen-delete")) {
+    if (this.runtime.desktopEvents?.connected && (this.hasCapability("screen-delete") || this.supportsKeepRunning())) {
       void this.reconcile();
     }
   }
@@ -1814,26 +1967,68 @@ export class DesktopScreenManager {
   }
 
   private async runReconcilePass(remoteScreens?: DesktopScreen[]): Promise<void> {
-    if (!this.hasCapability("screen-delete")) return;
-
     const activePrimaryIds = new Set(this.runtime.store.assistants().map((a) => this.primaryScreenId(a.id)));
-    const tombstones = [...this.screens.values()]
-      .filter((record) => record.status === "deleting")
-      .map((record) => ({ id: record.id, kind: record.kind, forceDelete: Boolean(record.forceDelete) }));
     const deletedInThisPass = new Set<string>();
-    for (const item of tombstones) {
-      if (item.kind === "primary" && activePrimaryIds.has(item.id)) {
-        // 同 ID 助手已重新活跃：丢弃过期主屏 tombstone，绝不误删现役主屏
-        this.removeTombstone(item.id);
-        continue;
-      }
-      if (await this.tryDeleteRemote(item.id, item.forceDelete)) {
-        deletedInThisPass.add(item.id);
+
+    if (this.hasCapability("screen-delete")) {
+      const tombstones = [...this.screens.values()]
+        .filter((record) => record.status === "deleting")
+        .map((record) => ({ id: record.id, kind: record.kind, forceDelete: Boolean(record.forceDelete) }));
+      for (const item of tombstones) {
+        if (item.kind === "primary" && activePrimaryIds.has(item.id)) {
+          // 同 ID 助手已重新活跃：丢弃过期主屏 tombstone，绝不误删现役主屏
+          this.removeTombstone(item.id);
+          continue;
+        }
+        if (await this.tryDeleteRemote(item.id, item.forceDelete)) {
+          deletedInThisPass.add(item.id);
+        }
       }
     }
 
     const observed = remoteScreens ?? this.runtime.desktopEvents.screens;
-    if (!observed.length) return;
+
+    // 同步主屏/长期屏的「保持运行」设置：跨 Hob 与 desktopd 各自重启保持一致
+    if (this.supportsKeepRunning()) {
+      const observedById = new Map(observed.map((screen) => [screen.id, screen]));
+      for (const screenId of [...this.keepRunningScreens]) {
+        if (this.keepRunningLocks.has(screenId)) continue;
+        const meta = this.resolve(screenId);
+        if (!meta || meta.kind === "ephemeral") continue;
+        if (observedById.get(screenId)?.keepRunning === true) continue;
+        const verBefore = this.keepRunningVersion.get(screenId) ?? 0;
+        await this.withKeepRunningLock(screenId, async () => {
+          if ((this.keepRunningVersion.get(screenId) ?? 0) !== verBefore) return;
+          if (!this.keepRunningScreens.has(screenId)) return;
+          const latestMeta = this.resolve(screenId);
+          if (!latestMeta || latestMeta.kind === "ephemeral") return;
+          await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/keep-running`, {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(this.keepRunningPayload(latestMeta, true)),
+            signal: AbortSignal.timeout(10_000),
+          }).catch(() => undefined);
+        });
+      }
+
+      let absorbed = false;
+      for (const screen of observed) {
+        if (screen.keepRunning !== true || screen.ephemeral) continue;
+        if (this.keepRunningScreens.has(screen.id) || this.keepRunningLocks.has(screen.id)) continue;
+        // 仅当本进程从未显式变更过该屏的 keepRunning 时才从 desktopd 吸收（如 Hob 重建数据目录而 desktopd 保留了设置）
+        if ((this.keepRunningVersion.get(screen.id) ?? 0) > 0) continue;
+        const meta = this.resolve(screen.id);
+        if (!meta || meta.kind === "ephemeral") continue;
+        this.keepRunningScreens.add(screen.id);
+        absorbed = true;
+      }
+      if (absorbed) {
+        this.save();
+        this.runtime.desktopEvents?.emit();
+      }
+    }
+
+    if (!this.hasCapability("screen-delete") || !observed.length) return;
 
     const knownIds = new Set<string>([...this.screens.keys(), ...activePrimaryIds, ...deletedInThisPass]);
     const usersByScreen = desktopScreenUsers(this.runtime);
@@ -1863,13 +2058,18 @@ export class DesktopScreenManager {
     const ownedRecords = [...this.screens.values()].filter((record) => record.assistantId === assistantId);
     const screenIds = new Set<string>([primaryId, ...ownedRecords.map((r) => r.id)]);
 
+    let keepChanged = false;
     for (const id of screenIds) {
       this.runtime.desktopControl.clearScreen(id);
       clearFilledSecrets(this.runtime, id);
       clearLoginScreenCache(this.runtime, id);
       deleteScreenProxySecret(this.runtime.home, id);
+      if (this.keepRunningScreens.delete(id)) {
+        keepChanged = true;
+        this.keepRunningVersion.set(id, (this.keepRunningVersion.get(id) ?? 0) + 1);
+      }
     }
-    const bindingsChanged = this.clearBindingsForScreens(screenIds, assistantId);
+    const bindingsChanged = this.clearBindingsForScreens(screenIds, assistantId) || keepChanged;
 
     const desktopConfigured = this.isDesktopConfigured();
     if (!desktopConfigured && ownedRecords.length === 0) {

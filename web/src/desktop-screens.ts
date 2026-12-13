@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { DesktopScreen, DesktopScreenMeta, DesktopScreenUser } from "../../shared/types.ts";
-import { desktopMockScene, initialMockDesktopScreens } from "./mock.ts";
+import type { DesktopScreen, DesktopScreenKeepRunningResult, DesktopScreenMeta, DesktopScreenUser } from "../../shared/types.ts";
+import { desktopMockKeepDelayMs, desktopMockKeepError, desktopMockScene, initialMockDesktopScreens } from "./mock.ts";
 import { realApi as api } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
 import { t } from "../../shared/i18n.ts";
@@ -242,6 +242,62 @@ export async function deleteDesktopScreen(id: string, client?: string): Promise<
     screens: old.screens.filter((item) => item.id !== id),
     catalog: old.catalog?.filter((item) => item.id !== id),
     users: Object.fromEntries(Object.entries(old.users).filter(([key]) => key !== id)),
+  }));
+  return result;
+}
+
+export async function setDesktopScreenKeepRunning(
+  screenId: string,
+  keepRunning: boolean,
+): Promise<DesktopScreenKeepRunningResult> {
+  if (MOCK) {
+    const delay = desktopMockKeepDelayMs();
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (desktopMockKeepError()) {
+      throw new Error(t("云桌面服务暂时无响应，未更改保持运行状态。"));
+    }
+    const current = mockState ?? resolveInitialMockSnapshot();
+    if (current.connected === false) {
+      throw new Error(t("云桌面当前未连接，请稍后重试。"));
+    }
+    if (!current.capabilities?.includes("screen-keep-running")) {
+      throw new Error(t("当前云桌面镜像版本不支持屏幕保持运行，请升级 hob-desktop 镜像。"));
+    }
+    const target = current.catalog?.find((item) => item.id === screenId);
+    if (!target) throw new Error(t("屏幕不存在。"));
+    if (target.kind === "ephemeral") {
+      throw new Error(t("临时屏幕不允许开启保持运行。"));
+    }
+    const next: DesktopScreensSnapshot = {
+      ...current,
+      catalog: current.catalog?.map((item) => {
+        if (item.id !== screenId) return item;
+        if (keepRunning) return { ...item, keepRunning: true };
+        const { keepRunning: _removed, ...rest } = item;
+        return rest;
+      }),
+      screens: current.screens.map((item) =>
+        item.id === screenId ? { ...item, keepRunning } : item,
+      ),
+    };
+    mockState = next;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: next }));
+    }
+    return { screenId, keepRunning };
+  }
+  const result = await api.setDesktopScreenKeepRunning(screenId, keepRunning);
+  setShared((old) => ({
+    ...old,
+    catalog: old.catalog?.map((item) => {
+      if (item.id !== result.screenId) return item;
+      if (result.keepRunning) return { ...item, keepRunning: true };
+      const { keepRunning: _removed, ...rest } = item;
+      return rest;
+    }),
+    screens: old.screens.map((item) =>
+      item.id === result.screenId ? { ...item, keepRunning: result.keepRunning } : item,
+    ),
   }));
   return result;
 }

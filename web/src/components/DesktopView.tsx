@@ -20,7 +20,7 @@ import {
   useApp,
 } from "../store.ts";
 import { characterKeysym, compositionInput, isPasteShortcut, keyboardKeysym, textInputMethod } from "../desktop-input.ts";
-import { deleteDesktopScreen, startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
+import { deleteDesktopScreen, setDesktopScreenKeepRunning, startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf, desktopUserWhere } from "../panel-stack.ts";
 import { desktopVncUrl } from "../desktop-vnc.ts";
 import { fmtBytes, fmtWhen } from "../util.ts";
@@ -137,6 +137,8 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const [confirmDelete, setConfirmDelete] = useState<DesktopScreenMeta | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [keepBusy, setKeepBusy] = useState(false);
+  const [keepError, setKeepError] = useState("");
   const moreMenu = useMenu("right");
   const moreOpen = Boolean(moreMenu.menu);
   const closeMoreMenu = moreMenu.close;
@@ -163,6 +165,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const lastKnownMeta = useRef<DesktopScreenMeta | null>(null);
   const handledVanishedScreen = useRef<string | null>(null);
   const deletingScreen = useRef<string | null>(null);
+  const keepGen = useRef(0);
   const filesOpenRef = useRef(false);
   const dragDepth = useRef(0);
   const dragIdle = useRef(0);
@@ -176,11 +179,21 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   currentScreen.current = screen;
   filesOpenRef.current = filesOpen;
   const currentMeta = catalog.find((item) => item.id === screen);
+  const liveScreen = desktop.screens.find((item) => item.id === screen);
   const hasScreenFiles = Boolean(desktop.capabilities?.includes("screen-files"));
   const hasScreenDelete = desktop.connected === false || desktop.capabilities === undefined || desktop.capabilities.includes("screen-delete");
+  const hasKeepRunningCap = Boolean(desktop.capabilities?.includes("screen-keep-running"));
   const filesEnabled = hasScreenFiles && desktop.connected !== false && !vanished && Boolean(currentMeta);
+  const canKeepRunning = Boolean(
+    hasKeepRunningCap
+    && desktop.connected !== false
+    && !vanished
+    && currentMeta
+    && currentMeta.kind !== "ephemeral",
+  );
+  const isKeepRunning = Boolean(canKeepRunning && (liveScreen?.keepRunning ?? currentMeta?.keepRunning));
   const canDeleteScreen = Boolean(currentMeta && currentMeta.kind !== "primary" && !vanished && hasScreenDelete);
-  const hasMoreActions = canDeleteScreen;
+  const hasMoreActions = canKeepRunning || canDeleteScreen;
   // 触摸屏在接管时提示一次手势；鼠标操作不需要
   const [touch] = useState(() => window.matchMedia("(hover: none)").matches);
 
@@ -257,6 +270,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     closeMoreMenu();
     setConfirmDelete(null);
     setDeleteError("");
+    keepGen.current += 1;
+    setKeepBusy(false);
+    setKeepError("");
     filesGen.current += 1;
     uploadGen.current += 1;
     filesAbort.current?.abort();
@@ -271,6 +287,14 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     setDeletingPath(null);
     setCopiedPath(null);
   }, [screen, clearDrag]);
+
+  useEffect(() => {
+    if (!canKeepRunning) {
+      keepGen.current += 1;
+      setKeepBusy(false);
+      setKeepError("");
+    }
+  }, [canKeepRunning]);
 
   useEffect(() => {
     if (!hasMoreActions) {
@@ -300,7 +324,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   useEffect(() => {
     if (!moreOpen) return;
     const frame = window.requestAnimationFrame(() => {
-      moreMenu.box.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+      moreMenu.box.current
+        ?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)')
+        ?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
   }, [moreOpen, moreMenu.box]);
@@ -331,6 +357,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     ) {
       handledVanishedScreen.current = screen;
       closeMoreMenuRef.current();
+      keepGen.current += 1;
+      setKeepBusy(false);
+      setKeepError("");
       setConfirmDelete(null);
       setDeleteError("");
       setVanished({
@@ -613,6 +642,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     if (next === screen) return;
     closeMoreMenu();
     handledVanishedScreen.current = null;
+    keepGen.current += 1;
+    setKeepBusy(false);
+    setKeepError("");
     setVanished(null);
     setConfirmDelete(null);
     setDeleteError("");
@@ -621,6 +653,27 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     setFileBanner(null);
     setScreen(next);
   };
+
+  async function toggleKeepRunning() {
+    if (!canKeepRunning || !currentMeta || keepBusy || deleting) return;
+    const targetScreen = currentScreen.current;
+    if (currentMeta.id !== targetScreen || currentMeta.kind === "ephemeral") return;
+    const nextValue = !isKeepRunning;
+    const seq = ++keepGen.current;
+    setKeepBusy(true);
+    setKeepError("");
+    try {
+      await setDesktopScreenKeepRunning(targetScreen, nextValue);
+      if (seq !== keepGen.current || currentScreen.current !== targetScreen) return;
+    } catch (err) {
+      if (seq !== keepGen.current || currentScreen.current !== targetScreen) return;
+      setKeepError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === keepGen.current && currentScreen.current === targetScreen) {
+        setKeepBusy(false);
+      }
+    }
+  }
 
   const onMoreBtnKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (!hasMoreActions || deleting) return;
@@ -643,7 +696,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       return;
     }
     const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'),
+      event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)'),
     );
     if (!items.length) return;
     const current = items.indexOf(document.activeElement as HTMLElement);
@@ -869,7 +922,6 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const screenOptions = (() => {
     const list: { value: string; label: string; meta?: string }[] = [];
     const covered = new Set<string>();
-    const isRunning = (sid: string) => desktop.screens.some((entry) => entry.id === sid && entry.running);
     const byAssistant = new Map<string, DesktopScreenMeta[]>();
     for (const item of catalog) {
       const arr = byAssistant.get(item.assistantId) ?? [];
@@ -890,8 +942,12 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       const singlePrimary = sorted.length === 1 && sorted[0]!.kind === "primary";
       for (const item of sorted) {
         covered.add(item.id);
-        const running = isRunning(item.id);
-        const stateText = running ? t("运行中") : t("未启动");
+        const live = desktop.screens.find((entry) => entry.id === item.id);
+        const running = Boolean(live?.running);
+        const keep = hasKeepRunningCap && item.kind !== "ephemeral" && Boolean(live?.keepRunning ?? item.keepRunning);
+        const stateText = running
+          ? (keep ? t("保持运行") : t("运行中"))
+          : t("未启动");
         if (singlePrimary) {
           list.push({ value: item.id, label: `${assistant.name} · ${stateText}` });
         } else if (item.kind === "primary") {
@@ -933,6 +989,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         {currentMeta?.kind === "ephemeral" ? <span className="hob-tag desktop-screen-tag">{t("临时")}</span> : null}
         {currentMeta && currentMeta.kind !== "primary" && currentMeta.loginIsolation === "isolated" ? (
           <span className="hob-tag desktop-screen-tag desktop-iso-tag"><Icon name="lock" size={12} />{t("独立登录")}</span>
+        ) : null}
+        {isKeepRunning ? (
+          <span className="hob-tag desktop-screen-tag desktop-keep-tag"><Icon name="pin" size={12} />{t("保持运行")}</span>
         ) : null}
         {takenByOther ? <span className="desktop-note">{t("其他人正在接管")}</span> : !control.mine && liveUsedBy && !vanished ? <span className="desktop-note">{t("正在被「{where}」使用，接管会打断那边", { where: liveUsedBy })}</span> : null}
         {control.mine && clipboard ? <span className="desktop-clipboard">{t("云桌面复制了文字")} <button className="hob-btn" onClick={() => {
@@ -1353,10 +1412,10 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         ) : null}
       </div>
       {tip ? <div className="desktop-tip">{t("双指缩放，单指拖动画面")}</div> : null}
-      {moreMenu.menu && canDeleteScreen && currentMeta ? createPortal(
+      {moreMenu.menu && hasMoreActions && currentMeta ? createPortal(
         <div
           id="desktop-more-menu"
-          className="amenu desktop-more-menu"
+          className={`amenu desktop-more-menu${canKeepRunning ? " has-keep" : ""}`}
           ref={moreMenu.box}
           role="menu"
           aria-label={t("更多屏幕操作")}
@@ -1388,21 +1447,52 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
               ) : null}
             </div>
           ) : null}
-          <button
-            type="button"
-            role="menuitem"
-            className="danger"
-            disabled={deleting}
-            onClick={() => {
-              const target = currentMeta;
-              moreMenu.close();
-              setDeleteError("");
-              setConfirmDelete(target);
-            }}
-          >
-            <Icon name="trash" size={14} />
-            <span>{currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}</span>
-          </button>
+          {canKeepRunning ? (
+            <>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={isKeepRunning}
+                className={`desktop-keep-item${isKeepRunning ? " on" : ""}`}
+                disabled={keepBusy || deleting}
+                onClick={() => void toggleKeepRunning()}
+              >
+                <Icon name="pin" size={14} />
+                <span>{t("保持运行")}</span>
+                {keepBusy ? (
+                  <Icon name="spin" size={13} className="spin desktop-keep-spin" />
+                ) : (
+                  <span className={`desktop-keep-pill${isKeepRunning ? " on" : ""}`} aria-hidden="true">
+                    {isKeepRunning ? tIn("desktop-keep", "已开启") : tIn("desktop-keep", "已关闭")}
+                  </span>
+                )}
+              </button>
+              <div className="amenu-note desktop-more-note">
+                {isKeepRunning
+                  ? t("已开启：离开桌面也不因空闲休眠，当前占用一个屏幕名额；关闭后恢复正常空闲回收，不立即停止进程。")
+                  : t("开启后离开桌面也不因空闲休眠，会占用一个屏幕名额；关闭后恢复正常空闲回收，不立即停止进程。")}
+              </div>
+              {keepError ? <div className="desktop-more-err" role="alert">{keepError}</div> : null}
+            </>
+          ) : null}
+          {canKeepRunning && canDeleteScreen ? <div className="amenu-sep" role="separator" /> : null}
+          {canDeleteScreen ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="danger"
+              disabled={deleting}
+              onClick={() => {
+                const target = currentMeta;
+                moreMenu.close();
+                setDeleteError("");
+                setConfirmDelete(target);
+              }}
+            >
+              <Icon name="trash" size={14} />
+              <span>{currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}</span>
+            </button>
+          ) : null}
         </div>,
         document.body,
       ) : null}

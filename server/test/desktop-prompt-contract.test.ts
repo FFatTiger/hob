@@ -218,7 +218,7 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
         expect(prompt).toContain("hob-guide");
         expect(prompt).toContain(loginLine(true, true));
 
-        // 不带入未定型界面或待定地区/代理看板
+        // 界面开关由手册说明，不作为助手可直接调用的工具。
         expect(prompt).not.toContain("常驻应用看板");
         expect(prompt).not.toContain("保持运行");
       }
@@ -412,7 +412,7 @@ describe("真实会话与脚本工具注册核实（假模型、无真实模型�
     }
   });
 
-  it("提示词、自带手册与技能不泄露代理/应用/云桌面密钥，也不包含未定型看板或待定代理界面", () => {
+  it("提示词和手册不泄露密钥，手册说明按屏保持运行、区域设置和删屏影响", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const desktopToken = "desktop-secret-token-xyz987";
@@ -489,7 +489,11 @@ describe("真实会话与脚本工具注册核实（假模型、无真实模型�
       expect(guide).toContain("不是容器内进程或磁盘安全隔离");
       expect(guide).toContain("未托管程序不会自动重启");
       expect(guide).not.toContain("常驻应用看板");
-      expect(guide).not.toContain("保持运行");
+      expect(guide).toContain("「更多」→「保持运行」");
+      expect(guide).toContain("临时屏不支持这个开关");
+      expect(guide).toContain("占用一个屏幕名额");
+      expect(guide).toContain("「出口代理预设」和「屏幕区域与网络」默认收起");
+      expect(guide).toContain("收件箱、下载目录中的文件都会永久删除");
     } finally {
       hob.close();
     }

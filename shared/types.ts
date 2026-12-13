@@ -2175,6 +2175,7 @@ export interface DesktopScreenMeta {
   name?: string;
   purpose?: string;
   loginIsolation: DesktopLoginIsolation;
+  keepRunning?: boolean;
   owner?: DesktopScreenOwner;
   instanceId?: string;
   proxy?: DesktopScreenProxyInfo;
@@ -2191,12 +2192,18 @@ export interface DesktopScreen {
   lastActiveAt: string | null;
   isolated?: boolean;
   ephemeral?: boolean;
+  keepRunning?: boolean;
   proxy?: Pick<DesktopScreenProxyInfo, "protocol" | "host" | "port" | "hasAuth">;
   timezone?: string;
   lang?: string;
   managedAppsRunning?: number;
   managedAppsTotal?: number;
   managedAppNames?: string[];
+}
+
+export interface DesktopScreenKeepRunningResult {
+  screenId: string;
+  keepRunning: boolean;
 }
 
 export type DesktopAppRestartPolicy = "on-failure" | "always" | "never";

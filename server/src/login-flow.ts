@@ -1,4 +1,5 @@
-import { sanitizeObservedUrl } from "./desktop-browser-observe.ts";
+import { createHash } from "node:crypto";
+import { sanitizeObservedUrl, sanitizeUrlPathname } from "./desktop-browser-observe.ts";
 import type { Frame, Page, Response } from "playwright-core";
 import type {
   Approval,
@@ -7,8 +8,9 @@ import type {
   LoginFlowPhase,
   LoginFlowReason,
   LoginFlowState,
+  LoginTargetBinding,
 } from "../../shared/types.ts";
-import { DesktopToolSession, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
+import { assertBoundPageExclusive, DesktopToolSession, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { totpCode } from "./totp.ts";
 import { displayHostOf, hostsMatch, matchCandidateUris, parseUrl, portOfUrl } from "./uri-match.ts";
@@ -117,6 +119,25 @@ export class LoginFlowAbortError extends Error {
     super(message);
     this.name = "LoginFlowAbortError";
   }
+}
+
+/** 执行期目标一致性校验失败（目标页签/文档/原 frame/表单/账号不一致）：绝不静默继续或回退其他 frame。 */
+export class LoginTargetMismatchError extends Error {
+  constructor(
+    public readonly reason: Extract<LoginFlowReason, "target_changed" | "account_mismatch" | "origin_changed">,
+    message: string,
+  ) {
+    super(message);
+    this.name = "LoginTargetMismatchError";
+  }
+}
+
+export interface LiveTargetSnapshot {
+  binding: LoginTargetBinding;
+  /** 仅留在本次执行内存中的页面账号规范化值（小写），绝不落盘或拼进报错/日志。 */
+  detectedAccount?: string;
+  isLockedAccount?: boolean;
+  frameMissing?: boolean;
 }
 
 interface ActiveLoginFlow {
@@ -266,10 +287,400 @@ function orderedFrames(page: Page): Frame[] {
   return [main, ...page.frames().filter((frame) => frame !== main)];
 }
 
-function frameOf(page: Page, info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal">): Frame {
+/** 严格按 frameUrl + frameOrdinal（以及子框标记）定位原 frame；找不到返回 undefined，绝不回退主页面或其它 frame。 */
+export function strictFrameOf(
+  page: Page,
+  info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal"> & { pageUrl?: string; inSubframe?: boolean },
+): Frame | undefined {
+  if (typeof page.mainFrame !== "function" || typeof page.frames !== "function") return undefined;
+  const main = page.mainFrame();
+  const expectSubframe = info.inSubframe ?? Boolean(info.pageUrl && info.frameUrl && info.frameUrl !== info.pageUrl);
   const frames = orderedFrames(page);
   const same = frames.filter((frame) => frame.url() === info.frameUrl);
-  return same[info.frameOrdinal] ?? frames[0]!;
+  const matched = same[info.frameOrdinal];
+  if (!matched) return undefined;
+  if (expectSubframe && matched === main) return undefined;
+  if (!expectSubframe && matched !== main) return undefined;
+  return matched;
+}
+
+/** 要求原登录 frame 必须仍然存在；消失或变化时立刻拒停，绝不回落主页。 */
+export function requireFrameOf(
+  page: Page,
+  info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal"> & { pageUrl?: string; inSubframe?: boolean },
+): Frame {
+  const frame = strictFrameOf(page, info);
+  if (!frame) {
+    throw new LoginTargetMismatchError("target_changed", "原登录区域（frame）已消失或发生变化，已停止操作。");
+  }
+  return frame;
+}
+
+function hashOpaque(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 16);
+}
+
+function normalizeRawUrlForHash(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  const parsed = parseUrl(trimmed);
+  if (!parsed) return trimmed;
+  const cleanHash = parsed.hash === "#" ? "" : parsed.hash;
+  return `${parsed.origin}${parsed.pathname}${parsed.search}${cleanHash}`;
+}
+
+function originAndPathOf(rawUrl: string): { origin?: string; path?: string; urlHash?: string } {
+  const parsed = parseUrl(rawUrl);
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) {
+    return rawUrl ? { urlHash: hashOpaque(rawUrl) } : {};
+  }
+  return {
+    origin: parsed.origin.toLowerCase(),
+    path: sanitizeUrlPathname(parsed.pathname),
+    urlHash: hashOpaque(normalizeRawUrlForHash(rawUrl)),
+  };
+}
+
+function normalizeAccountValue(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().replace(/[。！？，,;；:：]+$/, "").trim().toLowerCase();
+  return clean || undefined;
+}
+
+interface CdpFrameTreeNode {
+  frame?: { id?: string; loaderId?: string; url?: string };
+  childFrames?: CdpFrameTreeNode[];
+}
+
+function flattenFrameTree(node: CdpFrameTreeNode | undefined, out: Array<{ id: string; loaderId: string; url: string }> = []): Array<{ id: string; loaderId: string; url: string }> {
+  if (!node) return out;
+  const f = node.frame;
+  if (f && typeof f.id === "string" && typeof f.loaderId === "string") {
+    out.push({ id: f.id, loaderId: f.loaderId, url: typeof f.url === "string" ? f.url : "" });
+  }
+  if (Array.isArray(node.childFrames)) {
+    for (const child of node.childFrames) flattenFrameTree(child, out);
+  }
+  return out;
+}
+
+async function readPageAndFrameCdpMeta(
+  page: Page,
+  targetFrame: Frame | undefined,
+  frameUrl: string,
+  frameOrdinal: number,
+): Promise<{ targetId?: string; pageDocId?: string; frameId?: string; frameDocId?: string }> {
+  if (typeof page.context !== "function") return {};
+  const ctx = page.context();
+  if (typeof ctx.newCDPSession !== "function" || typeof ctx.pages !== "function") return {};
+  let targetId: string | undefined;
+  let pageDocId: string | undefined;
+  let frameId: string | undefined;
+  let frameDocId: string | undefined;
+  let mainTreeNodes: Array<{ id: string; loaderId: string; url: string }> = [];
+
+  let pageCdp: Awaited<ReturnType<typeof ctx.newCDPSession>> | undefined;
+  try {
+    pageCdp = await ctx.newCDPSession(page);
+    const tRes = await pageCdp.send("Target.getTargetInfo").catch(() => undefined) as { targetInfo?: { targetId?: unknown } } | undefined;
+    if (typeof tRes?.targetInfo?.targetId === "string" && tRes.targetInfo.targetId) {
+      targetId = tRes.targetInfo.targetId;
+    }
+    const fRes = await pageCdp.send("Page.getFrameTree").catch(() => undefined) as { frameTree?: CdpFrameTreeNode } | undefined;
+    const root = fRes?.frameTree?.frame;
+    if (root && typeof root.loaderId === "string" && root.loaderId) {
+      pageDocId = hashOpaque(`loader:${root.loaderId}`);
+    }
+    mainTreeNodes = flattenFrameTree(fRes?.frameTree);
+    if (targetFrame && typeof page.mainFrame === "function" && targetFrame === page.mainFrame()) {
+      frameId = typeof root?.id === "string" && root.id ? root.id : targetId;
+      frameDocId = pageDocId;
+    }
+  } catch {
+    /* 轻量 mock 或非标准 CDP 忽略 */
+  } finally {
+    await pageCdp?.detach().catch(() => {});
+  }
+
+  if (targetFrame && typeof page.mainFrame === "function" && targetFrame !== page.mainFrame()) {
+    // 跨源 OOPIF 拥有独立 CDP session；同进程 iframe 在主 frameTree 中
+    let frameCdp: Awaited<ReturnType<typeof ctx.newCDPSession>> | undefined;
+    try {
+      frameCdp = await ctx.newCDPSession(targetFrame);
+      const subRes = await frameCdp.send("Page.getFrameTree").catch(() => undefined) as { frameTree?: CdpFrameTreeNode } | undefined;
+      const sub = subRes?.frameTree?.frame;
+      if (sub && typeof sub.id === "string" && sub.id) frameId = sub.id;
+      if (sub && typeof sub.loaderId === "string" && sub.loaderId) frameDocId = hashOpaque(`loader:${sub.loaderId}`);
+    } catch {
+      // 同进程子 frame 不支持独立 newCDPSession，改从主 frameTree 按 url + ordinal 匹配
+      const sameUrlChildren = mainTreeNodes.slice(1).filter((n) => n.url === frameUrl);
+      const hit = sameUrlChildren[frameOrdinal] ?? sameUrlChildren[0];
+      if (hit) {
+        frameId = hit.id;
+        frameDocId = hashOpaque(`loader:${hit.loaderId}`);
+      }
+    } finally {
+      await frameCdp?.detach().catch(() => {});
+    }
+  }
+
+  return { targetId, pageDocId, frameId, frameDocId };
+}
+
+/**
+ * 采集当前目标页面、文档、frame、表单与页面账号提示的脱敏绑定快照。
+ * 绝不读取密码或验证码值，绝不将地址参数或页面账号明文写入返回的 binding。
+ */
+export async function captureTargetBinding(
+  page: Page,
+  info: LoginPageInfoLike,
+  options: {
+    expectedKind?: LoginTargetBinding["expectedKind"];
+    expectSubframe?: boolean;
+  } = {},
+): Promise<LiveTargetSnapshot> {
+  const pageUrl = typeof page.url === "function" ? page.url() : info.pageUrl;
+  const inSubframe = options.expectSubframe ?? Boolean(info.frameUrl && info.pageUrl && info.frameUrl !== info.pageUrl);
+  const hasRealFrames = typeof page.mainFrame === "function" && typeof page.frames === "function";
+  const targetFrame = hasRealFrames
+    ? strictFrameOf(page, { frameUrl: info.frameUrl, frameOrdinal: info.frameOrdinal, pageUrl: info.pageUrl, inSubframe })
+    : undefined;
+
+  if (hasRealFrames && !targetFrame) {
+    const pMeta = originAndPathOf(pageUrl);
+    return {
+      frameMissing: true,
+      binding: {
+        ...(pMeta.origin ? { pageOrigin: pMeta.origin } : {}),
+        ...(pMeta.path ? { pagePath: pMeta.path } : {}),
+        ...(pMeta.urlHash ? { pageUrlHash: pMeta.urlHash } : {}),
+        inSubframe,
+        ...(options.expectedKind ? { expectedKind: options.expectedKind } : {}),
+      },
+    };
+  }
+
+  const pMeta = originAndPathOf(pageUrl);
+  const fMeta = originAndPathOf(info.frameUrl || info.url);
+  const cdpMeta = hasRealFrames
+    ? await readPageAndFrameCdpMeta(page, targetFrame, info.frameUrl, info.frameOrdinal)
+    : {};
+
+  let pageDocId = cdpMeta.pageDocId;
+  let frameDocId = cdpMeta.frameDocId;
+  let formSignature: string | undefined;
+  let detectedAccount: string | undefined;
+  let isLockedAccount = false;
+
+  if (targetFrame && typeof targetFrame.evaluate === "function") {
+    try {
+      const dom = await targetFrame.evaluate(pageFunction((arg: { usernameIndex?: number; passwordIndex?: number; otpIndex?: number }) => {
+        const inputs = Array.from(document.querySelectorAll("input")) as HTMLInputElement[];
+        const usernameEl = arg.usernameIndex !== undefined ? inputs[arg.usernameIndex] : undefined;
+        const targetEl = (arg.otpIndex !== undefined ? inputs[arg.otpIndex] : undefined)
+          ?? (arg.passwordIndex !== undefined ? inputs[arg.passwordIndex] : undefined)
+          ?? usernameEl;
+        const form = targetEl?.form ?? targetEl?.closest("form, [role=form]") ?? null;
+        const formAction = form && form.tagName.toLowerCase() === "form"
+          ? ((form as HTMLFormElement).getAttribute("action") ?? "")
+          : "";
+        const formMethod = form && form.tagName.toLowerCase() === "form"
+          ? ((form as HTMLFormElement).getAttribute("method") ?? "get").toLowerCase()
+          : "";
+        const isVisible = (el: Element | null): boolean => {
+          if (!el) return false;
+          const style = window.getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
+        };
+        const visibleButtons = Array.from(document.querySelectorAll("button, input[type=submit], [role=button]"))
+          .filter((el) => isVisible(el) && !el.closest("header, nav, footer"))
+          .slice(0, 10)
+          .map((el) => `${el.tagName.toLowerCase()}:${el.id}:${el.getAttribute("type") ?? ""}:${(el.textContent ?? (el as HTMLInputElement).value ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}`);
+        const hiddenUserEl = (form ?? document).querySelector('input[autocomplete="username"]') as HTMLInputElement | null;
+        const userInputVal = usernameEl && usernameEl.type.toLowerCase() !== "password" ? usernameEl.value.trim() : "";
+        const userInputLocked = Boolean(usernameEl && (usernameEl.readOnly || usernameEl.disabled));
+        const hiddenUserVal = !userInputVal && hiddenUserEl && hiddenUserEl.type.toLowerCase() !== "password" ? hiddenUserEl.value.trim() : "";
+        const scopeRoot = form?.closest("main, [role=main], dialog, section") ?? targetEl?.closest("main, [role=main], dialog, section") ?? document.querySelector("main, [role=main], dialog") ?? document.body;
+        let scopeText = "";
+        if (scopeRoot) {
+          const clone = scopeRoot.cloneNode(true) as HTMLElement;
+          for (const junk of Array.from(clone.querySelectorAll("header, nav, footer, script, style, noscript"))) junk.remove();
+          scopeText = (clone.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 800);
+        }
+        return {
+          timeOrigin: typeof performance !== "undefined" && typeof performance.timeOrigin === "number" ? String(performance.timeOrigin) : "",
+          hasForm: Boolean(form),
+          formAction,
+          formMethod,
+          visibleButtons,
+          userInputVal,
+          userInputLocked,
+          hiddenUserVal,
+          scopeText,
+        };
+      }), { usernameIndex: info.usernameIndex, passwordIndex: info.passwordIndex, otpIndex: info.otpIndex });
+
+      if (!frameDocId && dom.timeOrigin) {
+        frameDocId = hashOpaque(`to:${dom.timeOrigin}`);
+      }
+      if (!pageDocId && !inSubframe && dom.timeOrigin) {
+        pageDocId = frameDocId;
+      }
+
+      let safeFormAction = dom.hasForm ? "same" : "no-form";
+      if (dom.hasForm && dom.formAction) {
+        try {
+          const resolvedAction = new URL(dom.formAction, info.frameUrl || info.url);
+          safeFormAction = `${resolvedAction.origin.toLowerCase()}${sanitizeUrlPathname(resolvedAction.pathname)}`;
+        } catch {
+          safeFormAction = "invalid-action";
+        }
+      }
+      const inputSig = info.inputs.map((i) => `${i.index}:${i.type}:${i.autocomplete}:${i.name}:${i.id}`).join(",");
+      const slotsSig = `u=${info.usernameIndex ?? "-"}|p=${info.passwordIndex ?? "-"}|o=${info.otpIndex ?? "-"}|k=${info.pageKind ?? ""}`;
+      const hasInputs = info.usernameIndex !== undefined || info.passwordIndex !== undefined || info.otpIndex !== undefined;
+      const buttonSig = hasInputs ? "" : dom.visibleButtons.join("|");
+      formSignature = hashOpaque([safeFormAction, dom.formMethod, slotsSig, inputSig, buttonSig].join("||"));
+
+      // 账号上下文提取（只读、纯内存比对、绝不输出其他账号明文）
+      const fromInput = normalizeAccountValue(dom.userInputVal);
+      const fromHidden = normalizeAccountValue(dom.hiddenUserVal);
+      if (fromInput) {
+        detectedAccount = fromInput;
+        isLockedAccount = dom.userInputLocked;
+      } else if (fromHidden && info.usernameIndex === undefined) {
+        detectedAccount = fromHidden;
+        isLockedAccount = true;
+      } else if (dom.scopeText) {
+        const found = new Set<string>();
+        const labelRe = /(?:当前(?:登录)?(?:账号|账户|用户)|正在登录|登录账号|验证账号|已登录(?:为)?|欢迎(?:回来)?|signing\s+in\s+as|logging\s+in\s+as|continue\s+as|signed\s+in\s+as|logged\s+in\s+as|verify(?:ing)?\s+(?:account|identity)?(?:\s+for)?)\s*[：:,\s]\s*([^\s，。！？、,;!<>()（）]+)/giu;
+        const skipWords = new Set(["登录", "密码", "验证", "验证码", "账号", "账户", "用户", "your", "account", "user", "here", "continue", "next", "submit", "please", "sign", "login"]);
+        for (const m of dom.scopeText.matchAll(labelRe)) {
+          const candidateText = normalizeAccountValue(m[1]);
+          if (!candidateText || skipWords.has(candidateText)) continue;
+          if (/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(candidateText) || /^[a-z0-9._-]{3,64}$/i.test(candidateText)) {
+            found.add(candidateText);
+          }
+        }
+        if (found.size === 0 && info.usernameIndex === undefined) {
+          const emailRe = /\b([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})\b/gi;
+          const ignoredEmailPrefix = /^(?:support|help|contact|noreply|no-reply|info|privacy|abuse|security|postmaster)@/i;
+          for (const m of dom.scopeText.matchAll(emailRe)) {
+            const addr = normalizeAccountValue(m[1]);
+            if (addr && !ignoredEmailPrefix.test(addr)) found.add(addr);
+          }
+        }
+        if (found.size === 1) {
+          detectedAccount = [...found][0];
+          isLockedAccount = true;
+        }
+      }
+    } catch {
+      /* 忽略评估失败，由上层按缺失或原校验兜底 */
+    }
+  }
+
+  const binding: LoginTargetBinding = {
+    ...(cdpMeta.targetId ? { targetId: cdpMeta.targetId } : {}),
+    ...(pMeta.origin ? { pageOrigin: pMeta.origin } : {}),
+    ...(pMeta.path ? { pagePath: pMeta.path } : {}),
+    ...(pageDocId ? { pageDocId } : {}),
+    ...(pMeta.urlHash ? { pageUrlHash: pMeta.urlHash } : {}),
+    ...(cdpMeta.frameId ? { frameId: cdpMeta.frameId } : {}),
+    ...(fMeta.origin ? { frameOrigin: fMeta.origin } : {}),
+    ...(fMeta.path ? { framePath: fMeta.path } : {}),
+    frameOrdinal: info.frameOrdinal,
+    inSubframe,
+    ...(frameDocId ? { frameDocId } : {}),
+    ...(fMeta.urlHash ? { frameUrlHash: fMeta.urlHash } : {}),
+    ...(formSignature ? { formSignature } : {}),
+    ...(detectedAccount ? { pageAccountHash: hashOpaque(detectedAccount) } : {}),
+    ...(options.expectedKind ? { expectedKind: options.expectedKind } : {}),
+  };
+
+  return {
+    binding,
+    ...(detectedAccount ? { detectedAccount } : {}),
+    isLockedAccount,
+  };
+}
+
+/** 校验密码库取回的真实账号名与用户批准时选定的账号名一致（绝不暴露另一个账号名或密码）。 */
+export function assertCredentialAccountMatches(approvedUsername: string | undefined, fetchedUsername: string | undefined): void {
+  const expected = normalizeAccountValue(approvedUsername);
+  const actual = normalizeAccountValue(fetchedUsername);
+  if (expected && actual && expected !== actual) {
+    throw new LoginTargetMismatchError("account_mismatch", "凭据库返回的账号与本次批准的账号不一致，已停止操作。");
+  }
+}
+
+/**
+ * 校验实时页面快照与绑定的目标上下文一致：
+ * - allowForwardStep=false（授权等待后首步、取凭据等待后、独立 OTP/Passkey 页）：严格校验页签、来源、路径、URL 哈希、文档实例、原 frame、表单结构与账号一致；
+ * - allowForwardStep=true（同一登录的连续向前步骤）：允许同 origin 内合法导航换文档与新表单，但仍严守页签、顶层/frame origin、子框不漂移与账号一致。
+ */
+export function verifyTargetConsistency(params: {
+  expectedBinding?: LoginTargetBinding;
+  live: LiveTargetSnapshot;
+  expectedUsername?: string;
+  allowForwardStep?: boolean;
+}): void {
+  const { expectedBinding, live, expectedUsername, allowForwardStep = false } = params;
+  const expectedUserNorm = normalizeAccountValue(expectedUsername);
+
+  if (live.frameMissing) {
+    throw new LoginTargetMismatchError("target_changed", "原登录区域（frame）已消失或发生变化，已停止操作。");
+  }
+
+  // 账号一致性：任何阶段只要页面明确显示/锁定了与本次批准不一致的账号，立即拦截（绝不输出另一账号名）
+  if (expectedUserNorm && live.detectedAccount && live.detectedAccount !== expectedUserNorm) {
+    throw new LoginTargetMismatchError("account_mismatch", "当前页面显示或预填的账号与本次批准的账号不一致，已停止操作。");
+  }
+
+  if (!expectedBinding) return;
+
+  if (expectedBinding.targetId && live.binding.targetId && live.binding.targetId !== expectedBinding.targetId) {
+    throw new LoginTargetMismatchError("target_changed", "目标标签页已变更，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.inSubframe !== undefined && live.binding.inSubframe !== expectedBinding.inSubframe) {
+    throw new LoginTargetMismatchError("target_changed", "登录区域结构已发生变化，已停止操作。");
+  }
+  if (expectedBinding.pageOrigin && live.binding.pageOrigin && live.binding.pageOrigin !== expectedBinding.pageOrigin) {
+    throw new LoginTargetMismatchError("origin_changed", "页面来源已发生变化，已停止自动操作。");
+  }
+  if (expectedBinding.frameOrigin && live.binding.frameOrigin && live.binding.frameOrigin !== expectedBinding.frameOrigin) {
+    throw new LoginTargetMismatchError("origin_changed", "登录表单来源已发生变化，已停止自动操作。");
+  }
+
+  if (allowForwardStep) return;
+
+  if (expectedBinding.frameId && live.binding.frameId && live.binding.frameId !== expectedBinding.frameId) {
+    throw new LoginTargetMismatchError("target_changed", "原登录区域已重新创建或变更，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.pagePath && live.binding.pagePath && live.binding.pagePath !== expectedBinding.pagePath) {
+    throw new LoginTargetMismatchError("target_changed", "页面路径已发生变化，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.pageUrlHash && live.binding.pageUrlHash && live.binding.pageUrlHash !== expectedBinding.pageUrlHash) {
+    throw new LoginTargetMismatchError("target_changed", "页面地址已发生变化，无法复用旧授权，请重新确认当前页面后再登录。");
+  }
+  if (expectedBinding.framePath && live.binding.framePath && live.binding.framePath !== expectedBinding.framePath) {
+    throw new LoginTargetMismatchError("target_changed", "登录表单地址已发生变化，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.frameUrlHash && live.binding.frameUrlHash && live.binding.frameUrlHash !== expectedBinding.frameUrlHash) {
+    throw new LoginTargetMismatchError("target_changed", "登录表单地址已发生变化，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.pageDocId && live.binding.pageDocId && live.binding.pageDocId !== expectedBinding.pageDocId) {
+    throw new LoginTargetMismatchError("target_changed", "页面已刷新或切换到新文档，无法复用旧授权，请重新确认后再登录。");
+  }
+  if (expectedBinding.frameDocId && live.binding.frameDocId && live.binding.frameDocId !== expectedBinding.frameDocId) {
+    throw new LoginTargetMismatchError("target_changed", "登录表单已刷新或更换文档，无法复用旧授权，请重新确认后再登录。");
+  }
+  if (expectedBinding.formSignature && live.binding.formSignature && live.binding.formSignature !== expectedBinding.formSignature) {
+    throw new LoginTargetMismatchError("target_changed", "页面登录表单已发生变化，无法复用旧授权，请重新确认后再登录。");
+  }
+  if (expectedBinding.pageAccountHash && live.binding.pageAccountHash !== expectedBinding.pageAccountHash) {
+    throw new LoginTargetMismatchError("account_mismatch", "页面账号上下文已发生变化，无法复用旧授权，已停止操作。");
+  }
 }
 
 /**
@@ -282,8 +693,8 @@ export async function inspectLoginPageSignals(
   secrets: string[] = [],
   expectedUsername?: string,
 ): Promise<LoginPageSignals | undefined> {
-  const frame = frameOf(page, info);
-  if (typeof frame.evaluate !== "function") return undefined;
+  const frame = strictFrameOf(page, info);
+  if (!frame || typeof frame.evaluate !== "function") return undefined;
   let raw: {
     readyState: string;
     visibleTextLength: number;
@@ -440,7 +851,10 @@ export async function findSafeSubmitButton(
   info: LoginPageInfoLike,
   stepKind: LoginStepKind,
 ): Promise<SafeSubmitMatch> {
-  const frame = frameOf(page, info);
+  const hasRealFrames = typeof page.mainFrame === "function" && typeof page.frames === "function";
+  if (!hasRealFrames) return { status: "mock" };
+  const frame = strictFrameOf(page, info);
+  if (!frame) return { status: "not_found", reason: "原登录区域已消失" };
   if (typeof frame.evaluate !== "function") return { status: "mock" };
 
   type CandidateBtn = {
@@ -516,8 +930,8 @@ export async function findSafeSubmitButton(
   return { status: "not_found" };
 }
 
-async function clickButtonAt(page: Page, info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal">, domIndex: number): Promise<void> {
-  const frame = frameOf(page, info);
+async function clickButtonAt(page: Page, info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal"> & { pageUrl?: string }, domIndex: number): Promise<void> {
+  const frame = requireFrameOf(page, info);
   await frame.locator("button, input[type=submit], [role=button]").nth(domIndex).click({ timeout: 5_000 });
 }
 
@@ -743,16 +1157,20 @@ export async function runLoginProgression(params: {
   ownerJobId?: string;
   approvalId?: string;
   assertScreenUnchanged?: () => void;
-  candidate: Pick<FillLoginCandidate, "provider" | "id" | "providerName" | "uris"> & { hasTotp?: boolean };
+  candidate: Pick<FillLoginCandidate, "provider" | "id" | "providerName" | "uris"> & { hasTotp?: boolean; username?: string };
   host: string;
   expectedUrl?: string;
+  /** 审批出卡或已有授权检查起点采集的脱敏目标上下文，用于授权等待后与取凭据等待后一致性校验。 */
+  targetBinding?: LoginTargetBinding;
+  /** 本次批准/预期的目标账号（用于前后页面与凭据库返回账号一致性核对）。 */
+  expectedUsername?: string;
   authorization: LoginExecutionAuthorization;
   credentials: () => Promise<LoginFlowCredentials>;
   readPageInfo: (page: Page) => Promise<LoginPageInfoLike>;
-  fillInputAt: (page: Page, info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal">, index: number, value: string) => Promise<void>;
+  fillInputAt: (page: Page, info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal"> & { pageUrl?: string }, index: number, value: string) => Promise<void>;
   verifyLoginFill: (
     page: Page,
-    info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal">,
+    info: Pick<LoginPageInfoLike, "frameUrl" | "frameOrdinal"> & { pageUrl?: string },
     fields: Pick<LoginPageInfoLike, "usernameIndex" | "passwordIndex">,
     expectedUsername: string,
     expectedPasswordLength: number,
@@ -770,6 +1188,8 @@ export async function runLoginProgression(params: {
     candidate,
     host,
     expectedUrl,
+    targetBinding,
+    expectedUsername: expectedUsernameParam,
     authorization,
     credentials,
     readPageInfo,
@@ -778,6 +1198,13 @@ export async function runLoginProgression(params: {
     markRecent,
     hideSecrets,
   } = params;
+  const approvedUsername = expectedUsernameParam ?? candidate.username;
+  const sameHostOrigins = [
+    expectedUrl,
+    host,
+    targetBinding?.pageOrigin,
+    targetBinding?.frameOrigin,
+  ].filter((item): item is string => Boolean(item));
 
   const active = registerActiveLoginFlow(runtime, {
     screenId,
@@ -835,12 +1262,25 @@ export async function runLoginProgression(params: {
         let lastChanged = false;
         let wasIframeLogin = false;
         let submittedFrameUrl: string | undefined;
+        let submittedFrameOrigin: string | undefined;
         let initialLoginHost = host;
         let initialPageUrl: string | undefined;
+        let initialPageOrigin: string | undefined;
+        let initialFrameOrigin: string | undefined;
+        let initialInSubframe: boolean | undefined;
+        let boundTargetId: string | undefined = targetBinding?.targetId;
 
         const probeIframePostState = async (): Promise<{ hasNegative?: string; hasInputs: boolean; isBlank: boolean; frameUrl?: string } | undefined> => {
           if (!wasIframeLogin || !submittedFrameUrl) return undefined;
-          const targetFrame = orderedFrames(page).find((f) => f.url() === submittedFrameUrl || (f !== page.mainFrame() && f.url() && f.url() !== "about:blank"));
+          // 只按原登录 iframe 的 URL 或同 origin 探测，绝不回落到其它无关子 frame 或主页
+          const targetFrame = orderedFrames(page).find((f) => {
+            if (f === page.mainFrame()) return false;
+            const fUrl = f.url();
+            if (!fUrl || fUrl === "about:blank") return false;
+            if (fUrl === submittedFrameUrl) return true;
+            const fOrigin = originAndPathOf(fUrl).origin;
+            return Boolean(submittedFrameOrigin && fOrigin && fOrigin === submittedFrameOrigin);
+          });
           if (!targetFrame || typeof targetFrame.evaluate !== "function") return undefined;
           try {
             const frameProbe = await targetFrame.evaluate(pageFunction(() => {
@@ -865,18 +1305,39 @@ export async function runLoginProgression(params: {
 
         for (let stepIndex = 0; stepIndex < maxSteps; stepIndex += 1) {
           assertCanContinue();
+          await assertBoundPageExclusive(page, {
+            targetId: boundTargetId,
+            site: expectedUrl ?? host,
+            sameHostOrigins,
+          });
           const current = await readPageInfo(page);
           const currentSite = displayHostOf(current.url) ?? current.host;
           lastHost = currentSite;
           const matched = matchCandidateUris(candidate.uris, current.url);
+          let stepBeforeSecretBinding: LoginTargetBinding | undefined;
 
           if (stepIndex === 0) {
             const samePage = current.host === expectedHost && (expectedPort === undefined || current.port === expectedPort);
             if (!samePage || !matched) {
               throw new Error(`当前页面是 ${currentSite}，和保存的网址对不上，可能是仿冒的页面。`);
             }
+            const liveStep0 = await captureTargetBinding(page, current, {
+              ...(targetBinding?.expectedKind ? { expectedKind: targetBinding.expectedKind } : {}),
+              ...(targetBinding?.inSubframe !== undefined ? { expectSubframe: targetBinding.inSubframe } : {}),
+            });
+            verifyTargetConsistency({
+              expectedBinding: targetBinding,
+              live: liveStep0,
+              expectedUsername: approvedUsername,
+              allowForwardStep: false,
+            });
+            stepBeforeSecretBinding = { ...(targetBinding ?? {}), ...liveStep0.binding };
+            boundTargetId = stepBeforeSecretBinding.targetId ?? boundTargetId;
             initialLoginHost = currentSite;
             initialPageUrl = current.pageUrl;
+            initialPageOrigin = liveStep0.binding.pageOrigin ?? originAndPathOf(current.pageUrl).origin;
+            initialFrameOrigin = liveStep0.binding.frameOrigin ?? originAndPathOf(current.frameUrl || current.url).origin;
+            initialInSubframe = liveStep0.binding.inSubframe;
             lastScope = matched.scope;
           } else {
             // 后续步骤：先用纯代码检查当前页面（负证据、空白、来源变更、是否已离开登录页）
@@ -954,8 +1415,15 @@ export async function runLoginProgression(params: {
               };
             }
 
-            // 来源跳出已保存的网址范围：绝不在未匹配来源上继续填凭据
-            if (!matched) {
+            // 后续步骤必须同时满足 URI 匹配 AND 严格同 origin + 同子框结构（不能仅靠 base-domain matched 跨子域填密）
+            const curPageOrigin = originAndPathOf(current.pageUrl).origin;
+            const curFrameOrigin = originAndPathOf(current.frameUrl || current.url).origin;
+            const curInSubframe = Boolean(current.frameUrl && current.pageUrl && current.frameUrl !== current.pageUrl);
+            const originDrifted = !matched
+              || Boolean(initialFrameOrigin && curFrameOrigin && curFrameOrigin !== initialFrameOrigin)
+              || Boolean(initialPageOrigin && curPageOrigin && curPageOrigin !== initialPageOrigin)
+              || Boolean(initialInSubframe !== undefined && curInSubframe !== initialInSubframe);
+            if (originDrifted) {
               const flow: LoginFlowState = {
                 phase: "needs_assistant",
                 reason: "origin_changed",
@@ -970,11 +1438,54 @@ export async function runLoginProgression(params: {
                 host: currentSite,
                 scope: lastScope,
                 username: lastUsername,
-                text: `已提交 ${summarizeSteps(completedSteps)}，但页面跳转到 ${currentSite}（${reportUrl(current.url)}），与密码管理器中保存的网址不匹配，已停止自动填写。请先检查当前页面或关联窗口后再决定下一步。`,
+                text: `已提交 ${summarizeSteps(completedSteps)}，但页面跳转到 ${currentSite}（${reportUrl(current.url)}），与原登录来源不一致，已停止自动填写。请先检查当前页面或关联窗口后再决定下一步。`,
                 flow,
                 steps: [...completedSteps],
               };
             }
+
+            // 后续步骤目标与账号一致性复核（不泄露页面上另一个账号名）
+            const liveFollow = await captureTargetBinding(page, current, {
+              ...(initialInSubframe !== undefined ? { expectSubframe: initialInSubframe } : {}),
+            });
+            try {
+              verifyTargetConsistency({
+                expectedBinding: {
+                  ...(boundTargetId ? { targetId: boundTargetId } : {}),
+                  ...(initialPageOrigin ? { pageOrigin: initialPageOrigin } : {}),
+                  ...(initialFrameOrigin ? { frameOrigin: initialFrameOrigin } : {}),
+                  ...(initialInSubframe !== undefined ? { inSubframe: initialInSubframe } : {}),
+                },
+                live: liveFollow,
+                expectedUsername: lastUsername || approvedUsername,
+                allowForwardStep: true,
+              });
+            } catch (err) {
+              if (err instanceof LoginTargetMismatchError) {
+                const phase: LoginFlowPhase = err.reason === "origin_changed" ? "needs_assistant" : "failed";
+                const flow: LoginFlowState = {
+                  phase,
+                  reason: err.reason,
+                  host: currentSite,
+                  pageUrl: reportUrl(current.pageUrl),
+                  ...(lastUsername ? { username: lastUsername } : {}),
+                  steps: [...completedSteps],
+                  siteError: err.message,
+                  updatedAt: nowIso(),
+                };
+                return {
+                  kind: lastKind,
+                  host: currentSite,
+                  scope: lastScope,
+                  username: lastUsername,
+                  text: `已提交 ${summarizeSteps(completedSteps)}，但在后续步骤核对未通过（${err.message}），已停止自动推进。请先检查当前页面（${reportUrl(current.pageUrl)}）。`,
+                  flow,
+                  steps: [...completedSteps],
+                };
+              }
+              throw err;
+            }
+            stepBeforeSecretBinding = liveFollow.binding;
             lastScope = matched.scope;
           }
 
@@ -1123,13 +1634,42 @@ export async function runLoginProgression(params: {
           }
 
           // 通过所有安全校验后，才首次取凭据（密码与密钥只在内存经过）
+          const fetchedNow = !fetchedSecret;
           if (!fetchedSecret) {
             fetchedSecret = await credentials();
             assertCanContinue();
+            assertCredentialAccountMatches(approvedUsername, fetchedSecret.username);
           }
           const username = fetchedSecret.username;
           password = fetchedSecret.password;
           lastUsername = username;
+
+          // 取凭据等待后（TOCTOU 防护）与填表前复核：目标页签、文档、原 frame、表单与账号必须仍与核对时一致，绝不回落其它 frame
+          if (fetchedNow) {
+            await assertBoundPageExclusive(page, {
+              targetId: boundTargetId,
+              site: expectedUrl ?? host,
+              sameHostOrigins,
+            });
+            const rechecked = await readPageInfo(page);
+            const liveAfterSecret = await captureTargetBinding(page, rechecked, {
+              ...(stepBeforeSecretBinding?.inSubframe !== undefined ? { expectSubframe: stepBeforeSecretBinding.inSubframe } : {}),
+            });
+            verifyTargetConsistency({
+              expectedBinding: stepBeforeSecretBinding,
+              live: liveAfterSecret,
+              expectedUsername: username,
+              allowForwardStep: false,
+            });
+            const slotsChanged = rechecked.frameUrl !== current.frameUrl
+              || rechecked.frameOrdinal !== current.frameOrdinal
+              || rechecked.usernameIndex !== current.usernameIndex
+              || rechecked.passwordIndex !== current.passwordIndex
+              || rechecked.otpIndex !== current.otpIndex;
+            if (slotsChanged) {
+              throw new LoginTargetMismatchError("target_changed", "取凭据期间页面表单已发生变化，已停止填写。");
+            }
+          }
 
           if (hasPassword && !password) {
             if (stepIndex === 0) throw new Error("密码管理器没有存密码。");
@@ -1235,6 +1775,7 @@ export async function runLoginProgression(params: {
           if (current.frameUrl !== current.pageUrl) {
             wasIframeLogin = true;
             submittedFrameUrl = current.frameUrl;
+            submittedFrameOrigin = originAndPathOf(current.frameUrl).origin;
           }
 
           // 若本次授权仅限填表（如旧版仅填表审批卡），绝不静默自动点击提交
@@ -1435,7 +1976,11 @@ export async function runLoginProgression(params: {
       } finally {
         httpWatcher.dispose();
       }
-    }, expectedUrl ?? host);
+    }, expectedUrl ?? host, {
+      ...(targetBinding?.targetId ? { targetId: targetBinding.targetId } : {}),
+      rejectSameHostAmbiguity: true,
+      sameHostOrigins,
+    });
   } catch (error) {
     if (error instanceof LoginFlowAbortError) {
       const flow: LoginFlowState = {
@@ -1457,6 +2002,12 @@ export async function runLoginProgression(params: {
         flow,
         steps: [...completedSteps],
       };
+    }
+    if (error instanceof LoginTargetMismatchError) {
+      throw new LoginTargetMismatchError(error.reason, hideSecrets(error, [password, code]));
+    }
+    if (error instanceof Error && (error as { code?: unknown }).code === "LOGIN_TARGET_CHANGED") {
+      throw new LoginTargetMismatchError("target_changed", hideSecrets(error, [password, code]));
     }
     throw new Error(hideSecrets(error, [password, code]));
   } finally {

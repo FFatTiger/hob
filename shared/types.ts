@@ -1397,7 +1397,27 @@ export type LoginFlowReason =
   | "passkey_created_instead"
   | "identity_unconfirmed"
   | "account_mismatch"
+  | "target_changed"
   | "recheck_unavailable";
+
+/** 审批出卡或执行起点采集的脱敏目标上下文（绑定页签、文档、登录区域 frame、表单与账号，绝不含地址参数或凭据）。 */
+export interface LoginTargetBinding {
+  targetId?: string;
+  pageOrigin?: string;
+  pagePath?: string;
+  pageDocId?: string;
+  pageUrlHash?: string;
+  frameId?: string;
+  frameOrigin?: string;
+  framePath?: string;
+  frameOrdinal?: number;
+  inSubframe?: boolean;
+  frameDocId?: string;
+  frameUrlHash?: string;
+  formSignature?: string;
+  pageAccountHash?: string;
+  expectedKind?: "password" | "totp" | "password_totp" | "passkey" | "passkey_register";
+}
 
 /** 脱敏后的单次登录流程状态（挂在 Approval.login.flow 上，供回查、恢复与追踪）。 */
 export interface LoginFlowState {
@@ -1419,6 +1439,8 @@ export interface FillLoginApproval {
   chosenId?: string;
   /** 本次批准明确覆盖的方法与自动推进范围；缺省时仅允许填写，不静默扩权。 */
   scope?: LoginApprovalScope;
+  /** 出卡时采集的脱敏目标页签、文档、表单与账号上下文（用于批准后执行核对，绝不含地址参数或凭据）。 */
+  target?: LoginTargetBinding;
   /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证；register 是 add_passkey 的批准卡：挂上空的认证器等网站创建新钥匙，再存进这条登录 */
   passkey?: { rpIds: string[]; register?: boolean };
   /** 脱敏的凭据提供者状态报告（供后续 UI 展示部分库离线/锁定/超时，不披露无权访问的库） */
@@ -1445,6 +1467,8 @@ export interface LoginEntryApproval {
   username?: string; // 提交后记下的用户名，收起后显示
   /** 录入并登录时明确覆盖的执行范围；缺省时仅允许填写，不静默扩权。 */
   scope?: LoginApprovalScope;
+  /** 出卡时采集的脱敏目标页签、文档、表单与账号上下文（用于提交后执行核对，绝不含地址参数或凭据）。 */
+  target?: LoginTargetBinding;
   /** self：用户在卡上点了「我自己登录」 */
   state?: "pending" | "filled" | "rejected" | "failed" | "self";
   /** 保存失败时只在当前卡片上显示一次，重试成功后清掉；不包含密码。 */

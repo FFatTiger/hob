@@ -683,20 +683,19 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await approve({ key: "A" });
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
 
-    // 打开开关：批准卡，说明是算出验证码填
+    // 打开开关：先让助手自己的浏览器命令就位并打开验证码页，再调 login 出批准卡，批准后验证验证码已被抹掉
     hob.runtime.plugins.store.patch("vault", { fillTotp: true });
-    const result = await login({ site: "bank.example.org" }, "帮我看看银行卡余额");
-    expect(result.text).toBe("已请用户批准在 bank.example.org 填两步验证码，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
-    const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 bank.example.org 填两步验证码", detail: "Hob 从 测试密码库 取出两步验证密钥，算出当前的验证码并在当前验证页自动填写提交，助手看不到。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "bank.example.org", reason: "看里面的内容要先登录", fillLogin: { host: "bank.example.org", pageUrl: "http://bank.example.org/verify", scope: { methods: ["totp"], autoSubmit: true }, candidates: [{ provider: "vault", id: expect.any(String), username: "lin@example.com", hasTotp: true }], state: "pending" } } });
-    expect(JSON.stringify(approval)).not.toContain(BANK_TOTP);
-    expect((await inputs())[0]!.value).toBe("");
-    // 助手自己的浏览器命令要先 open（会跳到 about:blank）再打开这一页；验证后校验验证码已被抹掉
     const tool = await cli("totp-cli-work");
     try {
       await tool.run(["open"]);
       await tool.run(["goto", "http://bank.example.org/verify"]);
       expect(page.url()).toBe("http://bank.example.org/verify");
+      const result = await login({ site: "bank.example.org" }, "帮我看看银行卡余额");
+      expect(result.text).toBe("已请用户批准在 bank.example.org 填两步验证码，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
+      const [approval] = pending();
+      expect(approval).toMatchObject({ title: "在 bank.example.org 填两步验证码", detail: "Hob 从 测试密码库 取出两步验证密钥，算出当前的验证码并在当前验证页自动填写提交，助手看不到。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "bank.example.org", reason: "看里面的内容要先登录", fillLogin: { host: "bank.example.org", pageUrl: "http://bank.example.org/verify", scope: { methods: ["totp"], autoSubmit: true }, candidates: [{ provider: "vault", id: expect.any(String), username: "lin@example.com", hasTotp: true }], state: "pending" } } });
+      expect(JSON.stringify(approval)).not.toContain(BANK_TOTP);
+      expect((await inputs())[0]!.value).toBe("");
       const { approval: answered, event } = await approve({ key: "B" });
       expect(await page.locator("body").innerText()).toContain("欢迎 lin@example.com。余额");
       expect(answered).toMatchObject({ status: "answered", chosen: "B", login: { fillLogin: { state: "filled", result: "已提交验证，页面已离开验证页 · 这次允许" }, flow: { phase: "completed", reason: "ok" } } });

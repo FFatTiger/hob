@@ -373,6 +373,15 @@ export interface ObserveBrowserAuthOptions {
   now?: number;
 }
 
+export interface OpenCurrentPageOptions {
+  /** 精确绑定到原 CDP targetId；找不到则直接拒绝，绝不回落到同域其它标签页。 */
+  targetId?: string;
+  /** 是否拒绝同域（同主机）出现其它无关标签页的歧义；指定 targetId 时默认 true。 */
+  rejectSameHostAmbiguity?: boolean;
+  /** 需要防止同域多标签页歧义的来源地址或主机列表（含顶层页与跨源 iframe 源）。 */
+  sameHostOrigins?: string[];
+}
+
 export interface OpenCorrelatedPageOptions {
   site?: string;
   originSite?: string;
@@ -940,8 +949,8 @@ export class DesktopToolSession {
     });
   }
 
-  async withCurrentPage<T>(run: (page: Page) => Promise<T>, site?: string): Promise<T> {
-    const handle = await this.openCurrentPage(site);
+  async withCurrentPage<T>(run: (page: Page) => Promise<T>, site?: string, options?: OpenCurrentPageOptions): Promise<T> {
+    const handle = await this.openCurrentPage(site, options);
     try { return await run(handle.page); } finally { await handle.close(); }
   }
 
@@ -950,8 +959,9 @@ export class DesktopToolSession {
    * （挂着 WebAuthn 虚拟认证器等网站发起验证：认证器跟着 CDP 会话走，断了就没了）。
    * 连着期间这块屏幕算这个会话在用；用户接管云桌面时转发入口会断开连接，页面也就跟着没了。
    * 传入 site 时优先挑出主机和 site 对得上的页面（或含对应 iframe 的页面），找不到再退回焦点/可见规则。
+   * 传入 options.targetId 时强制精确命中原标签页，找不到即拒绝，绝不回落同域其它标签页。
    */
-  async openCurrentPage(site?: string): Promise<{ page: Page; browser: Browser; close: () => Promise<void> }> {
+  async openCurrentPage(site?: string, options?: OpenCurrentPageOptions): Promise<{ page: Page; browser: Browser; close: () => Promise<void> }> {
     if (this.disposed) throw new Error("任务已结束。");
     this.check();
     this.relay ??= new BrowserRelay(
@@ -966,9 +976,39 @@ export class DesktopToolSession {
     const browser = await chromium.connectOverCDP(relay.endpoint, { headers: { Authorization: `Bearer ${relay.token}` } });
     try {
       this.check();
-      const pages = browser.contexts().flatMap((context) => context.pages());
-      // 浏览器刚启动、一个标签页都没有时开一个空白页：后面的人看到的是 about:blank，会按「先打开登录页」处理
-      const page = await currentPage(pages, site) ?? await browser.contexts()[0]?.newPage();
+      const pages = browser.contexts().flatMap((context) => context.pages()).filter((item) => !(typeof item.isClosed === "function" && item.isClosed()));
+      let page: Page | undefined;
+      if (options?.targetId) {
+        const identities = new Map<Page, PageTargetIdentity | undefined>();
+        for (const candidate of pages) {
+          identities.set(candidate, await inspectPageTargetIdentity(candidate));
+        }
+        const bound = pages.find((candidate) => identities.get(candidate)?.targetId === options.targetId);
+        if (!bound) {
+          throw targetChangedError("原登录标签页已关闭或变更，无法复用旧授权，请重新确认目标页面后再登录。");
+        }
+        if (options.rejectSameHostAmbiguity !== false) {
+          assertNoSameHostTabAmbiguityWithIdentities(pages, bound, identities, {
+            site,
+            sameHostOrigins: options.sameHostOrigins,
+            boundTargetId: options.targetId,
+          });
+        }
+        page = bound;
+      } else {
+        if (options?.rejectSameHostAmbiguity && pages.length > 1) {
+          const identities = new Map<Page, PageTargetIdentity | undefined>();
+          for (const candidate of pages) {
+            identities.set(candidate, await inspectPageTargetIdentity(candidate));
+          }
+          assertNoSameHostMultiTabUnbound(pages, identities, {
+            site,
+            sameHostOrigins: options.sameHostOrigins,
+          });
+        }
+        // 浏览器刚启动、一个标签页都没有时开一个空白页：后面的人看到的是 about:blank，会按「先打开登录页」处理
+        page = await currentPage(pages, site) ?? await browser.contexts()[0]?.newPage();
+      }
       if (!page) throw new Error("云桌面里没有打开的页面。");
       let closed = false;
       return {
@@ -1834,7 +1874,7 @@ async function inspectPageVisibility(page: Page): Promise<{ focus: boolean; visi
   ]);
 }
 
-async function inspectPageTargetIdentity(page: Page): Promise<PageTargetIdentity | undefined> {
+export async function inspectPageTargetIdentity(page: Page): Promise<PageTargetIdentity | undefined> {
   if (typeof page.context !== "function") return undefined;
   let cdp: Awaited<ReturnType<ReturnType<Page["context"]>["newCDPSession"]>> | undefined;
   try {
@@ -1849,6 +1889,101 @@ async function inspectPageTargetIdentity(page: Page): Promise<PageTargetIdentity
   } finally {
     await cdp?.detach().catch(() => {});
   }
+}
+
+function targetChangedError(message: string): Error & { code: "LOGIN_TARGET_CHANGED" } {
+  return Object.assign(new Error(message), { code: "LOGIN_TARGET_CHANGED" as const });
+}
+function collectProtectedHosts(inputs: Array<string | undefined>): Set<string> {
+  const hosts = new Set<string>();
+  for (const raw of inputs) {
+    if (!raw) continue;
+    const parsed = parseSiteTarget(raw);
+    if (parsed?.host) hosts.add(parsed.host);
+  }
+  return hosts;
+}
+
+function pageTouchesAnyHost(page: Page, hosts: Set<string>): boolean {
+  if (!hosts.size) return false;
+  const checkUrl = (rawUrl: string): boolean => {
+    const parsed = parseUrl(rawUrl);
+    if (!parsed || !/^https?:$/.test(parsed.protocol)) return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    return Boolean(host) && hosts.has(host);
+  };
+  if (checkUrl(page.url())) return true;
+  if (typeof page.frames === "function") {
+    for (const frame of page.frames()) {
+      if (checkUrl(frame.url())) return true;
+    }
+  }
+  return false;
+}
+
+function assertNoSameHostTabAmbiguityWithIdentities(
+  pages: Page[],
+  boundPage: Page,
+  identities: Map<Page, PageTargetIdentity | undefined>,
+  options: { site?: string; sameHostOrigins?: string[]; boundTargetId?: string },
+): void {
+  const hosts = collectProtectedHosts([options.site, boundPage.url(), ...(options.sameHostOrigins ?? [])]);
+  if (!hosts.size) return;
+  for (const other of pages) {
+    if (other === boundPage) continue;
+    if (typeof other.isClosed === "function" && other.isClosed()) continue;
+    const id = identities.get(other);
+    if (options.boundTargetId && id?.openerId === options.boundTargetId) continue;
+    if (pageTouchesAnyHost(other, hosts)) {
+      throw targetChangedError("检测到同域存在其他标签页，无法复用旧授权，已停止操作。请关闭多余同域标签页后重新确认登录。");
+    }
+  }
+}
+
+function assertNoSameHostMultiTabUnbound(
+  pages: Page[],
+  identities: Map<Page, PageTargetIdentity | undefined>,
+  options: { site?: string; sameHostOrigins?: string[] },
+): void {
+  const hosts = collectProtectedHosts([options.site, ...(options.sameHostOrigins ?? [])]);
+  if (!hosts.size) return;
+  const matching = pages.filter((candidate) => !(typeof candidate.isClosed === "function" && candidate.isClosed()) && pageTouchesAnyHost(candidate, hosts));
+  if (matching.length < 2) return;
+  const matchTargetIds = new Set(matching.map((p) => identities.get(p)?.targetId).filter((id): id is string => Boolean(id)));
+  const independent = matching.filter((p) => {
+    const openerId = identities.get(p)?.openerId;
+    return !openerId || !matchTargetIds.has(openerId);
+  });
+  if (independent.length >= 2) {
+    throw targetChangedError("检测到同域存在多个标签页，已停止猜测和填写。请只保留目标登录标签页后再试。");
+  }
+}
+
+/** 在同一浏览器连接内复核原标签页未关闭且同域未新出现无关多标签页（供取凭据等待后与连续后步复核）。 */
+export async function assertBoundPageExclusive(
+  boundPage: Page,
+  options: { targetId?: string; site?: string; sameHostOrigins?: string[] } = {},
+): Promise<void> {
+  if (typeof boundPage.isClosed === "function" && boundPage.isClosed()) {
+    throw targetChangedError("原登录标签页已关闭，已停止操作。");
+  }
+  const context = typeof boundPage.context === "function" ? boundPage.context() : undefined;
+  const rawPages = typeof context?.pages === "function" ? context.pages() : [];
+  const openPages = rawPages.filter((item) => !(typeof item.isClosed === "function" && item.isClosed()));
+  if (openPages.length <= 1) return;
+  const identities = new Map<Page, PageTargetIdentity | undefined>();
+  for (const candidate of openPages) {
+    identities.set(candidate, await inspectPageTargetIdentity(candidate));
+  }
+  const boundId = options.targetId ?? identities.get(boundPage)?.targetId;
+  if (options.targetId && identities.get(boundPage)?.targetId && identities.get(boundPage)?.targetId !== options.targetId) {
+    throw targetChangedError("目标标签页已变更，无法复用旧授权，已停止操作。");
+  }
+  assertNoSameHostTabAmbiguityWithIdentities(openPages, boundPage, identities, {
+    site: options.site,
+    sameHostOrigins: options.sameHostOrigins,
+    boundTargetId: boundId,
+  });
 }
 
 /**

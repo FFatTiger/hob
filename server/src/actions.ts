@@ -20,7 +20,7 @@ import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FI
 import { desktopProfile } from "./desktop-tools.ts";
 import { DesktopScreenError } from "./desktop-screens.ts";
 import { candidateId, rememberLoginSuccess, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, pageInfo, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
-import { cancelLoginFlowForApproval, recheckSelfLoginOutcome } from "./login-flow.ts";
+import { cancelLoginFlowForApproval, LoginTargetMismatchError, recheckSelfLoginOutcome } from "./login-flow.ts";
 import { disposePasskeySessionByKey, type PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
@@ -1148,7 +1148,11 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     if (fill.passkey?.register) {
       // 添加通行密钥：挂上空的认证器，马上告诉模型去点「添加」；网站创建好或超时以后再收尾（存钥匙、改卡、告诉模型）
       try {
-        const text = await registerPasskey(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome, "register"), target);
+        const text = await registerPasskey(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome, "register"), {
+          ...target,
+          ...(fill.target ? { targetBinding: fill.target } : {}),
+          expectedUsername: candidate!.username,
+        });
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) {
           await disposePasskeySessionByKey(runtime, approval.id);
@@ -1168,14 +1172,19 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
+        const flowReason = error instanceof LoginTargetMismatchError ? error.reason : "passkey_disconnected";
         nextFill = { ...nextFill, state: "failed", result: `没有挂上：${reason}` };
-        nextFlow = { phase: "failed", reason: "passkey_disconnected", host: fill.host, ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}), siteError: reason, updatedAt: new Date().toISOString() };
+        nextFlow = { phase: "failed", reason: flowReason, host: fill.host, ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}), siteError: reason, updatedAt: new Date().toISOString() };
         reply = `用户允许了在 ${fill.host} 添加通行密钥，但没有挂上认证器：${reason}`;
       }
     } else if (fill.passkey) {
       // 用通行密钥登录：把这条登录的通行密钥挂到云桌面的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉原任务或助手）
       try {
-        const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome), target);
+        const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome), {
+          ...target,
+          ...(fill.target ? { targetBinding: fill.target } : {}),
+          expectedUsername: candidate!.username,
+        });
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) {
           await disposePasskeySessionByKey(runtime, approval.id);
@@ -1196,8 +1205,9 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
+        const flowReason = error instanceof LoginTargetMismatchError ? error.reason : "passkey_disconnected";
         nextFill = { ...nextFill, state: "failed", result: `没有出示：${reason}` };
-        nextFlow = { phase: "failed", reason: "passkey_disconnected", host: fill.host, ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}), siteError: reason, updatedAt: new Date().toISOString() };
+        nextFlow = { phase: "failed", reason: flowReason, host: fill.host, ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}), siteError: reason, updatedAt: new Date().toISOString() };
         reply = `用户允许了用通行密钥登录 ${fill.host}，但没有出示：${reason}`;
       }
     } else {
@@ -1208,6 +1218,8 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
       try {
         const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, {
           ...target,
+          ...(fill.target ? { targetBinding: fill.target } : {}),
+          expectedUsername: candidate!.username,
           authorization: { autoSubmit, allowTotp, allowPassword: grant.methods.includes("password") },
         });
         const cancelled = cancelIfJobStopped(runtime, approval);
@@ -1286,10 +1298,11 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
+        const flowReason = error instanceof LoginTargetMismatchError ? error.reason : "site_rejected";
         nextFill = { ...nextFill, state: "failed", result: `没有填写：${reason}` };
         nextFlow = {
           phase: "failed",
-          reason: "site_rejected",
+          reason: flowReason,
           host: fill.host,
           ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}),
           username: candidate!.username,
@@ -1445,6 +1458,8 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     try {
       const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl, {
         ...target,
+        ...(entry.target ? { targetBinding: entry.target } : {}),
+        expectedUsername: username,
         authorization: { autoSubmit, allowTotp: false },
       });
       const cancelledAfterFill = cancelIfJobStopped(runtime, approval);
@@ -1475,10 +1490,11 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       const cancelledOnFillErr = cancelIfJobStopped(runtime, approval);
       if (cancelledOnFillErr) return cancelledOnFillErr;
       const reason = hideSecrets(error, [password]);
+      const flowReason = error instanceof LoginTargetMismatchError ? error.reason : "site_rejected";
       next = { ...entry, provider: provider.pluginId, username, state: "failed", result: reason };
       nextFlow = {
         phase: "failed",
-        reason: "site_rejected",
+        reason: flowReason,
         host: entry.host,
         ...(entry.pageUrl ? { pageUrl: entry.pageUrl } : {}),
         username,

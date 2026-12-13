@@ -1,9 +1,18 @@
 import { sanitizeObservedUrl } from "./desktop-browser-observe.ts";
 import { createPrivateKey } from "node:crypto";
 import type { Browser, CDPSession, Page, Response } from "playwright-core";
-import type { CredentialUri, PasskeyCredential, Place } from "../../shared/types.ts";
-import { desktopProfile, DesktopToolSession } from "./desktop-tools.ts";
-import { observePostPasskeyAssertion, type HttpErrorRecord, type LoginPageInfoLike, type PasskeyPostCheck } from "./login-flow.ts";
+import type { CredentialUri, LoginTargetBinding, PasskeyCredential, Place } from "../../shared/types.ts";
+import { assertBoundPageExclusive, desktopProfile, DesktopToolSession } from "./desktop-tools.ts";
+import {
+  assertCredentialAccountMatches,
+  captureTargetBinding,
+  LoginTargetMismatchError,
+  observePostPasskeyAssertion,
+  verifyTargetConsistency,
+  type HttpErrorRecord,
+  type LoginPageInfoLike,
+  type PasskeyPostCheck,
+} from "./login-flow.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { displayHostOf, hostsMatch, matchCandidateUris, portOfUrl, parseUrl } from "./uri-match.ts";
 
@@ -253,12 +262,15 @@ export class PasskeySession {
       expectedUrl?: string;
       host: string;
       passkeys: PasskeyCredential[];
+      /** 可选延迟取凭据回调：先完成授权等待后的页面/文档/表单/账号核对，再取私钥，取完后二次核对无漂移再挂认证器。 */
+      loadPasskeys?: () => Promise<{ passkeys: PasskeyCredential[]; username?: string }>;
       purpose: "present" | "create";
       screenId?: string;
       ownerJobId?: string;
       place?: Place;
       assertScreenUnchanged?: () => void;
       expectedUsername?: string;
+      targetBinding?: LoginTargetBinding;
       readPageInfo?: (page: Page) => Promise<LoginPageInfoLike>;
     },
   ): Promise<PasskeySession> {
@@ -281,20 +293,104 @@ export class PasskeySession {
       user,
       { screenId, ...(options.ownerJobId ? { ownerJobId: options.ownerJobId } : {}) },
     );
+    const sameHostOrigins = [
+      options.expectedUrl,
+      options.host,
+      options.targetBinding?.pageOrigin,
+      options.targetBinding?.frameOrigin,
+    ].filter((item): item is string => Boolean(item));
+    const expectedParsed = parseUrl(options.expectedUrl ?? options.host);
+    const expectedHost = (expectedParsed?.hostname ?? options.host).toLowerCase().replace(/\.$/, "");
+    const expectedPort = options.expectedUrl && expectedParsed ? portOfUrl(expectedParsed) : (expectedParsed?.port || undefined);
+
+    const checkHostMatches = (rawUrl: string): string => {
+      const parsed = parseUrl(rawUrl);
+      const currentHost = parsed ? parsed.hostname.toLowerCase().replace(/\.$/, "") : "";
+      const samePage = currentHost === expectedHost && (expectedPort === undefined || (parsed ? portOfUrl(parsed) : "") === expectedPort) && matchCandidateUris(options.uris, rawUrl) !== null;
+      if (!samePage) throw new Error(`当前页面是 ${displayHostOf(rawUrl) ?? currentHost}，和保存的网址对不上，可能是仿冒的页面。`);
+      return currentHost;
+    };
+
+    const minimalInfoFor = (targetPage: Page, currentHost: string): LoginPageInfoLike => {
+      const url = targetPage.url();
+      const parsed = parseUrl(url);
+      return {
+        url,
+        pageUrl: url,
+        host: currentHost,
+        port: parsed ? portOfUrl(parsed) : "",
+        frameUrl: url,
+        frameOrdinal: 0,
+        inputs: [],
+      };
+    };
+
     let handle: Awaited<ReturnType<DesktopToolSession["openCurrentPage"]>> | undefined;
     try {
-      handle = await session.openCurrentPage(options.expectedUrl ?? options.host);
+      handle = await session.openCurrentPage(options.expectedUrl ?? options.host, {
+        ...(options.targetBinding?.targetId ? { targetId: options.targetBinding.targetId } : {}),
+        rejectSameHostAmbiguity: true,
+        sameHostOrigins,
+      });
       options.assertScreenUnchanged?.();
       const page = handle.page;
-      const currentUrl = page.url();
-      const parsed = parseUrl(currentUrl);
-      const currentHost = parsed ? parsed.hostname.toLowerCase().replace(/\.$/, "") : "";
-      const expectedParsed = parseUrl(options.expectedUrl ?? options.host);
-      const expectedHost = (expectedParsed?.hostname ?? options.host).toLowerCase().replace(/\.$/, "");
-      const expectedPort = options.expectedUrl && expectedParsed ? portOfUrl(expectedParsed) : (expectedParsed?.port || undefined);
-      const samePage = currentHost === expectedHost && (expectedPort === undefined || (parsed ? portOfUrl(parsed) : "") === expectedPort) && matchCandidateUris(options.uris, currentUrl) !== null;
-      if (!samePage) throw new Error(`当前页面是 ${displayHostOf(currentUrl) ?? currentHost}，和保存的网址对不上，可能是仿冒的页面。`);
-      const { ok, broken } = usablePasskeys(passkeysForHost(options.passkeys, currentHost));
+      let currentHost = checkHostMatches(page.url());
+      const canInspectTarget = Boolean(options.targetBinding || (options.readPageInfo && typeof page.mainFrame === "function"));
+      let beforeSecretBinding: LoginTargetBinding | undefined = options.targetBinding;
+      if (canInspectTarget) {
+        const infoBefore = options.readPageInfo ? await options.readPageInfo(page) : minimalInfoFor(page, currentHost);
+        const liveBefore = await captureTargetBinding(page, infoBefore, {
+          ...(options.targetBinding?.expectedKind ? { expectedKind: options.targetBinding.expectedKind } : {}),
+          ...(options.targetBinding?.inSubframe !== undefined ? { expectSubframe: options.targetBinding.inSubframe } : {}),
+        });
+        verifyTargetConsistency({
+          expectedBinding: options.targetBinding,
+          live: liveBefore,
+          expectedUsername: options.expectedUsername,
+          allowForwardStep: false,
+        });
+        beforeSecretBinding = { ...(options.targetBinding ?? {}), ...liveBefore.binding };
+      }
+
+      let resolvedPasskeys = options.passkeys;
+      let resolvedUsername = options.expectedUsername;
+      if (options.loadPasskeys) {
+        const loaded = await options.loadPasskeys();
+        options.assertScreenUnchanged?.();
+        assertCredentialAccountMatches(options.expectedUsername, loaded.username);
+        resolvedPasskeys = loaded.passkeys;
+        resolvedUsername = loaded.username || options.expectedUsername;
+
+        // 取凭据等待后二次核对：目标标签页、文档、原 frame、表单与页面账号必须未漂移
+        await assertBoundPageExclusive(page, {
+          targetId: beforeSecretBinding?.targetId,
+          site: options.expectedUrl ?? options.host,
+          sameHostOrigins,
+        });
+        currentHost = checkHostMatches(page.url());
+        if (canInspectTarget) {
+          const infoAfter = options.readPageInfo ? await options.readPageInfo(page) : minimalInfoFor(page, currentHost);
+          const liveAfter = await captureTargetBinding(page, infoAfter, {
+            ...(beforeSecretBinding?.inSubframe !== undefined ? { expectSubframe: beforeSecretBinding.inSubframe } : {}),
+          });
+          verifyTargetConsistency({
+            expectedBinding: beforeSecretBinding,
+            live: liveAfter,
+            expectedUsername: resolvedUsername,
+            allowForwardStep: false,
+          });
+        }
+      }
+
+      const hostPasskeys = passkeysForHost(resolvedPasskeys, currentHost);
+      const expectedUserLower = resolvedUsername?.trim().toLowerCase();
+      const accountFiltered = expectedUserLower
+        ? hostPasskeys.filter((pk) => !pk.userName || pk.userName.trim().toLowerCase() === expectedUserLower)
+        : hostPasskeys;
+      if (options.purpose !== "create" && hostPasskeys.length > 0 && accountFiltered.length === 0) {
+        throw new LoginTargetMismatchError("account_mismatch", "凭据库中通行密钥对应的账号与本次批准的账号不一致，已停止出示。");
+      }
+      const { ok, broken } = usablePasskeys(accountFiltered);
       // Chrome 的虚拟认证器一个网站、一个用户只收一把可发现钥匙（第二把 addCredential 报错，实测）：同一 (rpId, userHandle) 只装列表里的第一把
       const seenResident = new Set<string>();
       const loadable = ok.filter((passkey) => {
@@ -313,7 +409,7 @@ export class PasskeySession {
         expectedHost: currentHost,
         uris: options.uris,
         beforeUrl: page.url(),
-        expectedUsername: options.expectedUsername,
+        expectedUsername: resolvedUsername,
         ...(options.readPageInfo ? { readPageInfo: options.readPageInfo } : {}),
       });
       void mounted.done.then(() => { void mounted.dispose(); });
@@ -321,6 +417,9 @@ export class PasskeySession {
     } catch (error) {
       await handle?.close();
       await session.dispose();
+      if (error instanceof Error && (error as { code?: unknown }).code === "LOGIN_TARGET_CHANGED") {
+        throw new LoginTargetMismatchError("target_changed", error.message);
+      }
       throw error;
     }
   }

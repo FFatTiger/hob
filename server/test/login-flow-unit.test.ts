@@ -4,6 +4,8 @@ import { answerApproval } from "../src/actions.ts";
 import { decideLogin, settlePasskeyOutcome, type PageInfo } from "../src/login.ts";
 import {
   LoginFlowAbortError,
+  LoginTargetMismatchError,
+  assertCredentialAccountMatches,
   buildPasskeySettlement,
   cancelLoginFlowForApproval,
   cancelLoginFlowsForJob,
@@ -11,6 +13,9 @@ import {
   evaluatePostActionState,
   isSafeSubmitLabel,
   registerActiveLoginFlow,
+  requireFrameOf,
+  strictFrameOf,
+  verifyTargetConsistency,
   watchLoginDesktopControl,
   type LoginPageSignals,
 } from "../src/login-flow.ts";
@@ -496,5 +501,131 @@ describe("后到结果回送原任务、单次唤醒去重、接管中止与失�
       unwatch();
       hob.close();
     }
+  });
+});
+
+describe("执行期目标一致性校验器与严禁 frame 回退主页", () => {
+  it("strictFrameOf / requireFrameOf 找不到原 frame 时绝不回退主页面或其它 frame", () => {
+    const main = { url: () => "https://portal.example.net/" };
+    const otherSub = { url: () => "https://ads.example.net/widget" };
+    const authSub = { url: () => "https://accounts.example.org/login" };
+    const pageWithAuth = {
+      mainFrame: () => main,
+      frames: () => [main, otherSub, authSub],
+    } as any;
+    const pageWithoutAuth = {
+      mainFrame: () => main,
+      frames: () => [main, otherSub],
+    } as any;
+
+    expect(strictFrameOf(pageWithAuth, { frameUrl: "https://accounts.example.org/login", frameOrdinal: 0, pageUrl: "https://portal.example.net/" })).toBe(authSub);
+    expect(strictFrameOf(pageWithoutAuth, { frameUrl: "https://accounts.example.org/login", frameOrdinal: 0, pageUrl: "https://portal.example.net/" })).toBeUndefined();
+    expect(() => requireFrameOf(pageWithoutAuth, { frameUrl: "https://accounts.example.org/login", frameOrdinal: 0, pageUrl: "https://portal.example.net/" }))
+      .toThrow(LoginTargetMismatchError);
+
+    // 主 frame URL 变更时也不回退到无关子 frame
+    expect(strictFrameOf(pageWithAuth, { frameUrl: "https://portal.example.net/other", frameOrdinal: 0, pageUrl: "https://portal.example.net/other" })).toBeUndefined();
+  });
+
+  it("verifyTargetConsistency 精确拦截页签、来源、文档、参数哈希、表单、原 frame 与账号变化，同时放行合法同源前进步骤", () => {
+    const base = {
+      targetId: "T-1",
+      pageOrigin: "https://app.example.test",
+      pagePath: "/login",
+      pageDocId: "doc-1",
+      pageUrlHash: "hash-1",
+      frameId: "F-1",
+      frameOrigin: "https://app.example.test",
+      framePath: "/login",
+      frameOrdinal: 0,
+      inSubframe: false,
+      frameDocId: "doc-1",
+      frameUrlHash: "hash-1",
+      formSignature: "form-1",
+      pageAccountHash: "acct-hash-alice",
+    };
+
+    // 完全一致：放行
+    expect(() => verifyTargetConsistency({
+      expectedBinding: base,
+      live: { binding: { ...base }, detectedAccount: "alice@example.test" },
+      expectedUsername: "Alice@Example.Test",
+      allowForwardStep: false,
+    })).not.toThrow();
+
+    // 任一维度漂移：拒绝
+    for (const [label, patch, expectedReason] of [
+      ["换标签页", { targetId: "T-2" }, "target_changed"],
+      ["换顶层来源", { pageOrigin: "https://other.example.test" }, "origin_changed"],
+      ["换 frame 来源", { frameOrigin: "https://other.example.test" }, "origin_changed"],
+      ["换文档 loaderId", { pageDocId: "doc-2" }, "target_changed"],
+      ["换 frame 文档", { frameDocId: "doc-2" }, "target_changed"],
+      ["换 URL 参数哈希", { pageUrlHash: "hash-2" }, "target_changed"],
+      ["换表单签名", { formSignature: "form-2" }, "target_changed"],
+      ["子框结构变化", { inSubframe: true }, "target_changed"],
+      ["页面账号哈希变化", { pageAccountHash: "acct-hash-bob" }, "account_mismatch"],
+    ] as const) {
+      let caught: unknown;
+      try {
+        verifyTargetConsistency({
+          expectedBinding: base,
+          live: { binding: { ...base, ...patch } },
+          expectedUsername: "alice@example.test",
+          allowForwardStep: false,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, label).toBeInstanceOf(LoginTargetMismatchError);
+      expect((caught as LoginTargetMismatchError).reason, label).toBe(expectedReason);
+    }
+
+    // 同源合法向前步骤（如用户名 -> 密码页换了路径/文档/表单）：放行
+    expect(() => verifyTargetConsistency({
+      expectedBinding: base,
+      live: {
+        binding: { ...base, pagePath: "/step2", pageDocId: "doc-2", pageUrlHash: "hash-2", framePath: "/step2", frameDocId: "doc-2", frameUrlHash: "hash-2", formSignature: "form-2" },
+        detectedAccount: "alice@example.test",
+      },
+      expectedUsername: "alice@example.test",
+      allowForwardStep: true,
+    })).not.toThrow();
+
+    // 向前步骤跨源或换账号：依然拦截且不泄露另一账号名
+    expect(() => verifyTargetConsistency({
+      expectedBinding: base,
+      live: { binding: { ...base, frameOrigin: "https://other.example.test" }, detectedAccount: "alice@example.test" },
+      expectedUsername: "alice@example.test",
+      allowForwardStep: true,
+    })).toThrow(LoginTargetMismatchError);
+
+    let acctErr: unknown;
+    try {
+      verifyTargetConsistency({
+        expectedBinding: base,
+        live: { binding: { ...base, pageDocId: "doc-2" }, detectedAccount: "bob@example.test" },
+        expectedUsername: "alice@example.test",
+        allowForwardStep: true,
+      });
+    } catch (err) {
+      acctErr = err;
+    }
+    expect(acctErr).toBeInstanceOf(LoginTargetMismatchError);
+    expect((acctErr as LoginTargetMismatchError).reason).toBe("account_mismatch");
+    expect((acctErr as Error).message).not.toContain("bob@example.test");
+  });
+
+  it("assertCredentialAccountMatches 大小写无关放行，不一致时拒停且不泄露另一账号名", () => {
+    expect(() => assertCredentialAccountMatches("Alice@Example.Test", "alice@example.test")).not.toThrow();
+    expect(() => assertCredentialAccountMatches(undefined, "alice@example.test")).not.toThrow();
+    let err: unknown;
+    try {
+      assertCredentialAccountMatches("alice@example.test", "secret-other@example.test");
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(LoginTargetMismatchError);
+    expect((err as LoginTargetMismatchError).reason).toBe("account_mismatch");
+    expect((err as Error).message).not.toContain("secret-other@example.test");
   });
 });

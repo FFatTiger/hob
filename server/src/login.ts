@@ -1,6 +1,6 @@
 import type { Frame, Page } from "playwright-core";
 import { t } from "../../shared/i18n.ts";
-import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginApprovalScope, LoginAuthorizedMethod, LoginAutoEntry, LoginEntryApproval, LoginFlowState, LoginTargetBinding, PasskeyCredential, Place } from "../../shared/types.ts";
+import type { Approval, ApprovalOption, CredentialUri, FillLoginApproval, FillLoginCandidate, LoginApprovalScope, LoginAuthorizedMethod, LoginAutoEntry, LoginEntryApproval, LoginFlowState, LoginTargetBinding, PasskeyCredential, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import {
   clearScreenBrowserAuthTrackers,
@@ -48,6 +48,9 @@ import {
 } from "./login-flow.ts";
 import {
   PasskeySession,
+  decodePasskeyCredentialId,
+  decodePasskeyPrivateKey,
+  decodePasskeyUserHandle,
   fromCdpCredential,
   normalizePasskeyRpId,
   passkeyWaitMs,
@@ -57,10 +60,15 @@ import {
   type PasskeyOutcome,
 } from "./passkey.ts";
 import {
+  URI_MATCH_NEVER,
+  URI_MATCH_REGEX,
   credentialUriText,
   displayHostOf,
+  effectiveMatchMode,
+  hostnameOf,
   hostsMatch,
   matchCandidateUris,
+  normalizeCredentialUris,
   parseUrl,
   portOfUrl,
   urisMatchUrl,
@@ -1741,25 +1749,241 @@ export async function registerPasskey(
   return `用户允许了在 ${host} 给 ${candidate.username} 添加通行密钥，Hob 已在这个页面上挂好临时的认证器（${minutes} 分钟内有效）。现在去点页面上的「添加通行密钥」按钮，网站让给密钥起名时填「Hob」；网站要先验证身份（密码或已有的通行密钥）时用 login 完成那一步。网站创建好以后 Hob 会把新钥匙存进 ${candidate.providerName} 的这条登录并摘掉认证器，没等到会告诉你。`;
 }
 
-/** 把通行密钥存回这条登录（出示仅按原条目 ID 更新计数并保留原编码与字段，绝不插重复项；注册若撞上同原始字节 ID 则复用原 ID 合并）。其余字段先取回来原样带回去，密码与私钥只在这次调用的内存里经过。 */
+function credentialUriKey(entry: CredentialUri): string {
+  return `${effectiveMatchMode(entry)}:${credentialUriText(entry).trim()}`;
+}
+
+function liveUrisMatchAssertedSite(
+  liveUris: readonly CredentialUri[],
+  candidateUris: readonly CredentialUri[],
+  rawHost: string,
+  pageHost: string,
+  assertedRpId: string,
+): boolean {
+  const activeLive = liveUris.filter((entry) => effectiveMatchMode(entry) !== URI_MATCH_NEVER);
+  if (!activeLive.length) return false;
+  const trimmedHost = rawHost.trim().toLowerCase().replace(/\.$/, "");
+  const probeHosts = [trimmedHost, pageHost].filter(Boolean);
+  if (!probeHosts.length && assertedRpId) probeHosts.push(assertedRpId);
+  const probeUrls = new Set<string>();
+  for (const h of probeHosts) {
+    probeUrls.add(`https://${h}/`);
+    probeUrls.add(`http://${h}/`);
+  }
+  for (const url of probeUrls) {
+    if (urisMatchUrl(activeLive, url)) return true;
+  }
+  // 兼容带路径、端口或精确/前缀/正则规则的未变更原网址：要求仍属于原候选且主机未漂移到其他站点
+  const origKeys = new Set(
+    candidateUris
+      .filter((entry) => effectiveMatchMode(entry) !== URI_MATCH_NEVER)
+      .map(credentialUriKey),
+  );
+  return activeLive.some((entry) => {
+    if (!origKeys.has(credentialUriKey(entry))) return false;
+    if (effectiveMatchMode(entry) === URI_MATCH_REGEX) return true;
+    const uriHost = hostnameOf(credentialUriText(entry));
+    if (!uriHost) return false;
+    return pageHost ? hostsMatch(pageHost, uriHost) : hostsMatch(uriHost, assertedRpId);
+  });
+}
+
+/**
+ * 把通行密钥存回这条登录：
+ * - asserted（计数写回）：先重查列表与私钥，基于原始挂载凭据与实际出示凭据双重核对（条目唯一存在、网址未换站、账号未变、
+ *   RP/私钥/userHandle/discoverable 一致、精确 ID 无冲突且归属唯一），只更新原条目计数并保留原编码与实时元数据；任一项不符安全跳过。
+ * - created（注册保存）：若撞上同原始字节 ID 则复用原 ID 合并，避免重复追加。
+ * 密码与私钥只在这次调用的内存里经过，报错经脱敏不泄露敏感值。
+ */
 async function savePasskeys(
   runtime: HobRuntime,
   assistantId: string,
   candidate: FillLoginCandidate,
+  host: string,
   update:
     | { mode: "created"; credential: CdpCredential }
     | { mode: "asserted"; credential: CdpCredential; original?: PasskeyCredential },
 ): Promise<void> {
   const writer = runtime.plugins.credentialProviders(assistantId, "save").find((item) => item.pluginId === candidate.provider);
   const reader = runtime.plugins.credentialProviders(assistantId, "secret").find((item) => item.pluginId === candidate.provider);
-  if (!writer || !reader) throw new Error(`${candidate.providerName} 的凭据工具现在不可用。`);
-  const secret = await runtime.plugins.callCredential(reader, { id: candidate.id });
-  const existing = readPasskeys(secret.passkeys);
+  const lister = runtime.plugins.credentialProviders(assistantId, "list").find((item) => item.pluginId === candidate.provider);
+  if (!writer || !reader || (update.mode === "asserted" && !lister)) {
+    throw new Error(`${candidate.providerName} 的凭据工具现在不可用。`);
+  }
+
+  let liveMeta: { name: string; uris: CredentialUri[]; folder?: string } | undefined;
+  const secretValues: string[] = [
+    update.credential.privateKey,
+    update.credential.credentialId,
+    update.credential.userHandle,
+    ...(update.mode === "asserted" && update.original
+      ? [update.original.keyValue, update.original.credentialId, update.original.userHandle]
+      : []),
+  ];
+
+  let secret: Record<string, unknown>;
   let toSave: PasskeyCredential;
+
   if (update.mode === "asserted") {
-    const targetRp = normalizePasskeyRpId(update.credential.rpId);
-    const matched = (update.original ? existing.find((entry) => entry.credentialId === update.original!.credentialId) : undefined)
-      ?? existing.find((entry) => samePasskeyCredentialId(entry.credentialId, update.credential.credentialId) && normalizePasskeyRpId(entry.rpId) === targetRp);
+    const assertedCredId = decodePasskeyCredentialId(update.credential.credentialId);
+    const assertedRpId = normalizePasskeyRpId(update.credential.rpId);
+    const assertedKeyDer = decodePasskeyPrivateKey(update.credential.privateKey);
+    const assertedUserHandle = decodePasskeyUserHandle(update.credential.userHandle);
+    if (!assertedCredId || !assertedRpId || !assertedKeyDer || assertedUserHandle === undefined) {
+      throw new Error("本次签名的通行密钥信息不完整，已跳过计数写回。");
+    }
+    const pageHost = hostnameOf(host) ?? normalizePasskeyRpId(host);
+    if (pageHost && !hostsMatch(pageHost, assertedRpId)) {
+      throw new Error("通行密钥域名与当前登录站点不一致，已跳过计数写回。");
+    }
+    const assertedResident = update.credential.isResidentCredential !== false;
+    const assertedUserName = update.credential.userName?.trim().toLowerCase() ?? "";
+
+    if (update.original) {
+      const origCredId = decodePasskeyCredentialId(update.original.credentialId);
+      const origRpId = normalizePasskeyRpId(update.original.rpId);
+      const origKeyDer = decodePasskeyPrivateKey(update.original.keyValue);
+      const origUserHandle = decodePasskeyUserHandle(update.original.userHandle);
+      const origResident = update.original.discoverable !== false;
+      if (
+        !origCredId || !origCredId.equals(assertedCredId)
+        || origRpId !== assertedRpId
+        || !origKeyDer || !origKeyDer.equals(assertedKeyDer)
+        || origUserHandle === undefined || !origUserHandle.equals(assertedUserHandle)
+        || origResident !== assertedResident
+      ) {
+        throw new Error("本次签名的通行密钥与原挂载凭据不一致，已跳过计数写回。");
+      }
+    }
+
+    const expectedAccount = candidate.username.trim().toLowerCase();
+    const listResult = await runtime.plugins.callCredential(lister!, {});
+    if (!listResult || typeof listResult !== "object" || !Array.isArray(listResult.logins)) {
+      throw new Error(`${candidate.providerName} 返回了格式无效的凭据列表，已跳过计数写回。`);
+    }
+    const liveItems = listResult.logins.filter(
+      (entry): entry is Record<string, unknown> =>
+        Boolean(entry) && typeof entry === "object" && String((entry as Record<string, unknown>).id ?? "") === candidate.id,
+    );
+    if (liveItems.length === 0) {
+      throw new Error("原登录条目已被删除或不存在，已跳过计数写回。");
+    }
+    if (liveItems.length > 1) {
+      throw new Error("原登录条目编号不唯一，已跳过计数写回。");
+    }
+    const liveItem = liveItems[0]!;
+    const liveListUsernameRaw = typeof liveItem.username === "string" ? liveItem.username.trim() : undefined;
+    if (liveListUsernameRaw && liveListUsernameRaw.toLowerCase() !== expectedAccount) {
+      secretValues.push(liveListUsernameRaw);
+      throw new Error("原登录条目的账号已发生变化，已跳过计数写回。");
+    }
+    if (liveListUsernameRaw !== undefined && liveListUsernameRaw.toLowerCase() !== expectedAccount) {
+      throw new Error("原登录条目的账号已发生变化，已跳过计数写回。");
+    }
+    const liveUris = normalizeCredentialUris(liveItem.uris);
+    if (!liveUrisMatchAssertedSite(liveUris, candidate.uris, host, pageHost, assertedRpId)) {
+      throw new Error("原登录条目的网址已变更为其他站点，已跳过计数写回。");
+    }
+    liveMeta = {
+      name: typeof liveItem.name === "string" && liveItem.name ? liveItem.name : candidate.name,
+      uris: liveUris,
+      ...(typeof liveItem.folder === "string" && liveItem.folder.trim() ? { folder: liveItem.folder.trim() } : {}),
+    };
+
+    secret = await runtime.plugins.callCredential(reader, { id: candidate.id });
+    if (typeof secret.password === "string" && secret.password) secretValues.push(secret.password);
+    if (typeof secret.totp === "string" && secret.totp) secretValues.push(secret.totp);
+    const liveSecretUsernameRaw = typeof secret.username === "string" ? secret.username.trim() : undefined;
+    if (liveSecretUsernameRaw && liveSecretUsernameRaw.toLowerCase() !== expectedAccount) {
+      secretValues.push(liveSecretUsernameRaw);
+      throw new Error("原登录条目的账号已发生变化，已跳过计数写回。");
+    }
+    if (liveSecretUsernameRaw !== undefined && liveSecretUsernameRaw.toLowerCase() !== expectedAccount) {
+      throw new Error("原登录条目的账号已发生变化，已跳过计数写回。");
+    }
+
+    const rawPasskeyList = Array.isArray(secret.passkeys) ? secret.passkeys : [];
+    const rawExactIdCounts = new Map<string, number>();
+    for (const entry of rawPasskeyList) {
+      if (!entry || typeof entry !== "object") continue;
+      const rawId = (entry as Record<string, unknown>).credentialId;
+      if (typeof rawId === "string" && rawId) {
+        rawExactIdCounts.set(rawId, (rawExactIdCounts.get(rawId) ?? 0) + 1);
+      }
+    }
+
+    const existing = readPasskeys(secret.passkeys);
+    const origUserName = update.original?.userName?.trim().toLowerCase() ?? "";
+    const matchesAssertedPasskey = (entry: PasskeyCredential): boolean => {
+      const entryCredId = decodePasskeyCredentialId(entry.credentialId);
+      if (!entryCredId || !entryCredId.equals(assertedCredId)) return false;
+      if (normalizePasskeyRpId(entry.rpId) !== assertedRpId) return false;
+      const entryKeyDer = decodePasskeyPrivateKey(entry.keyValue);
+      if (!entryKeyDer || !entryKeyDer.equals(assertedKeyDer)) return false;
+      const entryUserHandle = decodePasskeyUserHandle(entry.userHandle);
+      if (entryUserHandle === undefined || !entryUserHandle.equals(assertedUserHandle)) return false;
+      if ((entry.discoverable !== false) !== assertedResident) return false;
+      const entryUserName = entry.userName?.trim().toLowerCase() ?? "";
+      if (expectedAccount && entryUserName && entryUserName !== expectedAccount) return false;
+      if (origUserName && entryUserName !== origUserName) return false;
+      if (assertedUserName && entryUserName && entryUserName !== assertedUserName) return false;
+      return true;
+    };
+
+    const verifiedMatches = existing.filter(matchesAssertedPasskey);
+    const conflictingSameRawId = existing.some(
+      (entry) => samePasskeyCredentialId(entry.credentialId, update.credential.credentialId)
+        && normalizePasskeyRpId(entry.rpId) === assertedRpId
+        && !matchesAssertedPasskey(entry),
+    );
+
+    let matched: PasskeyCredential | undefined;
+    if (update.original) {
+      const origId = update.original.credentialId;
+      const rawExactCount = rawExactIdCounts.get(origId) ?? 0;
+      if (rawExactCount > 1) {
+        throw new Error("原登录条目中存在重复或冲突的通行密钥编号，已跳过计数写回。");
+      }
+      if (rawExactCount === 1) {
+        const exactEntry = existing.find((entry) => entry.credentialId === origId);
+        if (!exactEntry || !matchesAssertedPasskey(exactEntry)) {
+          throw new Error("原通行密钥的域名、密钥、用户标识或账号已发生变化，已跳过计数写回。");
+        }
+        if (conflictingSameRawId) {
+          throw new Error("原登录条目中存在同编号冲突通行密钥，已跳过计数写回。");
+        }
+        matched = exactEntry;
+      } else {
+        if (conflictingSameRawId) {
+          throw new Error("原登录条目中存在同编号冲突通行密钥，已跳过计数写回。");
+        }
+        if (verifiedMatches.length > 1) {
+          throw new Error("原登录条目中存在多条匹配的通行密钥，归属不唯一，已跳过计数写回。");
+        }
+        if (verifiedMatches.length === 1) {
+          const unique = verifiedMatches[0]!;
+          if ((rawExactIdCounts.get(unique.credentialId) ?? 0) !== 1) {
+            throw new Error("原登录条目中存在重复或冲突的通行密钥编号，已跳过计数写回。");
+          }
+          matched = unique;
+        }
+      }
+    } else {
+      if (conflictingSameRawId) {
+        throw new Error("原登录条目中存在同编号冲突通行密钥，已跳过计数写回。");
+      }
+      if (verifiedMatches.length > 1) {
+        throw new Error("原登录条目中存在多条匹配的通行密钥，归属不唯一，已跳过计数写回。");
+      }
+      if (verifiedMatches.length === 1) {
+        const unique = verifiedMatches[0]!;
+        if ((rawExactIdCounts.get(unique.credentialId) ?? 0) !== 1) {
+          throw new Error("原登录条目中存在重复或冲突的通行密钥编号，已跳过计数写回。");
+        }
+        matched = unique;
+      }
+    }
+
     if (!matched) {
       throw new Error("原登录条目中已找不到对应的通行密钥，未写入重复记录。");
     }
@@ -1768,6 +1992,10 @@ async function savePasskeys(
       counter: Math.max(matched.counter, update.credential.signCount),
     };
   } else {
+    secret = await runtime.plugins.callCredential(reader, { id: candidate.id });
+    if (typeof secret.password === "string" && secret.password) secretValues.push(secret.password);
+    if (typeof secret.totp === "string" && secret.totp) secretValues.push(secret.totp);
+    const existing = readPasskeys(secret.passkeys);
     const fresh = fromCdpCredential(update.credential);
     const targetRp = normalizePasskeyRpId(fresh.rpId);
     const duplicate = existing.find((entry) => samePasskeyCredentialId(entry.credentialId, fresh.credentialId) && normalizePasskeyRpId(entry.rpId) === targetRp);
@@ -1780,24 +2008,19 @@ async function savePasskeys(
         }
       : fresh;
   }
-  const secretValues = [
-    typeof secret.password === "string" ? secret.password : "",
-    typeof secret.totp === "string" ? secret.totp : "",
-    update.credential.privateKey,
-    update.credential.credentialId,
-    update.credential.userHandle,
-    toSave.keyValue,
-    toSave.credentialId,
-    toSave.userHandle,
-  ];
+
+  secretValues.push(toSave.keyValue, toSave.credentialId, toSave.userHandle);
+  const saveName = liveMeta ? liveMeta.name : candidate.name;
+  const saveUris = (liveMeta ? liveMeta.uris : candidate.uris).map((entry) => credentialUriText(entry));
+  const saveFolder = liveMeta ? liveMeta.folder : candidate.folder;
   try {
     await runtime.plugins.callCredential(writer, {
       id: candidate.id,
-      name: candidate.name,
-      uris: candidate.uris.map((entry) => credentialUriText(entry)),
+      name: saveName,
+      uris: saveUris,
       username: typeof secret.username === "string" && secret.username ? secret.username : candidate.username,
       password: typeof secret.password === "string" ? secret.password : "",
-      ...(candidate.folder ? { folder: candidate.folder } : {}),
+      ...(saveFolder ? { folder: saveFolder } : {}),
       ...(typeof secret.notes === "string" ? { notes: secret.notes } : {}),
       passkeys: [toSave],
     });
@@ -1828,7 +2051,7 @@ export async function settlePasskeyOutcome(
   }
   if (outcome.kind === "created") {
     try {
-      await savePasskeys(runtime, assistantId, candidate, { mode: "created", credential: outcome.credential });
+      await savePasskeys(runtime, assistantId, candidate, host, { mode: "created", credential: outcome.credential });
       if (purpose === "register") {
         return {
           result: `新的通行密钥已存进 ${candidate.providerName}`,
@@ -1855,7 +2078,7 @@ export async function settlePasskeyOutcome(
     let counterSaved = false;
     let saveError: string | undefined;
     try {
-      await savePasskeys(runtime, assistantId, candidate, { mode: "asserted", credential, ...(original ? { original } : {}) });
+      await savePasskeys(runtime, assistantId, candidate, host, { mode: "asserted", credential, ...(original ? { original } : {}) });
       counterSaved = true;
     } catch (error) {
       saveError = hideSecrets(error, [

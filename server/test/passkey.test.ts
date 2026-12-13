@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { PasskeyCredential } from "../../shared/types.ts";
+import type { FillLoginCandidate, PasskeyCredential } from "../../shared/types.ts";
 import { DesktopToolSession } from "../src/desktop-tools.ts";
 import {
   decodePasskeyCredentialId,
@@ -15,7 +15,7 @@ import {
   toCdpCredential,
   usablePasskeys,
 } from "../src/passkey.ts";
-import { readPasskeys } from "../src/login.ts";
+import { readPasskeys, settlePasskeyOutcome } from "../src/login.ts";
 import { makeHob } from "./helpers.ts";
 
 const pkcs8 = () => generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
@@ -296,6 +296,425 @@ describe("passkey credentials", () => {
     } finally {
       openSpy.mockRestore();
       disposeSpy.mockRestore();
+      hob.close();
+    }
+  });
+
+  it("asserted 计数写回双重核对原条目与实际出示凭据：合法场景保留原编码与实时元数据，篡改/换站/换账号/冲突/不唯一均安全跳过且不泄露凭据", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    type SimItem = {
+      id: string;
+      name: string;
+      username: string;
+      password: string;
+      uris: Array<string | { uri: string; match?: number }>;
+      folder?: string;
+      notes?: string;
+      passkeys: Array<Record<string, unknown>>;
+    };
+
+    const keyADer = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "der", type: "pkcs8" });
+    const keyBDer = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "der", type: "pkcs8" });
+    const keyAB64 = keyADer.toString("base64");
+    const keyAB64Url = keyADer.toString("base64url");
+    const keyBB64Url = keyBDer.toString("base64url");
+    const uuidId = "08d70b74-e9f5-4522-a425-e5dcd40107e7";
+    const uuidRaw = Buffer.from(uuidId.replace(/-/g, ""), "hex");
+    const uuidStdB64 = uuidRaw.toString("base64");
+    const unpaddedRaw = Buffer.from([0xfb, 0xff, 0x3e, 0x3f, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const unpaddedId = unpaddedRaw.toString("base64url");
+    const unpaddedB64Prefix = `b64.${unpaddedId}`;
+    const unpaddedStdB64 = unpaddedRaw.toString("base64");
+    const uhABytes = Buffer.from([0xfe, 0xff, 0x01, 0x02, 0x03, 0x04, 0x05]);
+    const uhBBytes = Buffer.from([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01, 0x02]);
+    const uhAB64 = uhABytes.toString("base64");
+    const uhAB64Url = uhABytes.toString("base64url");
+    const uhBB64Url = uhBBytes.toString("base64url");
+    const secretPw = "VaultOnlyPass#7719";
+    const otherUser = "mallory-other@example.test";
+
+    let items: SimItem[] = [];
+    let saveCalls: Array<Record<string, unknown>> = [];
+
+    // 纯模拟提供者：精确还原内置库与 Bitwarden 插件按精确字符串 credentialId 合并并覆盖 name/uris/username/folder 的行为
+    const providersSpy = vi.spyOn(hob.runtime.plugins, "credentialProviders").mockImplementation((_assistantId, role) => {
+      if (role === "list" || role === "secret" || role === "save") {
+        return [
+          { pluginId: "vault", providerName: "模拟内置库", toolName: `vault_${role}` },
+          { pluginId: "bw", providerName: "模拟Bitwarden", toolName: `bw_${role}` },
+        ] as any;
+      }
+      return [];
+    });
+    const callSpy = vi.spyOn(hob.runtime.plugins, "callCredential").mockImplementation(async (provider, args) => {
+      const tool = provider.toolName;
+      if (tool.endsWith("_list")) {
+        return {
+          logins: items.map((item) => ({
+            id: item.id,
+            name: item.name,
+            username: item.username,
+            uris: item.uris,
+            ...(item.folder ? { folder: item.folder } : {}),
+            hasPassword: Boolean(item.password),
+            hasPasskey: item.passkeys.length > 0,
+          })),
+        };
+      }
+      if (tool.endsWith("_secret")) {
+        const hit = items.find((item) => item.id === String(args.id));
+        if (!hit) throw new Error("密码库里没有这个登录");
+        return {
+          username: hit.username,
+          password: hit.password,
+          ...(hit.notes !== undefined ? { notes: hit.notes } : {}),
+          passkeys: hit.passkeys.map((pk) => ({ ...pk })),
+        };
+      }
+      if (tool.endsWith("_save")) {
+        saveCalls.push({ ...args });
+        const hit = items.find((item) => item.id === String(args.id));
+        if (!hit) throw new Error("密码库里没有这个登录");
+        hit.name = String(args.name ?? hit.name);
+        hit.username = String(args.username ?? hit.username);
+        hit.password = String(args.password ?? hit.password);
+        if (Array.isArray(args.uris)) hit.uris = args.uris.map((u) => String(u));
+        if (args.folder !== undefined) hit.folder = String(args.folder);
+        if (args.notes !== undefined) hit.notes = String(args.notes);
+        if (Array.isArray(args.passkeys)) {
+          const merged = hit.passkeys.map((e) => ({ ...e }));
+          for (const incoming of args.passkeys as Array<Record<string, unknown>>) {
+            const idx = merged.findIndex((c) => c.credentialId === incoming.credentialId);
+            if (idx >= 0) merged[idx] = { ...merged[idx], ...incoming };
+            else merged.push({ ...incoming });
+          }
+          hit.passkeys = merged;
+        }
+        return { id: hit.id };
+      }
+      throw new Error(`unexpected tool ${tool}`);
+    });
+
+    const makeCandidate = (provider: "vault" | "bw", overrides: Partial<FillLoginCandidate> = {}): FillLoginCandidate => ({
+      provider,
+      providerName: provider === "bw" ? "模拟Bitwarden" : "模拟内置库",
+      id: "item-1",
+      name: "IdP 账号",
+      username: "alice@example.test",
+      uris: ["https://idp.example.org/"],
+      ...overrides,
+    });
+    const completedCheck = { phase: "completed" as const, reason: "ok" as const, host: "idp.example.org", pageUrl: "https://idp.example.org/done" };
+    const rejectedCheck = { phase: "failed" as const, reason: "site_rejected" as const, host: "idp.example.org", pageUrl: "https://idp.example.org/login", siteError: "网站拒绝了本次签名" };
+    const allSensitive = [secretPw, keyAB64, keyAB64Url, keyBB64Url, uhAB64, uhAB64Url, uhBB64Url, otherUser];
+    const assertNoLeak = (settled: { result: string; tell?: string; flow: unknown }) => {
+      const dump = JSON.stringify(settled);
+      for (const s of allSensitive) expect(dump).not.toContain(s);
+    };
+
+    try {
+      // 1a. 合法内置库标准 base64：写回计数，同时保留用户期间改名与新增的第二网址不被旧候选冲掉
+      saveCalls = [];
+      items = [{
+        id: "item-1",
+        name: "用户刚改的新名称",
+        username: "alice@example.test",
+        password: secretPw,
+        uris: ["https://idp.example.org/", "https://backup.example.org/"],
+        folder: "工作",
+        passkeys: [{
+          credentialId: uuidStdB64,
+          rpId: "idp.example.org",
+          userHandle: uhAB64,
+          keyValue: keyAB64,
+          counter: 3,
+          discoverable: true,
+          userName: "alice@example.test",
+        }],
+      }];
+      const vaultOrig: PasskeyCredential = {
+        credentialId: uuidStdB64,
+        rpId: "idp.example.org",
+        userHandle: uhAB64,
+        keyValue: keyAB64,
+        counter: 3,
+        discoverable: true,
+        userName: "alice@example.test",
+      };
+      const okVault = await settlePasskeyOutcome(hob.runtime, "hob", makeCandidate("vault"), "idp.example.org", {
+        kind: "asserted",
+        original: vaultOrig,
+        credential: { credentialId: uuidStdB64, rpId: "idp.example.org", privateKey: keyAB64, userHandle: uhAB64, signCount: 4, isResidentCredential: true, userName: "alice@example.test" },
+        check: completedCheck,
+      });
+      expect(okVault.flow).toMatchObject({ phase: "completed", reason: "ok" });
+      expect(saveCalls).toHaveLength(1);
+      expect(items[0]).toMatchObject({
+        name: "用户刚改的新名称",
+        uris: ["https://idp.example.org/", "https://backup.example.org/"],
+        folder: "工作",
+      });
+      expect(items[0]!.passkeys).toHaveLength(1);
+      expect(items[0]!.passkeys[0]).toMatchObject({ credentialId: uuidStdB64, counter: 4 });
+
+      // 1b. 合法 Bitwarden 原生 UUID + base64url：写回计数并保留原始 UUID、base64url 与 rpName 元数据
+      saveCalls = [];
+      items = [{
+        id: "item-1",
+        name: "Bitwarden IdP",
+        username: "alice@example.test",
+        password: secretPw,
+        uris: ["https://idp.example.org/"],
+        passkeys: [{
+          credentialId: uuidId,
+          rpId: "IDP.EXAMPLE.ORG.",
+          userHandle: uhAB64Url,
+          keyValue: keyAB64Url,
+          counter: 7,
+          discoverable: true,
+          userName: "alice@example.test",
+          rpName: "IdP Custom Meta",
+        }],
+      }];
+      const bwOrig: PasskeyCredential = {
+        credentialId: uuidId,
+        rpId: "IDP.EXAMPLE.ORG.",
+        userHandle: uhAB64Url,
+        keyValue: keyAB64Url,
+        counter: 7,
+        discoverable: true,
+        userName: "alice@example.test",
+      };
+      const okBw = await settlePasskeyOutcome(hob.runtime, "hob", makeCandidate("bw"), "idp.example.org", {
+        kind: "asserted",
+        original: bwOrig,
+        credential: { credentialId: uuidStdB64, rpId: "idp.example.org", privateKey: keyAB64, userHandle: uhAB64, signCount: 8, isResidentCredential: true, userName: "alice@example.test" },
+        check: completedCheck,
+      });
+      expect(okBw.flow).toMatchObject({ phase: "completed", reason: "ok" });
+      expect(saveCalls).toHaveLength(1);
+      expect(items[0]!.passkeys).toHaveLength(1);
+      expect(items[0]!.passkeys[0]).toMatchObject({
+        credentialId: uuidId,
+        keyValue: keyAB64Url,
+        userHandle: uhAB64Url,
+        rpName: "IdP Custom Meta",
+        counter: 8,
+      });
+
+      // 1c. 同条目含等价编码别名（无填充 base64url + b64. 前缀，同一把钥匙/RP/userHandle/账号）：带 original 时精准更新原编码且零重复
+      saveCalls = [];
+      items = [{
+        id: "item-1",
+        name: "Alias Item",
+        username: "alice@example.test",
+        password: secretPw,
+        uris: ["https://idp.example.org/"],
+        passkeys: [
+          { credentialId: unpaddedId, rpId: "idp.example.org", userHandle: "", keyValue: keyAB64Url, counter: 4, discoverable: false, userName: "alice@example.test" },
+          { credentialId: unpaddedB64Prefix, rpId: "idp.example.org", userHandle: "", keyValue: keyAB64, counter: 4, discoverable: false, userName: "alice@example.test" },
+        ],
+      }];
+      const aliasOrig: PasskeyCredential = { credentialId: unpaddedId, rpId: "idp.example.org", userHandle: "", keyValue: keyAB64Url, counter: 4, discoverable: false, userName: "alice@example.test" };
+      const okAlias = await settlePasskeyOutcome(hob.runtime, "hob", makeCandidate("bw"), "idp.example.org", {
+        kind: "asserted",
+        original: aliasOrig,
+        credential: { credentialId: unpaddedStdB64, rpId: "idp.example.org", privateKey: keyAB64, userHandle: "", signCount: 5, isResidentCredential: false, userName: "alice@example.test" },
+        check: completedCheck,
+      });
+      expect(okAlias.flow).toMatchObject({ phase: "completed", reason: "ok" });
+      expect(saveCalls).toHaveLength(1);
+      expect(items[0]!.passkeys).toHaveLength(2);
+      expect(items[0]!.passkeys[0]).toMatchObject({ credentialId: unpaddedId, counter: 5 });
+      expect(items[0]!.passkeys[1]).toMatchObject({ credentialId: unpaddedB64Prefix, counter: 4 });
+
+      // 1d. 原编码被同步就地改写为唯一等价编码别名（同原始 ID 字节、同 RP、同私钥、同 userHandle、同账号、无冲突）：安全更新且不插重复项
+      saveCalls = [];
+      items = [{
+        id: "item-1",
+        name: "Reencoded Item",
+        username: "alice@example.test",
+        password: secretPw,
+        uris: ["https://idp.example.org/"],
+        passkeys: [
+          { credentialId: unpaddedB64Prefix, rpId: "idp.example.org", userHandle: "", keyValue: keyAB64Url, counter: 4, discoverable: false, userName: "alice@example.test" },
+        ],
+      }];
+      const okReencoded = await settlePasskeyOutcome(hob.runtime, "hob", makeCandidate("bw"), "idp.example.org", {
+        kind: "asserted",
+        original: aliasOrig,
+        credential: { credentialId: unpaddedStdB64, rpId: "idp.example.org", privateKey: keyAB64, userHandle: "", signCount: 6, isResidentCredential: false, userName: "alice@example.test" },
+        check: completedCheck,
+      });
+      expect(okReencoded.flow).toMatchObject({ phase: "completed", reason: "ok" });
+      expect(saveCalls).toHaveLength(1);
+      expect(items[0]!.passkeys).toHaveLength(1);
+      expect(items[0]!.passkeys[0]).toMatchObject({ credentialId: unpaddedB64Prefix, counter: 6 });
+
+      // 2. 所有危险/变更/冲突场景：安全跳过回写（saveCalls === 0）、库内原样保留、无重复、无明文泄露、网站结果独立判断
+      const baseAsserted = {
+        kind: "asserted" as const,
+        original: bwOrig,
+        credential: { credentialId: uuidStdB64, rpId: "idp.example.org", privateKey: keyAB64, userHandle: uhAB64, signCount: 9, isResidentCredential: true, userName: "alice@example.test" },
+      };
+      const baseItem = (): SimItem => ({
+        id: "item-1",
+        name: "Bitwarden IdP",
+        username: "alice@example.test",
+        password: secretPw,
+        uris: ["https://idp.example.org/"],
+        passkeys: [{
+          credentialId: uuidId,
+          rpId: "idp.example.org",
+          userHandle: uhAB64Url,
+          keyValue: keyAB64Url,
+          counter: 7,
+          discoverable: true,
+          userName: "alice@example.test",
+        }],
+      });
+
+      const unsafeCases: Array<{
+        label: string;
+        setup: () => SimItem[];
+        outcome?: typeof baseAsserted | { kind: "asserted"; original?: PasskeyCredential; credential: typeof baseAsserted.credential };
+        check?: typeof completedCheck | typeof rejectedCheck;
+      }> = [
+        { label: "条目被删除", setup: () => [] },
+        { label: "通行密钥被删除", setup: () => [{ ...baseItem(), passkeys: [] }] },
+        {
+          label: "条目被换站（uris 改到其他站点，原 name/uris 绝不被写回覆盖）",
+          setup: () => [{ ...baseItem(), name: "新站点银行", uris: ["https://bank.example.net/"] }],
+        },
+        {
+          label: "同编号但 rpId 变更",
+          setup: () => {
+            const it = baseItem();
+            it.passkeys[0]!.rpId = "other.example.net";
+            return [it];
+          },
+        },
+        {
+          label: "条目被换账号（login.username 变更）",
+          setup: () => [{ ...baseItem(), username: otherUser }],
+        },
+        {
+          label: "同编号但 passkey.userName 变更",
+          setup: () => {
+            const it = baseItem();
+            it.passkeys[0]!.userName = otherUser;
+            return [it];
+          },
+        },
+        {
+          label: "同编号但私钥 keyValue 变更",
+          setup: () => {
+            const it = baseItem();
+            it.passkeys[0]!.keyValue = keyBB64Url;
+            return [it];
+          },
+        },
+        {
+          label: "同编号但 userHandle 变更",
+          setup: () => {
+            const it = baseItem();
+            it.passkeys[0]!.userHandle = uhBB64Url;
+            return [it];
+          },
+        },
+        {
+          label: "条目内通行密钥被替换为另一把",
+          setup: () => [{
+            ...baseItem(),
+            passkeys: [{ credentialId: "11111111-2222-4333-8444-555555555555", rpId: "idp.example.org", userHandle: uhBB64Url, keyValue: keyBB64Url, counter: 1, discoverable: true, userName: "alice@example.test" }],
+          }],
+        },
+        {
+          label: "已存在冲突的精确 ID（同条内 2 条相同精确 credentialId 字符串）",
+          setup: () => {
+            const it = baseItem();
+            it.passkeys.push({ credentialId: uuidId, rpId: "other.example.net", userHandle: uhBB64Url, keyValue: keyBB64Url, counter: 1, discoverable: true, userName: otherUser });
+            return [it];
+          },
+        },
+        {
+          label: "已存在冲突的精确 ID（首条损坏但同精确 ID，会误击中 provider findIndex）",
+          setup: () => {
+            const it = baseItem();
+            it.passkeys.unshift({ credentialId: uuidId, rpId: "other.example.net", userHandle: "", keyValue: "", counter: -1 });
+            return [it];
+          },
+        },
+        {
+          label: "同原始 ID 等价别名持有不同私钥冲突",
+          setup: () => {
+            const it = baseItem();
+            it.passkeys.push({ credentialId: `b64.${uuidRaw.toString("base64url")}`, rpId: "idp.example.org", userHandle: uhAB64Url, keyValue: keyBB64Url, counter: 2, discoverable: true, userName: "alice@example.test" });
+            return [it];
+          },
+        },
+        {
+          label: "归属不唯一：list 返回重复同 id 条目",
+          setup: () => [baseItem(), { ...baseItem(), name: "重复编号另一条" }],
+        },
+        {
+          label: "归属不唯一：无 original 且同条目有两条等价编码别名",
+          setup: () => [{
+            id: "item-1",
+            name: "Two Aliases",
+            username: "alice@example.test",
+            password: secretPw,
+            uris: ["https://idp.example.org/"],
+            passkeys: [
+              { credentialId: unpaddedId, rpId: "idp.example.org", userHandle: "", keyValue: keyAB64Url, counter: 4, discoverable: false, userName: "alice@example.test" },
+              { credentialId: unpaddedB64Prefix, rpId: "idp.example.org", userHandle: "", keyValue: keyAB64, counter: 4, discoverable: false, userName: "alice@example.test" },
+            ],
+          }],
+          outcome: {
+            kind: "asserted",
+            credential: { credentialId: unpaddedStdB64, rpId: "idp.example.org", privateKey: keyAB64, userHandle: "", signCount: 5, isResidentCredential: false, userName: "alice@example.test" },
+          },
+        },
+        {
+          label: "双重核对失败：original 与实际出示 credential 的私钥不一致",
+          setup: () => [baseItem()],
+          outcome: {
+            kind: "asserted",
+            original: { ...bwOrig, keyValue: keyBB64Url },
+            credential: baseAsserted.credential,
+          },
+        },
+        {
+          label: "网站拒签且条目已换站：同时保留站点失败判断与计数未存回",
+          setup: () => [{ ...baseItem(), uris: ["https://bank.example.net/"] }],
+          check: rejectedCheck,
+        },
+      ];
+
+      for (const tc of unsafeCases) {
+        saveCalls = [];
+        items = tc.setup();
+        const snapshotBefore = JSON.stringify(items);
+        const check = tc.check ?? completedCheck;
+        const settled = await settlePasskeyOutcome(hob.runtime, "hob", makeCandidate("bw"), "idp.example.org", {
+          ...(tc.outcome ?? baseAsserted),
+          check,
+        });
+        expect(saveCalls, tc.label).toHaveLength(0);
+        expect(JSON.stringify(items), tc.label).toBe(snapshotBefore);
+        expect(settled.result, tc.label).toMatch(/计数(?:没|未)存回/);
+        expect(settled.tell, tc.label).toBeTruthy();
+        if (check.phase === "completed") {
+          expect(settled.flow, tc.label).toMatchObject({ phase: "completed", reason: "passkey_save_failed" });
+        } else {
+          expect(settled.flow, tc.label).toMatchObject({ phase: "failed", reason: "site_rejected" });
+          expect(settled.result, tc.label).toContain("网站拒绝了验证");
+        }
+        assertNoLeak(settled);
+      }
+    } finally {
+      providersSpy.mockRestore();
+      callSpy.mockRestore();
       hob.close();
     }
   });

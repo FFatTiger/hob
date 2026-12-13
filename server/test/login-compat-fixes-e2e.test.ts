@@ -1287,6 +1287,41 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     expect(settledMissing.result).toContain("未写入重复记录");
     expect(readVault().items.find((i) => i.id === "bw-pk-b64prefix")!.login.fido2Credentials).toHaveLength(0);
 
-    expectNoSecrets(["b64.#$%&"]);
+    // 3f. 真 Chrome 挂载后、结算前库中同 UUID 条目被换站且轮换私钥：网站仍正常完成验签登录，但计数回写必须安全跳过且不覆盖新条目元数据
+    clearLoginScreenCache(hob.runtime, "hob");
+    await page.goto("http://idp-passkey.example.org/login", { waitUntil: "load" });
+    await login({ site: "idp-passkey.example.org", account: "alice@example.test", passkey: true });
+    const { approval: midMutAns } = await approve({ key: "B", candidateId: "bw:bw-pk-uuid" });
+    expect(midMutAns.login?.fillLogin?.state).toBe("filled");
+    expect(passkeySessions(hob.runtime)).toHaveLength(1);
+    const rotatedKeyB64Url = generateKeyPairSync("ec", { namedCurve: "P-256" })
+      .privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url");
+    secrets.push(rotatedKeyB64Url);
+    const mutVault = readVault();
+    const mutItem = mutVault.items.find((i) => i.id === "bw-pk-uuid")!;
+    mutItem.name = "Mutated Other Bank";
+    mutItem.login.uris = [{ uri: "https://mutated-bank.example.net/" }];
+    mutItem.login.fido2Credentials[0].keyValue = rotatedKeyB64Url;
+    const counterBeforeMut = mutItem.login.fido2Credentials[0].counter;
+    writeVault(mutVault);
+    const savesBeforeMut = fixtureCalls().filter((n) => n === "credentials_save").length;
+    await Promise.all([page.waitForURL("http://idp-passkey.example.org/done*"), page.locator("#pk-btn").click()]);
+    await waitFor(() => passkeySessions(hob.runtime).length === 0, 10_000);
+    expect(hits.at(-1)?.verified).toBe(true);
+    await waitFor(() => Boolean(hob.runtime.store.approval(midMutAns.id)?.login?.fillLogin?.result?.includes("计数没存回")), 5_000);
+    const finalMutApproval = hob.runtime.store.approval(midMutAns.id)!;
+    expect(finalMutApproval.login?.flow).toMatchObject({ phase: "completed", reason: "passkey_save_failed" });
+    expect(fixtureCalls().filter((n) => n === "credentials_save").length).toBe(savesBeforeMut);
+    const persistedAfterMut = readVault().items.find((i) => i.id === "bw-pk-uuid")!;
+    expect(persistedAfterMut.name).toBe("Mutated Other Bank");
+    expect(persistedAfterMut.login.uris).toEqual([{ uri: "https://mutated-bank.example.net/" }]);
+    expect(persistedAfterMut.login.fido2Credentials).toHaveLength(1);
+    expect(persistedAfterMut.login.fido2Credentials[0]).toMatchObject({
+      credentialId: UUID_CRED_ID,
+      keyValue: rotatedKeyB64Url,
+      counter: counterBeforeMut,
+    });
+
+    expectNoSecrets(["b64.#$%&", rotatedKeyB64Url]);
   }, 90_000);
 });

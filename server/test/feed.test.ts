@@ -242,12 +242,24 @@ describe("post_feed 工具", () => {
 });
 
 describe("动态会话记忆与工具边界", () => {
-  it("本地记忆下 runJudge 和 runRound 只在系统提示词放一份记忆，不挂 memory_* 或 scratchpad 工具", async () => {
+  it("本地记忆下 runJudge 和 runRound 只在系统提示词放一份干净记忆（剥离新格式元数据并排除 superseded），不挂 memory_* 工具", async () => {
     const hob = makeHob({}, { memory: "local" });
     try {
       mkdirSync(join(hob.home, "system", "memory"), { recursive: true });
       const marker = "用户周末喜欢去郊区骑行，偏好靠海路线";
-      writeFileSync(join(hob.home, "system", "memory", "MEMORY.md"), `<!-- 2026-11-24 08:00:00 [abc123] -->\n${marker}\n`);
+      const supersededMarker = "用户已放弃夜跑计划";
+      writeFileSync(
+        join(hob.home, "system", "memory", "MEMORY.md"),
+        [
+          "# Memory",
+          "",
+          "## Preferences",
+          "<!-- created: 2026-11-24 -->",
+          `- ${marker} <!-- m:id=mem_feed01;c=2026-11-24;basis=user-explicit;status=active -->`,
+          `- ${supersededMarker} <!-- m:id=mem_feed02;c=2026-11-20;status=superseded;supersededBy=mem_feed01 -->`,
+          "",
+        ].join("\n"),
+      );
       hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "tavily", enabled: true }]);
       const assistant = hob.runtime.store.assistant("hob")!;
 
@@ -278,8 +290,11 @@ describe("动态会话记忆与工具边界", () => {
       expect(captured).toHaveLength(2);
       for (const entry of captured) {
         expect(entry.system.split(marker).length - 1).toBe(1);
-        expect(entry.system).not.toContain("The following memory files have been loaded");
-        expect(entry.tools.some((name) => name.startsWith("memory_") || name === "scratchpad")).toBe(false);
+        expect(entry.system).not.toContain(supersededMarker);
+        expect(entry.system).not.toContain("<!-- m:");
+        expect(entry.system).not.toContain("<!-- created:");
+        expect(entry.system).not.toContain("## Long-term Memory");
+        expect(entry.tools.some((name) => name.startsWith("memory_"))).toBe(false);
       }
     } finally {
       hob.close();

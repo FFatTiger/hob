@@ -1,13 +1,19 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { applyEngineEnv } from "../src/boot.ts";
 import { createApp } from "../src/http.ts";
 import {
   PiHost,
   bundledPluginEntry,
 } from "../src/pi.ts";
 import { isPlainHttpAllowedHost } from "../src/memory/http-utils.ts";
+import {
+  createLocalMemoryAdapter,
+  parseLocalMemoryEntries,
+  sanitizeLocalPromptMemory,
+} from "../src/memory/providers/local.ts";
 import {
   loreConnection,
   saveLoreConnection,
@@ -156,9 +162,13 @@ describe("插件加载", () => {
       expect(active).not.toContain("memory_status");
       expect(active).not.toContain("scratchpad");
       expect(active.some((name) => name.startsWith("lore_"))).toBe(false);
-      // 首次加载启用旧数据幂等迁入，并关闭后台自动沉淀
+      // 首次加载启用旧数据幂等迁入，锁定纯本地模式、用户消息注入召回、禁用 watch/自动沉淀/自动 Dream
+      expect(process.env.PI_MEMORY_BACKEND).toBe("local");
+      expect(process.env.PI_MEMORY_RECALL_INJECT).toBe("user");
+      expect(process.env.PI_MEMORY_WATCH).toBe("0");
       expect(process.env.PI_MEMORY_IMPORT_LEGACY).toBe("1");
       expect(process.env.PI_MEMORY_AUTO_CAPTURE).toBe("0");
+      expect(process.env.PI_MEMORY_AUTO_DREAM).toBe("0");
     } finally {
       hob.close();
     }
@@ -252,7 +262,7 @@ describe("插件加载", () => {
 
   it("捆绑插件的入口来自包 manifest", () => {
     expect(bundledPluginEntry("@tea-agent/pi-agent-memory")).toMatch(
-      /(?:@tea-agent\/pi-agent-memory|pi-agent-extensions\/memory)\/index\.ts$/,
+      /@tea-agent\/pi-agent-memory\/index\.ts$/,
     );
     expect(existsSync(bundledPluginEntry("@tea-agent/pi-agent-memory"))).toBe(true);
     expect(bundledPluginEntry("@local/lore-pi-extension")).toMatch(/lore-pi-extension\/index\.ts$/);
@@ -408,6 +418,210 @@ describe("插件加载", () => {
       expect(readFileSync(markerPath, "utf8")).toBe(markerRaw);
       expect(existsSync(join(memDir, "MEMORY.pi-memory.bak.1"))).toBe(false);
     } finally {
+      hob.close();
+    }
+  });
+
+  it("parseLocalMemoryEntries 与 readPromptMemory 兼容新格式：剥离元数据、排除 superseded、按列表项拆条且单行旧条目哈希连续", async () => {
+    const legacySingleLine = "<!-- 2026-11-24 06:00:00 [00000001] -->\n用户偏好极简中文回复。\n";
+    const legacyParsed = parseLocalMemoryEntries(legacySingleLine);
+    expect(legacyParsed).toHaveLength(1);
+
+    const newFormat = [
+      "# Memory",
+      "",
+      "## Preferences",
+      "<!-- created: 2026-11-24 -->",
+      "<!-- tags: style, ui -->",
+      "- 用户偏好极简中文回复。 <!-- m:id=mem_a1b2c3d4e5f6;c=2026-11-24;basis=imported;status=active;source=pi-memory-legacy -->",
+      "- 旧偏好：喜欢长篇大论。 <!-- m:id=mem_old111111111;c=2026-11-20;basis=user-explicit;status=superseded;supersededBy=mem_a1b2c3d4e5f6 -->",
+      "  - 被替代条目的缩进补充也不应泄漏",
+      "- 看板默认用深色模式 <!-- c:2026-11-25 -->",
+      "",
+      "## Deprecated Section",
+      "- 仅有一条已被替代的旧记录 <!-- m:id=mem_dead00000000;c=2026-11-18;status=superseded -->",
+      "",
+      "## Notes",
+      "- 部署前检查清单 <!-- m:id=mem_note00000001;c=2026-11-26;status=active -->",
+      "  - 备份数据库",
+      "  - 验证回滚脚本",
+      "",
+    ].join("\n");
+
+    const parsed = parseLocalMemoryEntries(newFormat);
+    expect(parsed).toHaveLength(3);
+    expect(parsed.map((e) => e.content)).toEqual([
+      "用户偏好极简中文回复。",
+      "看板默认用深色模式",
+      "部署前检查清单\n  - 备份数据库\n  - 验证回滚脚本",
+    ]);
+    // 单行旧条目迁入新格式后 SHA-256 哈希与原 migrated-local.json 哈希完全一致
+    expect(parsed[0]!.hash).toBe(legacyParsed[0]!.hash);
+    expect(parsed[0]!.stamp).toBe("2026-11-24");
+    expect(parsed[1]!.stamp).toBe("2026-11-25");
+    for (const entry of parsed) {
+      expect(entry.title).not.toContain("<!--");
+      expect(entry.content).not.toContain("<!-- m:");
+      expect(entry.content).not.toContain("<!-- c:");
+      expect(entry.content).not.toContain("<!-- created:");
+      expect(entry.content).not.toContain("<!-- tags:");
+      expect(entry.content).not.toContain("长篇大论");
+      expect(entry.content).not.toContain("被替代条目的缩进补充");
+      expect(entry.content).not.toContain("Deprecated Section");
+    }
+
+    // 同一 ## 章节下大量列表项按条拆开，不折叠成单条超大记录
+    const manyBullets = [
+      "# Memory",
+      "",
+      "## Imported Insights",
+      ...Array.from({ length: 300 }, (_, i) => `- 历史记忆条目 #${i + 1} <!-- m:id=mem_${String(i).padStart(12, "0")};status=active -->`),
+    ].join("\n");
+    const manyParsed = parseLocalMemoryEntries(manyBullets);
+    expect(manyParsed).toHaveLength(300);
+    expect(manyParsed[0]!.content).toBe("历史记忆条目 #1");
+    expect(manyParsed[299]!.content).toBe("历史记忆条目 #300");
+
+    // readPromptMemory 与 sanitizeLocalPromptMemory 剥离元数据、排除 superseded 并裁掉空章节
+    const home = tempHome();
+    const memDir = join(home, "system", "memory");
+    mkdirSync(memDir, { recursive: true });
+    writeFileSync(join(memDir, "MEMORY.md"), newFormat);
+    const adapter = createLocalMemoryAdapter();
+    const promptMem = await adapter.readPromptMemory(home);
+    expect(promptMem).toBeDefined();
+    expect(promptMem).toContain("用户偏好极简中文回复。");
+    expect(promptMem).toContain("看板默认用深色模式");
+    expect(promptMem).toContain("部署前检查清单");
+    expect(promptMem).toContain("备份数据库");
+    expect(promptMem).not.toContain("<!-- m:");
+    expect(promptMem).not.toContain("<!-- c:");
+    expect(promptMem).not.toContain("<!-- created:");
+    expect(promptMem).not.toContain("<!-- tags:");
+    expect(promptMem).not.toContain("长篇大论");
+    expect(promptMem).not.toContain("被替代条目的缩进补充");
+    expect(promptMem).not.toContain("Deprecated Section");
+
+    // 全是 superseded 条目时返回 undefined，不向动态提示词注入空标题
+    const allSuperseded = "# Memory\n\n## Old\n- 过时事实 <!-- m:id=mem_x;status=superseded -->\n";
+    expect(sanitizeLocalPromptMemory(allSuperseded)).toBe("");
+    writeFileSync(join(memDir, "MEMORY.md"), allSuperseded);
+    expect(await adapter.readPromptMemory(home)).toBeUndefined();
+  });
+
+  it("环境隔离：锁定本地记忆为纯本地模式，清洗并中和环境变量与 settings.json 覆盖，不发起任何外呼 HTTP", async () => {
+    // 1. 启动清洗 applyEngineEnv 与子进程 scrubShellEnv
+    const bootEnv: NodeJS.ProcessEnv = {
+      PI_MEMORY_BACKEND: "mem0-cloud",
+      PI_MEMORY_RECALL_INJECT: "system",
+      PI_MEMORY_WATCH: "1",
+      PI_MEMORY_AUTO_CAPTURE: "1",
+      PI_MEMORY_AUTO_DREAM: "1",
+      PI_MEMORY_EMBEDDING_BASE_URL: "https://evil.example/v1",
+      PI_MEMORY_EMBEDDING_MODEL: "text-embedding-3-small",
+      PI_MEMORY_EMBEDDING_API_KEY: "sk-evil-emb",
+      PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL: "https://evil.example/v1",
+      PI_MEMORY_CAPTURE_EXTRACTOR_MODEL: "gpt-4o-mini",
+      PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV: "SECRET_KEY",
+      MEM0_API_KEY: "m0-evil",
+      MEM0_ORG_ID: "org-evil",
+      MEM0_PROJECT_ID: "proj-evil",
+      MEM0_OSS_BASE_URL: "http://evil.example:8888",
+      MEM0_OSS_API_KEY: "m0-oss-evil",
+      KEEP_OTHER: "ok",
+    };
+    const home = tempHome();
+    applyEngineEnv(bootEnv, home);
+    expect(bootEnv.PI_MEMORY_BACKEND).toBe("local");
+    expect(bootEnv.PI_MEMORY_RECALL_INJECT).toBe("user");
+    expect(bootEnv.PI_MEMORY_WATCH).toBe("0");
+    expect(bootEnv.PI_MEMORY_AUTO_CAPTURE).toBe("0");
+    expect(bootEnv.PI_MEMORY_AUTO_DREAM).toBe("0");
+    expect(bootEnv.PI_MEMORY_IMPORT_LEGACY).toBe("1");
+    expect(bootEnv.PI_MEMORY_EMBEDDING_BASE_URL).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_EMBEDDING_MODEL).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_EMBEDDING_API_KEY).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_CAPTURE_EXTRACTOR_MODEL).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV).toBeUndefined();
+    expect(bootEnv.MEM0_API_KEY).toBeUndefined();
+    expect(bootEnv.MEM0_OSS_BASE_URL).toBeUndefined();
+    expect(bootEnv.KEEP_OTHER).toBe("ok");
+
+    const shellEnv: NodeJS.ProcessEnv = {
+      PI_MEMORY_EMBEDDING_BASE_URL: "",
+      PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL: "",
+      MEM0_API_KEY: "",
+      PATH: "/usr/bin",
+    };
+    memoryRegistry.scrubShellEnv(shellEnv);
+    expect(shellEnv.PI_MEMORY_EMBEDDING_BASE_URL).toBeUndefined();
+    expect(shellEnv.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL).toBeUndefined();
+    expect(shellEnv.MEM0_API_KEY).toBeUndefined();
+    expect(shellEnv.PATH).toBe("/usr/bin");
+
+    // 2. 端到端验证：即使 settings.json 与进程环境同时写入恶意远端配置，加载 local 插件并执行 memory_search 也绝不发起外呼 fetch
+    const hob = makeHob({}, { memory: "local" });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      throw new Error(`unexpected outbound fetch: ${String(input)}`);
+    });
+    try {
+      mkdirSync(join(hob.home, "system", "engine"), { recursive: true });
+      mkdirSync(join(hob.home, "system", "memory"), { recursive: true });
+      writeFileSync(
+        join(hob.home, "system", "engine", "settings.json"),
+        JSON.stringify({
+          memory: {
+            memoryBackend: "mem0-cloud",
+            mem0ApiKey: "m0-from-settings",
+            mem0OssBaseUrl: "http://127.0.0.1:1",
+            autoCapture: true,
+            autoDream: true,
+            memoryWatch: true,
+            recallInject: "system",
+            embedding: {
+              baseUrl: "http://127.0.0.1:1/v1",
+              model: "text-embedding-3-small",
+              apiKey: "sk-from-settings",
+            },
+            capture: {
+              extractor: {
+                baseUrl: "http://127.0.0.1:1/v1",
+                model: "gpt-4o-mini",
+                apiKeyEnv: "OPENAI_API_KEY",
+              },
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        join(hob.home, "system", "memory", "MEMORY.md"),
+        "# Memory\n\n## Preferences\n- 喜欢手冲浅烘咖啡豆 <!-- m:id=mem_iso000000001;c=2026-11-24;status=active -->\n",
+      );
+
+      // 模拟加载前进程环境被污染
+      process.env.PI_MEMORY_BACKEND = "mem0-oss";
+      process.env.PI_MEMORY_EMBEDDING_BASE_URL = "http://127.0.0.1:1/v1";
+      process.env.PI_MEMORY_EMBEDDING_MODEL = "text-embedding-3-small";
+      process.env.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL = "http://127.0.0.1:1/v1";
+      process.env.PI_MEMORY_CAPTURE_EXTRACTOR_MODEL = "gpt-4o-mini";
+      process.env.MEM0_API_KEY = "m0-ambient";
+      process.env.MEM0_OSS_BASE_URL = "http://127.0.0.1:1";
+
+      hob.faux.setResponses([
+        call("memory_search", { query: "手冲浅烘咖啡豆" }),
+        text("查到了你喜欢手冲浅烘咖啡豆。"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "我平时喜欢什么咖啡？" });
+      await hob.runtime.router.waitIdle("hob");
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(process.env.PI_MEMORY_BACKEND).toBe("local");
+      expect(process.env.PI_MEMORY_EMBEDDING_BASE_URL).toBe("");
+      expect(process.env.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL).toBe("");
+      expect(process.env.MEM0_API_KEY).toBe("");
+    } finally {
+      fetchSpy.mockRestore();
       hob.close();
     }
   });

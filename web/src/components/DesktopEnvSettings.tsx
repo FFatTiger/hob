@@ -111,21 +111,16 @@ interface ComboOption {
   label: string;
 }
 
-function findScrollBounds(node: HTMLElement | null): { top: number; bottom: number } {
-  let top = 0;
-  let bottom = window.innerHeight;
+function findScrollContainer(node: HTMLElement | null): HTMLElement | null {
   let cur = node?.parentElement ?? null;
   while (cur && cur !== document.body && cur !== document.documentElement) {
     const oy = getComputedStyle(cur).overflowY;
     if (oy === "auto" || oy === "scroll" || oy === "overlay") {
-      const rect = cur.getBoundingClientRect();
-      top = Math.max(top, rect.top);
-      bottom = Math.min(bottom, rect.bottom);
-      break;
+      return cur;
     }
     cur = cur.parentElement;
   }
-  return { top, bottom };
+  return null;
 }
 
 function OptionalComboInput({
@@ -147,21 +142,37 @@ function OptionalComboInput({
 }) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [placement, setPlacement] = useState<"up" | "down">("up");
+  const [placement, setPlacement] = useState<"up" | "inline">("up");
   const [maxHeight, setMaxHeight] = useState(220);
   const listId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const placementRef = useRef<"up" | "inline">("up");
+  const wasVisibleRef = useRef(false);
+  const composingRef = useRef(false);
   const pointerInListRef = useRef(false);
+  const pendingOutsideCloseRef = useRef(false);
+  const outsideCloseCleanupRef = useRef<(() => void) | undefined>(undefined);
   const lastPointerTypeRef = useRef<string>("mouse");
   const pointerResetTimerRef = useRef<number | undefined>(undefined);
   const suppressNextFocusOpenRef = useRef(false);
 
+  placementRef.current = placement;
   const visible = open && !disabled && options.length > 0;
+
+  const cancelPendingOutsideClose = () => {
+    if (outsideCloseCleanupRef.current) {
+      outsideCloseCleanupRef.current();
+      outsideCloseCleanupRef.current = undefined;
+    }
+    pendingOutsideCloseRef.current = false;
+  };
 
   useEffect(() => {
     return () => {
+      cancelPendingOutsideClose();
       if (pointerResetTimerRef.current !== undefined) {
         window.clearTimeout(pointerResetTimerRef.current);
       }
@@ -170,6 +181,7 @@ function OptionalComboInput({
 
   useEffect(() => {
     if (disabled && open) {
+      cancelPendingOutsideClose();
       setOpen(false);
       setActiveIndex(-1);
     }
@@ -179,23 +191,79 @@ function OptionalComboInput({
     setActiveIndex((cur) => (cur >= options.length ? -1 : cur));
   }, [options.length]);
 
-  // 默认优先向上弹出，避免遮挡表单底部的取消/保存按钮；仅顶部可视空间不足时向下翻转
+  // 上方空间充足时向上悬浮；空间不足（近顶滚动/矮屏/软键盘）时在文档流内留位展开，确保下方保存与取消永不被遮挡
   useLayoutEffect(() => {
-    if (!visible || !wrapRef.current) return;
-    const measure = () => {
-      if (!wrapRef.current) return;
-      const rect = wrapRef.current.getBoundingClientRect();
-      const bounds = findScrollBounds(wrapRef.current);
-      const spaceAbove = Math.max(0, rect.top - bounds.top - 10);
-      const spaceBelow = Math.max(0, bounds.bottom - rect.bottom - 10);
-      const goUp = spaceAbove >= 120 || spaceAbove >= spaceBelow;
-      setPlacement(goUp ? "up" : "down");
-      const avail = goUp ? spaceAbove : spaceBelow;
-      setMaxHeight(Math.min(220, Math.max(88, Math.floor(avail))));
+    if (!visible) {
+      wasVisibleRef.current = false;
+      return;
+    }
+    const isInitialOpen = !wasVisibleRef.current;
+    wasVisibleRef.current = true;
+
+    const measure = (initial: boolean) => {
+      if (pendingOutsideCloseRef.current || !wrapRef.current || !fieldRef.current) return;
+      const fieldRect = fieldRef.current.getBoundingClientRect();
+      const scrollEl = findScrollContainer(wrapRef.current);
+      const scrollRect = scrollEl?.getBoundingClientRect();
+      const vv = window.visualViewport;
+      const vpTop = vv ? vv.offsetTop : 0;
+      const vpBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+      const visibleTop = Math.max(vpTop, scrollRect ? scrollRect.top : 0);
+      const visibleBottom = Math.min(vpBottom, scrollRect ? scrollRect.bottom : window.innerHeight);
+      const spaceAbove = Math.max(0, fieldRect.top - visibleTop - 8);
+      const spaceBelow = Math.max(0, visibleBottom - fieldRect.bottom - 8);
+
+      const nextPlacement: "up" | "inline" = initial
+        ? (spaceAbove >= 132 ? "up" : "inline")
+        : placementRef.current === "up"
+          ? (spaceAbove < 116 ? "inline" : "up")
+          : (spaceAbove >= 160 ? "up" : "inline");
+
+      let nextMaxHeight: number;
+      if (nextPlacement === "up") {
+        nextMaxHeight = Math.min(220, Math.max(88, Math.floor(spaceAbove - 4)));
+      } else {
+        const editor = wrapRef.current.closest(".desk-editor");
+        const footer = editor?.querySelector<HTMLElement>(".sfoot");
+        const currentInlineHeight = listRef.current && placementRef.current === "inline"
+          ? listRef.current.offsetHeight + 4
+          : 0;
+        const footerReserve = footer
+          ? Math.max(56, footer.getBoundingClientRect().bottom - fieldRect.bottom - currentInlineHeight)
+          : 88;
+        nextMaxHeight = Math.min(180, Math.max(72, Math.floor(spaceBelow - footerReserve - 12)));
+      }
+
+      placementRef.current = nextPlacement;
+      setPlacement(nextPlacement);
+      setMaxHeight(nextMaxHeight);
     };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
+
+    measure(isInitialOpen);
+
+    let rafId = 0;
+    const scheduleMeasure = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        measure(false);
+      });
+    };
+
+    const scrollEl = findScrollContainer(wrapRef.current);
+    scrollEl?.addEventListener("scroll", scheduleMeasure, { passive: true });
+    window.addEventListener("scroll", scheduleMeasure, { passive: true });
+    window.addEventListener("resize", scheduleMeasure);
+    window.visualViewport?.addEventListener("resize", scheduleMeasure);
+    window.visualViewport?.addEventListener("scroll", scheduleMeasure);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      scrollEl?.removeEventListener("scroll", scheduleMeasure);
+      window.removeEventListener("scroll", scheduleMeasure);
+      window.removeEventListener("resize", scheduleMeasure);
+      window.visualViewport?.removeEventListener("resize", scheduleMeasure);
+      window.visualViewport?.removeEventListener("scroll", scheduleMeasure);
+    };
   }, [visible, options.length]);
 
   useEffect(() => {
@@ -204,11 +272,46 @@ function OptionalComboInput({
       const target = event.target as Node | null;
       if (!target || !wrapRef.current?.contains(target)) {
         pointerInListRef.current = false;
-        setOpen(false);
-        setActiveIndex(-1);
+        if (placementRef.current === "inline") {
+          // 流内模式点击外部按钮（如保存/取消）时，等 click 冒泡结束后再收起，避免提前回流让按钮位移吞掉点击
+          cancelPendingOutsideClose();
+          pendingOutsideCloseRef.current = true;
+          let fallbackTimer: number | undefined;
+          const finish = () => {
+            if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+            window.removeEventListener("click", onAfterClick, false);
+            window.removeEventListener("pointerup", onPointerDone, true);
+            window.removeEventListener("pointercancel", onPointerDone, true);
+            outsideCloseCleanupRef.current = undefined;
+            pendingOutsideCloseRef.current = false;
+            setOpen(false);
+            setActiveIndex(-1);
+          };
+          const onAfterClick = () => {
+            window.setTimeout(finish, 0);
+          };
+          const onPointerDone = () => {
+            if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+            fallbackTimer = window.setTimeout(finish, 120);
+          };
+          fallbackTimer = window.setTimeout(finish, 600);
+          window.addEventListener("click", onAfterClick, false);
+          window.addEventListener("pointerup", onPointerDone, true);
+          window.addEventListener("pointercancel", onPointerDone, true);
+          outsideCloseCleanupRef.current = () => {
+            if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+            window.removeEventListener("click", onAfterClick, false);
+            window.removeEventListener("pointerup", onPointerDone, true);
+            window.removeEventListener("pointercancel", onPointerDone, true);
+          };
+        } else {
+          setOpen(false);
+          setActiveIndex(-1);
+        }
       }
     };
     const onFocusIn = (event: FocusEvent) => {
+      if (pendingOutsideCloseRef.current) return;
       const target = event.target as Node | null;
       const insideInput = Boolean(target && inputRef.current?.contains(target));
       const insideList = Boolean(target && listRef.current?.contains(target));
@@ -233,6 +336,7 @@ function OptionalComboInput({
   }, [visible, activeIndex]);
 
   const closeList = () => {
+    cancelPendingOutsideClose();
     pointerInListRef.current = false;
     if (pointerResetTimerRef.current !== undefined) {
       window.clearTimeout(pointerResetTimerRef.current);
@@ -271,7 +375,7 @@ function OptionalComboInput({
   };
 
   const handleContainerBlur = (event: React.FocusEvent<HTMLDivElement>) => {
-    if (pointerInListRef.current) return;
+    if (pointerInListRef.current || pendingOutsideCloseRef.current) return;
     const next = event.relatedTarget as Node | null;
     const staysInInput = Boolean(next && inputRef.current?.contains(next));
     const staysInList = Boolean(next && listRef.current?.contains(next));
@@ -281,6 +385,7 @@ function OptionalComboInput({
   };
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     lastPointerTypeRef.current = "keyboard";
     if (event.key === "ArrowDown") {
       if (options.length === 0) return;
@@ -364,7 +469,7 @@ function OptionalComboInput({
 
   return (
     <div className="tz desk-combo" ref={wrapRef} onBlur={handleContainerBlur}>
-      <div className="field desk-combo-field">
+      <div className="field desk-combo-field" ref={fieldRef}>
         <input
           ref={inputRef}
           value={value}
@@ -376,15 +481,21 @@ function OptionalComboInput({
           aria-activedescendant={visible && activeIndex >= 0 ? `${listId}-opt-${activeIndex}` : undefined}
           aria-label={ariaLabel}
           placeholder={placeholder}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
           onFocus={() => {
             if (suppressNextFocusOpenRef.current) {
               suppressNextFocusOpenRef.current = false;
               return;
             }
+            cancelPendingOutsideClose();
             setOpen(true);
           }}
           onClick={() => {
-            if (!disabled && !open) setOpen(true);
+            if (!disabled && !open) {
+              cancelPendingOutsideClose();
+              setOpen(true);
+            }
           }}
           onChange={(event) => {
             onChange(event.target.value);
@@ -414,7 +525,7 @@ function OptionalComboInput({
           id={listId}
           ref={listRef}
           tabIndex={-1}
-          className={`tzlist${placement === "up" ? " up" : ""}`}
+          className={`tzlist ${placement}`}
           style={{ maxHeight }}
           role="listbox"
           aria-label={ariaLabel}

@@ -68,8 +68,23 @@ export function memoryProviderDir(home: string, id: string): string {
   return join(systemDir(home), id);
 }
 
-/** 本地记忆插件的目录（插件在模块加载时就读这个环境变量）。 */
+/** 本地记忆插件的目录（插件在模块加载时就读这个环境变量）。
+ * 外部已设置 PI_MEMORY_DIR 时尊重它（宿主托管/多实例共享同一记忆根的场景），
+ * 未设置才落到 HOB_HOME/system/memory。 */
+let lastAppliedMemoryDir: string | undefined;
+
+/** 记录 applyBootEnv 写入的默认记忆目录，区分宿主外部传入值。 */
+export function markAppliedMemoryDir(dir: string): void {
+  lastAppliedMemoryDir = dir;
+}
+
+export function isAppliedMemoryDir(dir: string): boolean {
+  return dir === lastAppliedMemoryDir;
+}
+
 export function memoryDir(home: string): string {
+  const external = process.env.PI_MEMORY_DIR?.trim();
+  if (external && external !== lastAppliedMemoryDir) return external;
   return memoryProviderDir(home, "memory");
 }
 

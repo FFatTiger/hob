@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { t } from "../../../../shared/i18n.ts";
-import { memoryDir } from "../../config.ts";
+import { isAppliedMemoryDir, markAppliedMemoryDir, memoryDir } from "../../config.ts";
 import { clip, inlineText, isSymlinkPath } from "../http-utils.ts";
 import { bundledPluginEntry } from "../plugin-entry.ts";
 import type { MemoryExtensionSpec, MemoryProviderAdapter, MemoryToolInfo } from "../types.ts";
@@ -299,7 +299,13 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
   readonly meta = { defaultPriority: 0 };
 
   applyBootEnv(home: string, env: NodeJS.ProcessEnv): void {
-    env.PI_MEMORY_DIR = memoryDir(home);
+    // 尊重宿主外部传入的 PI_MEMORY_DIR（共享记忆根）；未设置、或仍是我们上次
+    // 写入的默认值（同进程换 home 重启/测试多实例）时，按当前 home 重算。
+    const current = env.PI_MEMORY_DIR?.trim();
+    if (!current || current === memoryDir(home) || isAppliedMemoryDir(current)) {
+      env.PI_MEMORY_DIR = join(home, "system", "memory");
+      markAppliedMemoryDir(env.PI_MEMORY_DIR);
+    }
   }
 
   isConfigured(): boolean {

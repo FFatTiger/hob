@@ -25,6 +25,7 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/knowledge-search.test.ts",
   "server/test/linux-runtime-reliability.test.ts",
   "server/test/mcp.test.ts",
+  "server/test/memory-dir-env.test.ts",
   "server/test/memory.test.ts",
   "server/test/new-password.test.ts",
   "server/test/now.test.ts",

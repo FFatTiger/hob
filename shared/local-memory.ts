@@ -9,6 +9,8 @@ export type LocalMemoryIssue =
   | "memory_too_large"
   | "backup_too_large"
   | "memory_read_failed"
+  | "marker_read_failed"
+  | "backup_missing"
   | "backup_read_failed"
   | "backup_checksum_failed";
 
@@ -29,6 +31,10 @@ export function localMemoryIssueText(code?: LocalMemoryIssue): string {
       return t("旧版记忆备份超过 {limit} MiB，无法核对导入历史。请保留原备份，联系管理员。", { limit });
     case "memory_read_failed":
       return t("无法完整读取 MEMORY.md。请检查文件和读取权限后刷新。");
+    case "marker_read_failed":
+      return t("无法核对记忆升级记录，已暂停导入。请保留原文件和备份，检查升级记录和读取权限后刷新。");
+    case "backup_missing":
+      return t("缺少旧版记忆备份，无法核对已导入的记录。请找回与升级记录匹配的原始备份后刷新。");
     case "backup_read_failed":
       return t("无法完整读取旧版记忆备份。请保留原备份，检查读取权限后刷新。");
     case "backup_checksum_failed":

@@ -24,6 +24,8 @@ export const EN: Record<string, TranslationEntry> = {
   "旧版记忆备份超过 {limit} MiB，无法核对导入历史。请保留原备份，联系管理员。": "The legacy memory backup exceeds {limit} MiB, so import history cannot be verified. Keep the original backup and contact your administrator.",
   "无法完整读取 MEMORY.md。请检查文件和读取权限后刷新。": "Could not read all of MEMORY.md. Check the file and its read permissions, then refresh.",
   "旧版记忆备份校验失败，已暂停导入。请保留现有文件，核对备份和升级记录是否匹配。": "Import paused because the legacy memory backup checksum could not be verified. Keep the existing files and verify that the backup matches the upgrade record.",
+  "无法核对记忆升级记录，已暂停导入。请保留原文件和备份，检查升级记录和读取权限后刷新。": "Import paused. Could not verify the memory upgrade record. Keep the original file and backup, check the record and its read permissions, then refresh.",
+  "缺少旧版记忆备份，无法核对已导入的记录。请找回与升级记录匹配的原始备份后刷新。": "The legacy memory backup is missing. To verify previous imports, locate the original backup that matches the upgrade record and refresh.",
   "无法完整读取旧版记忆备份。请保留原备份，检查读取权限后刷新。": "Could not read the entire legacy memory backup. Keep the original backup, check its read permissions and refresh.",
   "无法核对本地记忆和导入历史。请保留原文件和备份，检查后刷新。": "Could not verify local memory and import history. Keep the original file and backup. Check both and refresh.",
   "等你处理": "Waiting for you",

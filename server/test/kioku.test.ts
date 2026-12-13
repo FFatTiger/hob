@@ -1552,6 +1552,120 @@ describe("本地记忆迁入预检与记账", () => {
     }
   });
 
+  const markerCases = ["截断", "符号链接", "非法备份名", "非辅助标记空路径", "超出上限"];
+  if (process.platform !== "win32" && process.getuid?.() !== 0) markerCases.push("不可读");
+  it.each(markerCases)("升级标记%s 时不重发已迁入的旧记录", async (scenario) => {
+    const { hob, dir, ledger, creates, summary, migrate } = await migrationFixture();
+    try {
+      const marker = join(dir, ".legacy-import.json");
+      const backupFile = "MEMORY.pi-memory.bak";
+      const lines = ["第一行", "第二行", "第三行"];
+      const content = lines.join("\n");
+      const backup = `<!-- 2026-02-06 01:02:03 [test] -->\n${content}\n`;
+      const hash = createHash("sha256").update(content).digest("hex");
+      const originalLedger = JSON.stringify({ version: 1, items: [{ baseUrl: destA, hash }] });
+      writeFileSync(ledger, originalLedger);
+      writeFileSync(join(dir, backupFile), backup);
+      writeFileSync(join(dir, "MEMORY.md"), ["## Imported Insights", ...lines.map((text, i) =>
+        `- ${text} <!-- m:id=mem_${i};basis=imported;source=legacy:pi-memory -->`)].join("\n"));
+      const valid = { version: 1, sourceFormat: "stamp", backupFile, sourceMemorySha256: createHash("sha256").update(backup).digest("hex") };
+      writeFileSync(marker, JSON.stringify(valid));
+      expect(await summary()).toMatchObject({ migratedCount: 3, remainingCount: 0 });
+      if (scenario === "截断") writeFileSync(marker, '{"version":1,');
+      if (scenario === "不可读") chmodSync(marker, 0);
+      if (scenario === "符号链接") {
+        const target = join(hob.home, "outside-marker");
+        writeFileSync(target, JSON.stringify(valid));
+        rmSync(marker);
+        symlinkSync(target, marker);
+      }
+      if (scenario === "非法备份名") writeFileSync(marker, JSON.stringify({ ...valid, backupFile: "../outside-marker" }));
+      if (scenario === "非辅助标记空路径") writeFileSync(marker, JSON.stringify({ ...valid, backupFile: "" }));
+      if (scenario === "超出上限") writeFileSync(marker, JSON.stringify(valid).padEnd(65537));
+      const before = await summary();
+      const res = await migrate();
+      expect({ before, status: res.status, creates: creates.length }).toMatchObject({
+        before: { incomplete: true, incompleteCode: "marker_read_failed" }, status: 400, creates: 0,
+      });
+      expect(await res.text()).not.toMatch(/outside-marker|EACCES|ENOENT/);
+      expect(before.incompleteReason).not.toContain(hob.home);
+      expect(readFileSync(ledger, "utf8")).toBe(originalLedger);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it.each(["", "a".repeat(64)])("辅助升级标记允许空备份路径，原文件哈希为 %s", async (sourceMemorySha256) => {
+    const { hob, dir, creates, migrate } = await migrationFixture();
+    try {
+      writeFileSync(join(dir, "MEMORY.md"), "待导入");
+      writeFileSync(join(dir, ".legacy-import.json"), JSON.stringify({
+        version: 1, sourceFormat: "auxiliary", backupFile: "", sourceMemorySha256,
+      }));
+      expect(await (await migrate()).json()).toMatchObject({ imported: 1, failed: 0 });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 1 });
+      expect(creates).toHaveLength(1);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("旧目标在回填前丢失备份时不重发多行片段，新目标仍能独立导入", async () => {
+    const { hob, dir, ledger, select, creates, summary, migrate } = await migrationFixture();
+    try {
+      const original = "联系人是小张。\n  只在工作日联系。";
+      const hash = createHash("sha256").update(original).digest("hex");
+      const oldLedger = JSON.stringify({ version: 1, items: [{ baseUrl: destA, hash }] });
+      writeFileSync(ledger, oldLedger);
+      const backupFile = "MEMORY.pi-memory.bak";
+      const backup = `<!-- 2026-02-06 01:02:03 [test] -->\n${original}\n`;
+      const sourceMemorySha256 = createHash("sha256").update(backup).digest("hex");
+      writeFileSync(join(dir, ".legacy-import.json"), JSON.stringify({ version: 1, backupFile, sourceMemorySha256 }));
+      writeFileSync(join(dir, "MEMORY.md"), [
+        "## Imported Insights",
+        "- 联系人是小张。 <!-- m:id=mem_a;basis=imported;source=legacy:pi-memory -->",
+        "- 只在工作日联系。 <!-- m:id=mem_b;basis=imported;source=legacy:pi-memory -->",
+      ].join("\n"));
+      const before = await summary();
+      const res = await migrate();
+      expect({ before, status: res.status, creates: creates.length }).toMatchObject({
+        before: { incomplete: true, incompleteCode: "backup_missing" }, status: 400, creates: 0,
+      });
+      expect(readFileSync(ledger, "utf8")).toBe(oldLedger);
+      select(destB);
+      expect(await (await migrate()).json()).toMatchObject({ imported: 2, failed: 0 });
+      select(destA);
+      writeFileSync(join(dir, backupFile), backup);
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 2 });
+      rmSync(join(dir, backupFile));
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 2 });
+      expect(creates.map((c) => c.dest)).toEqual([destB, destB]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("备份已清理时保留单行哈希匹配，允许回填后的编辑和明确来源的新条目", async () => {
+    const { hob, dir, ledger, creates, migrate } = await migrationFixture();
+    try {
+      const hash = createHash("sha256").update("单行原文").digest("hex");
+      writeFileSync(ledger, JSON.stringify({ version: 1, items: [{ baseUrl: destA, hash }] }));
+      writeFileSync(join(dir, ".legacy-import.json"), JSON.stringify({
+        version: 1, sourceFormat: "stamp", backupFile: "MEMORY.pi-memory.bak", sourceMemorySha256: "c".repeat(64),
+      }));
+      const file = join(dir, "MEMORY.md");
+      const note = "## Imported Insights\n- 单行原文 <!-- m:id=mem_a;basis=imported;source=legacy:pi-memory -->\n";
+      writeFileSync(file, note);
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 1 });
+      writeFileSync(file, note.replace("单行原文", "修改后的正文") + "- 新条目 <!-- m:id=mem_b;source=manual -->\n");
+      expect(await (await migrate()).json()).toMatchObject({ imported: 2, failed: 0 });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 2 });
+      expect(creates.map((c) => c.content)).toEqual(["修改后的正文", "新条目"]);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("旧版备份存在但不可安全读取时禁止导入，不显示路径或备份内容", async () => {
     const { hob, dir, creates, summary, migrate } = await migrationFixture();
     try {

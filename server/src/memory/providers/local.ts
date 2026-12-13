@@ -1257,6 +1257,8 @@ export interface LegacyConvertedMapping extends LocalMemoryIssueInfo {
   byHash: Map<string, Set<string>>;
   /** `.legacy-import.json` 存在且解析有效。 */
   hasMarker: boolean;
+  /** 标记指向的旧版原文已丢失，需结合目标账本判断能否安全导入。 */
+  missingLegacyBackup?: boolean;
 }
 
 function appendConvertedLinksForLegacyEntry(
@@ -1323,8 +1325,8 @@ export function buildLegacyConvertedHashMap(legacyMarkdown: string): Map<string,
 
 /**
  * 以 64 KB 有界分块流式读取 `.legacy-import.json` 指向的原始旧版备份（校验目录边界与 `sourceMemorySha256`），
- * 构建转换后片段 -> 来源旧条目哈希的有序映射；备份文件缺失（如用户后续清理）时返回空映射，
- * 若备份文件存在但超出读取上限或校验/读取失败则通过 `incompleteReason` 显式报告，绝不静默丢弃映射。
+ * 构建转换后片段 -> 来源旧条目哈希的有序映射。标记或备份不可用时显式报告错误，
+ * 已清理的旧版备份单独标记，由迁移计划按目标和来源账本判断。
  */
 export function readLegacyConvertedMapping(
   home: string,
@@ -1337,28 +1339,37 @@ export function readLegacyConvertedMapping(
     ...(code ? readIssue(code) : {}),
   });
 
-  const markerPath = resolveSafeLocalMemoryFile(home, LEGACY_IMPORT_MARKER_FILE);
-  if (!markerPath) return empty(false);
-
-  let backupFile = "";
-  let expectedSha256 = "";
+  let backupFile: string;
+  let expectedSha256: string;
+  let auxiliary: boolean;
   try {
-    const markerStat = statSync(markerPath);
-    if (markerStat.size <= 0 || markerStat.size > 64 * 1024) return empty(false);
-    const parsed = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return empty(false);
-    if (typeof parsed.backupFile !== "string" || !LEGACY_BACKUP_NAME_RE.test(parsed.backupFile)) return empty(false);
+    // 只有确实不存在才沿用无升级历史的路径。链接、权限不足或损坏都不能当作空历史。
+    if (!lstatSync(join(memoryDir(home), LEGACY_IMPORT_MARKER_FILE), { throwIfNoEntry: false })) return empty();
+    const markerPath = resolveSafeLocalMemoryFile(home, LEGACY_IMPORT_MARKER_FILE);
+    if (!markerPath) return empty(false, "marker_read_failed");
+    const lines: string[] = [];
+    const marker = forEachFileLineChunked(markerPath, (line) => lines.push(line), { maxBytes: 64 * 1024 });
+    if (!marker.complete) return empty(false, "marker_read_failed");
+    const parsed = JSON.parse(lines.join("\n")) as Record<string, unknown>;
+    if (!parsed || parsed.version !== 1) return empty(false, "marker_read_failed");
+    auxiliary = parsed.sourceFormat === "auxiliary";
+    if (auxiliary && parsed.backupFile === "") return empty(true);
+    if (typeof parsed.backupFile !== "string" || !LEGACY_BACKUP_NAME_RE.test(parsed.backupFile)) {
+      return empty(false, "marker_read_failed");
+    }
     backupFile = parsed.backupFile;
-    if (typeof parsed.sourceMemorySha256 === "string") expectedSha256 = parsed.sourceMemorySha256;
+    expectedSha256 = typeof parsed.sourceMemorySha256 === "string" ? parsed.sourceMemorySha256 : "";
   } catch {
-    return empty(false);
+    return empty(false, "marker_read_failed");
   }
 
   const backupPath = resolveSafeLocalMemoryFile(home, backupFile);
   if (!backupPath) {
     // 允许已清理备份的用户沿用既有记账。存在但不是安全普通文件时不能按缺失处理。
     try {
-      if (!lstatSync(join(dirname(markerPath), backupFile), { throwIfNoEntry: false })) return empty(true);
+      if (!lstatSync(join(memoryDir(home), backupFile), { throwIfNoEntry: false })) {
+        return { ...empty(true), missingLegacyBackup: !auxiliary };
+      }
     } catch {
       // 无法确认是否存在，也不能丢弃迁移历史。
     }

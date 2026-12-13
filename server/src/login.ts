@@ -49,8 +49,17 @@ export {
   type CredentialQueryResult,
 };
 
+/** login 工具的参数说明（单聊、群和任务共用，保证三端口径一致）。 */
+export const LOGIN_PARAM_DESCRIPTIONS = {
+  site: "网站网址或名称",
+  reason: "为什么要登录，一句话",
+  account: "用户名或邮箱，不确定就不填",
+  self: "用户要自己登录，或确认当前步骤只能由用户本人完成／授权时填 true",
+  passkey: "页面要用通行密钥或安全密钥登录时填 true；页面明确显示通行密钥入口时可不填",
+} as const;
+
 /** login 工具的说明（单聊、群和任务同一句）：只写做什么、参数怎么填。有凭据插件时 Hob 看过页面和密码管理器以后决定出哪张卡。 */
-export const LOGIN_DESCRIPTION = "登录云桌面浏览器里当前打开的网站，先打开网站的登录页再调用。用户的密码管理器里存了这个网站的账号时，Hob 核对网址、请用户批准后，把账号和密码直接填进页面；没存的，请用户在卡片上填一次，存进密码管理器再填；页面要扫码、第三方账号这类只能用户本人完成的，请用户在云桌面里自己登录；网站要两步验证码的也交给 login：密码管理器里存了两步验证密钥、插件开了「代填两步验证码」时 Hob 算出验证码填好，填不了时出卡请用户自己填，卡上写明原因。网站要用通行密钥或安全密钥登录的也交给 login：密码管理器里存了这条登录的通行密钥、插件开了「使用通行密钥」时 Hob 出批准卡，批准后把通行密钥挂到页面上，你点登录或验证按钮，网站发起验证时由 Hob 回应，验证完 Hob 把通行密钥摘掉；没存通行密钥或没开开关时出卡请用户自己登录，卡上写明原因。密码不经过你。填好以后由你点登录按钮；分两步的登录页（先填用户名、点下一步才出密码框），点完下一步再调一次。site 写网站网址或名称，比如 forum.example.net 或「Example 论坛」；同一个网站存了几个账号时，account 写要用的用户名或邮箱，不确定就不填，用户在卡上选；reason 一句话写为什么要登录，显示在卡上；self 填 true 时不填账号，直接请用户在云桌面里自己登录。";
+export const LOGIN_DESCRIPTION = "登录云桌面浏览器里当前打开的网站，先打开登录页再调用。密码管理器里存了账号时，Hob 核对网址、请用户批准后直接填进页面；没存时请用户在卡片上填一次并保存。页面要验证器动态口令（TOTP）时也交给 login（存了密钥且开了「代填两步验证码」就代填，否则出卡说明原因）；短信或邮件验证码不能用验证器密钥代填。页面要用通行密钥或安全密钥时也交给 login（存了密钥且开了「使用通行密钥」就挂到页面由你点登录按钮，否则出卡说明原因）。遇到加载中、空白弹窗、只有第三方按钮、隐藏入口、来源不明的验证码或非登录表单（注册、改密、优惠码等）时，login 返回脱敏的页面状态而不自动转给用户，你先在外部检查非敏感页面和关联页签，有进展再续调。密码和验证码不经过你；填好后由你点登录按钮，两步登录点完下一步再调一次。site 写网址或名称；account 写用户名或邮箱（不确定就不填）；reason 一句话写原因；仅在用户要自己登录、或确认当前步骤只能由用户本人完成／授权时 self 填 true；页面明确要通行密钥且未自动识别时 passkey 填 true。";
 /** 没有凭据插件时的说明：只请用户自己登录。 */
 export const LOGIN_DESCRIPTION_PLAIN = "请用户在云桌面里登录一个网站：会出一张卡，用户登录完会告诉你；共享登录屏幕之间共用登录态，独立登录屏幕各自单独保存。site 写哪个网站，reason 一句话写为什么要登录。";
 
@@ -92,11 +101,67 @@ export interface LoginDecisionOptions {
   timeoutMs?: number;
 }
 
+export type LoginPageKind =
+  | "login"
+  | "totp"
+  | "sms_code"
+  | "email_code"
+  | "unknown_code"
+  | "passkey"
+  | "qr"
+  | "device_confirm"
+  | "federated_only"
+  | "signup"
+  | "password_reset"
+  | "business_form"
+  | "loading"
+  | "blank"
+  | "no_form";
+
+export type OtpChannel = "totp" | "sms" | "email" | "unknown";
+
+export interface RelatedLoginTab {
+  url: string;
+  host?: string;
+  state: "blank" | "loading" | "form" | "other";
+  sameSite: boolean;
+  active: boolean;
+}
+
+export interface LoginPageSignals {
+  hasLoginTrigger?: boolean;
+  hasFederatedTrigger?: boolean;
+  hasPasskeyTrigger?: boolean;
+  hasQrPrompt?: boolean;
+  hasDevicePrompt?: boolean;
+  hasAltMethodTrigger?: boolean;
+  hasVisibleError?: boolean;
+  hasCaptcha?: boolean;
+  formPurpose?: "login" | "signup" | "password_reset" | "business" | "unknown";
+  otpChannel?: OtpChannel;
+  readyState?: "loading" | "interactive" | "complete";
+  relatedTabs?: RelatedLoginTab[];
+}
+
 /**
  * 当前页面的登录框。跨域的进程外 iframe 也要看：url / host / port 都是装着登录框的那个 frame 的（密码只会进这个 frame），
  * pageUrl 是最外层页面；frameUrl + frameOrdinal 用来在填写时找回同一个 frame，inputs 的下标也按那个 frame 算。
+ * pageKind / signals 为脱敏的有限分类结果，不含原始页面正文或敏感值。
  */
-export type PageInfo = { url: string; pageUrl: string; host: string; port: string; frameUrl: string; frameOrdinal: number; inputs: InputInfo[]; usernameIndex?: number; passwordIndex?: number; otpIndex?: number };
+export type PageInfo = {
+  url: string;
+  pageUrl: string;
+  host: string;
+  port: string;
+  frameUrl: string;
+  frameOrdinal: number;
+  inputs: InputInfo[];
+  usernameIndex?: number;
+  passwordIndex?: number;
+  otpIndex?: number;
+  pageKind?: LoginPageKind;
+  signals?: LoginPageSignals;
+};
 export type InputInfo = { index: number; type: string; autocomplete: string; name: string; id: string; value: string; beforePassword: boolean };
 
 /** 登录备注的长度上限（录入卡、抓到的登录、插件详情页共用）。 */
@@ -105,8 +170,8 @@ export const MAX_LOGIN_NOTES = 2000;
 const RECENT_MS = 10 * 60 * 1000;
 /** 10 分钟内批准过（或两步登录填过用户名）的屏幕 + 提供者条目 + 匹配作用域 → 到期时间 */
 const recentAllowed = new WeakMap<HobRuntime, Map<string, number>>();
-/** 同一个屏幕对同一站点报过「没有账号密码框」的时间：10 分钟内第二次就不再回这句话，改出自己登录卡 */
-const noFieldsSeen = new WeakMap<HobRuntime, Map<string, number>>();
+/** 记录同屏幕最近一次未识别到登录表单的脱敏状态，仅用于提示助手“页面状态未见变化、勿循环盲点”，绝不自动转为 self 卡。 */
+const noFieldsState = new WeakMap<HobRuntime, Map<string, { sig: string; count: number; until: number }>>();
 
 function resolveScreenId(runtime: HobRuntime, assistantId: string, screenId?: string): string {
   return screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId) ?? desktopProfile(assistantId);
@@ -130,7 +195,7 @@ export function assertScreenBelongsToAssistant(runtime: HobRuntime, assistantId:
 /** 删屏或归档助手时清掉该屏幕的短时登录复用、无框缓存与上次成功来源提示，避免内存残留。 */
 export function clearLoginScreenCache(runtime: HobRuntime, screenId: string): void {
   const prefix = `${screenId}:`;
-  for (const store of [recentAllowed.get(runtime), noFieldsSeen.get(runtime)]) {
+  for (const store of [recentAllowed.get(runtime), noFieldsState.get(runtime)]) {
     if (!store) continue;
     for (const key of [...store.keys()]) {
       if (key.startsWith(prefix)) store.delete(key);
@@ -176,14 +241,48 @@ function recentFor(runtime: HobRuntime, screenId: string, candidate: Pick<FillLo
   return until >= Date.now();
 }
 
-/** 这是不是这块屏幕 10 分钟内第二次在同一站点上找不到账号密码框：第一次只记下，第二次才算 */
-function noFieldsAgain(runtime: HobRuntime, screenId: string, siteHost: string): boolean {
-  let entries = noFieldsSeen.get(runtime);
-  if (!entries) noFieldsSeen.set(runtime, entries = new Map());
-  const key = `${screenId}:${siteHost}`;
-  const until = entries.get(key) ?? 0;
-  entries.set(key, Date.now() + RECENT_MS);
-  return until >= Date.now();
+const SENSITIVE_PATH_MARKER_RE = /^(?:token|tokens|ticket|tickets|magic|magic-link|otp|verify-token|reset-token|session|sessions|auth-code|code|callback-token|invite|invitation|secret|key)$/i;
+const JWT_SEGMENT_RE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/;
+const OPAQUE_TOKEN_SEGMENT_RE = /^(?:[a-f0-9]{24,}|(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9._~+-]{24,})$/i;
+
+/** 脱敏登录地址：去掉 userinfo、查询参数、hash 片段和疑似令牌路径段，避免把 OAuth code/token/state/魔术链接送给模型。 */
+export function sanitizeLoginUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed === "about:blank") return "about:blank";
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return "[无效地址]";
+  }
+  if (parsed.protocol === "about:") {
+    return `${parsed.protocol}${parsed.pathname || "blank"}`;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return `${parsed.protocol}[已省略]`;
+  }
+  const segments = parsed.pathname.split("/");
+  const safeSegments = segments.map((segment, index) => {
+    if (!segment) return segment;
+    const prev = index > 0 ? segments[index - 1] ?? "" : "";
+    if (JWT_SEGMENT_RE.test(segment) || OPAQUE_TOKEN_SEGMENT_RE.test(segment) || SENSITIVE_PATH_MARKER_RE.test(prev)) {
+      return "[已省略]";
+    }
+    return segment;
+  });
+  return `${parsed.origin}${safeSegments.join("/")}`;
+}
+
+/** 记录同一屏幕在无可用登录表单状态下的连续观察次数（仅提示助手避免无进展循环，绝不自动切换为 self 卡）。 */
+function recordNoFieldsRepeat(runtime: HobRuntime, screenId: string, scopeKey: string, signature: string): number {
+  let entries = noFieldsState.get(runtime);
+  if (!entries) noFieldsState.set(runtime, entries = new Map());
+  const now = Date.now();
+  const key = `${screenId}:${scopeKey}`;
+  const prev = entries.get(key);
+  const count = prev && prev.until >= now && prev.sig === signature ? prev.count + 1 : 1;
+  entries.set(key, { sig: signature, count, until: now + RECENT_MS });
+  return count;
 }
 
 /** 页面的 frame，最外层在前；frameOrdinal 就是在这个顺序里的位置（同一个网址出现几次也能对回去）。 */
@@ -204,14 +303,124 @@ export async function fillInputAt(page: Page, info: Pick<PageInfo, "frameUrl" | 
   await frameOf(page, info).locator("input").nth(index).fill(value);
 }
 
-/** 一个 frame 里的可见输入框和账号、密码、验证码框的下标。 */
-async function scanFrame(frame: Frame): Promise<{ inputs: InputInfo[]; usernameIndex?: number; passwordIndex?: number; otpIndex?: number }> {
-  type ScannedInput = Omit<InputInfo, "beforePassword"> & { formIndex?: number; isSearch?: boolean };
-  let inputs: ScannedInput[];
+const BUSINESS_CODE_RE = /优惠码|优惠券|折扣码|兑换码|邀请码|推荐码|推广码|礼品卡|卡密|代金券|核销码|团购码|激活码|序列号|注册码|邮编|邮政编码|区号|国家代码|订单号|运单号|快递单号|商品编码|货号|员工号|工号|学号|口令红包|\b(?:coupon|promo|promotion|discount|voucher|gift|redeem|referral|invite|invitation|affiliate|zip|postal|postcode|area|country|dial|currency|product|item|sku|order|tracking|invoice|license|serial|activation|branch|store|merchant|employee|student|course|room|meeting)\s*[-_]?\s*(?:code|id|no|num|number)?\b|couponcode|promocode|discountcode|invitecode|referralcode|zipcode|postalcode|giftcode|vouchercode|redeemcode|licensekey|productcode|areacode|countrycode/i;
+const CAPTCHA_RE = /图形验证码|图片验证码|人机验证|滑动验证|安全校验码|图灵|看不清|换一张|captcha|recaptcha|hcaptcha|turnstile|vcode[-_]?img|img[-_]?code|pic[-_]?code|checkcode|security[-_]?image/i;
+const NON_LOGIN_TEXT_INPUT_RE = /newsletter|subscribe|订阅|搜索|查找|筛选|评论|留言|备注|comment|message|feedback|note|subject|title|address|city|street|company|first[-_]?name|last[-_]?name|full[-_]?name|姓名|地址|公司|城市/i;
+const SMS_RE = /短信|手机验证码|手机短信|发至手机|发送到(?:您的)?手机|尾号|手机收到的|\bsms\b|text\s*message|sent\s*(?:a\s*)?(?:code\s*)?to\s*(?:your\s*)?(?:phone|mobile|number)|\bmobile\s*(?:verification\s*)?code\b|\bphone\s*(?:verification\s*)?code\b|via\s*text/i;
+const EMAIL_CODE_RE = /邮件验证码|邮箱验证码|邮件中|邮箱中|发至(?:您的)?邮箱|发送到(?:您的)?邮箱|查收邮件|检查(?:您的)?邮箱|电子邮箱.*验证|邮件.*验证码|\bemail\s*(?:verification\s*|security\s*|one[- ]time\s*)?code\b|\bmail\s*(?:verification\s*)?code\b|sent\s*(?:a\s*)?(?:code\s*)?to\s*(?:your\s*)?email|check\s*(?:your\s*)?(?:email|inbox)|emailed\s*(?:you\s*)?(?:a\s*)?code|via\s*email/i;
+const TOTP_RE = /验证器|身份验证器|动态码|动态口令|动态密码|两步验证|双重验证|二次验证|安全令牌|令牌码|口令卡|谷歌验证|微软验证|身份验证应用|\btotp\b|authenticator|\b2fa\b|\bmfa\b|two[- ]factor|two[- ]step|app\s*code|verification\s*app|security\s*app|google\s*auth|authy|microsoft\s*auth|one[- ]time\s*password\s*app/i;
+const STRONG_TOTP_ATTR_RE = /totp|authenticator|2fa|mfa/i;
+const CODE_CANDIDATE_ATTR_RE = /(?:^|[-_])(?:otp|totp|2fa|mfa|passcode|token[-_]?code|auth[-_]?code|verify[-_]?code|verification[-_]?code|security[-_]?code|sms[-_]?code|email[-_]?code|mail[-_]?code)(?:$|[-_])|totp|2fa|mfa/i;
+const CODE_CANDIDATE_TEXT_RE = /\bcode\b|验证码|动态码|动态口令|校验码|安全码|口令/i;
+const SIGNUP_FORM_RE = /注册|创建账号|创建帐号|创建账户|立即注册|免费注册|新用户注册|开通账号|sign\s*up|create\s*(?:an?\s*)?account|register|join\s*now/i;
+const RESET_FORM_RE = /重置密码|重设密码|找回密码|忘记密码|修改密码|更改密码|更新密码|设置新密码|发送重置|reset\s*(?:your\s*)?password|forgot\s*(?:your\s*)?password|recover\s*(?:your\s*)?(?:account|password)|change\s*(?:your\s*)?password|update\s*(?:your\s*)?password|set\s*(?:a\s*)?new\s*password/i;
+const LOGIN_FORM_RE = /登录|登入|登陆|立即登录|账号登录|密码登录|sign\s*in|log\s*in|login|signin|continue|下一步|验证|authenticate/i;
+const CONFIRM_PASSWORD_ATTR_RE = /confirm|retype|repeat|again|确认密码|重复密码|再次输入密码/i;
+const ACCOUNT_INPUT_CUE_RE = /user|email|login|account|acct|handle|identifier|phone|mobile|member|nick|账号|帐号|用户名|邮箱|手机/i;
+const SIGNUP_URL_RE = /\/(?:register|signup|sign-up|create-account|join)(?:\/|$)/i;
+const RESET_URL_RE = /\/(?:reset[-_]?password|forgot[-_]?password|password[-_]?reset|change[-_]?password|account\/password|recover)(?:\/|$)/i;
+
+type ScannedInputRaw = Omit<InputInfo, "beforePassword"> & {
+  formIndex?: number;
+  isSearch?: boolean;
+  inputMode?: string;
+  maxLength?: number;
+  placeholder?: string;
+  ariaLabel?: string;
+  labelText?: string;
+  headingText?: string;
+  submitText?: string;
+  formAction?: string;
+  nearbyText?: string;
+};
+
+type FrameDomSummary = {
+  readyState: "loading" | "interactive" | "complete";
+  isEmptyBody: boolean;
+  isLoading: boolean;
+  hasLoginTrigger: boolean;
+  hasFederatedTrigger: boolean;
+  hasPasskeyTrigger: boolean;
+  hasQrPrompt: boolean;
+  hasDevicePrompt: boolean;
+  hasAltMethodTrigger: boolean;
+  hasVisibleError: boolean;
+  pageHeadingText: string;
+};
+
+function classifyOtpChannel(directText: string, formText: string, attrText: string): OtpChannel {
+  const resolve = (text: string, allowAttrTotp: boolean): OtpChannel | undefined => {
+    const sms = SMS_RE.test(text);
+    const email = EMAIL_CODE_RE.test(text);
+    const totp = TOTP_RE.test(text) || (allowAttrTotp && STRONG_TOTP_ATTR_RE.test(attrText));
+    const hits = Number(sms) + Number(email) + Number(totp);
+    if (hits === 1) return sms ? "sms" : email ? "email" : "totp";
+    if (hits > 1) return "unknown";
+    return undefined;
+  };
+  return resolve(directText, true) ?? resolve(formText, false) ?? "unknown";
+}
+
+function classifyFormPurpose(
+  formInputs: ScannedInputRaw[],
+  headingText: string,
+  submitText: string,
+  formAction: string,
+  urlPath: string,
+): "login" | "signup" | "password_reset" | "business" | "unknown" {
+  const passwords = formInputs.filter((input) => input.type === "password");
+  const hasNewPassword = passwords.some((input) => input.autocomplete === "new-password");
+  const hasCurrentPassword = passwords.some((input) => input.autocomplete === "current-password");
+  const hasConfirmPassword = passwords.some((input) => CONFIRM_PASSWORD_ATTR_RE.test(`${input.name} ${input.id} ${input.placeholder ?? ""} ${input.ariaLabel ?? ""} ${input.labelText ?? ""}`));
+  const structuralText = `${headingText} ${submitText} ${formAction} ${urlPath}`;
+  const isResetText = RESET_FORM_RE.test(headingText) || RESET_FORM_RE.test(submitText) || RESET_FORM_RE.test(formAction) || RESET_URL_RE.test(urlPath);
+  const isSignupText = SIGNUP_FORM_RE.test(headingText) || SIGNUP_FORM_RE.test(submitText) || SIGNUP_FORM_RE.test(formAction) || SIGNUP_URL_RE.test(urlPath);
+  const isLoginSubmit = LOGIN_FORM_RE.test(submitText) && !SIGNUP_FORM_RE.test(submitText) && !RESET_FORM_RE.test(submitText);
+
+  if (passwords.length >= 3 || (hasCurrentPassword && hasNewPassword)) return "password_reset";
+  if (hasNewPassword) return isResetText ? "password_reset" : "signup";
+  if (passwords.length >= 2 || hasConfirmPassword) return isResetText ? "password_reset" : "signup";
+  if (isResetText && !isLoginSubmit) return "password_reset";
+  if (isSignupText && !isLoginSubmit) return "signup";
+  if (passwords.length === 1) return "login";
+  if (BUSINESS_CODE_RE.test(structuralText) || NON_LOGIN_TEXT_INPUT_RE.test(submitText)) return "business";
+  return isLoginSubmit || LOGIN_FORM_RE.test(headingText) ? "login" : "unknown";
+}
+
+/** 一个 frame 里的可见输入框、账号/密码/验证码框下标，以及脱敏的页面/表单分类信号。 */
+async function scanFrame(frame: Frame): Promise<{
+  inputs: InputInfo[];
+  usernameIndex?: number;
+  passwordIndex?: number;
+  otpIndex?: number;
+  pageKind?: LoginPageKind;
+  signals?: LoginPageSignals;
+}> {
+  let inputs: ScannedInputRaw[];
   try {
     // index 是在这个 frame 全部 input 里的位置（含隐藏的），填写时用 locator("input").nth(index) 按它找回同一个框
     inputs = await frame.locator("input").evaluateAll(pageFunction((elements: Element[]) => {
       const forms: HTMLFormElement[] = [];
+      const clean = (value: string | null | undefined, max = 200) => (value ?? "").replace(/\s+/g, " ").trim().toLowerCase().slice(0, max);
+      const isVisible = (el: Element) => {
+        const s = window.getComputedStyle(el);
+        return s.display !== "none" && s.visibility !== "hidden" && el.getClientRects().length > 0;
+      };
+      const altSwitchRe = /其他(?:验证)?方式|换一种(?:验证)?方式|改用|切换验证|try\s*another\s*way|other\s*(?:ways|options)|choose\s*another|use\s*another|switch\s*(?:method|verification)|instead/i;
+      const textExcludingAlt = (root: Element | null, max = 360) => {
+        if (!root) return "";
+        const parts: string[] = [];
+        const nodes = root.querySelectorAll("h1, h2, h3, h4, legend, label, p, [role='heading'], [role='status'], [role='alert'], .help, .hint, .description, .subtitle");
+        for (const node of Array.from(nodes)) {
+          if (!isVisible(node)) continue;
+          if (node.closest("a, button, [role='button'], [role='link']")) continue;
+          const t = (node.textContent ?? "").replace(/\s+/g, " ").trim();
+          if (!t || altSwitchRe.test(t)) continue;
+          parts.push(t);
+          if (parts.join(" ").length >= max) break;
+        }
+        return clean(parts.join(" "), max);
+      };
       return elements.flatMap((element, index) => {
         const input = element as HTMLInputElement;
         const style = window.getComputedStyle(input);
@@ -223,16 +432,204 @@ async function scanFrame(frame: Frame): Promise<{ inputs: InputInfo[]; usernameI
         }
         const type = input.type.toLowerCase();
         const isSearch = type === "search" || input.getAttribute("role")?.toLowerCase() === "searchbox" || Boolean(input.closest('[role="search"]'));
-        return [{ type, autocomplete: input.autocomplete.toLowerCase(), name: input.name.toLowerCase(), id: input.id.toLowerCase(), value: type === "password" ? "" : input.value, index, formIndex, isSearch }];
+        const labelParts: string[] = [];
+        if (input.labels) {
+          for (const label of Array.from(input.labels)) labelParts.push(label.textContent ?? "");
+        }
+        if (!labelParts.length) {
+          const parentLabel = input.closest("label");
+          if (parentLabel) labelParts.push(parentLabel.textContent ?? "");
+        }
+        for (const attr of ["aria-labelledby", "aria-describedby"]) {
+          const ids = (input.getAttribute(attr) ?? "").split(/\s+/).filter(Boolean);
+          for (const refId of ids) {
+            const refEl = document.getElementById(refId);
+            if (refEl) labelParts.push(refEl.textContent ?? "");
+          }
+        }
+        const container = input.form ?? input.closest("fieldset, [role='dialog'], [role='main'], main, section") ?? document.body;
+        const headingParts: string[] = [];
+        if (container) {
+          for (const heading of Array.from(container.querySelectorAll("h1, h2, h3, h4, legend, [role='heading']"))) {
+            if (isVisible(heading)) headingParts.push(heading.textContent ?? "");
+            if (headingParts.length >= 3) break;
+          }
+        }
+        const submitParts: string[] = [];
+        if (input.form) {
+          for (const btn of Array.from(input.form.querySelectorAll("button, input[type='submit']"))) {
+            if (!isVisible(btn)) continue;
+            const tag = btn.tagName.toLowerCase();
+            const btnType = (btn.getAttribute("type") ?? "").toLowerCase();
+            if (tag === "input" || btnType === "submit" || !btnType) {
+              submitParts.push(`${btn.textContent ?? ""} ${(btn as HTMLInputElement).value ?? ""} ${btn.getAttribute("aria-label") ?? ""}`);
+            }
+          }
+        }
+        return [{
+          type,
+          autocomplete: input.autocomplete.toLowerCase(),
+          name: input.name.toLowerCase(),
+          id: input.id.toLowerCase(),
+          value: type === "password" ? "" : input.value,
+          index,
+          formIndex,
+          isSearch,
+          inputMode: clean(input.getAttribute("inputmode"), 32),
+          maxLength: input.maxLength,
+          placeholder: clean(input.placeholder, 120),
+          ariaLabel: clean(input.getAttribute("aria-label"), 120),
+          labelText: clean(labelParts.join(" "), 200),
+          headingText: clean(headingParts.join(" "), 160),
+          submitText: clean(submitParts.join(" "), 120),
+          formAction: clean(input.form?.getAttribute("action"), 160),
+          nearbyText: textExcludingAlt(container, 320),
+        }];
       });
     }));
   } catch { return { inputs: [] }; } // frame 在扫描时跳走（或已卸载）就当没有
-  const password = inputs.find((input) => input.type === "password" && input.autocomplete === "current-password") ?? inputs.find((input) => input.type === "password");
+
+  let summary: FrameDomSummary | undefined;
+  if (typeof frame.evaluate === "function") {
+    try {
+      const evaluated = await frame.evaluate(pageFunction(() => {
+        const isVisible = (el: Element) => {
+          const s = window.getComputedStyle(el);
+          return s.display !== "none" && s.visibility !== "hidden" && el.getClientRects().length > 0;
+        };
+        const body = document.body;
+        const rawBodyText = (body?.innerText ?? "").replace(/\s+/g, " ").trim();
+        const visibleTextLen = rawBodyText.length;
+        const visibleInteractiveCount = body ? Array.from(body.querySelectorAll("button, a, input, select, textarea, [role='button'], [role='link'], [role='tab']")).filter(isVisible).length : 0;
+        const visibleMediaCount = body ? Array.from(body.querySelectorAll("canvas, img, svg, iframe")).filter(isVisible).length : 0;
+        const isEmptyBody = visibleTextLen === 0 && visibleInteractiveCount === 0 && visibleMediaCount === 0;
+
+        const loadingTextRe = /正在加载|加载中|请稍候|跳转中|正在跳转|loading|please\s*wait|redirecting|signing\s*in|initializing|初始化/i;
+        const loadingOnlyRe = /^(?:正在加载|加载中|请稍候|跳转中|正在跳转|loading|please\s*wait|redirecting|signing\s*in|verifying|checking\s*your\s*browser)[\s.。…!！]*$/i;
+        const statusNodes = body ? Array.from(body.querySelectorAll("[role='status'], [role='progressbar'], [aria-busy='true'], .spinner, .loading, [data-loading='true']")).filter(isVisible) : [];
+        const hasLoadingNode = statusNodes.some((el) =>
+          el.getAttribute("role") === "progressbar"
+          || el.getAttribute("aria-busy") === "true"
+          || loadingTextRe.test((el.textContent ?? "").trim()),
+        );
+        const isLoading = document.readyState === "loading" || hasLoadingNode || (visibleTextLen > 0 && visibleTextLen <= 120 && visibleInteractiveCount === 0 && loadingOnlyRe.test(rawBodyText));
+
+        const passkeyRe = /通行密钥|安全密钥|生物识别|指纹登录|面容登录|passkey|security\s*key|webauthn|fido2?|hardware\s*key|biometric/i;
+        const federatedRe = /(?:使用|通过|用).{0,16}(?:账号|帐号|账户)\s*(?:登录|登入|继续)|(?:sign\s*in|log\s*in|continue)\s*with\s+(?:google|github|microsoft|apple|sso|okta|saml|oidc|wechat|weixin|qq|dingtalk|feishu|lark|slack|facebook|x|twitter|linkedin|enterprise|organization|company|institution|corp|single\s*sign[- ]on)|单点登录|\bsso\b|第三方(?:账号|登录)|微信登录|企业微信|钉钉登录|飞书登录|机构账号|学校账号|组织账号/i;
+        const signupBtnRe = /注册|创建账号|创建帐号|sign\s*up|register|create\s*account/i;
+        const loginBtnRe = /登录|登入|登陆|账号登录|密码登录|邮箱登录|使用密码|使用邮箱|改用密码|sign\s*in|log\s*in|use\s*password|use\s*email/i;
+        const altMethodRe = /其他(?:验证)?方式|换一种(?:验证)?方式|改用|切换验证|使用验证器|使用动态码|使用密码|使用通行密钥|try\s*another\s*way|other\s*(?:ways|options)|choose\s*another|use\s*(?:an?\s*)?(?:authenticator|app|password|passkey|different\s*method)|switch\s*(?:method|verification)|more\s*(?:options|ways)/i;
+        const qrRe = /扫码|扫描二维码|二维码登录|扫一扫|scan\s*(?:the\s*)?qr(?:\s*code)?|qr\s*code\s*(?:to\s*)?(?:sign\s*in|log\s*in|continue)|login\s*with\s*qr/i;
+        const deviceRe = /在(?:您的)?(?:手机|设备|客户端|app|应用)上?(?:确认|点击|批准|同意|验证|允许)|请在手机上|打开.{0,12}(?:点击|确认|批准).{0,10}(?:是|登录)|approve\s*(?:this\s*)?(?:sign[- ]in|request|login)\s*on\s*(?:your\s*)?(?:phone|device|app)|tap\s*(?:yes|approve)\s*on\s*(?:your\s*)?(?:phone|device)|check\s*your\s*(?:phone|device)\s*to\s*(?:approve|confirm|verify)/i;
+        const errorRe = /登录失败|加载失败|页面出错|授权已过期|会话已过期|无法加载|网络错误|请求被拒绝|verification\s*failed|sign[- ]in\s*failed|something\s*went\s*wrong|session\s*expired|access\s*denied|unable\s*to\s*load/i;
+
+        let hasLoginTrigger = false;
+        let hasFederatedTrigger = false;
+        let hasPasskeyTrigger = false;
+        let hasAltMethodTrigger = false;
+        if (body) {
+          for (const ctrl of Array.from(body.querySelectorAll("button, [role='button'], a[href], [role='link'], [role='tab'], input[type='button'], input[type='submit']"))) {
+            if (!isVisible(ctrl)) continue;
+            const label = `${ctrl.textContent ?? ""} ${(ctrl as HTMLInputElement).value ?? ""} ${ctrl.getAttribute("aria-label") ?? ""} ${ctrl.getAttribute("title") ?? ""}`.replace(/\s+/g, " ").trim();
+            if (!label || label.length > 100) continue;
+            if (altMethodRe.test(label)) hasAltMethodTrigger = true;
+            if (passkeyRe.test(label)) { hasPasskeyTrigger = true; continue; }
+            if (federatedRe.test(label)) { hasFederatedTrigger = true; continue; }
+            if (loginBtnRe.test(label) && !signupBtnRe.test(label)) hasLoginTrigger = true;
+          }
+        }
+
+        const headings = body ? Array.from(body.querySelectorAll("h1, h2, h3, [role='heading']")).filter(isVisible).map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim()).join(" ").slice(0, 180) : "";
+        const hasQrVisual = Boolean(body && (
+          Array.from(body.querySelectorAll("canvas, img, svg")).some(isVisible)
+          || body.querySelector("[class*='qr' i], [id*='qr' i], [alt*='二维码'], [alt*='qr' i]")
+        ));
+        const hasQrPrompt = qrRe.test(rawBodyText.slice(0, 1200)) && (hasQrVisual || qrRe.test(headings));
+        const hasDevicePrompt = deviceRe.test(rawBodyText.slice(0, 1200));
+        const hasVisibleError = Boolean(body && (
+          Array.from(body.querySelectorAll("[role='alert'], .error, .alert-danger, [aria-invalid='true']")).some((el) => isVisible(el) && ((el.textContent ?? "").trim().length > 0 || el.getAttribute("aria-invalid") === "true"))
+          || errorRe.test(rawBodyText.slice(0, 1200))
+        ));
+
+        return {
+          readyState: (document.readyState === "loading" || document.readyState === "interactive" ? document.readyState : "complete") as "loading" | "interactive" | "complete",
+          isEmptyBody,
+          isLoading,
+          hasLoginTrigger,
+          hasFederatedTrigger,
+          hasPasskeyTrigger,
+          hasQrPrompt,
+          hasDevicePrompt,
+          hasAltMethodTrigger,
+          hasVisibleError,
+          pageHeadingText: headings.toLowerCase(),
+        };
+      }));
+      if (evaluated && typeof evaluated === "object" && typeof evaluated.readyState === "string") {
+        summary = evaluated;
+      }
+    } catch { /* frame 跳走或非真实 Playwright frame 时忽略 */ }
+  }
+
+  let urlPath = "";
+  try { urlPath = new URL(frame.url()).pathname.toLowerCase(); } catch { /* ignore */ }
+
+  const attrOf = (input: ScannedInputRaw) => `${input.name} ${input.id} ${input.placeholder ?? ""} ${input.ariaLabel ?? ""} ${input.labelText ?? ""}`;
+  const isCaptchaInput = (input: ScannedInputRaw) => CAPTCHA_RE.test(attrOf(input));
+  const isBusinessInput = (input: ScannedInputRaw) => BUSINESS_CODE_RE.test(attrOf(input));
+
+  const hasCaptcha = inputs.some(isCaptchaInput);
+  const password = inputs.find((input) => input.type === "password" && input.autocomplete === "current-password")
+    ?? inputs.find((input) => input.type === "password" && input.autocomplete !== "new-password")
+    ?? inputs.find((input) => input.type === "password");
   const passwordIndex = password?.index;
-  // 验证码框：浏览器标了 one-time-code，或者 name/id 叫 otp、totp、2fa、mfa、verification、code（页面上没有密码框时才算）
-  const otp = inputs.find((input) => input.autocomplete === "one-time-code")
-    ?? (password === undefined ? inputs.find((input) => /otp|totp|2fa|mfa|verification|code/.test(`${input.name} ${input.id}`)) : undefined);
-  const textInputs = inputs.filter((input) => (input.type === "text" || input.type === "email" || input.type === "tel") && !input.isSearch && input.autocomplete !== "one-time-code" && input !== otp); // 验证码框不算账号框（只有验证码的页面别把它当用户名填）
+
+  const targetFormIndex = password ? (password.formIndex ?? -1) : -1;
+  const sameFormInputs = password
+    ? (targetFormIndex >= 0 ? inputs.filter((input) => input.formIndex === targetFormIndex) : inputs)
+    : inputs;
+  const primaryAnchor = password ?? inputs[0];
+  const formHeading = primaryAnchor?.headingText || summary?.pageHeadingText || "";
+  const formSubmit = primaryAnchor?.submitText || "";
+  const formAction = primaryAnchor?.formAction || "";
+  const formPurpose = inputs.length ? classifyFormPurpose(sameFormInputs, formHeading, formSubmit, formAction, urlPath) : "unknown";
+
+  // 验证码候选框：排除优惠码/业务码、图形验证码、搜索框；识别具体渠道（totp / sms / email / unknown）
+  const codeCandidate = inputs.find((input) => {
+    if (input.isSearch || isCaptchaInput(input) || isBusinessInput(input)) return false;
+    if (input.type === "checkbox" || input.type === "radio" || input.type === "submit" || input.type === "button" || input.type === "file") return false;
+    if (input.type === "password" && input.autocomplete !== "one-time-code" && !STRONG_TOTP_ATTR_RE.test(`${input.name} ${input.id}`)) return false;
+    const direct = attrOf(input);
+    const formCtx = `${input.headingText ?? ""} ${input.submitText ?? ""} ${input.nearbyText ?? ""}`;
+    if (BUSINESS_CODE_RE.test(formCtx) && !TOTP_RE.test(direct) && !SMS_RE.test(direct) && !EMAIL_CODE_RE.test(direct)) return false;
+    if (input.autocomplete === "one-time-code") return true;
+    if (CODE_CANDIDATE_ATTR_RE.test(`${input.name} ${input.id}`)) return true;
+    if (password === undefined && CODE_CANDIDATE_TEXT_RE.test(direct)) return true;
+    return false;
+  });
+
+  let otpChannel: OtpChannel | undefined;
+  let otpIndex: number | undefined;
+  if (codeCandidate) {
+    const direct = attrOf(codeCandidate);
+    const formCtx = `${codeCandidate.headingText ?? ""} ${codeCandidate.submitText ?? ""} ${codeCandidate.nearbyText ?? ""} ${codeCandidate.formAction ?? ""} ${urlPath}`;
+    const isLegacyMinimalMock = summary === undefined && codeCandidate.labelText === undefined && codeCandidate.nearbyText === undefined;
+    otpChannel = classifyOtpChannel(direct, formCtx, `${codeCandidate.name} ${codeCandidate.id}`);
+    if (otpChannel === "unknown" && isLegacyMinimalMock && (codeCandidate.autocomplete === "one-time-code" || /\botp\b/i.test(`${codeCandidate.name} ${codeCandidate.id}`))) {
+      otpChannel = "totp";
+    }
+    // 只有明确证据指向验证器动态口令（TOTP）时才暴露 otpIndex，防止短信/邮件/来源不明码被误填
+    if (otpChannel === "totp") otpIndex = codeCandidate.index;
+  }
+
+  const textInputs = inputs.filter((input) =>
+    (input.type === "text" || input.type === "email" || input.type === "tel")
+    && !input.isSearch
+    && input.autocomplete !== "one-time-code"
+    && input !== codeCandidate
+    && !isCaptchaInput(input)
+    && !isBusinessInput(input),
+  );
   const pool = (() => {
     if (!password) return textInputs;
     const sameForm = (password.formIndex ?? -1) >= 0 ? textInputs.filter((input) => input.formIndex === password.formIndex) : [];
@@ -242,38 +639,187 @@ async function scanFrame(frame: Frame): Promise<{ inputs: InputInfo[]; usernameI
     return allBefore.length ? allBefore : sameForm;
   })();
   const nonSearch = pool.filter((input) => input.autocomplete === "username" || !(/\b(?:q|search|query)\b|search/i.test(`${input.name} ${input.id}`)));
-  const usernameCandidates = password ? (nonSearch.length ? nonSearch : pool) : nonSearch;
+  const usernameCandidates = password
+    ? (nonSearch.length ? nonSearch : pool)
+    : nonSearch.filter((input) => {
+      const text = attrOf(input);
+      if (input.autocomplete === "username") return true;
+      if (NON_LOGIN_TEXT_INPUT_RE.test(text)) return false;
+      if (codeCandidate && otpChannel && otpChannel !== "totp") return false;
+      if (input.type === "email" || input.type === "tel") return formPurpose !== "business";
+      return ACCOUNT_INPUT_CUE_RE.test(text);
+    });
   const username = usernameCandidates.find((input) => input.autocomplete === "username" || input.type === "email")
-    ?? usernameCandidates.filter((input) => /user|email|login|account|nick|phone|mobile/i.test(`${input.name} ${input.id}`)).at(-1)
-    ?? usernameCandidates.at(-1);
+    ?? usernameCandidates.filter((input) => ACCOUNT_INPUT_CUE_RE.test(attrOf(input))).at(-1)
+    ?? (password ? usernameCandidates.at(-1) : undefined);
+
+  const hasBusinessInput = inputs.some((input) => isBusinessInput(input) || NON_LOGIN_TEXT_INPUT_RE.test(attrOf(input)));
+  let pageKind: LoginPageKind | undefined;
+  if (formPurpose === "signup") {
+    pageKind = "signup";
+  } else if (formPurpose === "password_reset") {
+    pageKind = "password_reset";
+  } else if (codeCandidate && otpChannel === "sms" && !password) {
+    pageKind = "sms_code";
+  } else if (codeCandidate && otpChannel === "email" && !password) {
+    pageKind = "email_code";
+  } else if (codeCandidate && otpChannel === "unknown" && !password) {
+    pageKind = "unknown_code";
+  } else if (otpIndex !== undefined && !password && !username) {
+    pageKind = "totp";
+  } else if (password || username) {
+    pageKind = "login";
+  } else if (formPurpose === "business" || (hasBusinessInput && !summary?.hasLoginTrigger && !summary?.hasFederatedTrigger && !summary?.hasPasskeyTrigger)) {
+    pageKind = "business_form";
+  } else if (summary) {
+    if (summary.isEmptyBody) pageKind = "blank";
+    else if (summary.isLoading) pageKind = "loading";
+    else if (summary.hasQrPrompt) pageKind = "qr";
+    else if (summary.hasDevicePrompt) pageKind = "device_confirm";
+    else if (summary.hasPasskeyTrigger && !summary.hasFederatedTrigger) pageKind = "passkey";
+    else if (summary.hasFederatedTrigger) pageKind = "federated_only";
+    else if (hasCaptcha) pageKind = "no_form";
+    else pageKind = "no_form";
+  }
+
+  const signals: LoginPageSignals | undefined = (summary || otpChannel || hasCaptcha || formPurpose !== "unknown")
+    ? {
+      ...(summary?.hasLoginTrigger ? { hasLoginTrigger: true } : {}),
+      ...(summary?.hasFederatedTrigger ? { hasFederatedTrigger: true } : {}),
+      ...(summary?.hasPasskeyTrigger ? { hasPasskeyTrigger: true } : {}),
+      ...(summary?.hasQrPrompt ? { hasQrPrompt: true } : {}),
+      ...(summary?.hasDevicePrompt ? { hasDevicePrompt: true } : {}),
+      ...(summary?.hasAltMethodTrigger ? { hasAltMethodTrigger: true } : {}),
+      ...(summary?.hasVisibleError ? { hasVisibleError: true } : {}),
+      ...(hasCaptcha ? { hasCaptcha: true } : {}),
+      ...(formPurpose !== "unknown" ? { formPurpose } : {}),
+      ...(otpChannel ? { otpChannel } : {}),
+      ...(summary?.readyState ? { readyState: summary.readyState } : {}),
+    }
+    : undefined;
+
   return {
-    inputs: inputs.map(({ formIndex: _formIndex, isSearch: _isSearch, ...input }) => ({ ...input, beforePassword: passwordIndex === undefined || input.index < passwordIndex })),
+    inputs: inputs.map(({
+      formIndex: _formIndex,
+      isSearch: _isSearch,
+      inputMode: _inputMode,
+      maxLength: _maxLength,
+      placeholder: _placeholder,
+      ariaLabel: _ariaLabel,
+      labelText: _labelText,
+      headingText: _headingText,
+      submitText: _submitText,
+      formAction: _formAction,
+      nearbyText: _nearbyText,
+      ...input
+    }) => ({ ...input, beforePassword: passwordIndex === undefined || input.index < passwordIndex })),
     ...(username ? { usernameIndex: username.index } : {}),
     ...(password ? { passwordIndex } : {}),
-    ...(otp ? { otpIndex: otp.index } : {}),
+    ...(otpIndex !== undefined ? { otpIndex } : {}),
+    ...(pageKind ? { pageKind } : {}),
+    ...(signals ? { signals } : {}),
   };
+}
+
+/** 扫描同浏览器上下文中的其他关联标签页／弹窗，只返回脱敏后的地址与轻量状态。 */
+async function inspectRelatedTabs(page: Page, currentHost: string): Promise<RelatedLoginTab[] | undefined> {
+  const context = typeof page.context === "function" ? page.context() : undefined;
+  const pages = typeof context?.pages === "function" ? context.pages() : [];
+  if (pages.length <= 1) return undefined;
+  const others = pages.filter((candidate) => candidate !== page && !(typeof candidate.isClosed === "function" && candidate.isClosed())).slice(0, 6);
+  if (!others.length) return undefined;
+  const tabs: RelatedLoginTab[] = [];
+  for (const other of others) {
+    const rawUrl = typeof other.url === "function" ? other.url() : "";
+    const parsed = parseUrl(rawUrl);
+    const otherHost = parsed && /^https?:$/.test(parsed.protocol) ? parsed.hostname.toLowerCase().replace(/\.$/, "") || undefined : undefined;
+    let state: RelatedLoginTab["state"] = !otherHost ? "blank" : "other";
+    if (otherHost && typeof other.evaluate === "function") {
+      try {
+        const probe = await Promise.race([
+          other.evaluate(pageFunction(() => {
+            const isVisible = (el: Element) => {
+              const s = window.getComputedStyle(el);
+              return s.display !== "none" && s.visibility !== "hidden" && el.getClientRects().length > 0;
+            };
+            if (document.readyState === "loading") return { tabState: "loading" as const };
+            const inputs = Array.from(document.querySelectorAll("input")).filter((el) => {
+              const input = el as HTMLInputElement;
+              return input.type !== "hidden" && !input.disabled && isVisible(input);
+            });
+            const hasForm = inputs.some((el) => {
+              const input = el as HTMLInputElement;
+              const type = input.type.toLowerCase();
+              return type === "password" || input.autocomplete.toLowerCase() === "username" || input.autocomplete.toLowerCase() === "one-time-code" || type === "email";
+            });
+            if (hasForm) return { tabState: "form" as const };
+            const textLen = (document.body?.innerText ?? "").replace(/\s+/g, " ").trim().length;
+            if (textLen === 0 && inputs.length === 0) return { tabState: "blank" as const };
+            return { tabState: "other" as const };
+          })),
+          new Promise<{ tabState: "other" }>((resolve) => setTimeout(() => resolve({ tabState: "other" }), 800)),
+        ]);
+        if (probe && typeof probe === "object" && (probe.tabState === "blank" || probe.tabState === "loading" || probe.tabState === "form" || probe.tabState === "other")) {
+          state = probe.tabState;
+        }
+      } catch { /* 其他页签正在跳转或已关闭 */ }
+    }
+    tabs.push({
+      url: sanitizeLoginUrl(rawUrl),
+      ...(otherHost ? { host: otherHost } : {}),
+      state,
+      sameSite: Boolean(currentHost && otherHost && sameSite(currentHost, otherHost)),
+      active: false,
+    });
+  }
+  return tabs.length ? tabs : undefined;
 }
 
 /**
  * 看页面所有 frame（含跨域的进程外 iframe）：最外层有账号或密码框就用最外层，没有就用第一个有可见密码框的 frame，
- * 再没有就用第一个有可见用户名框的 frame。网址核对用这个 frame 的网址。
+ * 再没有就用第一个有可见验证码/用户名框或特定登录状态的 frame。网址核对用这个 frame 的网址。
+ * 遇到空白弹窗（about:blank）返回 pageKind="blank" 而不是抛错，让助手能观察并接续处理。
  */
 export async function pageInfo(page: Page): Promise<PageInfo> {
   const frames = orderedFrames(page);
   const scans = await Promise.all(frames.map(async (frame) => ({ frame, ...(await scanFrame(frame)) })));
   const main = scans[0]!;
+  const isSpecificAuth = (scan: (typeof scans)[number]) =>
+    scan.pageKind === "sms_code" || scan.pageKind === "email_code" || scan.pageKind === "unknown_code"
+    || scan.pageKind === "passkey" || scan.pageKind === "qr" || scan.pageKind === "device_confirm"
+    || scan.pageKind === "federated_only";
   const chosen = (main.usernameIndex !== undefined || main.passwordIndex !== undefined) ? main
-    : scans.find((scan) => scan.passwordIndex !== undefined)
+    : scans.find((scan) => scan.passwordIndex !== undefined && scan.pageKind === "login")
+    ?? scans.find((scan) => scan.passwordIndex !== undefined)
     ?? scans.find((scan) => scan.otpIndex !== undefined)
     ?? scans.find((scan) => scan.usernameIndex !== undefined)
+    ?? scans.find(isSpecificAuth)
     ?? main;
-  const url = chosen.frame.url() || page.url();
-  const parsed = parseUrl(url);
-  const host = parsed ? parsed.hostname.toLowerCase().replace(/\.$/, "") || undefined : undefined;
-  if (!parsed || !host) throw new Error(`当前页面（${url}）没有网站地址。先打开登录页再调 login。`);
-  const port = portOfUrl(parsed);
+  const rawUrl = chosen.frame.url() || page.url();
+  const parsed = parseUrl(rawUrl);
+  const host = parsed && /^https?:$/.test(parsed.protocol) ? parsed.hostname.toLowerCase().replace(/\.$/, "") || "" : "";
+  const port = parsed && host ? portOfUrl(parsed) : "";
   const ordinal = frames.filter((frame) => frame.url() === chosen.frame.url()).indexOf(chosen.frame);
-  return { url, pageUrl: page.url(), host, port, frameUrl: chosen.frame.url(), frameOrdinal: Math.max(ordinal, 0), inputs: chosen.inputs, ...(chosen.usernameIndex === undefined ? {} : { usernameIndex: chosen.usernameIndex }), ...(chosen.passwordIndex === undefined ? {} : { passwordIndex: chosen.passwordIndex }), ...(chosen.otpIndex === undefined ? {} : { otpIndex: chosen.otpIndex }) };
+  const pageKind: LoginPageKind | undefined = !host ? "blank" : chosen.pageKind;
+  const needsTabs = !host || (pageKind !== undefined && pageKind !== "login" && pageKind !== "totp");
+  const relatedTabs = needsTabs ? await inspectRelatedTabs(page, host) : undefined;
+  const signals: LoginPageSignals | undefined = (chosen.signals || relatedTabs)
+    ? { ...(chosen.signals ?? {}), ...(relatedTabs ? { relatedTabs } : {}) }
+    : undefined;
+  return {
+    url: rawUrl,
+    pageUrl: page.url(),
+    host,
+    port,
+    frameUrl: chosen.frame.url(),
+    frameOrdinal: Math.max(ordinal, 0),
+    inputs: chosen.inputs,
+    ...(chosen.usernameIndex === undefined ? {} : { usernameIndex: chosen.usernameIndex }),
+    ...(chosen.passwordIndex === undefined ? {} : { passwordIndex: chosen.passwordIndex }),
+    ...(chosen.otpIndex === undefined ? {} : { otpIndex: chosen.otpIndex }),
+    ...(pageKind ? { pageKind } : {}),
+    ...(signals ? { signals } : {}),
+  };
 }
 
 export async function inspectCurrentPage(runtime: HobRuntime, assistantId: string, target: LoginDesktopTarget = {}, site?: string): Promise<PageInfo> {
@@ -350,9 +896,72 @@ function selfTitle(site: string): string {
   return t("需要登录：{site}", { site });
 }
 
-/** 页面上没有账号密码框时回模型的那句。 */
-function noFieldsText(info: PageInfo): string {
-  return `当前页面（${info.url}）上没有账号密码框。先打开登录表单再调 login；这个网站只能用扫码、第三方账号这类方式登录的话，再调一次 login，Hob 会请用户自己登录。`;
+function formatRelatedTabsNote(tabs: RelatedLoginTab[] | undefined): string {
+  if (!tabs?.length) return "";
+  const labelOf = (state: RelatedLoginTab["state"]) =>
+    state === "form" ? "已出现表单输入框" : state === "loading" ? "加载中" : state === "blank" ? "空白页" : "非表单页";
+  const parts = tabs.map((tab) => `${tab.url}（${labelOf(tab.state)}）`);
+  return `同浏览器中另开有其他标签页／弹窗：${parts.join("；")}。`;
+}
+
+/** 页面未识别到可直接填写的登录表单时，向当前助手返回脱敏、可操作的进度说明（不自动转 self 卡）。 */
+function buildHandoffText(
+  runtime: HobRuntime,
+  screenId: string,
+  site: string,
+  info: PageInfo,
+  kind: LoginPageKind,
+  extra: { hasSavedPasskey?: boolean } = {},
+): string {
+  const safeUrl = sanitizeLoginUrl(info.url);
+  const signals = info.signals;
+  const tabsNote = formatRelatedTabsNote(signals?.relatedTabs);
+  const errorNote = signals?.hasVisibleError ? "页面上检测到错误或失败提示。" : "";
+  const passkeyNote = extra.hasSavedPasskey
+    ? "密码管理器中存有该站通行密钥，如页面提供通行密钥入口，进入后可调 login（必要时传 passkey: true）。"
+    : "";
+  const tabsSig = (signals?.relatedTabs ?? []).map((tab) => `${tab.url}:${tab.state}`).join(",");
+  const sig = `${safeUrl}|${kind}|${Number(Boolean(signals?.hasLoginTrigger))}|${Number(Boolean(signals?.hasFederatedTrigger))}|${Number(Boolean(signals?.hasAltMethodTrigger))}|${Number(Boolean(signals?.hasVisibleError))}|${tabsSig}`;
+  const repeatCount = recordNoFieldsRepeat(runtime, screenId, info.host || site, sig);
+  const repeatNote = repeatCount >= 2
+    ? "与上次检查相比页面状态未见变化：不要反复点击同一无进展入口或重复盲调 login；请换一条安全可行的入口、检查其他页签或错误提示，若确认只能由用户本人操作或需要授权，再传 self: true 调用 login 请用户介入。"
+    : "";
+
+  let lead: string;
+  let guidance: string;
+  if (kind === "blank") {
+    lead = `当前页面（${safeUrl}）为空白页或尚未加载出内容。`;
+    guidance = "请先稍等跳转完成，检查原窗口和其他已打开标签页／弹窗是否已出现登录表单或错误提示；确认停滞后再安全重试一次入口，不要循环点击；确实需要用户处理时再传 self: true 调用 login。";
+  } else if (kind === "loading") {
+    lead = `当前页面（${safeUrl}）仍在加载或跳转中，尚未出现可填写的登录表单。`;
+    guidance = "请等待页面加载或跳转完成，并检查关联页签／弹窗是否已打开登录页，出现表单后再调 login；不要循环盲点，确认卡死或需用户处理时再传 self: true。";
+  } else if (kind === "federated_only") {
+    lead = `当前页面（${safeUrl}）上没有账号密码框，仅检测到第三方账号登录入口。`;
+    guidance = "请先在 login 外部检查非敏感页面内容、折叠入口或已打开的关联弹窗／页签，确认是否有账号密码／通行密钥切换入口，或在已有授权范围内进入登录表单后再调 login；若需要用户选择第三方账号、同意授权或本人验证，传 self: true 调用 login 请用户介入。";
+  } else if (kind === "qr") {
+    lead = `当前页面（${safeUrl}）显示扫码登录，同时检测到可切换其他登录方式的入口。`;
+    guidance = "请先检查能否切到账号密码或通行密钥登录入口，出现表单后再调 login；若确认只能由用户本人扫码，传 self: true 调用 login 请用户在云桌面扫码。";
+  } else if (kind === "device_confirm") {
+    lead = `当前页面（${safeUrl}）提示设备确认，同时检测到可切换其他登录或验证方式的入口。`;
+    guidance = "请先检查能否改用已授权的密码、验证器动态口令或通行密钥；若确认只能由用户本人在手机或设备上确认，传 self: true 调用 login 请用户介入。";
+  } else if (kind === "sms_code" || kind === "email_code") {
+    const channelName = kind === "sms_code" ? "手机短信验证码" : "邮件验证码";
+    lead = `当前页面（${safeUrl}）需要${channelName}（不是验证器动态口令，未触发密码管理器代填），同时检测到可切换其他验证或登录方式的入口。`;
+    guidance = `请先检查能否切到验证器动态口令、密码或通行密钥；若确认只能由用户本人完成${channelName}，传 self: true 调用 login 请用户在云桌面完成。`;
+  } else if (kind === "business_form") {
+    lead = `当前页面（${safeUrl}）上只有非登录业务表单（如优惠码、邀请码、搜索或订阅输入），没有登录或验证器动态口令框，Hob 没有触发填写。`;
+    guidance = "请先在 login 外部打开真正的登录页、查找隐藏登录入口或检查关联页签后再调 login；不要对业务表单误用登录填写。";
+  } else if (kind === "unknown_code") {
+    lead = `当前页面（${safeUrl}）检测到验证码类输入框，但上下文无法确认是验证器动态口令、短信／邮件验证码还是非登录业务码，Hob 未猜测或触发代填。`;
+    guidance = "请先在 login 外部检查非敏感页面提示与可用验证方式；若确认是其他方式可先切换，若确认只能由用户本人填写验证码，传 self: true 调用 login 请用户完成。";
+  } else if (signals?.hasLoginTrigger) {
+    lead = `当前页面（${safeUrl}）上没有账号密码框，但检测到可展开或进入登录的页面入口。`;
+    guidance = "请先在 login 外部展开或打开真正的登录表单，或切换到已打开的登录页签／弹窗后再调 login；若确认只能由用户本人完成登录，再传 self: true 调用 login。";
+  } else {
+    lead = `当前页面（${safeUrl}）上没有账号密码框。`;
+    guidance = "请先在 login 外部检查页面上的隐藏登录入口、导航菜单或已打开的关联页签／弹窗，打开真正的登录表单后再调 login；若确认只能由用户本人完成登录或授权，再传 self: true 调用 login。";
+  }
+  return [lead, errorNote, tabsNote, passkeyNote, repeatNote || guidance].filter(Boolean).join("");
 }
 
 /** 录入卡、抓到的登录存到哪：自带密码库（id 是 vault）排第一当默认，其余照插件顺序；同一个插件只列一次。 */
@@ -453,10 +1062,52 @@ export async function decideLogin(
     ...(options.tabKey ? { tabKey: options.tabKey } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   };
-  // 助手明说这个页面要用通行密钥 / 安全密钥：不管页面上有没有框，按通行密钥走
-  if (options.passkey) return preparePasskeyLogin(runtime, assistantId, site, account, info, undefined, options.place, target, undefined, queryBase);
-  // 页面上有验证码框：这条登录存了两步验证密钥、插件又开了「代填两步验证码」时由 Hob 算出验证码填；其余照旧请用户自己填，原因写给模型
+  // 助手明说这个页面要用通行密钥 / 安全密钥：空白页先返回脱敏状态，其余按通行密钥走
+  if (options.passkey) {
+    if (!info.host || info.pageKind === "blank") return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, "blank") };
+    return preparePasskeyLogin(runtime, assistantId, site, account, info, undefined, options.place, target, undefined, queryBase);
+  }
+  const safeUrl = sanitizeLoginUrl(info.url);
+  // 明确识别为注册、重置／修改密码或非登录业务表单（优惠码、邀请码、订阅等）：绝不触发登录审批或密码库 TOTP
+  if (info.pageKind === "signup") {
+    return { kind: "message", text: `当前页面（${safeUrl}）是注册新账号表单，不是已有账号的登录页，Hob 没有触发登录填写。如果要注册新账号，请改用 fill_new_password；如果本来要登录已有账号，请先切回登录页面再调 login。` };
+  }
+  if (info.pageKind === "password_reset") {
+    return { kind: "message", text: `当前页面（${safeUrl}）是重置或修改密码表单，不是登录页，Hob 没有触发登录填写。如果要设置或修改密码，请改用 fill_new_password；如果本来要登录，请先回到登录页面再调 login。` };
+  }
+  if (info.pageKind === "business_form") {
+    return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, "business_form") };
+  }
+  // 短信／邮件验证码：不能用密码管理器的验证器 TOTP 代填；有切换其他验证方式入口时先交回助手，纯本人验证直接请用户完成
+  if (info.pageKind === "sms_code" || info.pageKind === "email_code") {
+    if (info.signals?.hasAltMethodTrigger || info.signals?.hasLoginTrigger || info.signals?.hasPasskeyTrigger) {
+      return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, info.pageKind) };
+    }
+    const channelLabel = info.pageKind === "sms_code" ? "手机短信验证码" : "邮件验证码";
+    const why = `当前页面需要${channelLabel}，不能用密码管理器的验证器动态口令代填，需用户本人完成。`;
+    return {
+      kind: "self",
+      title: selfTitle(site),
+      detail: info.pageKind === "sms_code"
+        ? t("当前页面需要手机短信验证码，不是验证器动态口令，Hob 无法代填，请你在云桌面里完成验证。")
+        : t("当前页面需要邮件验证码，不是验证器动态口令，Hob 无法代填，请你在云桌面里完成验证。"),
+      why,
+      endTurn: `${why}已请用户在云桌面里自己完成这一步验证，这一轮先到这里；用户完成后会告诉你。`,
+    };
+  }
+  // 来源不明的验证码框：证据不足时不猜测、不填 TOTP，交回助手查证非敏感上下文
+  if (info.pageKind === "unknown_code") {
+    return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, "unknown_code") };
+  }
+  // 页面上有明确的验证器 TOTP 验证码框（或旧测试直接传入 otpIndex）：走两步验证码流程
   if (info.otpIndex !== undefined) return prepareTotpLogin(runtime, assistantId, site, account, info, target, queryBase);
+  // 空白弹窗或加载中：先返回脱敏状态与关联页签，绝不按十分钟二次自动转 self
+  if (!info.host || info.pageKind === "blank") {
+    return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, "blank") };
+  }
+  if (info.pageKind === "loading") {
+    return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, "loading") };
+  }
   const siteHost = displayHostOf(info.url) ?? info.host;
   const query = await querySiteCredentials(runtime, assistantId, site, account, info, { ...queryBase, intent: "password" });
   target.assertScreenUnchanged?.();
@@ -466,7 +1117,10 @@ export async function decideLogin(
   const { candidates, matched } = query;
   const hasFields = info.usernameIndex !== undefined || info.passwordIndex !== undefined;
   // 没有账号密码框的页面（起始页、别的网站的普通页面）骗不走密码，只是还没打开登录页，不按仿冒处理
-  if (candidates.length && !matched.length && !hasFields) return { kind: "message", text: `当前页面（${info.url}）不是 ${site} 的登录页，上面也没有账号密码框。先打开 ${site} 的登录页再调 login。` };
+  if (candidates.length && !matched.length && !hasFields) {
+    const tabsNote = formatRelatedTabsNote(info.signals?.relatedTabs);
+    return { kind: "message", text: `当前页面（${safeUrl}）不是 ${site} 的登录页，上面也没有账号密码框。先打开 ${site} 的登录页再调 login。${tabsNote}` };
+  }
   if (candidates.length && !matched.length) {
     return {
       kind: "mismatch",
@@ -474,13 +1128,37 @@ export async function decideLogin(
       approval: { host: siteHost, pageUrl: info.url, currentHost: siteHost, candidates, ...approvalQueryMeta(candidates, query), state: "mismatch" },
     };
   }
-  if (matched.length) {
-    // 出卡之前就看清页面上有没有能填的框：只有搜索框之类的页面不该让用户白批一次
-    if (!hasFields) {
-      // 页面上没有账号密码框、对得上的登录又存了通行密钥：这个网站多半是用通行密钥登录的，按通行密钥走（开关关着也出卡说清原因，不让人白找登录框）
-      if (matched.some((candidate) => candidate.hasPasskey)) return preparePasskeyLogin(runtime, assistantId, site, account, info, matched, options.place, target, query, queryBase);
-      return noFieldsAgain(runtime, screenId, siteHost) ? { kind: "self", title: selfTitle(site) } : { kind: "message", text: noFieldsText(info) };
+  if (!hasFields) {
+    const hasAltSwitch = Boolean(info.signals?.hasLoginTrigger || info.signals?.hasAltMethodTrigger || info.signals?.hasPasskeyTrigger);
+    const hasRelatedFormTab = Boolean(info.signals?.relatedTabs?.some((tab) => tab.state === "form"));
+    // 明确仅提供扫码或设备确认、且无其他登录切换入口和已打开表单页签：属于明确本人操作，直接请用户完成
+    if (info.pageKind === "qr" && !hasAltSwitch && !hasRelatedFormTab) {
+      const why = "当前页面仅提供二维码扫码登录，需要用户本人扫码完成。";
+      return {
+        kind: "self",
+        title: selfTitle(site),
+        detail: t("当前页面需要扫描二维码登录，请你在云桌面里完成扫码。"),
+        why,
+        endTurn: `${why}已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`,
+      };
     }
+    if (info.pageKind === "device_confirm" && !hasAltSwitch && !hasRelatedFormTab) {
+      const why = "当前页面需要用户在手机或受信任设备上本人确认登录。";
+      return {
+        kind: "self",
+        title: selfTitle(site),
+        detail: t("当前页面需要你在手机或受信任设备上确认这次登录，完成后请点「已登录」。"),
+        why,
+        endTurn: `${why}已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`,
+      };
+    }
+    const hasSavedPasskey = matched.some((candidate) => candidate.hasPasskey);
+    // 只有在页面明确出现通行密钥入口（或调用方未提供 pageKind 的旧轻量 PageInfo）时，才按通行密钥路径走；避免普通无框页误弹通行密钥卡
+    const allowImplicitPasskey = hasSavedPasskey && (info.pageKind === "passkey" || info.signals?.hasPasskeyTrigger === true || info.pageKind === undefined);
+    if (allowImplicitPasskey) return preparePasskeyLogin(runtime, assistantId, site, account, info, matched, options.place, target, query, queryBase);
+    return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, info.pageKind ?? "no_form", { hasSavedPasskey }) };
+  }
+  if (matched.length) {
     // 明确 hasPassword === false（如仅通行密钥/仅动态口令）或无 secret 能力的条目不当成密码登录；未声明（undefined）兼容老插件
     const passwordCandidates = matched.filter(canUseForPasswordLogin);
     if (!passwordCandidates.length) {
@@ -515,11 +1193,9 @@ export async function decideLogin(
   }
   // 密码管理器里没有这个网站：有能填的框、又有能存的提供者，就请用户在卡上填一次
   const providers = entryProviders(runtime, assistantId, options.providerId);
-  if (hasFields && providers.length) {
+  if (providers.length) {
     return { kind: "entry", approval: { host: siteHost, pageUrl: info.url, ...(account ? { account } : {}), providers, state: "pending" }, title: `在 ${siteHost} 登录`, detail: entryDetail(providers[0]!.providerName) };
   }
-  // 没有框：第一次让助手先打开登录表单；10 分钟内又来（助手看过页面，确认只能用别的方式登录）就请用户自己登录；没有能存的提供者时直接请用户自己登录
-  if (!hasFields) return providers.length && !noFieldsAgain(runtime, screenId, siteHost) ? { kind: "message", text: noFieldsText(info) } : { kind: "self", title: selfTitle(site) };
   return { kind: "self", title: selfTitle(site) };
 }
 
@@ -880,6 +1556,7 @@ export async function preparePasskeyAdd(
     return { kind: "message", text: `${names}没开「使用通行密钥」，Hob 不能替用户注册通行密钥。告诉用户：要 Hob 代办，到「插件 → ${names}」打开「使用通行密钥」；不打开就请用户自己在网站上添加，用手机或 USB 安全密钥。` };
   }
   const info = await inspect(runtime, assistantId, target, site);
+  if (!info.host) return { kind: "message", text: `当前页面（${sanitizeLoginUrl(info.url)}）没有网站地址。先打开网站添加通行密钥的页面再调一次。` };
   const siteHost = displayHostOf(info.url) ?? info.host;
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
   const query = await querySiteCredentials(runtime, assistantId, (site ?? "").trim() || info.host, account, info, {

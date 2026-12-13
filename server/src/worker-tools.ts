@@ -5,7 +5,7 @@ import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
 import type { DesktopToolSession } from "./desktop-tools.ts";
 import { buildWorkerDesktopScreenTool } from "./desktop-screen-tools.ts";
-import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, LOGIN_PARAM_DESCRIPTIONS, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -170,9 +170,9 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
     label: "登录",
     description: credentials ? LOGIN_DESCRIPTION : LOGIN_DESCRIPTION_PLAIN,
     parameters: Type.Object({
-      site: Type.String({ description: "网站网址或名称" }),
-      reason: Type.String({ description: "为什么要登录，一句话" }),
-      ...(credentials ? { account: Type.Optional(Type.String({ description: "用户名或邮箱，不确定就不填" })), self: Type.Optional(Type.Boolean({ description: "用户要自己登录时填 true" })), passkey: Type.Optional(Type.Boolean({ description: "页面要用通行密钥或安全密钥登录时填 true；页面上没有账号密码框时不用填，Hob 自己看得出来" })) } : {}),
+      site: Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.site }),
+      reason: Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.reason }),
+      ...(credentials ? { account: Type.Optional(Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.account })), self: Type.Optional(Type.Boolean({ description: LOGIN_PARAM_DESCRIPTIONS.self })), passkey: Type.Optional(Type.Boolean({ description: LOGIN_PARAM_DESCRIPTIONS.passkey })) } : {}),
     }),
     execute: async (_id, params: any, signal) => {
       if (sediment) return ok("沉淀时无需询问：把登录这一步写进技能，交给助手处理。");

@@ -10,6 +10,7 @@ import {
   decideLogin,
   findMatchingCredential,
   groupFillCandidates,
+  prepareLogin,
   preparePasskeyAdd,
   preparePasskeyLogin,
   prepareTotpLogin,
@@ -835,5 +836,261 @@ describe("候选排序与来源复用安全边界（不扩大授权、页签、�
     expect(classifyCredentialError(new Error("You are not logged in")).status).toBe("needs_login");
     expect(classifyCredentialError(new Error("Permission denied")).status).toBe("unauthorized");
     expect(classifyCredentialError(new Error("Unexpected parse failure")).status).toBe("failed");
+
+    // 多次重复清洗保持幂等，不产生 "[已隐藏]]]]" 尾随括号
+    const once = sanitizeCredentialError("Upstream error password=TopSecret#99 Bearer tok_live_888");
+    const twice = sanitizeCredentialError(once);
+    const thrice = sanitizeCredentialError(twice);
+    expect(once).toBe("Upstream error password=[已隐藏] Bearer [已隐藏]");
+    expect(twice).toBe(once);
+    expect(thrice).toBe(once);
+  });
+});
+
+describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无框交接与边界（B6/B7/B8/B15）", () => {
+  function mockCurrentPage(info: PageInfo) {
+    const fakePage: any = {
+      url: () => info.url,
+      mainFrame: () => fakePage,
+      frames: () => [fakePage],
+      locator: () => ({
+        evaluateAll: async () => info.inputs.map((item) => ({
+          type: item.type,
+          autocomplete: item.autocomplete,
+          name: item.name,
+          id: item.id,
+          value: item.value,
+          index: item.index,
+          formIndex: 0,
+          isSearch: false,
+        })),
+      }),
+      evaluate: async () => ({
+        readyState: "complete",
+        text: "",
+        hasLoginTrigger: Boolean(info.signals?.hasLoginTrigger),
+        hasFederatedTrigger: Boolean(info.signals?.hasFederatedTrigger),
+        hasPasskeyTrigger: Boolean(info.signals?.hasPasskeyTrigger),
+        hasAltMethodTrigger: Boolean(info.signals?.hasAltMethodTrigger),
+        hasVisibleError: Boolean(info.signals?.hasVisibleError),
+        hasQrCue: info.pageKind === "qr",
+        hasDeviceCue: info.pageKind === "device_confirm",
+        hasSmsCue: info.pageKind === "sms_code",
+        hasEmailCue: info.pageKind === "email_code",
+        hasTotpCue: info.pageKind === "totp",
+        hasSignupCue: info.pageKind === "signup",
+        hasResetCue: info.pageKind === "password_reset",
+        hasBusinessCue: info.pageKind === "business_form",
+      }),
+    };
+    return fakePage;
+  }
+
+  it("B6：仅剩启用凭据插件处于 pending_config（未配置）时，不绕过诊断退回普通 self 或新录入卡，且保留显式 self 与未授权不披露边界", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    installFakeBitwarden(hob, { id: "temp-bw", displayName: "TempBW", requireConfig: true });
+    installFakeBitwarden(hob, { id: "secret-bw", displayName: "SecretCorpVault", assistants: ["other"], logins: [] });
+    await host.start();
+
+    // 1. 仅剩 TempBW 启用且处于 pending_config：hasCredentialProvider 为 true（保留完整诊断路径），但 hasPasswordGenerator 仍为 false
+    expect(host.hasCredentialProvider("hob")).toBe(true);
+    expect(host.hasPasswordGenerator("hob")).toBe(false);
+
+    const { DesktopToolSession } = await import("../src/desktop-tools.ts");
+    const pwInfo = passwordPage("http://portal.example.test/login");
+    const withPageSpy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async (run) => run(mockCurrentPage(pwInfo)));
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    try {
+      const prep = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login");
+      expect(prep.kind).toBe("failed");
+      if (prep.kind !== "failed") throw new Error("unreachable");
+      expect(prep.text).toContain("TempBW");
+      expect(prep.text).toContain("尚未完成配置");
+      expect(prep.text).not.toContain("SecretCorpVault");
+
+      // 2. 显式 self: true 始终尊重
+      const explicitSelf = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login", undefined, true);
+      expect(explicitSelf.kind).toBe("self");
+
+      // 3. 关闭 TempBW 后，仅剩无权访问的 secret-bw：hasCredentialProvider 必须为 false，且绝不披露 SecretCorpVault
+      host.store.patch("temp-bw", { enabled: false });
+      await host.reload("temp-bw");
+      expect(host.hasCredentialProvider("hob")).toBe(false);
+      const afterDisable = host.inspectCredentialProviders("hob");
+      expect(afterDisable.ready).toEqual([]);
+      expect(afterDisable.unavailable.map((item) => item.provider)).toEqual(["temp-bw"]);
+      expect(JSON.stringify(afterDisable)).not.toContain("secret-bw");
+      expect(JSON.stringify(afterDisable)).not.toContain("SecretCorpVault");
+
+      // 显式指定无权库 secret-bw 即使当前助手无可用库也拒绝且不泄漏真实 displayName
+      const explicitUnauth = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login", undefined, false, { providerId: "secret-bw" });
+      expect(explicitUnauth.kind).toBe("failed");
+      if (explicitUnauth.kind !== "failed") throw new Error("unreachable");
+      expect(explicitUnauth.text).toContain("无权访问");
+      expect(explicitUnauth.text).not.toContain("SecretCorpVault");
+    } finally {
+      withPageSpy.mockRestore();
+      disposeSpy.mockRestore();
+    }
+  });
+
+  it("B7：仅剩启用凭据插件但禁用 credentials_secret 工具时，不退回普通 self 或新录入卡，准确提示读取关闭", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    installFakeBitwarden(hob, {
+      id: "temp-bw",
+      displayName: "TempBW",
+      mode: "ok",
+      logins: [{ id: "bw-1", name: "Portal", username: "alice@example.test", uris: ["http://portal.example.test/"], hasPassword: true }],
+    });
+    await host.start();
+    host.store.patch("temp-bw", { tools: { credentials_secret: { enabled: false } } });
+
+    expect(host.hasCredentialProvider("hob")).toBe(true);
+    expect(host.hasPasswordGenerator("hob")).toBe(false);
+
+    const { DesktopToolSession } = await import("../src/desktop-tools.ts");
+    let currentInfo = passwordPage("http://portal.example.test/login");
+    const withPageSpy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async (run) => run(mockCurrentPage(currentInfo)));
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    try {
+      // 1. 列表命中但 credentials_secret 关闭：给出明确读取工具不可用原因，不退回无说明的普通 self
+      const matchedPrep = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login");
+      expect(matchedPrep.kind).toBe("self");
+      if (matchedPrep.kind !== "self") throw new Error("unreachable");
+      expect(matchedPrep.detail).toContain("凭据读取工具");
+      expect(matchedPrep.why).toContain("凭据读取工具");
+
+      // 2. 列表未命中且所有已查库 credentials_secret 均关闭：返回 failed 指明读取工具已关闭，绝不弹新录入卡或无原因普通 self
+      currentInfo = passwordPage("http://other.example.test/login");
+      const emptyPrep = await prepareLogin(hob.runtime, "hob", "http://other.example.test/login");
+      expect(emptyPrep.kind).toBe("failed");
+      if (emptyPrep.kind !== "failed") throw new Error("unreachable");
+      expect(emptyPrep.text).toContain("TempBW");
+      expect(emptyPrep.text).toContain("凭据读取工具已关闭");
+
+      // 3. 无框隐藏入口页即使读取关闭或无密码库仍能返回 message 交回助手主动检查可用入口
+      const hiddenPage: PageInfo = {
+        url: "http://other.example.test/home",
+        pageUrl: "http://other.example.test/home",
+        host: "other.example.test",
+        port: "",
+        frameUrl: "http://other.example.test/home",
+        frameOrdinal: 0,
+        inputs: [],
+        pageKind: "no_form",
+        signals: { hasLoginTrigger: true },
+      };
+      const hiddenDecision = await decideLogin(hob.runtime, "hob", "http://other.example.test/home", undefined, hiddenPage);
+      expect(hiddenDecision.kind).toBe("message");
+      if (hiddenDecision.kind !== "message") throw new Error("unreachable");
+      expect(hiddenDecision.text).toContain("可展开或进入登录");
+
+      // 4. 即使完全没有启用密码库，decideLogin 在无框入口页仍允许助手主动检查可用入口
+      host.store.patch("temp-bw", { enabled: false });
+      await host.reload("temp-bw");
+      const noVaultDecision = await decideLogin(hob.runtime, "hob", "http://other.example.test/home", undefined, hiddenPage);
+      expect(noVaultDecision.kind).toBe("message");
+      if (noVaultDecision.kind !== "message") throw new Error("unreachable");
+      expect(noVaultDecision.text).toContain("可展开或进入登录");
+    } finally {
+      withPageSpy.mockRestore();
+      disposeSpy.mockRestore();
+    }
+  });
+
+  it("B8：开启 fillTotp / usePasskeys 但禁用 credentials_secret 时，准确报告读取工具已关闭而非误报开关未开", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    host.store.install("vault");
+    installFakeBitwarden(hob, {
+      id: "temp-bw",
+      displayName: "TempBW",
+      mode: "ok",
+      passkeys: true,
+      logins: [{
+        id: "bw-totp-pk",
+        name: "Phish BW",
+        username: "t@example.test",
+        uris: ["http://phish.example.test"],
+        hasPassword: true,
+        hasTotp: true,
+        hasPasskey: true,
+        rpIds: ["phish.example.test"],
+      }],
+    });
+    await host.start();
+    host.store.patch("temp-bw", {
+      fillTotp: true,
+      usePasskeys: true,
+      tools: { credentials_secret: { enabled: false } },
+    });
+
+    // 1. TOTP 页（fillTotp 已开、credentials_secret 关闭）：必须提示读取工具已关闭，绝不能误报「没开代填两步验证码」
+    const totpDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/totp", undefined, otpPage("http://phish.example.test/totp"));
+    expect(totpDecision.kind).toBe("self");
+    if (totpDecision.kind !== "self") throw new Error("unreachable");
+    expect(totpDecision.detail).toContain("凭据读取工具已关闭");
+    expect(totpDecision.why).toContain("凭据读取工具已关闭");
+    expect(totpDecision.detail).not.toContain("没开「代填两步验证码」");
+    expect(totpDecision.why).not.toContain("没开「代填两步验证码」");
+
+    // 2. 通行密钥页（usePasskeys 已开、credentials_secret 关闭）：同样提示读取工具已关闭，绝不能误报「没开使用通行密钥」
+    const pkPage: PageInfo = {
+      ...emptyPage("http://phish.example.test/passkey"),
+      pageKind: "passkey",
+      signals: { hasPasskeyTrigger: true },
+    };
+    const pkDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey", undefined, pkPage);
+    expect(pkDecision.kind).toBe("self");
+    if (pkDecision.kind !== "self") throw new Error("unreachable");
+    expect(pkDecision.detail).toContain("凭据读取工具已关闭");
+    expect(pkDecision.why).toContain("凭据读取工具已关闭");
+    expect(pkDecision.detail).not.toContain("没开「使用通行密钥」");
+    expect(pkDecision.why).not.toContain("没开「使用通行密钥」");
+
+    // 3. fillTotp 关闭且 credentials_secret 关闭：同时说明读取工具已关闭与开关未开
+    host.store.patch("temp-bw", { fillTotp: false });
+    const bothOffDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/totp", undefined, otpPage("http://phish.example.test/totp"));
+    expect(bothOffDecision.kind).toBe("self");
+    if (bothOffDecision.kind !== "self") throw new Error("unreachable");
+    expect(bothOffDecision.detail).toContain("凭据读取工具已关闭");
+    expect(bothOffDecision.detail).toContain("代填两步验证码");
+  });
+
+  it("B15：无框通行密钥页在 Vault 空且 TempBW 锁定时返回脱敏交接并明确告知通行密钥入口与 TempBW 已锁定，不自动转 self", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    host.store.install("vault");
+    installFakeBitwarden(hob, { id: "temp-bw", displayName: "TempBW", mode: "locked" });
+    await host.start();
+
+    const passkeyOnlyPage: PageInfo = {
+      url: "http://phish.example.test/passkey-only",
+      pageUrl: "http://phish.example.test/passkey-only",
+      host: "phish.example.test",
+      port: "",
+      frameUrl: "http://phish.example.test/passkey-only",
+      frameOrdinal: 0,
+      inputs: [],
+      pageKind: "passkey",
+      signals: { hasPasskeyTrigger: true },
+    };
+    const decision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey-only", undefined, passkeyOnlyPage);
+    expect(decision.kind).toBe("message");
+    if (decision.kind !== "message") throw new Error("unreachable");
+    expect(decision.text).toContain("通行密钥");
+    expect(decision.text).toContain("TempBW");
+    expect(decision.text).toContain("已锁定");
+
+    // 对照：TempBW 恢复正常且确实无记录时，仍返回 message 引导检查页面其他登录切换入口，不再误报锁定
+    installFakeBitwarden(hob, { id: "temp-bw", displayName: "TempBW", mode: "ok", logins: [] });
+    await host.reload("temp-bw");
+    const healthyDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey-only", undefined, passkeyOnlyPage);
+    expect(healthyDecision.kind).toBe("message");
+    if (healthyDecision.kind !== "message") throw new Error("unreachable");
+    expect(healthyDecision.text).toContain("通行密钥");
+    expect(healthyDecision.text).not.toContain("已锁定");
   });
 });

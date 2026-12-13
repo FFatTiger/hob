@@ -45,7 +45,7 @@ export function sanitizeCredentialError(raw: string, extraRedactions: readonly s
     .replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, "[已隐藏]")
     .replace(/otpauth:\/\/[^\s"'`]+/gi, "[已隐藏]")
     .replace(/(Bearer\s+)\S+/gi, "$1[已隐藏]")
-    .replace(/((?:password|passwd|secret|totp|token|api[_-]?key|bw_session|session[_-]?key|keyvalue|private[_-]?key)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi, "$1[已隐藏]");
+    .replace(/((?:password|passwd|secret|totp|token|api[_-]?key|bw_session|session[_-]?key|keyvalue|private[_-]?key)\s*[:=]\s*)(?:\[已隐藏\](?=[\s,;}\]]|$)|"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi, "$1[已隐藏]");
   const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "";
   const compact = firstLine.replace(/\s+/g, " ").trim();
   if (!compact) return "凭据提供者暂时不可用";
@@ -567,11 +567,23 @@ export class PluginHost {
     }
     return providers;
   }
+  /**
+   * 当前助手是否至少有一个已启用且有权访问的凭据提供者（包含未配置、未登录、异常或部分工具关闭的状态，
+   * 绝不把无权访问的插件算在内）。这样 login 入口与 prepareLogin 在来源未就绪时仍走完整诊断，不会退回普通自己登录卡。
+   */
   hasCredentialProvider(assistantId: string): boolean {
-    return this.credentialProviders(assistantId, "list").length > 0 && this.credentialProviders(assistantId, "secret").length > 0;
+    if (this.credentialProviders(assistantId, "list").length > 0 && this.credentialProviders(assistantId, "secret").length > 0) {
+      return true;
+    }
+    return this.store.list().some((plugin) =>
+      plugin.enabled
+      && (!plugin.assistants || plugin.assistants.includes(assistantId))
+      && this.isKnownCredentialPlugin(plugin),
+    );
   }
   hasPasswordGenerator(assistantId: string): boolean {
-    return this.hasCredentialProvider(assistantId)
+    return this.credentialProviders(assistantId, "list").length > 0
+      && this.credentialProviders(assistantId, "secret").length > 0
       && this.credentialProviders(assistantId, "generate").length > 0
       && this.credentialProviders(assistantId, "save").length > 0;
   }

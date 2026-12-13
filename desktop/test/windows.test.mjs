@@ -19,6 +19,7 @@ import {
   parseWindowId,
   parseWmctrlOutput,
   parseXdotoolGeometryShell,
+  parseXpropQuotedStrings,
   parseXpropWindowProps,
   processScreenshotPng,
   readPngHeader,
@@ -1137,4 +1138,180 @@ test("PNG 解压严格校验 expectedBytes 与 maxOutputLength：多 1 字节/�
     croppedScaled.png.equals(processScreenshotPng(quad, { crop: { x: 80, y: 60, width: 80, height: 60 }, maxWidth: 64 }).png),
     true,
   );
+});
+
+test("parseWmctrlOutput 与 xprop 权威属性解析：WM_CLASS 含空格不截断、不泄漏主机名、不误删合法前缀且兼容旧路径", async () => {
+  const containerHost = "65511b1a87cd";
+
+  // 1. parseWmctrlOutput 覆盖 QA 实测 Chrome 空格 WM_CLASS、路径含空格与点号、class 含空格与合法主机名前缀
+  const wmctrlSample = [
+    `0x00800001 -1 100   0   764 1280 36  tint2.Tint2                  ${containerHost} tint2`,
+    `0x00800002  0 1234  0   0   1280 764 google-chrome (/data/profiles/shared-a).hob-shared-a  ${containerHost} 共享屏A 的浏览器 — Clear Cookie - Google Chrome`,
+    `0x00800003  0 1235  0   0   1280 764 google-chrome (/data/profiles/v1.0 my dir).hob-a ${containerHost} ${containerHost} - 监控看板`,
+    `0x00800004  0 1423 140  60  800  600 mousepad.Mousepad            ${containerHost} ${containerHost} 日志文件 - Mousepad`,
+    `0x00800005  0 1424  10  10  800  600 mousepad.Mousepad            N/A ${containerHost} 重要文档`,
+    `0x00800006  0 1500  10  10  900  600 code - insiders.Code - Insiders  ${containerHost} 工作区 - Visual Studio Code`,
+    `0x00800007  0 1600  20  20  600  400 org.example.very-long-app-name.App remote-box ${containerHost} 远程报表`,
+    `0x00800008  0 1700  0   0   400  300 N/A                          N/A 无类窗口`,
+  ].join("\n");
+
+  const parsed = parseWmctrlOutput(wmctrlSample, { hostname: containerHost });
+  assert.equal(parsed.length, 8);
+
+  // 真实 Chrome 159：完整保留空格与 .hob-shared-a，容器主机名不进入 title
+  assert.equal(parsed[1].wmClass, "google-chrome (/data/profiles/shared-a).hob-shared-a");
+  assert.equal(parsed[1].host, containerHost);
+  assert.equal(parsed[1].title, "共享屏A 的浏览器 — Clear Cookie - Google Chrome");
+
+  // Chrome 路径同时含空格与点号，且标题以容器主机名作为合法前缀：绝不误删合法前缀
+  assert.equal(parsed[2].wmClass, "google-chrome (/data/profiles/v1.0 my dir).hob-a");
+  assert.equal(parsed[2].host, containerHost);
+  assert.equal(parsed[2].title, `${containerHost} - 监控看板`);
+
+  // 普通窗口标题以主机名开头：保留合法前缀
+  assert.equal(parsed[3].wmClass, "mousepad.Mousepad");
+  assert.equal(parsed[3].host, containerHost);
+  assert.equal(parsed[3].title, `${containerHost} 日志文件 - Mousepad`);
+
+  // host=N/A 但标题以容器主机名开头：绝不跨过 N/A 误删标题前缀
+  assert.equal(parsed[4].wmClass, "mousepad.Mousepad");
+  assert.equal(parsed[4].host, "");
+  assert.equal(parsed[4].title, `${containerHost} 重要文档`);
+
+  // instance 和 class 均含空格
+  assert.equal(parsed[5].wmClass, "code - insiders.Code - Insiders");
+  assert.equal(parsed[5].host, containerHost);
+  assert.equal(parsed[5].title, "工作区 - Visual Studio Code");
+
+  // 超过 20 字符的无空格类名 + 外部主机 + 标题含本机名：绝不误删标题前缀
+  assert.equal(parsed[6].wmClass, "org.example.very-long-app-name.App");
+  assert.equal(parsed[6].host, "remote-box");
+  assert.equal(parsed[6].title, `${containerHost} 远程报表`);
+
+  // N/A 兼容
+  assert.equal(parsed[7].wmClass, "");
+  assert.equal(parsed[7].host, "");
+  assert.equal(parsed[7].title, "无类窗口");
+
+  // 单行静态解析（不传 hostname、无其他标准行）同样正确拆分 Chrome 空格类名
+  const singleChrome = parseWmctrlOutput(
+    `0x00800002  0 1234  0   0   1280 764 google-chrome (/data/profiles/shared-a).hob-shared-a  ${containerHost} 共享屏A 的浏览器 — Clear Cookie - Google Chrome`,
+  );
+  assert.equal(singleChrome.length, 1);
+  assert.equal(singleChrome[0].wmClass, "google-chrome (/data/profiles/shared-a).hob-shared-a");
+  assert.equal(singleChrome[0].host, containerHost);
+  assert.equal(singleChrome[0].title, "共享屏A 的浏览器 — Clear Cookie - Google Chrome");
+
+  // 2. parseXpropQuotedStrings 与 parseXpropWindowProps：支持真实 UTF-8、八进制转义、引号/逗号/反斜杠、优先级与缺失回退
+  assert.deepEqual(
+    parseXpropQuotedStrings('"google-chrome (/data/profiles/shared-a)", "hob-shared-a"'),
+    ["google-chrome (/data/profiles/shared-a)", "hob-shared-a"],
+  );
+  assert.deepEqual(
+    parseXpropQuotedStrings('"app, \\"v1\\" \\\\ dir", "My Class"'),
+    ['app, "v1" \\ dir', "My Class"],
+  );
+  // 八进制 UTF-8 字节（非 UTF-8 locale 下 xprop 输出）：\345\205\261\344\272\253\345\261\217A === "共享屏A"
+  assert.deepEqual(
+    parseXpropQuotedStrings('"\\345\\205\\261\\344\\272\\253\\345\\261\\217A \\347\\232\\204\\346\\265\\217\\350\\247\\210\\345\\231\\250"'),
+    ["共享屏A 的浏览器"],
+  );
+
+  const chromeXprop = parseXpropWindowProps(`
+_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL
+_NET_WM_STATE(ATOM) = _NET_WM_STATE_MAXIMIZED_VERT, _NET_WM_STATE_MAXIMIZED_HORZ
+WM_STATE(WM_STATE):
+        window state: Normal
+WM_CLASS(STRING) = "google-chrome (/data/profiles/shared-a)", "hob-shared-a"
+_NET_WM_NAME(UTF8_STRING) = "共享屏A 的浏览器 — Clear Cookie - Google Chrome"
+WM_NAME(STRING) = "latin fallback should be ignored"
+`);
+  assert.equal(chromeXprop.wmClass, "google-chrome (/data/profiles/shared-a).hob-shared-a");
+  assert.equal(chromeXprop.title, "共享屏A 的浏览器 — Clear Cookie - Google Chrome");
+
+  const wmNameFallback = parseXpropWindowProps(`
+_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL
+_NET_WM_NAME:  not found.
+WM_NAME(STRING) = "Legacy App Window"
+WM_CLASS(STRING) = "legacy", "Legacy"
+`);
+  assert.equal(wmNameFallback.wmClass, "legacy.Legacy");
+  assert.equal(wmNameFallback.title, "Legacy App Window");
+
+  const minimalXprop = parseXpropWindowProps(`
+_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL
+WM_STATE(WM_STATE):
+        window state: Normal
+`);
+  assert.equal(minimalXprop.wmClass, null);
+  assert.equal(minimalXprop.title, null);
+
+  // 3. listWindows 端到端控制器测试：新路径（xprop 权威属性优先）与旧路径（仅 wmctrl 回退）双兼容
+  const makeCtrl = (xpropById) =>
+    createWindowController({
+      getDisplaySize: () => ({ width: 1280, height: 800 }),
+      getHostname: () => containerHost,
+      enqueueInput: (fn) => fn(),
+      captureRawPng: async () => makeQuadrantPng(100, 100),
+      executeInputActionsUnlocked: async () => {},
+      run: async (cmd, args) => {
+        if (cmd === "wmctrl" && args[0] === "-lGpx") {
+          return {
+            code: 0,
+            err: "",
+            out: [
+              `0x00800001 -1 100   0   764 1280 36  tint2.Tint2                  ${containerHost} tint2`,
+              `0x00800002  0 1234  0   0   1280 764 google-chrome (/data/profiles/shared-a).hob-shared-a  ${containerHost} 共享屏A 的浏览器 — Clear Cookie - Google Chrome`,
+              `0x00800003  0 1423 100  50  640  480 weird app name.Weird Class   ${containerHost} ${containerHost} 主机名前缀笔记`,
+            ].join("\n"),
+          };
+        }
+        if (cmd === "xdotool" && args[0] === "getactivewindow") return { code: 0, out: "0x00800002\n", err: "" };
+        if (cmd === "xprop") {
+          const id = args[args.indexOf("-id") + 1];
+          return { code: 0, out: xpropById[id] ?? "", err: "" };
+        }
+        if (cmd === "xdotool" && args[0] === "getwindowgeometry") {
+          return { code: 0, out: "WINDOW=1\nX=0\nY=0\nWIDTH=1280\nHEIGHT=764\nSCREEN=0\n", err: "" };
+        }
+        return { code: 0, out: "", err: "" };
+      },
+    });
+
+  // 3a. 新路径：xprop 返回权威 WM_CLASS 与 _NET_WM_NAME（含复杂含空格类名与八进制 UTF-8）
+  const newPathCtrl = makeCtrl({
+    "0x00800001": `_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_DOCK\nWM_CLASS(STRING) = "tint2", "Tint2"\n`,
+    "0x00800002": [
+      "_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL",
+      'WM_CLASS(STRING) = "google-chrome (/data/profiles/shared-a)", "hob-shared-a"',
+      '_NET_WM_NAME(UTF8_STRING) = "共享屏A 的浏览器 — Clear Cookie - Google Chrome"',
+    ].join("\n"),
+    "0x00800003": [
+      "_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL",
+      'WM_CLASS(STRING) = "weird app name", "Weird Class"',
+      `_NET_WM_NAME(UTF8_STRING) = "${containerHost} \\344\\270\\273\\346\\234\\272\\345\\220\\215\\345\\211\\215\\347\\274\\200\\347\\254\\224\\350\\256\\260"`,
+    ].join("\n"),
+  });
+  const newRes = await newPathCtrl.listWindows();
+  await newPathCtrl.close();
+  assert.equal(newRes.windows.length, 2);
+  assert.equal(newRes.windows[0].wmClass, "google-chrome (/data/profiles/shared-a).hob-shared-a");
+  assert.equal(newRes.windows[0].title, "共享屏A 的浏览器 — Clear Cookie - Google Chrome");
+  assert.equal(newRes.windows[0].title.includes(containerHost), false);
+  assert.equal(newRes.windows[1].wmClass, "weird app name.Weird Class");
+  assert.equal(newRes.windows[1].title, `${containerHost} 主机名前缀笔记`);
+
+  // 3b. 旧路径兼容：xprop 不返回 WM_CLASS/_NET_WM_NAME 时平滑回退到改进后的 parseWmctrlOutput
+  const legacyPathCtrl = makeCtrl({
+    "0x00800001": `_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_DOCK\n`,
+    "0x00800002": `_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL\n`,
+    "0x00800003": `_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL\n`,
+  });
+  const legacyRes = await legacyPathCtrl.listWindows();
+  await legacyPathCtrl.close();
+  assert.equal(legacyRes.windows.length, 2);
+  assert.equal(legacyRes.windows[0].wmClass, "google-chrome (/data/profiles/shared-a).hob-shared-a");
+  assert.equal(legacyRes.windows[0].title, "共享屏A 的浏览器 — Clear Cookie - Google Chrome");
+  assert.equal(legacyRes.windows[1].wmClass, "weird app name.Weird Class");
+  assert.equal(legacyRes.windows[1].title, `${containerHost} 主机名前缀笔记`);
 });

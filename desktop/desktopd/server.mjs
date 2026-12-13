@@ -37,6 +37,11 @@ import {
   encodeHeaderJson,
   matchWindowRoute,
 } from "./windows.mjs";
+import {
+  classifyBrowserStartupFailure,
+  createBoundedStderrCollector,
+  waitPortFile,
+} from "./browser-launch.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const version = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8")).version;
@@ -1491,35 +1496,6 @@ function chromiumArgs(profile, userDir, noSandbox, screen = null) {
   return args;
 }
 
-function waitPortFile(child, file, ms, errRef) {
-  return new Promise((resolve, reject) => {
-    const t0 = Date.now();
-    let done = false;
-    const timer = setInterval(() => {
-      if (fs.existsSync(file)) {
-        try {
-          const lines = fs.readFileSync(file, "utf8").split("\n");
-          if (lines[0].trim() && lines[1] && lines[1].includes("/")) {
-            finish();
-            resolve();
-            return;
-          }
-        } catch {}
-      }
-      if (Date.now() - t0 > ms) finish(new Error(`chromium ${ms / 1000}s 内没就绪；stderr：${firstLine(errRef())}`));
-    }, 150);
-    const onExit = (code, sig) => finish(new Error(`chromium 启动即退出（code=${code} signal=${sig}）：${firstLine(errRef())}`));
-    function finish(err) {
-      if (done) return;
-      done = true;
-      clearInterval(timer);
-      child.removeListener("exit", onExit);
-      if (err) reject(err);
-    }
-    child.on("exit", onExit);
-  });
-}
-
 async function launchBrowser(profile, entry) {
   const screen = context.getStore();
   const expectedProxy = screen?.proxyInfo ?? readScreenMeta(profile)?.proxy ?? null;
@@ -1536,8 +1512,8 @@ async function launchBrowser(profile, entry) {
   }
   const portFile = path.join(userDir, "DevToolsActivePort");
   fs.rmSync(portFile, { force: true });
-  let errTail = "";
-  const errRef = () => errTail;
+  const stderrCollector = createBoundedStderrCollector({ maxBytes: 8192 });
+  const errRef = () => stderrCollector.text();
   for (let attempt = 1; attempt <= 2; attempt++) {
     const child = spawn(BROWSER === "chrome" ? "google-chrome-stable" : "chromium", chromiumArgs(profile, userDir, entry.noSandbox, screen), {
       // 界面语言两头都设：这个 Debian 构建只认 LANG/LANGUAGE（实测），--lang 给认它的构建
@@ -1545,9 +1521,9 @@ async function launchBrowser(profile, entry) {
       stdio: ["ignore", "ignore", "pipe"],
     });
     entry.child = child;
-    errTail = "";
+    stderrCollector.reset();
     child.stderr.on("data", (d) => {
-      errTail = (errTail + d).slice(-4096);
+      stderrCollector.append(d);
     });
     child.on("exit", (code, sig) => {
       if (browsers.get(profile) === entry && entry.settledOk && !entry.stopping) {
@@ -1564,9 +1540,15 @@ async function launchBrowser(profile, entry) {
     } catch (e) {
       await killAndWait(child, "SIGTERM", 3000);
       const msg = String(e.message || e);
-      if (attempt === 1 && /sandbox|namespace|SUID/i.test(msg)) {
+      const classification = e.classification ?? classifyBrowserStartupFailure({
+        exited: Boolean(e.exited),
+        code: e.code ?? child.exitCode,
+        signal: e.signal ?? child.signalCode,
+        stderr: typeof e.stderr === "string" ? e.stderr : stderrCollector.text(),
+      });
+      if (attempt === 1 && !entry.noSandbox && classification.sandboxUnavailable) {
         entry.noSandbox = true;
-        console.error(`desktopd: chromium[${profile}] 沙箱不可用（${firstLine(msg)}）；改用 --no-sandbox 重试。代价：浏览器失去内核级沙箱，隔离只剩容器边界`);
+        console.error(`desktopd: chromium[${profile}] 沙箱不可用（${firstLine(classification.summary || msg)}）；改用 --no-sandbox 重试。代价：浏览器失去内核级沙箱，隔离只剩容器边界`);
         continue;
       }
       throw new HttpError(500, "start_failed", msg);

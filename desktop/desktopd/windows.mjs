@@ -2,6 +2,7 @@
 // 所有 X11 命令通过 run(cmd, argv) 以独立参数执行，绝不经 shell 拼接。
 // 截图裁剪与等比缩小复用 Node 22 内置 node:zlib 与 node:worker_threads（零额外依赖），
 // 高分辨率图像处理运行在独立 Worker 线程，不阻塞 desktopd 主事件循环与 VNC/CDP 转发。
+import os from "node:os";
 import { Worker } from "node:worker_threads";
 import {
   PngError,
@@ -390,17 +391,153 @@ export async function closeDefaultScreenshotWorkers() {
 
 // ---------- X11 输出解析 ----------
 
-const WMCTRL_LINE_RE = /^\s*(0x[0-9a-fA-F]+)\s+(-?\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$/;
+const WMCTRL_PREFIX_RE = /^\s*(0x[0-9a-fA-F]+)\s+(-?\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+(.*)$/;
+const STANDARD_HOST_PROBE_RE = /^(\S+\.\S+)(\s{2,})(\S+)(?:\s|$)/;
 
-export function parseWmctrlOutput(text) {
-  const entries = [];
+function hasBalancedParens(str) {
+  let depth = 0;
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === "(") depth++;
+    else if (str[i] === ")" && depth > 0) depth--;
+  }
+  return depth === 0;
+}
+
+function readNextToken(str, fromIndex) {
+  let i = fromIndex;
+  while (i < str.length && (str[i] === " " || str[i] === "\t")) i++;
+  const gapLen = i - fromIndex;
+  if (i >= str.length) return null;
+  const start = i;
+  while (i < str.length && str[i] !== " " && str[i] !== "\t") i++;
+  return { token: str.slice(start, i), start, end: i, gapLen };
+}
+
+/**
+ * 从 fromIndex 起寻找满足括号平衡（depth === 0）后包含 '.' 的第一个完整非空词尾，
+ * 用于准确识别如 "google-chrome (/data/profiles/shared-a).hob-shared-a" 的含空格 WM_CLASS。
+ */
+function findBalancedDottedClassEnd(rest) {
+  let depth = 0;
+  let i = 0;
+  while (i < rest.length) {
+    while (i < rest.length && (rest[i] === " " || rest[i] === "\t")) i++;
+    if (i >= rest.length) break;
+    const tokStart = i;
+    let sawDotAtZero = false;
+    while (i < rest.length && rest[i] !== " " && rest[i] !== "\t") {
+      const ch = rest[i];
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      else if (ch === "." && depth === 0 && i > tokStart && i + 1 < rest.length && rest[i + 1] !== " " && rest[i + 1] !== "\t") {
+        sawDotAtZero = true;
+      }
+      i++;
+    }
+    if (depth === 0 && sawDotAtZero) return i;
+  }
+  return -1;
+}
+
+/** 在 startFrom 之后寻找第一个命中 knownHosts 的独立 token（且之前未出现作为 host 占位的 N/A）。 */
+function findKnownHostToken(rest, startFrom, knownHosts, { allowNA = false } = {}) {
+  if (!knownHosts.size && !allowNA) return null;
+  let pos = startFrom;
+  while (pos < rest.length) {
+    const next = readNextToken(rest, pos);
+    if (!next) return null;
+    if (next.token === "N/A") {
+      return allowNA ? next : null;
+    }
+    if (knownHosts.has(next.token)) return next;
+    pos = next.end;
+  }
+  return null;
+}
+
+function splitWmctrlTail(rest, knownHosts) {
+  const first = readNextToken(rest, 0);
+  if (!first) return { wmClass: "", host: "", title: "" };
+
+  const finalize = (rawClass, hostTok) => {
+    const cleanClass = rawClass.trim();
+    const wmClass = cleanClass === "N/A" ? "" : cleanClass;
+    if (!hostTok) return { wmClass, host: "", title: "" };
+    const host = hostTok.token === "N/A" ? "" : hostTok.token;
+    const title = rest.slice(hostTok.end).trim();
+    return { wmClass, host, title };
+  };
+
+  // Case A: 无 WM_CLASS（N/A）
+  if (first.token === "N/A") {
+    return finalize("", readNextToken(rest, first.end));
+  }
+
+  // Case B: 首 token 已是完整的 <instance>.<class> 且括号平衡（绝大多数普通窗口）
+  if (first.token.includes(".") && hasBalancedParens(first.token)) {
+    const second = readNextToken(rest, first.end);
+    if (!second) return finalize(first.token, null);
+    if (second.token === "N/A" || knownHosts.has(second.token) || second.gapLen >= 2) {
+      return finalize(first.token, second);
+    }
+    // wmctrl 使用 %-20s 填充：若首 token 长度 < 20 却仅隔 1 空格，说明空白属于 WM_CLASS 内部（如 "code.Code - Insiders"）
+    if (first.token.length < 20 && knownHosts.size > 0) {
+      const hostTok = findKnownHostToken(rest, second.end, knownHosts);
+      if (hostTok) return finalize(rest.slice(0, hostTok.start), hostTok);
+    }
+    return finalize(first.token, second);
+  }
+
+  // Case C: 首 token 不含 '.' 或括号未闭合（如真实 Chrome "google-chrome (/data/profiles/shared-a).hob-shared-a"）
+  const classEnd = findBalancedDottedClassEnd(rest);
+  if (classEnd > 0) {
+    const afterClass = readNextToken(rest, classEnd);
+    if (!afterClass) return finalize(rest.slice(0, classEnd), null);
+    if (afterClass.token === "N/A" || knownHosts.has(afterClass.token) || knownHosts.size === 0 || afterClass.gapLen >= 2) {
+      return finalize(rest.slice(0, classEnd), afterClass);
+    }
+    // 若未遇到 " ).class " 这类显式闭合路径类，允许在有限类名后缀内匹配已知主机名（如 "code - insiders.Code - Insiders"）
+    const candidatePrefix = rest.slice(0, classEnd);
+    if (!/\)\.\S+$/.test(candidatePrefix)) {
+      const hostTok = findKnownHostToken(rest, afterClass.end, knownHosts);
+      if (hostTok) return finalize(rest.slice(0, hostTok.start), hostTok);
+    }
+    return finalize(candidatePrefix, afterClass);
+  }
+
+  // 兜底：若能唯一命中已知主机名（或 N/A），以之切分；否则保守退回标准首 token + host
+  const fallbackHost = findKnownHostToken(rest, first.end, knownHosts, { allowNA: true });
+  if (fallbackHost) return finalize(rest.slice(0, fallbackHost.start), fallbackHost);
+  return finalize(first.token, readNextToken(rest, first.end));
+}
+
+export function parseWmctrlOutput(text, { hostname = "" } = {}) {
+  const rawLines = [];
+  const knownHosts = new Set();
+  const explicitHost = typeof hostname === "string" ? hostname.trim() : "";
+  if (explicitHost && explicitHost !== "N/A" && !/\s/.test(explicitHost)) {
+    knownHosts.add(explicitHost);
+  }
+
   for (const rawLine of String(text || "").split(/\r?\n/)) {
-    const line = rawLine.trimEnd();
+    const line = rawLine.replace(/\r$/, "").trimEnd();
     if (!line.trim()) continue;
-    const m = WMCTRL_LINE_RE.exec(line);
+    const m = WMCTRL_PREFIX_RE.exec(line);
     if (!m) continue;
     const id = normalizeX11WindowId(m[1]);
     if (!id) continue;
+    const rest = m[8] ?? "";
+    // 从无空格的标准行收集同屏主机名作为上下文辅助，避免空格 WM_CLASS 误切
+    const probe = STANDARD_HOST_PROBE_RE.exec(rest);
+    if (probe && hasBalancedParens(probe[1]) && probe[3] !== "N/A") {
+      knownHosts.add(probe[3]);
+    }
+    rawLines.push({ m, id, rest });
+  }
+
+  const entries = [];
+  for (const { m, id, rest } of rawLines) {
+    const { wmClass, host, title } = splitWmctrlTail(rest, knownHosts);
     entries.push({
       id,
       desktop: Number.parseInt(m[2], 10),
@@ -409,12 +546,66 @@ export function parseWmctrlOutput(text) {
       y: Number.parseInt(m[5], 10),
       width: Number.parseInt(m[6], 10),
       height: Number.parseInt(m[7], 10),
-      wmClass: m[8] === "N/A" ? "" : m[8],
-      host: m[9] === "N/A" ? "" : m[9],
-      title: (m[10] ?? "").trim(),
+      wmClass,
+      host,
+      title,
     });
   }
   return entries;
+}
+
+/**
+ * 解析 xprop 输出的引号字符串列表（如 WM_CLASS(STRING) = "a", "b" 或 _NET_WM_NAME(UTF8_STRING) = "..."）。
+ * 正确处理引号内的逗号、\"、\\、\n/\r/\t 及非 UTF-8 locale 下 xprop 输出的八进制 UTF-8 字节转义（如 \344\270\255）。
+ */
+export function parseXpropQuotedStrings(rhs) {
+  const s = String(rhs || "");
+  const results = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && s[i] !== "\"") i++;
+    if (i >= s.length) break;
+    i++; // skip opening quote
+    const bytes = [];
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "\"") {
+        i++;
+        break;
+      }
+      if (ch === "\\" && i + 1 < s.length) {
+        const next = s[i + 1];
+        if (next >= "0" && next <= "7") {
+          let oct = next;
+          let j = i + 2;
+          while (j < s.length && oct.length < 3 && s[j] >= "0" && s[j] <= "7") {
+            oct += s[j];
+            j++;
+          }
+          bytes.push(Number.parseInt(oct, 8) & 0xff);
+          i = j;
+          continue;
+        }
+        if (next === "n") bytes.push(0x0a);
+        else if (next === "r") bytes.push(0x0d);
+        else if (next === "t") bytes.push(0x09);
+        else if (next === "\"") bytes.push(0x22);
+        else if (next === "\\") bytes.push(0x5c);
+        else {
+          for (const b of Buffer.from(next, "utf8")) bytes.push(b);
+        }
+        i += 2;
+        continue;
+      }
+      // 读取完整 Unicode 码点（含代理对如 Emoji）并按 UTF-8 编码写入字节数组
+      const cp = s.codePointAt(i);
+      const step = cp > 0xffff ? 2 : 1;
+      for (const b of Buffer.from(s.slice(i, i + step), "utf8")) bytes.push(b);
+      i += step;
+    }
+    results.push(Buffer.from(bytes).toString("utf8"));
+  }
+  return results;
 }
 
 export function parseXpropWindowProps(text) {
@@ -422,26 +613,67 @@ export function parseXpropWindowProps(text) {
   const types = [];
   const states = [];
   let icccmState = null;
+  let wmClass = null;
+  let netWmName = null;
+  let wmName = null;
 
-  const typeMatch = /_NET_WM_WINDOW_TYPE\([^)]+\)\s*=\s*(.+)/.exec(raw);
-  if (typeMatch) {
-    for (const atom of typeMatch[1].split(",")) {
-      const clean = atom.trim();
-      if (clean) types.push(clean);
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    let m = /^_NET_WM_WINDOW_TYPE\([^)]+\)\s*=\s*(.+)$/.exec(line);
+    if (m) {
+      for (const atom of m[1].split(",")) {
+        const clean = atom.trim();
+        if (clean) types.push(clean);
+      }
+      continue;
+    }
+    m = /^_NET_WM_STATE\([^)]+\)\s*=\s*(.+)$/.exec(line);
+    if (m) {
+      for (const atom of m[1].split(",")) {
+        const clean = atom.trim();
+        if (clean) states.push(clean);
+      }
+      continue;
+    }
+    m = /^window state:\s*(Normal|Iconic|Withdrawn)\b/i.exec(line);
+    if (m) {
+      icccmState = m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+      continue;
+    }
+    m = /^WM_CLASS\([^)]+\)\s*=\s*(.+)$/.exec(line);
+    if (m) {
+      const parts = parseXpropQuotedStrings(m[1]);
+      if (parts.length >= 2) {
+        const inst = parts[0];
+        const cls = parts[1];
+        wmClass = inst && cls ? `${inst}.${cls}` : (inst || cls || "");
+      } else if (parts.length === 1) {
+        wmClass = parts[0];
+      }
+      continue;
+    }
+    m = /^_NET_WM_NAME\([^)]+\)\s*=\s*(.+)$/.exec(line);
+    if (m) {
+      const parts = parseXpropQuotedStrings(m[1]);
+      if (parts.length > 0) netWmName = parts[0];
+      continue;
+    }
+    m = /^WM_NAME\([^)]+\)\s*=\s*(.+)$/.exec(line);
+    if (m) {
+      const parts = parseXpropQuotedStrings(m[1]);
+      if (parts.length > 0) wmName = parts[0];
+      continue;
     }
   }
-  const stateMatch = /_NET_WM_STATE\([^)]+\)\s*=\s*(.+)/.exec(raw);
-  if (stateMatch) {
-    for (const atom of stateMatch[1].split(",")) {
-      const clean = atom.trim();
-      if (clean) states.push(clean);
-    }
-  }
-  const wmStateMatch = /window state:\s*(Normal|Iconic|Withdrawn)/i.exec(raw);
-  if (wmStateMatch) {
-    icccmState = wmStateMatch[1][0].toUpperCase() + wmStateMatch[1].slice(1).toLowerCase();
-  }
-  return { types, states, icccmState };
+
+  let title = null;
+  if (netWmName !== null && netWmName !== "") title = netWmName;
+  else if (wmName !== null && wmName !== "") title = wmName;
+  else if (netWmName !== null || wmName !== null) title = "";
+
+  return { types, states, icccmState, wmClass, title, netWmName, wmName };
 }
 
 export function parseXdotoolGeometryShell(text) {
@@ -761,6 +993,7 @@ export function createWindowController({
   executeInputActionsUnlocked,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   screenshotWorkerPool = null,
+  getHostname = () => os.hostname(),
 }) {
   const ownsWorkerPool = !screenshotWorkerPool;
   const workerPool = screenshotWorkerPool || createScreenshotWorkerPool();
@@ -776,14 +1009,14 @@ export function createWindowController({
     if (listed.code !== 0) {
       throw new WindowError(500, "window_list_failed", `列举窗口失败：${firstLine(listed.err || listed.out)}`);
     }
-    const rawEntries = parseWmctrlOutput(listed.out);
+    const rawEntries = parseWmctrlOutput(listed.out, { hostname: getHostname() });
     const activeWindowId = await getActiveWindowId();
 
     const windows = [];
     for (const entry of rawEntries) {
       const propRes = await run(
         "xprop",
-        ["-id", entry.id, "_NET_WM_WINDOW_TYPE", "_NET_WM_STATE", "WM_STATE"],
+        ["-id", entry.id, "_NET_WM_WINDOW_TYPE", "_NET_WM_STATE", "WM_STATE", "WM_CLASS", "_NET_WM_NAME", "WM_NAME"],
         { timeoutMs: 5000 },
       );
       // 窗口在两次查询之间已关闭（BadWindow）：安静跳过
@@ -793,19 +1026,27 @@ export function createWindowController({
       }
       const props = propRes.code === 0
         ? parseXpropWindowProps(propRes.out)
-        : { types: [], states: [], icccmState: null };
+        : { types: [], states: [], icccmState: null, wmClass: null, title: null, netWmName: null, wmName: null };
 
-      if (!includeAll && isSystemOrHiddenWindow(entry, props)) continue;
+      // 优先采用 X11 权威属性 WM_CLASS 与 _NET_WM_NAME/WM_NAME（天然不含容器主机名、支持含空格类名与 UTF-8），
+      // 若窗口或旧 mock 未提供则回退到 parseWmctrlOutput 的解析结果。
+      const effectiveEntry = {
+        ...entry,
+        wmClass: props.wmClass !== null ? props.wmClass : entry.wmClass,
+        title: props.title !== null ? props.title : entry.title,
+      };
+
+      if (!includeAll && isSystemOrHiddenWindow(effectiveEntry, props)) continue;
 
       const minimized = props.states.includes("_NET_WM_STATE_HIDDEN") || props.icccmState === "Iconic";
       const maximized = props.states.includes("_NET_WM_STATE_MAXIMIZED_VERT") && props.states.includes("_NET_WM_STATE_MAXIMIZED_HORZ");
 
       // 用 xdotool getwindowgeometry --shell 获取真实屏幕坐标，避免 Openbox 下 wmctrl -G 重复累加标题栏偏移
-      let x = entry.x;
-      let y = entry.y;
-      let width = entry.width;
-      let height = entry.height;
-      const geomRes = await run("xdotool", ["getwindowgeometry", "--shell", entry.id], { timeoutMs: 5000 });
+      let x = effectiveEntry.x;
+      let y = effectiveEntry.y;
+      let width = effectiveEntry.width;
+      let height = effectiveEntry.height;
+      const geomRes = await run("xdotool", ["getwindowgeometry", "--shell", effectiveEntry.id], { timeoutMs: 5000 });
       if (geomRes.code === 0) {
         const parsedGeom = parseXdotoolGeometryShell(geomRes.out);
         if (parsedGeom) {
@@ -821,12 +1062,12 @@ export function createWindowController({
 
       if (!includeAll && !minimized && (width <= 0 || height <= 0)) continue;
 
-      const active = Boolean(activeWindowId && activeWindowId === entry.id && !minimized);
+      const active = Boolean(activeWindowId && activeWindowId === effectiveEntry.id && !minimized);
       windows.push({
-        id: entry.id,
-        title: entry.title,
-        wmClass: entry.wmClass,
-        pid: entry.pid,
+        id: effectiveEntry.id,
+        title: effectiveEntry.title,
+        wmClass: effectiveEntry.wmClass,
+        pid: effectiveEntry.pid,
         x,
         y,
         width,

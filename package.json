@@ -47,7 +47,7 @@
     "@juicesharp/rpiv-web-tools": "2.15.0",
     "@novnc/novnc": "^1.7.0",
     "@sinclair/typebox": "0.34.52",
-    "@tea-agent/pi-agent-memory": "0.1.4",
+    "@tea-agent/pi-agent-memory": "0.1.5",
     "croner": "^9.0.0",
     "github-markdown-css": "^5.9.0",
     "highlight.js": "^11.12.0",

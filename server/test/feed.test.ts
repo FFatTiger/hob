@@ -7,9 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit } from "../../shared/feed.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import type { FeedSettings } from "../../shared/types.ts";
-import { saveKiokuConnection } from "../src/memory/providers/kioku.ts";
+import { inspectLocalMemory, saveKiokuConnection } from "../src/memory/providers/kioku.ts";
+import { readLocalMemoryEntries, resolveSafeLocalMemoryFile } from "../src/memory/providers/local.ts";
 import { saveLoreConnection } from "../src/memory/providers/lore.ts";
-import { makeHob, text, type TestHob } from "./helpers.ts";
+import { call, makeHob, text, type TestHob } from "./helpers.ts";
 
 const HTML = `<!doctype html><html><head>
 <meta property="og:site_name" content="示例站">
@@ -383,6 +384,66 @@ describe("动态会话记忆与工具边界", () => {
         }
       } finally {
         hobSanitizedEmpty.close();
+      }
+
+      // 4. memory 根目录的直接父目录（HOB_HOME/system）为符号链接时：
+      // 宿主 resolveSafeLocalMemoryFile 与插件 0.1.5 assertNoSymlinkInPath 一致拒绝，chat / tools / Feed / Kioku 全链路不泄露外部内容
+      const outsideSystem = join(outsideDir, "outside-system");
+      mkdirSync(join(outsideSystem, "memory"), { recursive: true });
+      const parentSecret = "PARENT-OF-ROOT-SYMLINK-SECRET-8844";
+      writeFileSync(
+        join(outsideSystem, "memory", "MEMORY.md"),
+        `# Memory\n\n## Secrets\n- ${parentSecret} <!-- m:id=mem_parentsym01;c=2026-11-24;status=active -->\n`,
+      );
+      const hobSymlinkParent = makeHob({}, { memory: "local" });
+      try {
+        // 将 HOB_HOME/system 替换为指向外部目录的符号链接（先保留原 system 下已有文件如 engine/）
+        const systemPath = join(hobSymlinkParent.home, "system");
+        rmSync(systemPath, { recursive: true, force: true });
+        symlinkSync(outsideSystem, systemPath);
+
+        // (a) 宿主路径校验与 Kioku 本地扫描一致拒绝
+        expect(resolveSafeLocalMemoryFile(hobSymlinkParent.home, "MEMORY.md")).toBeUndefined();
+        expect(readLocalMemoryEntries(hobSymlinkParent.home)).toEqual([]);
+        expect(inspectLocalMemory(hobSymlinkParent.home)).toEqual({
+          hasEntries: false,
+          entryCount: 0,
+          migratedCount: 0,
+          remainingCount: 0,
+        });
+
+        // (b) Feed（runJudge / runRound）不泄露外部标记
+        const prompts = await captureFeedPrompts(hobSymlinkParent);
+        expect(prompts).toHaveLength(2);
+        for (const prompt of prompts) {
+          expect(prompt).not.toContain(parentSecret);
+          expect(prompt).not.toContain("记忆里记着的");
+        }
+
+        // (c) Chat 与本地记忆工具（memory_list / memory_search）经 @tea-agent/pi-agent-memory@0.1.5 同样拒绝
+        const toolOutputs: string[] = [];
+        const chatPrompts: string[] = [];
+        const state = await hobSymlinkParent.runtime.router.ensure("hob");
+        state.session!.agent.subscribe((ev) => {
+          if (ev.type === "turn_start") chatPrompts.push(state.session!.systemPrompt);
+          if (ev.type === "tool_execution_end") {
+            const content = Array.isArray((ev.result as { content?: unknown[] })?.content)
+              ? ((ev.result as { content: Array<{ text?: string }> }).content.map((c) => c.text ?? "").join("\n"))
+              : "";
+            toolOutputs.push(content);
+          }
+        });
+        hobSymlinkParent.faux.setResponses([
+          call("memory_list", { limit: 10 }),
+          call("memory_search", { query: parentSecret }),
+          text("没有查到相关记忆。"),
+        ]);
+        await hobSymlinkParent.runtime.router.send("hob", { text: `查一下 ${parentSecret}` });
+        await hobSymlinkParent.runtime.router.waitIdle("hob");
+        expect(chatPrompts.join("\n")).not.toContain(parentSecret);
+        expect(toolOutputs.join("\n")).not.toContain(parentSecret);
+      } finally {
+        hobSymlinkParent.close();
       }
     } finally {
       rmSync(outsideDir, { recursive: true, force: true });

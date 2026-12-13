@@ -373,6 +373,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
     one: "The {n} entry from local MEMORY.md has been imported into Kioku.",
     other: "All {n} entries from local MEMORY.md have been imported into Kioku.",
   },
+  "本地 MEMORY.md 读取不完整，暂时无法导入到 Kioku。": "Local MEMORY.md could not be read completely, so it cannot be imported into Kioku yet.",
   "原本地 MEMORY.md 会永久只读保留，随时可切回本地记忆。": "Your local MEMORY.md is preserved read-only forever, and you can switch back to Local memory anytime.",
   "一键导入到 Kioku": "Import to Kioku",
   "已导入 {imported} 条，跳过 {skipped} 条，失败 {failed} 条。": "Imported {imported}, skipped {skipped}, failed {failed}.",

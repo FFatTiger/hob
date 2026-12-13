@@ -6,7 +6,9 @@ import type { HobRuntime } from "./runtime.ts";
 
 export const DESKTOP_WINDOWS_CAPABILITY = "windows";
 export const UPGRADE_DESKTOP_WINDOWS_ERROR =
-  "当前云桌面镜像版本较旧，不支持窗口控制、窗口/区域裁剪缩放截图或窗口定向输入（缺少 windows 能力）。请升级并重建 hob-desktop 容器镜像后再试；当前仍可使用不带窗口参数的整屏 desktop_screenshot 与屏幕绝对坐标 desktop_action。";
+  "当前云桌面镜像版本较旧，不支持窗口控制、窗口/区域裁剪缩放截图或窗口定向输入（缺少 windows 能力）。请升级并重建 hob-desktop 容器镜像后再试；当前仍可调用不带参数的 desktop_screenshot({}) 整屏截图，以及不带 window_id、coord_scale、paste 的屏幕绝对坐标 desktop_action。";
+export const UPGRADE_DESKTOP_SCREENSHOT_ERROR =
+  "这台云桌面镜像较旧（缺少 windows 能力），只能整屏截图，不支持按窗口、区域裁剪或缩放。下次调用 desktop_screenshot 不要带 window_id、region、max_width、focus（直接传空对象 {} 即可整屏截图）；如需这些功能，请升级并重建 hob-desktop 容器镜像。";
 
 const HEX_WINDOW_ID_RE = /^0[xX][0-9a-fA-F]{1,16}$/;
 const MIN_MAX_WIDTH = 64;
@@ -240,8 +242,7 @@ export function usesWindowScreenshotParams(params: DesktopScreenshotParamsInput 
   return Boolean(
     (typeof params.window_id === "string" && params.window_id.trim()) ||
     params.region !== undefined ||
-    params.max_width !== undefined ||
-    params.focus !== undefined,
+    params.max_width !== undefined,
   );
 }
 
@@ -348,13 +349,17 @@ export function ensureDesktopScreenKnown(runtime: HobRuntime, screenId: string):
   }
 }
 
-export async function ensureDesktopWindowsCapability(runtime: HobRuntime, signal?: AbortSignal): Promise<void> {
+export async function ensureDesktopWindowsCapability(
+  runtime: HobRuntime,
+  signal?: AbortSignal,
+  message = UPGRADE_DESKTOP_WINDOWS_ERROR,
+): Promise<void> {
   runtime.desktop.connection();
   if (runtime.desktopScreens.capabilities() === undefined) {
     await runtime.desktopScreens.refreshHealth(boundedSignal(signal, 10_000));
   }
   if (!runtime.desktopScreens.hasCapability(DESKTOP_WINDOWS_CAPABILITY)) {
-    throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_WINDOWS_ERROR);
+    throw new DesktopScreenError(409, "desktop_upgrade_required", message);
   }
 }
 
@@ -545,11 +550,11 @@ export async function captureDesktopScreenshot(
       }
       query.set("maxWidth", String(params.max_width));
     }
-    if (params.focus !== undefined) {
+    if (hasWindowId && params.focus !== undefined) {
       query.set("focus", params.focus ? "1" : "0");
     }
 
-    await ensureDesktopWindowsCapability(runtime, signal);
+    await ensureDesktopWindowsCapability(runtime, signal, UPGRADE_DESKTOP_SCREENSHOT_ERROR);
     verifyCurrent();
   }
 

@@ -1386,6 +1386,86 @@ describe("Router / Groups / Jobs 端到端闭环", () => {
   }, 20_000);
 });
 
+describe("本地记忆迁入预检与记账", () => {
+  const destA = "https://a.example.test";
+  const destB = "https://b.example.test";
+
+  async function migrationFixture() {
+    const creates: { dest: string; content: string }[] = [];
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      const rpc = JSON.parse(String(init.body));
+      expect(rpc.params.name).toBe("kioku_create");
+      creates.push({ dest: new URL(url).origin, content: rpc.params.arguments.content });
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "created" }] } });
+    };
+    const hob = makeHob({}, { fetchImpl: fetchImpl as typeof fetch });
+    const dir = join(hob.home, "system", "memory");
+    const ledger = join(hob.home, "system", "kioku", "migrated-local.json");
+    mkdirSync(dir, { recursive: true });
+    const select = (baseUrl: string) => saveKiokuConnection(hob.home, { baseUrl, apiKey: "kk_test_migration" });
+    select(destA);
+    const { app, cookie } = await signedIn(hob);
+    const summary = async () => {
+      const res = await app.request("/api/memory", { headers: { cookie } });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as MemoryConfig).localMemory;
+    };
+    const migrate = () => app.request("/api/memory/kioku/migrate-local", { method: "POST", headers: { cookie } });
+    return { hob, dir, ledger, select, creates, summary, migrate };
+  }
+
+  it("旧版备份存在但不可安全读取时禁止导入，不显示路径或备份内容", async () => {
+    const { hob, dir, creates, summary, migrate } = await migrationFixture();
+    try {
+      const backupFile = "MEMORY.pi-memory.bak";
+      writeFileSync(join(dir, "MEMORY.md"), "待迁入");
+      writeFileSync(join(dir, ".legacy-import.json"), JSON.stringify({ version: 1, backupFile, sourceMemorySha256: "a".repeat(64) }));
+      const target = join(hob.home, "untrusted-backup");
+      writeFileSync(target, "outside marker");
+      symlinkSync(target, join(dir, backupFile));
+      const local = await summary();
+      expect(local).toMatchObject({ incomplete: true, incompleteCode: "backup_read_failed" });
+      expect(local.incompleteReason).not.toContain(hob.home);
+      const res = await migrate();
+      expect(res.status).toBe(400);
+      expect(await res.text()).not.toMatch(/untrusted-backup|outside marker/);
+      expect(creates).toHaveLength(0);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("备份校验失败时明确拒绝整批迁入，备份与标记一致后可恢复", async () => {
+    const { hob, dir, ledger, creates, summary, migrate } = await migrationFixture();
+    try {
+      const backupFile = "MEMORY.pi-memory.bak";
+      const original = "<!-- 2026-02-06 01:02:03 [test] -->\n第一行\n第二行\n";
+      const sourceMemorySha256 = createHash("sha256").update(original).digest("hex");
+      writeFileSync(join(dir, ".legacy-import.json"), JSON.stringify({ version: 1, backupFile, sourceMemorySha256 }));
+      writeFileSync(join(dir, backupFile), original.replace("第二行", "第三行"));
+      writeFileSync(join(dir, "MEMORY.md"), [
+        "## Imported Insights",
+        "- 第一行 <!-- m:id=mem_first;basis=imported;source=legacy:pi-memory -->",
+        "- 第二行 <!-- m:id=mem_second;basis=imported;source=legacy:pi-memory -->",
+      ].join("\n"));
+      const before = await summary();
+      const res = await migrate();
+      expect({ status: res.status, creates: creates.length, before }).toMatchObject({
+        status: 400, creates: 0, before: { incomplete: true, incompleteCode: "backup_checksum_failed" },
+      });
+      expect(await res.text()).toMatch(/备份.*校验/);
+      expect(existsSync(ledger)).toBe(false);
+      writeFileSync(join(dir, backupFile), original);
+      expect(await summary()).toMatchObject({ remainingCount: 2 });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 2, failed: 0 });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 2 });
+      expect(creates).toHaveLength(2);
+    } finally {
+      hob.close();
+    }
+  });
+});
+
 describe("本机 ~/.config/kioku 导入与本地 MEMORY.md 幂等迁移", () => {
   it("GET/POST /api/memory/kioku/import 只读扫描 *.json、排除 *-tools.json 与符号链接、不回显 Key", async () => {
     const localDir = tempDir("local-kioku-");

@@ -22,7 +22,12 @@ import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
-import { detectPlaywrightOutputNativeUiHints, probeFedCmOverRawCdp } from "./desktop-browser-ui.ts";
+import {
+  detectPlaywrightOutputNativeUiHints,
+  ensureScreenBrowserMonitor,
+  readCachedScreenNativeUi,
+  releaseIdleScreenBrowserMonitor,
+} from "./desktop-browser-ui.ts";
 import { hostsMatch, parseUrl, portOfUrl } from "./uri-match.ts";
 import {
   deleteScreenFile,
@@ -376,10 +381,8 @@ class BrowserRelay {
           : [];
         const redacted = texts.map((text) => typeof text === "string" ? redactSecrets(text, secrets) : text);
         if (typeof redacted[0] === "string" && redacted[0].length > 0) {
-          const fedcm = this.sockets.size > 0
-            ? await probeFedCmOverRawCdp(this.runtime, screen, 450).catch(() => undefined)
-            : undefined;
-          const hints = detectPlaywrightOutputNativeUiHints(redacted[0], fedcm);
+          const { fedcm, permissionNotice } = readCachedScreenNativeUi(this.runtime, screen);
+          const hints = detectPlaywrightOutputNativeUiHints(redacted[0], fedcm, permissionNotice);
           if (hints) redacted[0] = `${redacted[0]}${hints}`;
         }
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: redacted }));
@@ -443,6 +446,7 @@ class BrowserRelay {
       this.pending.delete(pending);
       const connectionState: RelayConnection = { upstream, release };
       this.sockets.add(connectionState);
+      ensureScreenBrowserMonitor(this.runtime, screen);
       this.wss.handleUpgrade(request, socket, head, (client) => {
         connectionState.client = client;
         const close = () => {
@@ -490,6 +494,7 @@ class BrowserRelay {
     this.closed = true;
     this.unsubscribe();
     this.closeConnections(TAKEN);
+    releaseIdleScreenBrowserMonitor(this.runtime, this.getScreen());
     this.wss.close();
     if (this.port !== undefined) await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }

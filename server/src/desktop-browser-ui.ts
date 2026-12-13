@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { WebSocket } from "ws";
+import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 import type {
   ApprovalOption,
   BrowserNativeUiApproval,
@@ -7,19 +7,19 @@ import type {
   BrowserPermissionName,
   FillLoginCandidate,
 } from "../../shared/types.ts";
-import { DesktopToolSession, pageFunction } from "./desktop-tools.ts";
+import { pageFunction } from "./desktop-tools.ts";
 import { credentialCandidates } from "./login.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import type { HobRuntime } from "./runtime.ts";
 
-export const ALLOWED_BROWSER_PERMISSIONS: readonly BrowserPermissionName[] = [
+export const ALLOWED_BROWSER_PERMISSIONS = [
   "notifications",
   "geolocation",
   "camera",
   "microphone",
   "clipboard-read",
   "clipboard-write",
-];
+] as const satisfies readonly BrowserPermissionName[];
 
 const PERMISSION_LABEL: Record<BrowserPermissionName, string> = {
   notifications: "通知",
@@ -38,12 +38,12 @@ export interface FedCmDialogInfo {
   accounts: BrowserNativeUiFedCmAccount[];
 }
 
-export interface FetchAuthChallengeInfo {
-  requestId: string;
+export interface HttpAuthChallengeInfo {
+  url: string;
   origin: string;
   scheme: string;
   realm?: string;
-  source: string;
+  status: number;
 }
 
 export interface BrowserNativeUiSnapshot {
@@ -52,7 +52,9 @@ export interface BrowserNativeUiSnapshot {
   fedcm?: FedCmDialogInfo;
   permissions?: Record<string, string>;
   mediaDevices?: { videoInputs: number; audioInputs: number };
+  httpAuthChallenge?: HttpAuthChallengeInfo;
   authErrorPage?: boolean;
+  permissionNotice?: string;
   passkeyHint?: string;
 }
 
@@ -67,47 +69,58 @@ export interface BrowserUiApprovalSpec {
 
 export const DESKTOP_BROWSER_UI_DESCRIPTION =
   "查看或处理云桌面浏览器自己画的原生界面（DOM 之外、`playwright-cli` 碰不到的界面）：FedCM 联合登录账号选择/确认框、网页权限授权（通知/定位/摄像头/麦克风/剪贴板）、HTTP 基本认证弹窗，以及查看当前页面权限与硬件/通行密钥提示。" +
-  "action=inspect 查看当前页面是否有正在等待的 FedCM 弹窗、各权限当前状态、摄像头/麦克风设备情况与通行密钥提示；" +
+  "action=inspect 查看当前页面是否有正在等待的 FedCM 弹窗、已触发的 HTTP 401 认证、各权限当前状态与失效提示、摄像头/麦克风设备数量与通行密钥提示；" +
   "request_fedcm 把当前打开的 FedCM 弹窗整理成用户批准卡，等用户选账号或确认后再由 Hob 代为点选；" +
   "dismiss_fedcm 关闭当前打开的 FedCM 弹窗；" +
-  "request_permission 出批准卡请用户允许或拒绝授予当前站点的网页权限（批准后由 Hob 通过 CDP 生效）；" +
-  "request_http_auth 为当前已触发 401 的页面出批准卡，匹配密码库条目或请用户在云桌面完成认证。" +
+  "request_permission 出批准卡请用户允许或拒绝授予当前站点的网页权限（批准后由 Hob 通过 CDP 生效，有效期随连接与空闲计时）；" +
+  "request_http_auth 仅为当前已经触发 401 的页面出批准卡（不会导走用户正在看的页面），有密码库条目则批准后由 Hob 代填，无条目时请用户在云桌面亲手填并核实页面已离开 401。" +
   "说明：这类批准卡是让用户知情并替用户点选的入口，并非技术安全边界（拥有云桌面命令权限时 `playwright-cli run-code` 仍可直接访问 CDP）。" +
   "网站自带的 JS 对话框和普通文件框仍用 playwright-cli 的 dialog-accept / upload；各原生界面的边界与做法见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。";
 
 export const DESKTOP_BROWSER_UI_PARAMS = Type.Object({
   action: Type.Union(
-    [
-      Type.Literal("inspect"),
-      Type.Literal("request_fedcm"),
-      Type.Literal("dismiss_fedcm"),
-      Type.Literal("request_permission"),
-      Type.Literal("request_http_auth"),
-    ],
+    (["inspect", "request_fedcm", "dismiss_fedcm", "request_permission", "request_http_auth"] as const).map((v) => Type.Literal(v)),
     { description: "操作：inspect / request_fedcm / dismiss_fedcm / request_permission / request_http_auth。" },
   ),
   reason: Type.Optional(Type.String({ description: "为什么要执行此身份或权限操作（request_* 必填，一句话，显示在批准卡上）。" })),
   permissions: Type.Optional(
     Type.Array(
-      Type.Union([
-        Type.Literal("notifications"),
-        Type.Literal("geolocation"),
-        Type.Literal("camera"),
-        Type.Literal("microphone"),
-        Type.Literal("clipboard-read"),
-        Type.Literal("clipboard-write"),
-      ]),
-      { description: "request_permission 要请求的权限名列表。", minItems: 1, maxItems: 6 },
+      Type.Union(ALLOWED_BROWSER_PERMISSIONS.map((name) => Type.Literal(name))),
+      { description: "request_permission 要请求的权限名列表。", minItems: 1, maxItems: ALLOWED_BROWSER_PERMISSIONS.length },
     ),
   ),
-  setting: Type.Optional(
-    Type.Union([Type.Literal("granted"), Type.Literal("denied")], {
-      description: "request_permission 目标状态，默认 granted。",
-    }),
-  ),
-  url: Type.Optional(Type.String({ description: "request_http_auth 的目标网址（不填则取当前页地址）。" })),
+  setting: Type.Optional(Type.Union([Type.Literal("granted"), Type.Literal("denied")], { description: "request_permission 目标状态，默认 granted。" })),
   origin: Type.Optional(Type.String({ description: "request_permission 的目标源（不填则取当前页面源）。" })),
 });
+
+let permissionHoldMsOverride: number | undefined;
+export function permissionHoldMs(): number {
+  if (permissionHoldMsOverride !== undefined) return permissionHoldMsOverride;
+  const value = Number(process.env.HOB_PERMISSION_HOLD_MS);
+  return Number.isInteger(value) && value > 0 ? value : 15 * 60_000;
+}
+
+export function permissionHoldMinutes(): number {
+  return Math.max(1, Math.round(permissionHoldMs() / 60_000));
+}
+
+function originOfUrl(raw: string): string | undefined {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.origin : undefined;
+  } catch { return undefined; }
+}
+
+export function formatPermissionNames(permissions: BrowserPermissionName[]): string {
+  return permissions.map((p) => `${PERMISSION_LABEL[p] ?? p}（${p}）`).join("、");
+}
+
+function formatFedCmAccountLabel(account: BrowserNativeUiFedCmAccount): string {
+  const name = account.name.trim();
+  const email = account.email.trim();
+  if (name && email && name !== email) return `${name}（${email}）`;
+  return name || email || account.accountId;
+}
 
 /** 解析 CDP FedCm.dialogShown 事件为结构化对象；缺必要字段时返回 undefined。 */
 export function parseFedCmDialogShown(raw: unknown): FedCmDialogInfo | undefined {
@@ -119,10 +132,8 @@ export function parseFedCmDialogShown(raw: unknown): FedCmDialogInfo | undefined
     ? (rawType as FedCmDialogInfo["dialogType"])
     : undefined;
   if (!dialogId || !dialogType) return undefined;
-  const title = typeof ev.title === "string" ? ev.title : "";
   const subtitle = typeof ev.subtitle === "string" && ev.subtitle.trim() ? ev.subtitle : undefined;
-  const rawAccounts = Array.isArray(ev.accounts) ? ev.accounts : [];
-  const accounts: BrowserNativeUiFedCmAccount[] = rawAccounts
+  const accounts: BrowserNativeUiFedCmAccount[] = (Array.isArray(ev.accounts) ? ev.accounts : [])
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
     .map((acc, index) => ({
       index,
@@ -133,42 +144,27 @@ export function parseFedCmDialogShown(raw: unknown): FedCmDialogInfo | undefined
       ...(typeof acc.idpLoginUrl === "string" && acc.idpLoginUrl ? { idpLoginUrl: acc.idpLoginUrl } : {}),
       ...(typeof acc.loginState === "string" && acc.loginState ? { loginState: acc.loginState } : {}),
     }));
-  return { dialogId, dialogType, title, ...(subtitle ? { subtitle } : {}), accounts };
+  return { dialogId, dialogType, title: typeof ev.title === "string" ? ev.title : "", ...(subtitle ? { subtitle } : {}), accounts };
 }
 
-/** 解析 CDP Fetch.authRequired 事件为结构化挑战信息。 */
-export function parseFetchAuthChallenge(raw: unknown): FetchAuthChallengeInfo | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const ev = raw as Record<string, unknown>;
-  const requestId = typeof ev.requestId === "string" && ev.requestId ? ev.requestId : undefined;
-  const ch = ev.authChallenge && typeof ev.authChallenge === "object" ? (ev.authChallenge as Record<string, unknown>) : undefined;
-  if (!requestId || !ch) return undefined;
-  const origin = typeof ch.origin === "string" && ch.origin ? ch.origin : "";
-  const scheme = typeof ch.scheme === "string" && ch.scheme ? ch.scheme : "basic";
-  const realm = typeof ch.realm === "string" && ch.realm ? ch.realm : undefined;
-  const source = typeof ch.source === "string" && ch.source ? ch.source : "Server";
-  if (!origin) return undefined;
-  return { requestId, origin, scheme, ...(realm ? { realm } : {}), source };
+/** 解析 HTTP 401/407 的 WWW-Authenticate 响应头（如 Basic realm="Portal"）。 */
+export function parseWwwAuthenticateHeader(header: string | undefined): { scheme: string; realm?: string } {
+  const raw = (header ?? "").trim();
+  if (!raw) return { scheme: "basic" };
+  const scheme = (/^([A-Za-z0-9_-]+)/.exec(raw)?.[1] || "basic").toLowerCase();
+  const realmMatch = /realm\s*=\s*(?:"([^"]*)"|([^,\s]+))/i.exec(raw);
+  const realm = (realmMatch?.[1] ?? realmMatch?.[2])?.trim() || undefined;
+  return { scheme, ...(realm ? { realm } : {}) };
 }
 
-function originOfUrl(raw: string): string | undefined {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.origin;
-  } catch {}
+/** 核对当前打开的 FedCM 弹窗是否仍是出卡时的同一个 dialogId。 */
+export function verifyFedCmDialogMatch(current: FedCmDialogInfo | undefined, expectedDialogId?: string): string | undefined {
+  if (!current) return "当前页面上已经没有打开的 FedCM 弹窗了（可能已关闭或超时）。";
+  if (expectedDialogId && current.dialogId !== expectedDialogId) return "弹窗已经换了，请重新看一下当前页面。";
   return undefined;
 }
 
-export function formatPermissionNames(permissions: BrowserPermissionName[]): string {
-  return permissions.map((p) => `${PERMISSION_LABEL[p] ?? p}（${p}）`).join("、");
-}
-
-function formatFedCmAccountLabel(account: BrowserNativeUiFedCmAccount): string {
-  const parts = [account.name.trim(), account.email.trim()].filter(Boolean);
-  return parts.length === 2 && parts[0] !== parts[1] ? `${parts[0]}（${parts[1]}）` : (parts[0] || account.accountId);
-}
-
-/** 把 FedCM 弹窗映射成 Hob 审批卡规格（供用户批准后再执行 selectAccount / clickDialogButton）。 */
+/** 把 FedCM 弹窗映射成 Hob 审批卡规格。 */
 export function buildFedCmApprovalSpec(
   dialog: FedCmDialogInfo,
   pageUrl: string,
@@ -182,13 +178,7 @@ export function buildFedCmApprovalSpec(
     origin,
     pageUrl,
     reason,
-    fedcm: {
-      dialogId: dialog.dialogId,
-      dialogType: dialog.dialogType,
-      title: dialog.title,
-      ...(dialog.subtitle ? { subtitle: dialog.subtitle } : {}),
-      accounts: dialog.accounts,
-    },
+    fedcm: { dialogId: dialog.dialogId, dialogType: dialog.dialogType, title: dialog.title, ...(dialog.subtitle ? { subtitle: dialog.subtitle } : {}), accounts: dialog.accounts },
     state: "pending",
   };
 
@@ -196,55 +186,32 @@ export function buildFedCmApprovalSpec(
     return {
       title: `确认浏览器联合登录：${origin}`,
       detail: `${dialog.title || "浏览器弹出身份提供方登录确认框"}。原因：${reason}。批准后 Hob 将点击继续以打开身份提供方登录页；也可以随时接管云桌面自己点。`,
-      options: [
-        { key: "A", label: "继续打开身份提供方登录页" },
-        { key: "B", label: "取消" },
-      ],
+      options: [{ key: "A", label: "继续打开身份提供方登录页" }, { key: "B", label: "取消" }],
       recommended: "A",
       browserUi,
       endTurn: "已发出联合登录确认卡，等用户批准后由 Hob 处理该浏览器弹窗。",
     };
   }
-
   if (dialog.dialogType === "Error") {
     return {
       title: `浏览器联合登录提示：${origin}`,
       detail: `${dialog.title || "联合登录出错"}${dialog.subtitle ? `（${dialog.subtitle}）` : ""}。原因：${reason}。`,
-      options: [
-        { key: "A", label: "关闭提示" },
-        { key: "B", label: "保持打开（我自己在云桌面查看）" },
-      ],
+      options: [{ key: "A", label: "关闭提示" }, { key: "B", label: "保持打开（我自己在云桌面查看）" }],
       recommended: "A",
       browserUi,
       endTurn: "已发出联合登录错误提示卡，等用户决定是否关闭。",
     };
   }
 
-  const options: ApprovalOption[] = [];
-  if (dialog.accounts.length === 1) {
-    options.push(
-      { key: "A", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[0])}` },
-      { key: "B", label: "取消" },
-    );
-  } else if (dialog.accounts.length === 2) {
-    options.push(
-      { key: "A", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[0])}` },
-      { key: "B", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[1])}` },
-      { key: "C", label: "取消" },
-    );
-  } else if (dialog.accounts.length > 2) {
-    options.push(
-      { key: "A", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[0])}` },
-      { key: "B", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[1])}` },
-      { key: "C", label: "取消（或我在云桌面里自选其他账号）" },
-    );
-  } else {
-    options.push(
-      { key: "A", label: "关闭弹窗" },
-      { key: "B", label: "保持打开（我自己在云桌面处理）" },
-    );
-  }
-
+  const options: ApprovalOption[] = dialog.accounts.length === 0
+    ? [{ key: "A", label: "关闭弹窗" }, { key: "B", label: "保持打开（我自己在云桌面处理）" }]
+    : dialog.accounts.length === 1
+      ? [{ key: "A", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[0])}` }, { key: "B", label: "取消" }]
+      : [
+          { key: "A", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[0])}` },
+          { key: "B", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[1])}` },
+          { key: "C", label: dialog.accounts.length > 2 ? "取消（或我在云桌面里自选其他账号）" : "取消" },
+        ];
   const accountSummary = dialog.accounts.length
     ? `可选账号：${dialog.accounts.map((a, i) => `${i + 1}. ${formatFedCmAccountLabel(a)}`).join("；")}。`
     : "";
@@ -270,32 +237,22 @@ export function buildPermissionApprovalSpec(
   const unique = [...new Set(permissions)];
   const label = formatPermissionNames(unique);
   const actionText = setting === "denied" ? "拒绝" : "允许";
-  const browserUi: BrowserNativeUiApproval = {
-    kind: "permission",
-    ...(screenId ? { screenId } : {}),
-    origin,
-    ...(pageUrl ? { pageUrl } : {}),
-    reason,
-    permission: { permissions: unique, setting },
-    state: "pending",
-  };
   return {
     title: `${actionText}网站权限：${origin}`,
-    detail: `将 ${origin} 的以下浏览器权限设为「${setting === "denied" ? "拒绝" : "允许"}」：${label}。原因：${reason}。`,
+    detail: `将 ${origin} 的以下浏览器权限设为「${actionText}」：${label}。原因：${reason}。该授权由当前浏览器会话持有，空闲约 ${permissionHoldMinutes()} 分钟或浏览器断开后会失效。`,
     options: [
       { key: "A", label: setting === "denied" ? `确认拒绝（${label}）` : `允许（${label}）` },
       { key: "B", label: "不修改权限" },
     ],
     recommended: "A",
-    browserUi,
+    browserUi: { kind: "permission", ...(screenId ? { screenId } : {}), origin, ...(pageUrl ? { pageUrl } : {}), reason, permission: { permissions: unique, setting }, state: "pending" },
     endTurn: `已发出网页权限批准卡（${origin}：${label}），等用户批准后再通过浏览器协议设置。`,
   };
 }
 
-/** 把 HTTP Basic/Digest 认证请求映射成 Hob 审批卡规格。 */
+/** 把已触发 401 的 HTTP Basic/Digest 认证映射成 Hob 审批卡规格。 */
 export function buildHttpAuthApprovalSpec(
-  challenge: Omit<FetchAuthChallengeInfo, "requestId">,
-  url: string,
+  challenge: Omit<HttpAuthChallengeInfo, "status">,
   reason: string,
   candidates: FillLoginCandidate[],
   screenId?: string,
@@ -305,685 +262,505 @@ export function buildHttpAuthApprovalSpec(
     kind: "http_auth",
     ...(screenId ? { screenId } : {}),
     origin: challenge.origin,
-    pageUrl: url,
+    pageUrl: challenge.url,
     reason,
-    httpAuth: {
-      url,
-      scheme: challenge.scheme,
-      ...(challenge.realm ? { realm: challenge.realm } : {}),
-      ...(candidates.length ? { candidates } : {}),
-    },
+    httpAuth: { url: challenge.url, scheme: challenge.scheme, ...(challenge.realm ? { realm: challenge.realm } : {}), ...(candidates.length ? { candidates } : {}) },
     state: "pending",
   };
-
-  if (candidates.length === 1) {
-    const c = candidates[0];
+  if (candidates.length === 0) {
     return {
       title: `HTTP 认证登录：${challenge.origin}`,
-      detail: `${url} 需要 HTTP ${challenge.scheme} 认证${realmText}。原因：${reason}。密码库中找到账号「${c.username || c.name}」（${c.providerName}），批准后 Hob 直接填入浏览器认证通道，密码不经过助手。`,
-      options: [
-        { key: "A", label: `使用 ${c.username || c.name} 认证` },
-        { key: "B", label: "取消" },
-      ],
+      detail: `${challenge.url} 需要 HTTP ${challenge.scheme} 认证${realmText}。原因：${reason}。当前密码库里没有匹配条目，请接管云桌面在浏览器自带认证弹窗中填写用户名和密码，完成后再点确认。`,
+      options: [{ key: "A", label: "我已在云桌面完成认证" }, { key: "B", label: "取消" }],
       recommended: "A",
       browserUi,
-      endTurn: `已发出 HTTP 认证批准卡（${challenge.origin}），等用户批准后由 Hob 完成浏览器认证。`,
+      endTurn: `已发出 HTTP 认证提示卡（${challenge.origin}），等用户在云桌面完成认证后再继续。`,
     };
   }
-
-  if (candidates.length >= 2) {
-    const c0 = candidates[0];
-    const c1 = candidates[1];
-    return {
-      title: `HTTP 认证登录：${challenge.origin}`,
-      detail: `${url} 需要 HTTP ${challenge.scheme} 认证${realmText}。原因：${reason}。密码库中找到多个匹配账号，批准后 Hob 直接填入浏览器认证通道，密码不经过助手。`,
-      options: [
-        { key: "A", label: `使用 ${c0.username || c0.name}（${c0.providerName}）` },
-        { key: "B", label: `使用 ${c1.username || c1.name}（${c1.providerName}）` },
+  const options: ApprovalOption[] = candidates.length === 1
+    ? [{ key: "A", label: `使用 ${candidates[0].username || candidates[0].name} 认证` }, { key: "B", label: "取消" }]
+    : [
+        { key: "A", label: `使用 ${candidates[0].username || candidates[0].name}（${candidates[0].providerName}）` },
+        { key: "B", label: `使用 ${candidates[1].username || candidates[1].name}（${candidates[1].providerName}）` },
         { key: "C", label: "取消" },
-      ],
-      recommended: "A",
-      browserUi,
-      endTurn: `已发出 HTTP 认证批准卡（${challenge.origin}），等用户选择账号后由 Hob 完成浏览器认证。`,
-    };
-  }
-
+      ];
+  const candText = candidates.length === 1
+    ? `密码库中找到账号「${candidates[0].username || candidates[0].name}」（${candidates[0].providerName}）`
+    : "密码库中找到多个匹配账号";
   return {
     title: `HTTP 认证登录：${challenge.origin}`,
-    detail: `${url} 需要 HTTP ${challenge.scheme} 认证${realmText}。原因：${reason}。当前密码库里没有匹配条目：你可以在云桌面浏览器中接管并填入用户名密码（或通过接口随本次答复直接提交凭据），完成后点确认。`,
-    options: [
-      { key: "A", label: "我已完成认证 / 提交凭据" },
-      { key: "B", label: "取消" },
-    ],
+    detail: `${challenge.url} 需要 HTTP ${challenge.scheme} 认证${realmText}。原因：${reason}。${candText}，批准后 Hob 直接填入浏览器认证通道，密码不经过助手。`,
+    options,
     recommended: "A",
     browserUi,
-    endTurn: `已发出 HTTP 认证确认卡（${challenge.origin}），等用户完成或提供凭据后再继续。`,
+    endTurn: `已发出 HTTP 认证批准卡（${challenge.origin}），等用户批准后由 Hob 完成浏览器认证。`,
   };
 }
 
-/** 根据 playwright-cli 输出与当前探测到的 FedCM 状态，生成给助手的原生界面提示。 */
-export function detectPlaywrightOutputNativeUiHints(stdout: string, fedcm?: FedCmDialogInfo): string | undefined {
+/** 根据 playwright-cli 输出、已缓存的 FedCM 弹窗与权限失效通知，生成给助手的原生界面提示。 */
+export function detectPlaywrightOutputNativeUiHints(
+  stdout: string,
+  fedcm?: FedCmDialogInfo,
+  permissionNotice?: string,
+): string | undefined {
   const hints: string[] = [];
-
   if (fedcm) {
     const accountText = fedcm.accounts.length
       ? `；可选账号：${fedcm.accounts.map((a, i) => `${i}: ${formatFedCmAccountLabel(a)}`).join("，")}`
       : "";
-    hints.push(
-      `检测到浏览器正在显示原生 FedCM 弹窗（类型=${fedcm.dialogType}，标题=「${fedcm.title || "联合登录"}」${accountText}）。DOM 快照看不到该弹窗，可调用 desktop_browser_ui(action="request_fedcm", reason="...") 让用户确认并代为点选，或用 action="dismiss_fedcm" 关闭。`,
-    );
+    hints.push(`检测到浏览器正在显示原生 FedCM 弹窗（类型=${fedcm.dialogType}，标题=「${fedcm.title || "联合登录"}」${accountText}）。DOM 快照看不到该弹窗，可调用 desktop_browser_ui(action="request_fedcm", reason="...") 让用户确认并代为点选，或用 action="dismiss_fedcm" 关闭。`);
   }
-
+  if (permissionNotice) hints.push(permissionNotice);
   if (/ERR_INVALID_AUTH_CREDENTIALS/i.test(stdout)) {
-    hints.push(
-      `检测到 HTTP 基本/摘要认证失败（ERR_INVALID_AUTH_CREDENTIALS），浏览器原生认证弹窗无法由 playwright-cli 填写。请调用 desktop_browser_ui(action="request_http_auth", url="...", reason="...") 探测认证域并请用户批准或提供凭据。`,
-    );
+    hints.push(`检测到 HTTP 基本/摘要认证失败（ERR_INVALID_AUTH_CREDENTIALS），浏览器原生认证弹窗无法由 playwright-cli 填写。可调用 desktop_browser_ui(action="request_http_auth", reason="...") 为当前 401 页面发起认证批准卡。`);
   }
-
   if (/Intercepted by Page\.setInterceptFileChooserDialog/i.test(stdout)) {
-    hints.push(
-      `检测到页面调用了新式 showOpenFilePicker()：Chromium 在 CDP 拦截模式下不支持给它传文件。请改用页面上的普通上传控件（<input type="file">），或说明限制交由用户处理。`,
-    );
+    hints.push(`检测到页面调用了新式 showOpenFilePicker()：Chromium 在 CDP 拦截模式下不支持给它传文件。请改用页面上的普通上传控件（<input type="file">），或说明限制交由用户处理。`);
   }
-
   if (/ENOENT:.*stat\s+['"]\/(?:tmp|data|home)\//i.test(stdout)) {
-    hints.push(
-      `playwright-cli upload 读取的是 Hob 本机路径，不是云桌面容器内路径。容器内的文件请先用 desktop_files(action="pull") 拉到本机，再用本机路径调用 upload。`,
-    );
+    hints.push(`playwright-cli upload 读取的是 Hob 本机路径，不是云桌面容器内路径。容器内的文件请先用 desktop_files(action="pull") 拉到本机，再用本机路径调用 upload。`);
   }
-
-  if (!hints.length) return undefined;
-  return `\n[Hob 浏览器原生界面提示]\n${hints.map((h) => `- ${h}`).join("\n")}\n`;
+  return hints.length ? `\n[Hob 浏览器原生界面提示]\n${hints.map((h) => `- ${h}`).join("\n")}\n` : undefined;
 }
 
 /** 格式化 inspect 结果文本。 */
 export function formatBrowserNativeUiState(snapshot: BrowserNativeUiSnapshot): string {
   const lines: string[] = [`当前页面：${snapshot.pageUrl || "（无页面）"}`];
-
   if (snapshot.fedcm) {
     const f = snapshot.fedcm;
-    lines.push(`- 正在等待的 FedCM 弹窗：类型=${f.dialogType}，标题=「${f.title}」${f.subtitle ? `，副标题=「${f.subtitle}」` : ""}`);
-    if (f.accounts.length) {
-      for (const acc of f.accounts) {
-        lines.push(`  - [${acc.index}] ${formatFedCmAccountLabel(acc)}（id=${acc.accountId}${acc.loginState ? `，状态=${acc.loginState}` : ""}）`);
-      }
-    }
+    lines.push(`- 正在等待的 FedCM 弹窗：类型=${f.dialogType}，dialogId=${f.dialogId}，标题=「${f.title}」${f.subtitle ? `，副标题=「${f.subtitle}」` : ""}`);
+    for (const acc of f.accounts) lines.push(`  - [${acc.index}] ${formatFedCmAccountLabel(acc)}（id=${acc.accountId}${acc.loginState ? `，状态=${acc.loginState}` : ""}）`);
     lines.push(`  处理方式：调用 desktop_browser_ui(action="request_fedcm", reason="...") 请用户批准，或 action="dismiss_fedcm" 关闭。`);
   } else {
     lines.push("- FedCM 弹窗：当前无正在等待的 FedCM 对话框。");
   }
-
+  if (snapshot.permissionNotice) lines.push(`- 权限状态变动：${snapshot.permissionNotice}`);
   if (snapshot.permissions && Object.keys(snapshot.permissions).length) {
-    const parts = Object.entries(snapshot.permissions).map(([k, v]) => `${k}=${v}`);
-    lines.push(`- 当前站点权限：${parts.join("，")}（需要修改时调用 desktop_browser_ui(action="request_permission", permissions=[...], reason="...") 请用户批准）。`);
+    lines.push(`- 当前站点权限：${Object.entries(snapshot.permissions).map(([k, v]) => `${k}=${v}`).join("，")}（需要修改时调用 desktop_browser_ui(action="request_permission", permissions=[...], reason="...") 请用户批准）。`);
   }
-
   if (snapshot.mediaDevices) {
     const { videoInputs, audioInputs } = snapshot.mediaDevices;
     lines.push(`- 容器媒体设备：摄像头=${videoInputs}，麦克风=${audioInputs}${videoInputs === 0 && audioInputs === 0 ? "（容器无物理音视频输入设备，getUserMedia 会报 NotFoundError）" : ""}。`);
   }
-
-  if (snapshot.authErrorPage) {
-    lines.push(`- HTTP 认证状态：当前停在错误页（可能是 HTTP Basic/Digest 401 认证被拒）。请调用 desktop_browser_ui(action="request_http_auth", url="<目标网址>", reason="...")。`);
+  if (snapshot.httpAuthChallenge) {
+    const ch = snapshot.httpAuthChallenge;
+    lines.push(`- HTTP 认证状态：已捕获 ${ch.url} 的 HTTP ${ch.status} ${ch.scheme} 认证挑战${ch.realm ? `（区域：${ch.realm}）` : ""}，可调用 desktop_browser_ui(action="request_http_auth", reason="...")。`);
+  } else if (snapshot.authErrorPage) {
+    lines.push(`- HTTP 认证状态：当前停在浏览器错误页（可能是 HTTP Basic/Digest 401 认证被拒），可调用 desktop_browser_ui(action="request_http_auth", reason="...")。`);
   }
-
-  if (snapshot.passkeyHint) {
-    lines.push(`- 通行密钥提示：${snapshot.passkeyHint}`);
-  }
-
+  if (snapshot.passkeyHint) lines.push(`- 通行密钥提示：${snapshot.passkeyHint}`);
   return lines.join("\n");
 }
 
-/**
- * 通过轻量原生 WebSocket CDP 探测某块屏幕上是否有已打开的 FedCM 对话框。
- * 不经过 Playwright（不触发 setInterceptFileChooserDialog），断连不关闭弹窗，超时/失败静默返回 undefined。
- */
-export async function probeFedCmOverRawCdp(
-  runtime: HobRuntime,
-  screenId: string,
-  timeoutMs = 500,
-): Promise<FedCmDialogInfo | undefined> {
-  let ws: WebSocket | undefined;
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const connection = runtime.desktop.connection();
-    const endpoint = new URL(`/cdp/${screenId}`, connection.url);
-    endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+/* ---------------- 每屏单连接持久 CDP 监控与权限持有（connectOverCDP） ---------------- */
 
-    return await new Promise<FedCmDialogInfo | undefined>((resolve) => {
-      let settled = false;
-      const done = (value: FedCmDialogInfo | undefined) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        try { ws?.close(); } catch {}
-        resolve(value);
-      };
+type BrowserConnector = (runtime: HobRuntime, screenId: string) => Promise<Browser>;
 
-      timer = setTimeout(() => done(undefined), timeoutMs);
-      timer.unref?.();
+const defaultBrowserConnector: BrowserConnector = async (runtime, screenId) => {
+  await runtime.desktopScreens.ensureScreenReady(screenId, "browser");
+  const connection = runtime.desktop.connection();
+  const endpoint = new URL(`/cdp/${screenId}`, connection.url);
+  endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+  return chromium.connectOverCDP(endpoint.toString(), { headers: { Authorization: `Bearer ${connection.token}` } });
+};
 
-      ws = new WebSocket(endpoint.toString(), {
-        headers: { Authorization: `Bearer ${connection.token}` },
-        perMessageDeflate: false,
-      });
+let browserConnector: BrowserConnector = defaultBrowserConnector;
 
-      let nextId = 1;
-      const pending = new Map<number, (result: any) => void>();
-      const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> =>
-        new Promise((res) => {
-          const id = nextId++;
-          pending.set(id, res);
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-          } else {
-            res(undefined);
-          }
-        });
-
-      ws.on("error", () => done(undefined));
-      ws.on("close", () => done(undefined));
-      ws.on("message", (raw) => {
-        let msg: any;
-        try { msg = JSON.parse(String(raw)); } catch { return; }
-        if (typeof msg.id === "number") {
-          const cb = pending.get(msg.id);
-          if (cb) {
-            pending.delete(msg.id);
-            cb(msg.error ? undefined : msg.result);
-          }
-          return;
-        }
-        if (msg.method === "FedCm.dialogShown") {
-          const parsed = parseFedCmDialogShown(msg.params);
-          if (parsed) done(parsed);
-        }
-      });
-
-      ws.once("open", () => {
-        void (async () => {
-          const targetsRes = await send("Target.getTargets");
-          const pageTargets = Array.isArray(targetsRes?.targetInfos)
-            ? targetsRes.targetInfos.filter((t: any) => t?.type === "page" && typeof t.targetId === "string" && !String(t.url || "").startsWith("devtools://"))
-            : [];
-          if (!pageTargets.length) {
-            done(undefined);
-            return;
-          }
-          // 防护 Chrome 159 崩溃：当浏览器为 FedCM active 模式打开了独立的 IdP login_url 弹窗窗口时
-          // （多个不同 windowId 且存在无 openerId 的页面目标），此时对主页面调用 FedCm.enable 会触发
-          // Chromium IdentityRequestDialogController 断言崩溃；等 IdP 登录弹窗关闭后再探测。
-          if (pageTargets.length > 1) {
-            const windowIds = new Set<number>();
-            let hasUnopenedPopup = false;
-            for (const target of pageTargets.slice(0, 6)) {
-              const win = await send("Browser.getWindowForTarget", { targetId: target.targetId });
-              if (typeof win?.windowId === "number") windowIds.add(win.windowId);
-              if (!target.openerId) hasUnopenedPopup = true;
-            }
-            if (windowIds.size > 1 && hasUnopenedPopup) {
-              done(undefined);
-              return;
-            }
-          }
-          for (const target of pageTargets.slice(0, 4)) {
-            if (settled) return;
-            const attached = await send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
-            const sid = typeof attached?.sessionId === "string" ? attached.sessionId : undefined;
-            if (!sid) continue;
-            await send("FedCm.enable", { disableRejectionDelay: false }, sid);
-          }
-          // Chrome 对已打开的 FedCM 对话框在 FedCm.enable 后立刻补发 dialogShown；稍等 120ms 收尾
-          setTimeout(() => done(undefined), 120).unref?.();
-        })().catch(() => done(undefined));
-      });
-    });
-  } catch {
-    return undefined;
-  }
+/** 仅用于单测注入假 Browser 或缩短权限过期计时。 */
+export function setBrowserUiTestHooks(hooks?: { connector?: BrowserConnector; permissionHoldMs?: number }): void {
+  browserConnector = hooks?.connector ?? defaultBrowserConnector;
+  permissionHoldMsOverride = hooks?.permissionHoldMs;
 }
 
-/** 检查当前打开页面上的原生界面状态（FedCM、权限、硬件、错误页、通行密钥指引）。 */
-export async function inspectBrowserNativeUi(
-  runtime: HobRuntime,
-  assistantId: string,
-  screenId: string,
-  ownerJobId?: string,
-): Promise<BrowserNativeUiSnapshot> {
-  const fedcm = await probeFedCmOverRawCdp(runtime, screenId, 700);
-  const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, {
-    screenId,
-    ...(ownerJobId ? { ownerJobId } : {}),
-  });
-  try {
-    return await session.withCurrentPage(async (page) => {
-      const pageUrl = page.url();
-      const origin = originOfUrl(pageUrl);
-      const authErrorPage = pageUrl.startsWith("chrome-error://");
-
-      let permissions: Record<string, string> | undefined;
-      let mediaDevices: { videoInputs: number; audioInputs: number } | undefined;
-
-      if (origin) {
-        try {
-          const probed = await Promise.race([
-            page.evaluate(pageFunction(async () => {
-              const names = ["notifications", "geolocation", "camera", "microphone", "clipboard-read", "clipboard-write"];
-              const perms: Record<string, string> = {};
-              for (const name of names) {
-                try {
-                  const st = await navigator.permissions.query({ name: name as PermissionName });
-                  perms[name] = st.state;
-                } catch {
-                  perms[name] = "unsupported";
-                }
-              }
-              let videoInputs = 0;
-              let audioInputs = 0;
-              try {
-                const devs = await navigator.mediaDevices?.enumerateDevices?.();
-                if (Array.isArray(devs)) {
-                  videoInputs = devs.filter((d) => d.kind === "videoinput").length;
-                  audioInputs = devs.filter((d) => d.kind === "audioinput").length;
-                }
-              } catch {}
-              return { perms, mediaDevices: { videoInputs, audioInputs } };
-            })),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
-          ]);
-          if (probed) {
-            permissions = probed.perms;
-            mediaDevices = probed.mediaDevices;
-          }
-        } catch {
-          // 页面若被原生模态框阻塞，不报错，照样返回已探到的信息
-        }
-      }
-
-      const passkeyReady = passkeysAvailable(runtime, assistantId);
-      const passkeyHint = passkeyReady
-        ? "若网站主动弹出了「插入安全密钥」系统框，Chromium 无法在弹框打开后中途注入虚拟认证器；请先取消/刷新页面，再调 login(passkey=true) 或 add_passkey 由 Hob 批准后预挂认证器，再点击网站按钮。"
-        : "云桌面容器无物理安全密钥或蓝牙；若网站要求通行密钥，需在密码管理插件开启「使用通行密钥」并通过 login / add_passkey 预挂虚拟认证器。";
-
-      return {
-        pageUrl,
-        ...(origin ? { origin } : {}),
-        ...(fedcm ? { fedcm } : {}),
-        ...(permissions ? { permissions } : {}),
-        ...(mediaDevices ? { mediaDevices } : {}),
-        ...(authErrorPage ? { authErrorPage: true } : {}),
-        passkeyHint,
-      };
-    });
-  } finally {
-    await session.dispose();
-  }
-}
-
-export function verifyFedCmDialogMatch(current: FedCmDialogInfo | undefined, expectedDialogId?: string): string | undefined {
-  if (!current) return "当前页面上已经没有打开的 FedCM 弹窗了（可能已关闭或超时）。";
-  if (expectedDialogId && current.dialogId !== expectedDialogId) {
-    return "弹窗已经换了，请重新查看当前页面。";
-  }
-  return undefined;
-}
-
-/** 在用户批准后，通过 CDP 执行 FedCM 账号选择、确认继续或关闭弹窗。 */
-export async function applyFedCmDecision(
-  runtime: HobRuntime,
-  assistantId: string,
-  screenId: string,
-  decision:
-    | { action: "select"; accountId?: string; accountIndex?: number; expectedDialogId?: string }
-    | { action: "confirm_idp_login"; expectedDialogId?: string }
-    | { action: "dismiss"; expectedDialogId?: string },
-  ownerJobId?: string,
-): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
-  const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, {
-    screenId,
-    ...(ownerJobId ? { ownerJobId } : {}),
-  });
-  try {
-    return await session.withCurrentPage(async (page) => {
-      const cdp = await page.context().newCDPSession(page);
-      try {
-        let dialog: FedCmDialogInfo | undefined;
-        let resolveDialog: ((d: FedCmDialogInfo) => void) | undefined;
-        const dialogPromise = new Promise<FedCmDialogInfo | undefined>((resolve) => {
-          resolveDialog = resolve;
-          setTimeout(() => resolve(undefined), 1500).unref?.();
-        });
-        cdp.on("FedCm.dialogShown", (raw: unknown) => {
-          const parsed = parseFedCmDialogShown(raw);
-          if (parsed && !dialog) {
-            dialog = parsed;
-            resolveDialog?.(parsed);
-          }
-        });
-        await cdp.send("FedCm.enable", { disableRejectionDelay: false });
-        dialog = dialog ?? await dialogPromise;
-        const mismatchError = verifyFedCmDialogMatch(dialog, decision.expectedDialogId);
-        if (mismatchError || !dialog) {
-          return { ok: false as const, error: mismatchError ?? "当前页面上已经没有打开的 FedCM 弹窗了（可能已关闭或超时）。" };
-        }
-
-        if (decision.action === "dismiss") {
-          await cdp.send("FedCm.dismissDialog", { dialogId: dialog.dialogId });
-          return { ok: true as const, summary: `已关闭 FedCM 弹窗（${dialog.title || dialog.dialogType}）。` };
-        }
-
-        if (decision.action === "confirm_idp_login") {
-          if (dialog.dialogType !== "ConfirmIdpLogin") {
-            return { ok: false as const, error: `当前 FedCM 弹窗类型已变为 ${dialog.dialogType}，不是身份提供方登录确认框。` };
-          }
-          await cdp.send("FedCm.clickDialogButton", {
-            dialogId: dialog.dialogId,
-            dialogButton: "ConfirmIdpLoginContinue",
-          });
-          return { ok: true as const, summary: "已点击继续，浏览器正在打开身份提供方登录页。" };
-        }
-
-        const idx = decision.accountId
-          ? dialog.accounts.findIndex((a) => a.accountId === decision.accountId)
-          : (decision.accountIndex ?? 0);
-        if (idx < 0 || idx >= dialog.accounts.length) {
-          return { ok: false as const, error: "批准的账号在当前 FedCM 弹窗列表中已找不到，请重新检查页面。" };
-        }
-        const chosen = dialog.accounts[idx];
-        await cdp.send("FedCm.selectAccount", { dialogId: dialog.dialogId, accountIndex: idx });
-        await new Promise((r) => setTimeout(r, 400));
-        return { ok: true as const, summary: `已在浏览器 FedCM 弹窗中选择账号：${formatFedCmAccountLabel(chosen)}。` };
-      } finally {
-        await cdp.detach().catch(() => {});
-      }
-    });
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  } finally {
-    await session.dispose();
-  }
-}
-
-/**
- * Chromium CDP 的 Browser.setPermission 覆盖绑定在建立该覆盖的 CDP WebSocket 连接生命周期上：
- * 连接一断开，BrowserHandler::Disable() 会立即重置权限为默认值。
- * 因此每块屏幕按需维护一条轻量浏览器级原始 WebSocket 连接（不经过 Playwright），持有已批准的权限覆盖，
- * 空闲超时或进程退出时自动释放。
- */
-export function permissionHoldMs(): number {
-  const value = Number(process.env.HOB_PERMISSION_HOLD_MS);
-  return Number.isInteger(value) && value > 0 ? value : 15 * 60_000;
-}
-
-class BrowserPermissionHold {
-  private ws?: WebSocket;
-  private nextId = 1;
-  private readonly pending = new Map<number, { resolve: (value: any) => void; reject: (err: Error) => void }>();
-  private timer?: NodeJS.Timeout;
-  private readonly grants = new Map<string, Map<BrowserPermissionName, "granted" | "denied" | "prompt">>();
+class ScreenBrowserMonitor {
+  private browser?: Browser;
+  private browserCdp?: CDPSession;
+  private opening?: Promise<void>;
+  private readonly pageSessions = new Map<Page, CDPSession>();
+  private readonly fedcmEnabled = new WeakSet<Page>();
+  private readonly fedcmDeferred = new Set<Page>();
+  private activeFedCm?: { dialog: FedCmDialogInfo; cdp: CDPSession; page: Page };
+  private lastHttpAuth?: HttpAuthChallengeInfo & { page: Page };
+  private activeGrants: Array<{ origin: string; permissions: BrowserPermissionName[]; setting: "granted" | "denied" }> = [];
+  private permissionTimer?: NodeJS.Timeout;
   private closed = false;
 
   constructor(
     private readonly runtime: HobRuntime,
     private readonly screenId: string,
-    private readonly onClose: () => void,
+    private readonly onRemoved: () => void,
+    private readonly onPermissionLost: (notice: string) => void,
   ) {}
 
-  private resetTimer(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.dispose(); }, permissionHoldMs());
-    this.timer.unref?.();
+  get cachedFedCm(): FedCmDialogInfo | undefined { return this.activeFedCm?.dialog; }
+  get cachedHttpAuth(): HttpAuthChallengeInfo | undefined {
+    if (!this.lastHttpAuth) return undefined;
+    const { page: _p, ...rest } = this.lastHttpAuth;
+    return rest;
+  }
+  get hasActivePermissionGrants(): boolean { return this.activeGrants.length > 0; }
+
+  async ensureConnected(): Promise<void> {
+    if (this.closed) throw new Error("浏览器监控连接已关闭。");
+    if (this.browser && this.browserCdp) return;
+    this.opening ??= this.openInternal().finally(() => { this.opening = undefined; });
+    await this.opening;
   }
 
-  private async ensureOpen(): Promise<void> {
-    if (this.closed) throw new Error("权限会话已关闭。");
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
-    await this.runtime.desktopScreens.ensureScreenReady(this.screenId, "browser");
-    const connection = this.runtime.desktop.connection();
-    const endpoint = new URL(`/cdp/${this.screenId}`, connection.url);
-    endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(endpoint.toString(), {
-      headers: { Authorization: `Bearer ${connection.token}` },
-      perMessageDeflate: false,
-    });
-    await new Promise<void>((resolve, reject) => {
-      const fail = (err: Error) => { ws.off("open", ready); reject(err); };
-      const ready = () => { ws.off("error", fail); resolve(); };
-      ws.once("error", fail);
-      ws.once("open", ready);
-    });
-    this.ws = ws;
-    ws.on("message", (raw) => {
-      let msg: any;
-      try { msg = JSON.parse(String(raw)); } catch { return; }
-      if (typeof msg.id !== "number") return;
-      const entry = this.pending.get(msg.id);
-      if (!entry) return;
-      this.pending.delete(msg.id);
-      if (msg.error) entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-      else entry.resolve(msg.result);
-    });
-    const onDown = () => {
-      if (this.ws === ws) this.ws = undefined;
-      for (const [, p] of this.pending) p.reject(new Error("浏览器连接已断开。"));
-      this.pending.clear();
-      if (!this.closed) {
-        this.closed = true;
-        if (this.timer) clearTimeout(this.timer);
-        this.onClose();
-      }
-    };
-    ws.once("close", onDown);
-    ws.once("error", onDown);
-  }
-
-  private send(method: string, params: Record<string, unknown>): Promise<any> {
-    return new Promise((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error("浏览器 CDP 连接未就绪。"));
-        return;
-      }
-      const id = this.nextId++;
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async setPermissions(origin: string, permissions: BrowserPermissionName[], setting: "granted" | "denied" | "prompt"): Promise<void> {
-    await this.ensureOpen();
-    let originMap = this.grants.get(origin);
-    if (!originMap) {
-      originMap = new Map();
-      this.grants.set(origin, originMap);
+  private async openInternal(): Promise<void> {
+    const browser = await browserConnector(this.runtime, this.screenId);
+    if (this.closed) { await browser.close().catch(() => {}); throw new Error("浏览器监控连接已关闭。"); }
+    const browserCdp = await browser.newBrowserCDPSession();
+    if (this.closed) { await browserCdp.detach().catch(() => {}); await browser.close().catch(() => {}); throw new Error("浏览器监控连接已关闭。"); }
+    this.browser = browser;
+    this.browserCdp = browserCdp;
+    browser.on("disconnected", () => this.close("disconnected"));
+    for (const ctx of browser.contexts()) {
+      ctx.on("page", (page) => { void this.attachPage(page).catch(() => {}); });
+      for (const page of ctx.pages()) await this.attachPage(page).catch(() => {});
     }
+  }
+
+  /** 唯一调用 FedCm.enable 的防崩溃守卫（Chrome 159 多窗口未打开弹窗期间暂缓启用，关闭后重试）。 */
+  private async hasUnopenedModalPopupWindow(): Promise<boolean> {
+    if (!this.browserCdp) return false;
+    try {
+      const res = await this.browserCdp.send("Target.getTargets") as { targetInfos?: Array<{ type?: string; targetId?: string; url?: string; openerId?: string }> };
+      const pages = (res.targetInfos ?? []).filter((t) => t.type === "page" && t.targetId && !String(t.url ?? "").startsWith("devtools://"));
+      if (pages.length <= 1) return false;
+      const windowIds = new Set<number>();
+      let hasUnopened = false;
+      for (const t of pages.slice(0, 6)) {
+        const win = await this.browserCdp.send("Browser.getWindowForTarget", { targetId: t.targetId! }).catch(() => undefined) as { windowId?: number } | undefined;
+        if (typeof win?.windowId === "number") windowIds.add(win.windowId);
+        if (!t.openerId) hasUnopened = true;
+      }
+      return windowIds.size > 1 && hasUnopened;
+    } catch { return false; }
+  }
+
+  private async tryEnableFedCm(page: Page, cdp: CDPSession): Promise<void> {
+    if (this.closed || this.fedcmEnabled.has(page)) return;
+    if (await this.hasUnopenedModalPopupWindow()) { this.fedcmDeferred.add(page); return; }
+    this.fedcmDeferred.delete(page);
+    await cdp.send("FedCm.enable", { disableRejectionDelay: false });
+    this.fedcmEnabled.add(page);
+  }
+
+  private async retryDeferredFedCm(): Promise<void> {
+    if (this.closed || !this.fedcmDeferred.size || await this.hasUnopenedModalPopupWindow()) return;
+    for (const page of [...this.fedcmDeferred]) {
+      const cdp = this.pageSessions.get(page);
+      if (!cdp || page.isClosed()) { this.fedcmDeferred.delete(page); continue; }
+      await this.tryEnableFedCm(page, cdp).catch(() => {});
+    }
+  }
+
+  private async attachPage(page: Page): Promise<void> {
+    if (this.closed || this.pageSessions.has(page) || page.isClosed()) return;
+    const cdp = await page.context().newCDPSession(page);
+    if (this.closed) { await cdp.detach().catch(() => {}); return; }
+    this.pageSessions.set(page, cdp);
+
+    cdp.on("FedCm.dialogShown", (raw: unknown) => {
+      const parsed = parseFedCmDialogShown(raw);
+      if (parsed) this.activeFedCm = { dialog: parsed, cdp, page };
+    });
+    cdp.on("FedCm.dialogClosed", (raw: unknown) => {
+      const id = (raw as { dialogId?: string })?.dialogId;
+      if (!id || this.activeFedCm?.dialog.dialogId === id) this.activeFedCm = undefined;
+    });
+    cdp.on("Network.responseReceived", (ev: any) => {
+      const status = Number(ev?.response?.status);
+      const url = typeof ev?.response?.url === "string" ? ev.response.url : "";
+      if (String(ev?.type ?? "") !== "Document" || !url) return;
+      if (status === 401 || status === 407) {
+        const origin = originOfUrl(url);
+        if (!origin) return;
+        const headers = (ev.response?.headers ?? {}) as Record<string, string>;
+        const key = Object.keys(headers).find((k) => k.toLowerCase() === "www-authenticate");
+        const { scheme, realm } = parseWwwAuthenticateHeader(key ? headers[key] : undefined);
+        this.lastHttpAuth = { url, origin, scheme, ...(realm ? { realm } : {}), status, page };
+      } else if (status >= 200 && status < 400 && this.lastHttpAuth?.page === page) {
+        this.lastHttpAuth = undefined;
+      }
+    });
+    page.once("close", () => {
+      this.pageSessions.delete(page);
+      this.fedcmDeferred.delete(page);
+      if (this.activeFedCm?.page === page) this.activeFedCm = undefined;
+      if (this.lastHttpAuth?.page === page) this.lastHttpAuth = undefined;
+      void this.retryDeferredFedCm();
+    });
+
+    await cdp.send("Network.enable").catch(() => {});
+    await this.tryEnableFedCm(page, cdp).catch(() => {});
+  }
+
+  currentPage(): Page | undefined {
+    const pages = this.browser?.contexts().flatMap((ctx) => ctx.pages()).filter((p) => !p.isClosed()) ?? [];
+    if (!pages.length) return undefined;
+    return this.activeFedCm?.page && !this.activeFedCm.page.isClosed() ? this.activeFedCm.page : pages[pages.length - 1];
+  }
+
+  async actOnFedCm(
+    decision:
+      | { action: "select"; accountId?: string; accountIndex?: number; expectedDialogId?: string }
+      | { action: "confirm_idp_login"; expectedDialogId?: string }
+      | { action: "dismiss"; expectedDialogId?: string },
+  ): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
+    await this.ensureConnected();
+    await this.retryDeferredFedCm();
+    const state = this.activeFedCm;
+    const mismatch = verifyFedCmDialogMatch(state?.dialog, decision.expectedDialogId);
+    if (mismatch || !state) return { ok: false, error: mismatch ?? "当前页面上已经没有打开的 FedCM 弹窗了。" };
+    const { dialog, cdp } = state;
+
+    if (decision.action === "dismiss") {
+      await cdp.send("FedCm.dismissDialog", { dialogId: dialog.dialogId });
+      if (this.activeFedCm?.dialog.dialogId === dialog.dialogId) this.activeFedCm = undefined;
+      return { ok: true, summary: `已关闭 FedCM 弹窗（${dialog.title || dialog.dialogType}）。` };
+    }
+    if (decision.action === "confirm_idp_login") {
+      if (dialog.dialogType !== "ConfirmIdpLogin") return { ok: false, error: `当前 FedCM 弹窗类型已变为 ${dialog.dialogType}，不是身份提供方登录确认框。` };
+      await cdp.send("FedCm.clickDialogButton", { dialogId: dialog.dialogId, dialogButton: "ConfirmIdpLoginContinue" });
+      return { ok: true, summary: "已点击继续，浏览器正在打开身份提供方登录页。" };
+    }
+    const idx = decision.accountId ? dialog.accounts.findIndex((a) => a.accountId === decision.accountId) : (decision.accountIndex ?? 0);
+    if (idx < 0 || idx >= dialog.accounts.length) return { ok: false, error: "批准的账号在当前 FedCM 弹窗列表中已找不到，请重新检查页面。" };
+    await cdp.send("FedCm.selectAccount", { dialogId: dialog.dialogId, accountIndex: idx });
+    await new Promise((r) => setTimeout(r, 300));
+    return { ok: true, summary: `已在浏览器 FedCM 弹窗中选择账号：${formatFedCmAccountLabel(dialog.accounts[idx])}。` };
+  }
+
+  async setPermissions(origin: string, permissions: BrowserPermissionName[], setting: "granted" | "denied"): Promise<{ applied: BrowserPermissionName[]; expiresInMinutes: number }> {
+    await this.ensureConnected();
+    if (!this.browserCdp) throw new Error("浏览器 CDP 会话未就绪。");
     for (const name of permissions) {
-      await this.send("Browser.setPermission", {
-        origin,
-        permission: { name },
-        setting,
-      });
-      originMap.set(name, setting);
+      await this.browserCdp.send("Browser.setPermission", { origin, permission: { name }, setting });
     }
-    this.resetTimer();
+    const holdMs = permissionHoldMs();
+    this.activeGrants = [...this.activeGrants.filter((g) => g.origin !== origin), { origin, permissions, setting }];
+    if (this.permissionTimer) clearTimeout(this.permissionTimer);
+    this.permissionTimer = setTimeout(() => this.close("expired"), holdMs);
+    this.permissionTimer.unref?.();
+    return { applied: permissions, expiresInMinutes: Math.max(1, Math.round(holdMs / 60_000)) };
   }
 
-  dispose(): void {
+  close(lostReason?: "expired" | "disconnected"): void {
     if (this.closed) return;
     this.closed = true;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined;
-    for (const [, p] of this.pending) p.reject(new Error("权限会话已关闭。"));
-    this.pending.clear();
-    try { this.ws?.close(); } catch {}
-    this.ws = undefined;
-    this.onClose();
+    if (this.permissionTimer) clearTimeout(this.permissionTimer);
+    this.permissionTimer = undefined;
+    if (lostReason && this.activeGrants.length) {
+      const summary = this.activeGrants.map((g) => `${g.origin}（${formatPermissionNames(g.permissions)}）`).join("；");
+      this.onPermissionLost(
+        lostReason === "expired"
+          ? `先前授予的浏览器权限已到期释放：${summary}。如需继续使用请重新申请批准。`
+          : `浏览器监控连接已断开，先前授予的浏览器权限已失效：${summary}。如需继续使用请重新申请批准。`,
+      );
+    }
+    this.activeGrants = [];
+    this.activeFedCm = undefined;
+    this.lastHttpAuth = undefined;
+    this.pageSessions.clear();
+    this.fedcmDeferred.clear();
+    const cdp = this.browserCdp;
+    const browser = this.browser;
+    this.browserCdp = undefined;
+    this.browser = undefined;
+    void cdp?.detach().catch(() => {});
+    void browser?.close().catch(() => {});
+    this.onRemoved();
   }
 }
 
-const permissionHolds = new WeakMap<HobRuntime, Map<string, BrowserPermissionHold>>();
+const screenMonitors = new WeakMap<HobRuntime, Map<string, ScreenBrowserMonitor>>();
+const lostPermissionNotices = new WeakMap<HobRuntime, Map<string, string>>();
 
-export function stopPermissionHolds(runtime: HobRuntime): void {
-  const map = permissionHolds.get(runtime);
-  if (!map) return;
-  const holds = [...map.values()];
-  map.clear();
-  for (const hold of holds) hold.dispose();
+function getOrCreateMonitor(runtime: HobRuntime, screenId: string): ScreenBrowserMonitor {
+  let map = screenMonitors.get(runtime);
+  if (!map) screenMonitors.set(runtime, map = new Map());
+  let monitor = map.get(screenId);
+  if (!monitor) {
+    monitor = new ScreenBrowserMonitor(
+      runtime,
+      screenId,
+      () => { if (screenMonitors.get(runtime)?.get(screenId) === monitor) screenMonitors.get(runtime)?.delete(screenId); },
+      (notice) => {
+        let notices = lostPermissionNotices.get(runtime);
+        if (!notices) lostPermissionNotices.set(runtime, notices = new Map());
+        notices.set(screenId, notice);
+      },
+    );
+    map.set(screenId, monitor);
+  }
+  return monitor;
 }
 
-/** 在用户批准后，通过持久浏览器级 CDP Browser.setPermission 为指定源设置权限。 */
+export function ensureScreenBrowserMonitor(runtime: HobRuntime, screenId: string): void {
+  void getOrCreateMonitor(runtime, screenId).ensureConnected().catch(() => {});
+}
+
+export function readCachedScreenNativeUi(runtime: HobRuntime, screenId: string): { fedcm?: FedCmDialogInfo; permissionNotice?: string } {
+  const fedcm = screenMonitors.get(runtime)?.get(screenId)?.cachedFedCm;
+  const notices = lostPermissionNotices.get(runtime);
+  const permissionNotice = notices?.get(screenId);
+  if (permissionNotice) notices?.delete(screenId);
+  return { ...(fedcm ? { fedcm } : {}), ...(permissionNotice ? { permissionNotice } : {}) };
+}
+
+export function stopBrowserUiMonitors(runtime: HobRuntime): void {
+  const map = screenMonitors.get(runtime);
+  if (map) {
+    const list = [...map.values()];
+    map.clear();
+    for (const monitor of list) monitor.close();
+  }
+  lostPermissionNotices.delete(runtime);
+}
+
+export function releaseIdleScreenBrowserMonitor(runtime: HobRuntime, screenId: string): void {
+  const monitor = screenMonitors.get(runtime)?.get(screenId);
+  if (monitor && !monitor.hasActivePermissionGrants) monitor.close();
+}
+
+export async function inspectBrowserNativeUi(runtime: HobRuntime, assistantId: string, screenId: string): Promise<BrowserNativeUiSnapshot> {
+  const monitor = getOrCreateMonitor(runtime, screenId);
+  await monitor.ensureConnected();
+  const page = monitor.currentPage();
+  const pageUrl = page?.url() ?? "";
+  const origin = originOfUrl(pageUrl);
+  const { fedcm, permissionNotice } = readCachedScreenNativeUi(runtime, screenId);
+  const httpAuthChallenge = monitor.cachedHttpAuth;
+
+  let permissions: Record<string, string> | undefined;
+  let mediaDevices: { videoInputs: number; audioInputs: number } | undefined;
+  if (page && origin) {
+    try {
+      const probed = await Promise.race([
+        page.evaluate(pageFunction(async (permNames: string[]) => {
+          const perms: Record<string, string> = {};
+          for (const name of permNames) {
+            try { perms[name] = (await navigator.permissions.query({ name: name as PermissionName })).state; }
+            catch { perms[name] = "unsupported"; }
+          }
+          let videoInputs = 0, audioInputs = 0;
+          try {
+            const devs = await navigator.mediaDevices?.enumerateDevices?.();
+            if (Array.isArray(devs)) {
+              videoInputs = devs.filter((d) => d.kind === "videoinput").length;
+              audioInputs = devs.filter((d) => d.kind === "audioinput").length;
+            }
+          } catch {}
+          return { perms, mediaDevices: { videoInputs, audioInputs } };
+        }), [...ALLOWED_BROWSER_PERMISSIONS]),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
+      ]);
+      if (probed) { permissions = probed.perms; mediaDevices = probed.mediaDevices; }
+    } catch { /* 页面被原生模态框阻塞时照常返回已探信息 */ }
+  }
+
+  const passkeyHint = passkeysAvailable(runtime, assistantId)
+    ? "若网站主动弹出了「插入安全密钥」系统框，Chromium 无法在弹框打开后中途注入虚拟认证器；请先取消/刷新页面，再调 login(passkey=true) 或 add_passkey 由 Hob 批准后预挂认证器，再点击网站按钮。"
+    : "云桌面容器无物理安全密钥或蓝牙；若网站要求通行密钥，需在密码管理插件开启「使用通行密钥」并通过 login / add_passkey 预挂虚拟认证器。";
+
+  return {
+    pageUrl,
+    ...(origin ? { origin } : {}),
+    ...(fedcm ? { fedcm } : {}),
+    ...(permissions ? { permissions } : {}),
+    ...(mediaDevices ? { mediaDevices } : {}),
+    ...(httpAuthChallenge ? { httpAuthChallenge } : {}),
+    ...(pageUrl.startsWith("chrome-error://") ? { authErrorPage: true } : {}),
+    ...(permissionNotice ? { permissionNotice } : {}),
+    passkeyHint,
+  };
+}
+
+export async function applyFedCmDecision(
+  runtime: HobRuntime,
+  _assistantId: string,
+  screenId: string,
+  decision:
+    | { action: "select"; accountId?: string; accountIndex?: number; expectedDialogId?: string }
+    | { action: "confirm_idp_login"; expectedDialogId?: string }
+    | { action: "dismiss"; expectedDialogId?: string },
+): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
+  try { return await getOrCreateMonitor(runtime, screenId).actOnFedCm(decision); }
+  catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+}
+
 export async function applyBrowserPermissions(
   runtime: HobRuntime,
   _assistantId: string,
   screenId: string,
   origin: string,
   permissions: BrowserPermissionName[],
-  setting: "granted" | "denied" | "prompt",
-  _ownerJobId?: string,
-): Promise<{ ok: true; applied: BrowserPermissionName[] } | { ok: false; error: string }> {
-  const valid = [...new Set(permissions)].filter((p): p is BrowserPermissionName => ALLOWED_BROWSER_PERMISSIONS.includes(p));
+  setting: "granted" | "denied",
+): Promise<{ ok: true; applied: BrowserPermissionName[]; expiresInMinutes: number } | { ok: false; error: string }> {
+  const valid = [...new Set(permissions)].filter((p): p is BrowserPermissionName => (ALLOWED_BROWSER_PERMISSIONS as readonly string[]).includes(p));
   if (!valid.length) return { ok: false, error: "没有有效的权限名。" };
   const parsedOrigin = originOfUrl(origin);
   if (!parsedOrigin) return { ok: false, error: `无效的站点源：${origin}` };
-
-  let map = permissionHolds.get(runtime);
-  if (!map) {
-    map = new Map();
-    permissionHolds.set(runtime, map);
-  }
-  let hold = map.get(screenId);
-  if (!hold) {
-    hold = new BrowserPermissionHold(runtime, screenId, () => {
-      if (permissionHolds.get(runtime)?.get(screenId) === hold) {
-        permissionHolds.get(runtime)?.delete(screenId);
-      }
-    });
-    map.set(screenId, hold);
-  }
-  try {
-    await hold.setPermissions(parsedOrigin, valid, setting);
-    return { ok: true, applied: valid };
-  } catch (error) {
-    hold.dispose();
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
+  try { return { ok: true, ...(await getOrCreateMonitor(runtime, screenId).setPermissions(parsedOrigin, valid, setting)) }; }
+  catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
 }
 
-/** 通过 CDP Fetch.enable({ handleAuthRequests: true }) 探测目标 URL 的 HTTP 认证挑战（探测完立即取消认证，不阻塞页面）。 */
-export async function probeHttpAuthChallenge(
+/** 统一处理当前 401 页面的 HTTP 认证：带 credentials 走 Fetch.continueWithAuth；不带则核实用户手填后已离开 401。 */
+export async function handleHttpAuthOnCurrentPage(
   runtime: HobRuntime,
-  assistantId: string,
   screenId: string,
   targetUrl: string,
-  ownerJobId?: string,
-): Promise<{ challenge?: Omit<FetchAuthChallengeInfo, "requestId">; noChallenge?: boolean; error?: string }> {
-  const parsed = originOfUrl(targetUrl);
-  if (!parsed) return { error: `无效的网址：${targetUrl}` };
-
-  const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, {
-    screenId,
-    ...(ownerJobId ? { ownerJobId } : {}),
-  });
-  try {
-    return await session.withCurrentPage(async (page) => {
-      const cdp = await page.context().newCDPSession(page);
-      let seen: FetchAuthChallengeInfo | undefined;
-      try {
-        await cdp.send("Fetch.enable", { handleAuthRequests: true, patterns: [{ urlPattern: "*" }] });
-        cdp.on("Fetch.requestPaused", (ev: { requestId: string }) => {
-          void cdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
-        });
-        cdp.on("Fetch.authRequired", (raw: unknown) => {
-          const parsedChallenge = parseFetchAuthChallenge(raw);
-          if (parsedChallenge && !seen) seen = parsedChallenge;
-          const reqId = parsedChallenge?.requestId ?? (raw as { requestId?: string })?.requestId;
-          if (reqId) {
-            void cdp.send("Fetch.continueWithAuth", {
-              requestId: reqId,
-              authChallengeResponse: { response: "CancelAuth" },
-            }).catch(() => {});
-          }
-        });
-        await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 10_000 }).catch(() => {});
-        if (seen) {
-          const { requestId: _reqId, ...rest } = seen;
-          return { challenge: rest };
-        }
-        return { noChallenge: true };
-      } finally {
-        await cdp.send("Fetch.disable").catch(() => {});
-        await cdp.detach().catch(() => {});
-      }
-    });
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
-  } finally {
-    await session.dispose();
-  }
-}
-
-/**
- * 在用户批准/提供凭据后，通过 CDP Fetch.authRequired + Fetch.continueWithAuth 为浏览器当前标签页完成 HTTP 认证。
- * 最多响应一次 authRequired 防止错误凭据导致死循环；密码只在内存里传递，不写入日志或返回值。
- */
-export async function authenticateHttpAuthViaCdp(
-  runtime: HobRuntime,
-  assistantId: string,
-  screenId: string,
-  targetUrl: string,
-  username: string,
-  password: string,
-  ownerJobId?: string,
+  credentials?: { username: string; password: string },
 ): Promise<{ ok: true; url: string; status: number } | { ok: false; error: string }> {
   const expectedOrigin = originOfUrl(targetUrl);
   if (!expectedOrigin) return { ok: false, error: `无效的网址：${targetUrl}` };
-
-  const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, {
-    screenId,
-    ...(ownerJobId ? { ownerJobId } : {}),
-  });
   try {
-    return await session.withCurrentPage(async (page) => {
-      const cdp = await page.context().newCDPSession(page);
-      let supplied = 0;
-      let rejectedAfterSupply = false;
-      try {
-        await cdp.send("Fetch.enable", { handleAuthRequests: true, patterns: [{ urlPattern: "*" }] });
-        cdp.on("Fetch.requestPaused", (ev: { requestId: string }) => {
-          void cdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
-        });
-        cdp.on("Fetch.authRequired", (raw: unknown) => {
-          const ch = parseFetchAuthChallenge(raw);
-          const reqId = ch?.requestId ?? (raw as { requestId?: string })?.requestId;
-          if (!reqId) return;
-          if (ch && ch.origin === expectedOrigin && supplied === 0) {
-            supplied += 1;
-            void cdp.send("Fetch.continueWithAuth", {
-              requestId: reqId,
-              authChallengeResponse: { response: "ProvideCredentials", username, password },
-            }).catch(() => {});
-          } else {
-            if (supplied > 0) rejectedAfterSupply = true;
-            void cdp.send("Fetch.continueWithAuth", {
-              requestId: reqId,
-              authChallengeResponse: { response: "CancelAuth" },
-            }).catch(() => {});
-          }
-        });
-        const response = await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
-        const status = response?.status() ?? 0;
-        if (rejectedAfterSupply || status === 401 || status === 407) {
-          return { ok: false as const, error: `网站拒绝了提供的 HTTP 认证凭据（HTTP ${status || 401}）。` };
+    const monitor = getOrCreateMonitor(runtime, screenId);
+    await monitor.ensureConnected();
+    const page = monitor.currentPage();
+    if (!page) return { ok: false, error: "当前云桌面浏览器没有打开的页面。" };
+
+    if (!credentials) {
+      const currentUrl = page.url();
+      if (currentUrl.startsWith("chrome-error://")) return { ok: false, error: "页面仍停留在浏览器错误页，尚未完成 HTTP 认证。" };
+      if (monitor.cachedHttpAuth?.origin === expectedOrigin) return { ok: false, error: `页面仍处于 HTTP ${monitor.cachedHttpAuth.status} 认证状态，尚未通过认证。` };
+      const navStatus = await page.evaluate(pageFunction(() => {
+        const entry = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+        return typeof entry?.responseStatus === "number" ? entry.responseStatus : 0;
+      })).catch(() => 0);
+      if (navStatus === 401 || navStatus === 407) return { ok: false, error: `当前页面响应仍为 HTTP ${navStatus}，尚未通过认证。` };
+      return { ok: true, url: currentUrl, status: navStatus || 200 };
+    }
+
+    const cdp = await page.context().newCDPSession(page);
+    let supplied = 0;
+    let rejectedAfterSupply = false;
+    try {
+      await cdp.send("Fetch.enable", { handleAuthRequests: true, patterns: [{ urlPattern: "*" }] });
+      cdp.on("Fetch.requestPaused", (ev: { requestId: string }) => { void cdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {}); });
+      cdp.on("Fetch.authRequired", (ev: any) => {
+        const reqId = typeof ev?.requestId === "string" ? ev.requestId : undefined;
+        if (!reqId) return;
+        if (ev?.authChallenge?.origin === expectedOrigin && supplied === 0) {
+          supplied += 1;
+          void cdp.send("Fetch.continueWithAuth", { requestId: reqId, authChallengeResponse: { response: "ProvideCredentials", username: credentials.username, password: credentials.password } }).catch(() => {});
+        } else {
+          if (supplied > 0) rejectedAfterSupply = true;
+          void cdp.send("Fetch.continueWithAuth", { requestId: reqId, authChallengeResponse: { response: "CancelAuth" } }).catch(() => {});
         }
-        return { ok: true as const, url: page.url(), status };
-      } finally {
-        await cdp.send("Fetch.disable").catch(() => {});
-        await cdp.detach().catch(() => {});
-      }
-    });
+      });
+      const response = await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
+      const status = response?.status() ?? 0;
+      if (rejectedAfterSupply || status === 401 || status === 407) return { ok: false, error: `网站拒绝了提供的 HTTP 认证凭据（HTTP ${status || 401}）。` };
+      return { ok: true, url: page.url(), status };
+    } finally {
+      await cdp.send("Fetch.disable").catch(() => {});
+      await cdp.detach().catch(() => {});
+    }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  } finally {
-    await session.dispose();
   }
 }
 
@@ -992,76 +769,50 @@ export type BrowserUiPrepareResult =
   | { kind: "failed"; text: string }
   | { kind: "approval"; spec: BrowserUiApprovalSpec };
 
-/** 供 Router 和 Worker 共用的 desktop_browser_ui 准备逻辑。 */
 export async function prepareDesktopBrowserUi(
   runtime: HobRuntime,
   assistantId: string,
   screenId: string,
   params: Record<string, unknown>,
-  ownerJobId?: string,
 ): Promise<BrowserUiPrepareResult> {
   const action = typeof params.action === "string" ? params.action : "";
   const reason = typeof params.reason === "string" ? params.reason.trim() : "";
 
-  if (action === "inspect") {
-    const snap = await inspectBrowserNativeUi(runtime, assistantId, screenId, ownerJobId);
-    return { kind: "message", text: formatBrowserNativeUiState(snap) };
-  }
-
+  if (action === "inspect") return { kind: "message", text: formatBrowserNativeUiState(await inspectBrowserNativeUi(runtime, assistantId, screenId)) };
   if (action === "dismiss_fedcm") {
-    const res = await applyFedCmDecision(runtime, assistantId, screenId, { action: "dismiss" }, ownerJobId);
+    const res = await applyFedCmDecision(runtime, assistantId, screenId, { action: "dismiss" });
     return res.ok ? { kind: "message", text: res.summary } : { kind: "failed", text: res.error };
   }
+  if (!reason) return { kind: "failed", text: "请用 reason 一句话说明为什么要执行该操作。" };
 
+  const snap = await inspectBrowserNativeUi(runtime, assistantId, screenId);
   if (action === "request_fedcm") {
-    if (!reason) return { kind: "failed", text: "请用 reason 一句话说明为什么要进行联合登录。" };
-    const snap = await inspectBrowserNativeUi(runtime, assistantId, screenId, ownerJobId);
-    if (!snap.fedcm) {
-      return { kind: "failed", text: "当前页面没有正在等待的 FedCM 弹窗。先点击页面上的联合登录按钮，或用 action=inspect 核对页面状态。" };
-    }
+    if (!snap.fedcm) return { kind: "failed", text: "当前页面没有正在等待的 FedCM 弹窗。先点击页面上的联合登录按钮，或用 action=inspect 核对页面状态。" };
     return { kind: "approval", spec: buildFedCmApprovalSpec(snap.fedcm, snap.pageUrl, reason, screenId) };
   }
-
   if (action === "request_permission") {
-    if (!reason) return { kind: "failed", text: "请用 reason 一句话说明为什么要申请这些网页权限。" };
-    const rawPerms = Array.isArray(params.permissions) ? params.permissions : [];
-    const perms = rawPerms.filter((p): p is BrowserPermissionName => typeof p === "string" && ALLOWED_BROWSER_PERMISSIONS.includes(p as BrowserPermissionName));
-    if (!perms.length) {
-      return { kind: "failed", text: `请传入有效的 permissions 列表（可选：${ALLOWED_BROWSER_PERMISSIONS.join(", ")}）。` };
-    }
-    const setting = params.setting === "denied" ? "denied" : "granted";
-    const snap = await inspectBrowserNativeUi(runtime, assistantId, screenId, ownerJobId);
+    const perms = (Array.isArray(params.permissions) ? params.permissions : []).filter(
+      (p): p is BrowserPermissionName => typeof p === "string" && (ALLOWED_BROWSER_PERMISSIONS as readonly string[]).includes(p),
+    );
+    if (!perms.length) return { kind: "failed", text: `请传入有效的 permissions 列表（可选：${ALLOWED_BROWSER_PERMISSIONS.join(", ")}）。` };
     const targetOrigin = (typeof params.origin === "string" && originOfUrl(params.origin)) || snap.origin;
-    if (!targetOrigin) {
-      return { kind: "failed", text: "当前页面没有有效的 http(s) 站点源，请先打开目标网页或传入 origin。" };
-    }
-    return {
-      kind: "approval",
-      spec: buildPermissionApprovalSpec(targetOrigin, perms, setting, reason, snap.pageUrl, screenId),
-    };
+    if (!targetOrigin) return { kind: "failed", text: "当前页面没有有效的 http(s) 站点源，请先打开目标网页或传入 origin。" };
+    return { kind: "approval", spec: buildPermissionApprovalSpec(targetOrigin, perms, params.setting === "denied" ? "denied" : "granted", reason, snap.pageUrl, screenId) };
   }
-
   if (action === "request_http_auth") {
-    if (!reason) return { kind: "failed", text: "请用 reason 一句话说明为什么要进行 HTTP 认证。" };
-    const snap = await inspectBrowserNativeUi(runtime, assistantId, screenId, ownerJobId);
-    const targetUrl = (typeof params.url === "string" && params.url.trim()) || snap.pageUrl;
-    const origin = originOfUrl(targetUrl);
-    if (!origin) {
-      return { kind: "failed", text: "请传入有效的 http(s) 网址（url）用于 HTTP 认证。" };
-    }
-    const probed = await probeHttpAuthChallenge(runtime, assistantId, screenId, targetUrl, ownerJobId);
-    if (probed.error) return { kind: "failed", text: `探测 HTTP 认证失败：${probed.error}` };
-    if (probed.noChallenge || !probed.challenge) {
-      return { kind: "message", text: `访问 ${targetUrl} 没有触发 HTTP 认证弹窗（可能已认证或页面不需要 HTTP 认证）。` };
+    const challenge = snap.httpAuthChallenge;
+    if (!challenge) {
+      return {
+        kind: "failed",
+        text: snap.authErrorPage
+          ? "当前停在浏览器错误页，但未捕获到 401 响应头；请重新打开目标页面后再调 request_http_auth。"
+          : "当前打开的页面没有触发 HTTP 401/407 认证（为避免导走用户正在看的标签页，request_http_auth 不会主动跳转）。请先在浏览器打开目标页触发认证后再试。",
+      };
     }
     const candidates = runtime.plugins.hasCredentialProvider(assistantId)
-      ? await credentialCandidates(runtime, assistantId, targetUrl, undefined, targetUrl).catch(() => [])
+      ? await credentialCandidates(runtime, assistantId, challenge.url, undefined, challenge.url).catch(() => [])
       : [];
-    return {
-      kind: "approval",
-      spec: buildHttpAuthApprovalSpec(probed.challenge, targetUrl, reason, candidates, screenId),
-    };
+    return { kind: "approval", spec: buildHttpAuthApprovalSpec(challenge, reason, candidates, screenId) };
   }
-
   return { kind: "failed", text: `不支持的 action：${action}` };
 }

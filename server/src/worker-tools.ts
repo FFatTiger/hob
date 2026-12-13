@@ -359,7 +359,7 @@ export function registerDesktopBrowserUiTool(
       try {
         const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
         const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
-        const prepared = await prepareDesktopBrowserUi(runtime, assistantId, screenId, params ?? {}, ownerJobId);
+        const prepared = await prepareDesktopBrowserUi(runtime, assistantId, screenId, params ?? {});
         if (prepared.kind === "message") return ok(prepared.text);
         if (prepared.kind === "failed") {
           return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };

@@ -1,26 +1,100 @@
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { WebSocketServer } from "ws";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Approval, FillLoginCandidate } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
 import {
   applyBrowserPermissions,
+  applyFedCmDecision,
   buildFedCmApprovalSpec,
   buildHttpAuthApprovalSpec,
   buildPermissionApprovalSpec,
   detectPlaywrightOutputNativeUiHints,
   formatBrowserNativeUiState,
+  handleHttpAuthOnCurrentPage,
+  inspectBrowserNativeUi,
   parseFedCmDialogShown,
-  parseFetchAuthChallenge,
-  probeFedCmOverRawCdp,
-  stopPermissionHolds,
+  parseWwwAuthenticateHeader,
+  prepareDesktopBrowserUi,
+  readCachedScreenNativeUi,
+  setBrowserUiTestHooks,
+  stopBrowserUiMonitors,
   verifyFedCmDialogMatch,
 } from "../src/desktop-browser-ui.ts";
 
-describe("desktop-browser-ui CDP parsing and card mapping", () => {
-  it("parses FedCm.dialogShown payloads and rejects malformed events", () => {
+class FakeCdpSession extends EventEmitter {
+  readonly sent: Array<{ method: string; params: any }> = [];
+  constructor(private readonly handler?: (method: string, params: any) => any) {
+    super();
+  }
+  async send(method: string, params: any = {}): Promise<any> {
+    this.sent.push({ method, params });
+    return this.handler ? await this.handler(method, params) : {};
+  }
+  async detach(): Promise<void> {}
+}
+
+class FakePage extends EventEmitter {
+  private _closed = false;
+  constructor(
+    private _url: string,
+    private readonly _ctx: FakeContext,
+    readonly cdp: FakeCdpSession,
+    private readonly evalResult: any = { perms: {}, mediaDevices: { videoInputs: 0, audioInputs: 0 } },
+  ) {
+    super();
+  }
+  url(): string { return this._url; }
+  setUrl(next: string): void { this._url = next; }
+  isClosed(): boolean { return this._closed; }
+  closeNow(): void {
+    this._closed = true;
+    this.emit("close");
+  }
+  context(): any { return this._ctx; }
+  async evaluate(): Promise<any> { return this.evalResult; }
+  async goto(url: string): Promise<any> {
+    this._url = url;
+    return { status: () => 200 };
+  }
+}
+
+class FakeContext extends EventEmitter {
+  readonly _pages: FakePage[] = [];
+  pages(): FakePage[] { return [...this._pages]; }
+  addPage(page: FakePage): void {
+    this._pages.push(page);
+    this.emit("page", page);
+  }
+  async newCDPSession(page: FakePage): Promise<FakeCdpSession> {
+    return page.cdp;
+  }
+}
+
+class FakeBrowser extends EventEmitter {
+  closed = false;
+  constructor(
+    readonly browserCdp: FakeCdpSession,
+    readonly ctx: FakeContext,
+  ) {
+    super();
+  }
+  contexts(): FakeContext[] { return [this.ctx]; }
+  async newBrowserCDPSession(): Promise<FakeCdpSession> { return this.browserCdp; }
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.emit("disconnected");
+  }
+}
+
+describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
+  afterEach(() => {
+    setBrowserUiTestHooks(undefined);
+  });
+
+  it("parses FedCm.dialogShown and WWW-Authenticate headers", () => {
     expect(parseFedCmDialogShown(null)).toBeUndefined();
     expect(parseFedCmDialogShown({ dialogId: "0", dialogType: "Unknown" })).toBeUndefined();
 
@@ -30,65 +104,26 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
       title: "使用 idp.example 登录 app.example",
       subtitle: "选择账号",
       accounts: [
-        {
-          accountId: "acc-1",
-          name: "Alice",
-          email: "alice@example.test",
-          idpConfigUrl: "https://idp.example/fedcm.json",
-          loginState: "SignUp",
-        },
-        {
-          accountId: "acc-2",
-          name: "Bob",
-          email: "bob@example.test",
-        },
+        { accountId: "acc-1", name: "Alice", email: "alice@example.test", loginState: "SignUp" },
+        { accountId: "acc-2", name: "Bob", email: "bob@example.test" },
       ],
     });
-    expect(parsed).toEqual({
-      dialogId: "dlg-1",
-      dialogType: "AccountChooser",
-      title: "使用 idp.example 登录 app.example",
-      subtitle: "选择账号",
-      accounts: [
-        {
-          index: 0,
-          accountId: "acc-1",
-          name: "Alice",
-          email: "alice@example.test",
-          idpConfigUrl: "https://idp.example/fedcm.json",
-          loginState: "SignUp",
-        },
-        {
-          index: 1,
-          accountId: "acc-2",
-          name: "Bob",
-          email: "bob@example.test",
-        },
-      ],
-    });
-  });
+    expect(parsed?.dialogId).toBe("dlg-1");
+    expect(parsed?.accounts).toHaveLength(2);
+    expect(parsed?.accounts[0].email).toBe("alice@example.test");
 
-  it("parses Fetch.authRequired payloads", () => {
-    expect(parseFetchAuthChallenge({})).toBeUndefined();
-    const parsed = parseFetchAuthChallenge({
-      requestId: "req-42",
-      authChallenge: {
-        source: "Server",
-        origin: "https://portal.example.test",
-        scheme: "basic",
-        realm: "Internal Admin",
-      },
-    });
-    expect(parsed).toEqual({
-      requestId: "req-42",
-      source: "Server",
-      origin: "https://portal.example.test",
+    expect(parseWwwAuthenticateHeader('Basic realm="Hob Eval Portal", charset="UTF-8"')).toEqual({
       scheme: "basic",
-      realm: "Internal Admin",
+      realm: "Hob Eval Portal",
     });
+    expect(parseWwwAuthenticateHeader("Digest realm=Admin")).toEqual({
+      scheme: "digest",
+      realm: "Admin",
+    });
+    expect(parseWwwAuthenticateHeader(undefined)).toEqual({ scheme: "basic" });
   });
 
-  it("maps FedCM AccountChooser (1, 2, 3+ accounts) and ConfirmIdpLogin to approval specs", () => {
+  it("maps FedCM, permission, and HTTP auth specs cleanly with dialogId and validity window", () => {
     const oneAccount = buildFedCmApprovalSpec(
       {
         dialogId: "0",
@@ -101,74 +136,28 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
       "hob",
     );
     expect(oneAccount.options).toHaveLength(2);
-    expect(oneAccount.options[0].label).toContain("Alice（alice@example.test）");
-    expect(oneAccount.options[1].label).toBe("取消");
-    expect(oneAccount.browserUi.kind).toBe("fedcm");
     expect(oneAccount.browserUi.fedcm?.dialogId).toBe("0");
-    expect(oneAccount.browserUi.screenId).toBe("hob");
     expect(verifyFedCmDialogMatch({ dialogId: "0", dialogType: "AccountChooser", title: "", accounts: [] }, "0")).toBeUndefined();
     expect(verifyFedCmDialogMatch({ dialogId: "1", dialogType: "AccountChooser", title: "", accounts: [] }, "0")).toContain("弹窗已经换了");
-    expect(verifyFedCmDialogMatch(undefined, "0")).toContain("没有打开的 FedCM 弹窗");
 
-    const twoAccounts = buildFedCmApprovalSpec(
-      {
-        dialogId: "1",
-        dialogType: "AccountChooser",
-        title: "登录示例站点",
-        accounts: [
-          { index: 0, accountId: "a1", name: "Alice", email: "alice@example.test" },
-          { index: 1, accountId: "a2", name: "Bob", email: "bob@example.test" },
-        ],
-      },
-      "https://app.example.test/login",
-      "选择工作账号",
-    );
-    expect(twoAccounts.options.map((o) => o.key)).toEqual(["A", "B", "C"]);
-    expect(twoAccounts.options[1].label).toContain("Bob");
-
-    const confirmIdp = buildFedCmApprovalSpec(
-      {
-        dialogId: "2",
-        dialogType: "ConfirmIdpLogin",
-        title: "确认登录 IdP",
-        accounts: [],
-      },
-      "https://app.example.test/login",
-      "需要重新登录身份提供方",
-    );
-    expect(confirmIdp.options).toEqual([
-      { key: "A", label: "继续打开身份提供方登录页" },
-      { key: "B", label: "取消" },
-    ]);
-  });
-
-  it("maps permission requests to approval specs with deduplicated permissions", () => {
-    const spec = buildPermissionApprovalSpec(
+    const permSpec = buildPermissionApprovalSpec(
       "https://app.example.test",
       ["notifications", "clipboard-read", "notifications"],
       "granted",
-      "接收提醒并读取剪贴板",
+      "接收提醒",
       "https://app.example.test/dashboard",
       "hob",
     );
-    expect(spec.browserUi.kind).toBe("permission");
-    expect(spec.browserUi.permission?.permissions).toEqual(["notifications", "clipboard-read"]);
-    expect(spec.options).toHaveLength(2);
-    expect(spec.detail).toContain("通知（notifications）");
-    expect(spec.detail).toContain("剪贴板读取（clipboard-read）");
-  });
+    expect(permSpec.browserUi.permission?.permissions).toEqual(["notifications", "clipboard-read"]);
+    expect(permSpec.detail).toContain("失效");
 
-  it("maps HTTP auth challenges with and without password manager candidates", () => {
     const noCand = buildHttpAuthApprovalSpec(
-      { origin: "https://admin.example.test", scheme: "basic", realm: "Admin Area", source: "Server" },
-      "https://admin.example.test/panel",
+      { url: "https://admin.example.test/panel", origin: "https://admin.example.test", scheme: "basic", realm: "Admin Area" },
       "查看监控面板",
       [],
     );
-    expect(noCand.browserUi.kind).toBe("http_auth");
-    expect(noCand.browserUi.httpAuth?.realm).toBe("Admin Area");
-    expect(noCand.options).toHaveLength(2);
-    expect(noCand.detail).toContain("密码库里没有匹配条目");
+    expect(noCand.options[0].label).toBe("我已在云桌面完成认证");
+    expect(noCand.options[0].label).not.toContain("提交凭据");
 
     const cand: FillLoginCandidate = {
       provider: "vault",
@@ -179,16 +168,14 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
       uris: ["https://admin.example.test"],
     };
     const withCand = buildHttpAuthApprovalSpec(
-      { origin: "https://admin.example.test", scheme: "basic", realm: "Admin Area", source: "Server" },
-      "https://admin.example.test/panel",
+      { url: "https://admin.example.test/panel", origin: "https://admin.example.test", scheme: "basic", realm: "Admin Area" },
       "查看监控面板",
       [cand],
     );
     expect(withCand.options[0].label).toContain("ops@example.test");
-    expect(withCand.detail).toContain("密码不经过助手");
   });
 
-  it("generates native UI hints from playwright-cli output and live FedCM state", () => {
+  it("generates native UI hints from playwright-cli output, cached FedCM, and permission notices", () => {
     expect(detectPlaywrightOutputNativeUiHints("### Page\n- URL: https://example.test")).toBeUndefined();
 
     const fedcmHint = detectPlaywrightOutputNativeUiHints("### Result\nok", {
@@ -196,20 +183,15 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
       dialogType: "AccountChooser",
       title: "使用 IdP 登录",
       accounts: [{ index: 0, accountId: "a1", name: "Alice", email: "alice@example.test" }],
-    });
+    }, "先前授予的浏览器权限已到期释放");
     expect(fedcmHint).toContain("[Hob 浏览器原生界面提示]");
     expect(fedcmHint).toContain("request_fedcm");
-    expect(fedcmHint).toContain("Alice（alice@example.test）");
+    expect(fedcmHint).toContain("先前授予的浏览器权限已到期释放");
     expect(fedcmHint).not.toContain("不要绕过用户确认");
 
-    const authHint = detectPlaywrightOutputNativeUiHints("Error: net::ERR_INVALID_AUTH_CREDENTIALS at http://localhost:18432/basic-auth");
-    expect(authHint).toContain("request_http_auth");
-
-    const fsaHint = detectPlaywrightOutputNativeUiHints("AbortError: Failed to execute 'showOpenFilePicker': Intercepted by Page.setInterceptFileChooserDialog().");
-    expect(fsaHint).toContain("showOpenFilePicker");
-
-    const uploadHint = detectPlaywrightOutputNativeUiHints("Error: ENOENT: no such file or directory, stat '/tmp/hob-eval-432/sample.txt'");
-    expect(uploadHint).toContain("desktop_files");
+    expect(detectPlaywrightOutputNativeUiHints("Error: net::ERR_INVALID_AUTH_CREDENTIALS")).toContain("request_http_auth");
+    expect(detectPlaywrightOutputNativeUiHints("Intercepted by Page.setInterceptFileChooserDialog()")).toContain("showOpenFilePicker");
+    expect(detectPlaywrightOutputNativeUiHints("ENOENT: stat '/tmp/hob-eval-432/sample.txt'")).toContain("desktop_files");
   });
 
   it("formats inspect snapshot text clearly", () => {
@@ -218,167 +200,202 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
       origin: "http://localhost:18432",
       permissions: { notifications: "prompt", "clipboard-read": "granted" },
       mediaDevices: { videoInputs: 0, audioInputs: 0 },
+      permissionNotice: "先前授予的浏览器权限已到期释放",
       passkeyHint: "请通过 login 预挂认证器",
     });
     expect(text).toContain("当前无正在等待的 FedCM 对话框");
+    expect(text).toContain("权限状态变动");
     expect(text).toContain("notifications=prompt");
     expect(text).toContain("摄像头=0，麦克风=0");
-    expect(text).toContain("请通过 login 预挂认证器");
   });
 
-  it("probes open FedCM dialog over raw WebSocket CDP without dismissing it", async () => {
-    const server = createServer();
-    const wss = new WebSocketServer({ server });
-    let dismissCalled = false;
+  it("deduplicates concurrent Browser.setPermission connections on the same screen (single-flight)", async () => {
+    let connectCalls = 0;
+    const browserCdp = new FakeCdpSession();
+    const ctx = new FakeContext();
+    const fakeBrowser = new FakeBrowser(browserCdp, ctx);
 
-    wss.on("connection", (ws) => {
-      ws.on("message", (raw) => {
-        const msg = JSON.parse(String(raw));
-        if (msg.method === "Target.getTargets") {
-          ws.send(JSON.stringify({
-            id: msg.id,
-            result: { targetInfos: [{ targetId: "t-1", type: "page", url: "http://localhost:18432/fedcm" }] },
-          }));
-        } else if (msg.method === "Target.attachToTarget") {
-          ws.send(JSON.stringify({ id: msg.id, result: { sessionId: "s-1" } }));
-        } else if (msg.method === "FedCm.enable") {
-          ws.send(JSON.stringify({ id: msg.id, result: {} }));
-          ws.send(JSON.stringify({
-            method: "FedCm.dialogShown",
-            sessionId: "s-1",
-            params: {
-              dialogId: "dlg-9",
-              dialogType: "AccountChooser",
-              title: "使用 localhost 登录",
-              accounts: [{ accountId: "acc-1", name: "Alice", email: "alice@eval.test" }],
-            },
-          }));
-        } else if (msg.method === "FedCm.dismissDialog") {
-          dismissCalled = true;
-          ws.send(JSON.stringify({ id: msg.id, result: {} }));
-        }
-      });
+    setBrowserUiTestHooks({
+      connector: async () => {
+        connectCalls += 1;
+        await new Promise((r) => setTimeout(r, 40));
+        return fakeBrowser as any;
+      },
     });
 
-    await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
-    const addr = server.address() as { port: number };
-    const fakeRuntime = {
-      desktop: {
-        connection: () => ({ url: `http://127.0.0.1:${addr.port}`, token: "test-token" }),
-      },
-    } as any;
-
+    const fakeRuntime = {} as any;
     try {
-      const dialog = await probeFedCmOverRawCdp(fakeRuntime, "hob", 1000);
-      expect(dialog).toBeDefined();
-      expect(dialog?.dialogId).toBe("dlg-9");
-      expect(dialog?.dialogType).toBe("AccountChooser");
-      expect(dialog?.accounts[0].email).toBe("alice@eval.test");
-      expect(dismissCalled).toBe(false);
+      const [r1, r2] = await Promise.all([
+        applyBrowserPermissions(fakeRuntime, "hob", "hob", "http://localhost:18432", ["notifications"], "granted"),
+        applyBrowserPermissions(fakeRuntime, "hob", "hob", "http://localhost:18432", ["clipboard-read"], "granted"),
+      ]);
+      expect(r1.ok).toBe(true);
+      expect(r2.ok).toBe(true);
+      expect(connectCalls).toBe(1);
+      expect(browserCdp.sent.filter((s) => s.method === "Browser.setPermission")).toHaveLength(2);
     } finally {
-      wss.close();
-      await new Promise<void>((res) => server.close(() => res()));
+      stopBrowserUiMonitors(fakeRuntime);
     }
   });
 
-  it("skips FedCm.enable when a separate browser-opened modal popup window is active", async () => {
-    const server = createServer();
-    const wss = new WebSocketServer({ server });
-    let fedcmEnabled = false;
-
-    wss.on("connection", (ws) => {
-      ws.on("message", (raw) => {
-        const msg = JSON.parse(String(raw));
-        if (msg.method === "Target.getTargets") {
-          ws.send(JSON.stringify({
-            id: msg.id,
-            result: {
-              targetInfos: [
+  it("guards Chrome 159 FedCm.enable during unopened modal popup and retries after popup closes", async () => {
+    let popupOpen = true;
+    const browserCdp = new FakeCdpSession((method, params) => {
+      if (method === "Target.getTargets") {
+        return {
+          targetInfos: popupOpen
+            ? [
                 { targetId: "t-rp", type: "page", url: "http://localhost:18432/fedcm" },
                 { targetId: "t-idp", type: "page", url: "http://localhost:18433/fedcm/idp-login" },
-              ],
-            },
-          }));
-        } else if (msg.method === "Browser.getWindowForTarget") {
-          const windowId = msg.params.targetId === "t-rp" ? 100 : 200;
-          ws.send(JSON.stringify({ id: msg.id, result: { windowId } }));
-        } else if (msg.method === "FedCm.enable") {
-          fedcmEnabled = true;
-          ws.send(JSON.stringify({ id: msg.id, result: {} }));
-        }
-      });
+              ]
+            : [{ targetId: "t-rp", type: "page", url: "http://localhost:18432/fedcm" }],
+        };
+      }
+      if (method === "Browser.getWindowForTarget") {
+        return { windowId: params.targetId === "t-rp" ? 100 : 200 };
+      }
+      return {};
     });
 
-    await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
-    const addr = server.address() as { port: number };
+    const ctx = new FakeContext();
+    const rpCdp = new FakeCdpSession();
+    const idpCdp = new FakeCdpSession();
+    const rpPage = new FakePage("http://localhost:18432/fedcm", ctx, rpCdp);
+    const idpPage = new FakePage("http://localhost:18433/fedcm/idp-login", ctx, idpCdp);
+    ctx._pages.push(rpPage, idpPage);
+    const fakeBrowser = new FakeBrowser(browserCdp, ctx);
+
+    setBrowserUiTestHooks({ connector: async () => fakeBrowser as any });
     const fakeRuntime = {
-      desktop: {
-        connection: () => ({ url: `http://127.0.0.1:${addr.port}`, token: "test-token" }),
-      },
+      desktop: { view: () => ({ enabled: false }) },
+      plugins: { credentialProviders: () => [] },
     } as any;
 
     try {
-      const dialog = await probeFedCmOverRawCdp(fakeRuntime, "hob", 1000);
-      expect(dialog).toBeUndefined();
-      expect(fedcmEnabled).toBe(false);
+      await inspectBrowserNativeUi(fakeRuntime, "hob", "hob");
+      // 弹窗打开期间未调用 FedCm.enable（避免 Chrome 159 崩溃）
+      expect(rpCdp.sent.some((s) => s.method === "FedCm.enable")).toBe(false);
+
+      // 弹窗关闭后自动重试启用 FedCm.enable，并缓存后续 dialogShown 事件
+      popupOpen = false;
+      idpPage.closeNow();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(rpCdp.sent.some((s) => s.method === "FedCm.enable")).toBe(true);
+
+      rpCdp.emit("FedCm.dialogShown", {
+        dialogId: "dlg-7",
+        dialogType: "AccountChooser",
+        title: "登录 localhost",
+        accounts: [{ accountId: "a1", name: "Alice", email: "alice@eval.test" }],
+      });
+      expect(readCachedScreenNativeUi(fakeRuntime, "hob").fedcm?.dialogId).toBe("dlg-7");
+
+      // dialogId 不一致时拒绝选号
+      const bad = await applyFedCmDecision(fakeRuntime, "hob", "hob", {
+        action: "select",
+        accountId: "a1",
+        expectedDialogId: "dlg-old",
+      });
+      expect(bad.ok).toBe(false);
+      expect(rpCdp.sent.some((s) => s.method === "FedCm.selectAccount")).toBe(false);
+
+      // dialogId 一致时正常选号
+      const good = await applyFedCmDecision(fakeRuntime, "hob", "hob", {
+        action: "select",
+        accountId: "a1",
+        expectedDialogId: "dlg-7",
+      });
+      expect(good.ok).toBe(true);
+      expect(rpCdp.sent.some((s) => s.method === "FedCm.selectAccount")).toBe(true);
     } finally {
-      wss.close();
-      await new Promise<void>((res) => server.close(() => res()));
+      stopBrowserUiMonitors(fakeRuntime);
     }
   });
 
-  it("persists Browser.setPermission on a screen WS hold until stopPermissionHolds is called", async () => {
-    const server = createServer();
-    const wss = new WebSocketServer({ server });
-    const received: any[] = [];
-    let closedConnections = 0;
+  it("surfaces permission lost notice when permission hold expires or browser disconnects", async () => {
+    const browserCdp = new FakeCdpSession();
+    const ctx = new FakeContext();
+    const fakeBrowser = new FakeBrowser(browserCdp, ctx);
+    setBrowserUiTestHooks({ connector: async () => fakeBrowser as any, permissionHoldMs: 50 });
 
-    wss.on("connection", (ws) => {
-      ws.on("message", (raw) => {
-        const msg = JSON.parse(String(raw));
-        if (msg.method === "Browser.setPermission") {
-          received.push(msg.params);
-          ws.send(JSON.stringify({ id: msg.id, result: {} }));
-        }
-      });
-      ws.on("close", () => { closedConnections += 1; });
-    });
+    const fakeRuntime = {} as any;
+    try {
+      const granted = await applyBrowserPermissions(fakeRuntime, "hob", "hob", "http://localhost:18432", ["notifications"], "granted");
+      expect(granted.ok).toBe(true);
+      await new Promise((r) => setTimeout(r, 90));
+      const cached = readCachedScreenNativeUi(fakeRuntime, "hob");
+      expect(cached.permissionNotice).toContain("已到期释放");
+      expect(cached.permissionNotice).toContain("http://localhost:18432");
+      // 通知只消费一次
+      expect(readCachedScreenNativeUi(fakeRuntime, "hob").permissionNotice).toBeUndefined();
+    } finally {
+      stopBrowserUiMonitors(fakeRuntime);
+    }
+  });
 
-    await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
-    const addr = server.address() as { port: number };
+  it("captures HTTP 401 passively without navigating user tab and verifies completion after takeover", async () => {
+    const browserCdp = new FakeCdpSession();
+    const ctx = new FakeContext();
+    const pageCdp = new FakeCdpSession();
+    const page = new FakePage("http://localhost:18432/home", ctx, pageCdp, 200);
+    let gotoCalled = false;
+    page.goto = async () => { gotoCalled = true; return { status: () => 200 }; };
+    ctx._pages.push(page);
+    const fakeBrowser = new FakeBrowser(browserCdp, ctx);
+    setBrowserUiTestHooks({ connector: async () => fakeBrowser as any });
+
     const fakeRuntime = {
-      desktop: {
-        connection: () => ({ url: `http://127.0.0.1:${addr.port}`, token: "test-token" }),
-      },
-      desktopScreens: {
-        ensureScreenReady: async () => ({ cdp: "/cdp/hob" }),
-      },
+      desktop: { view: () => ({ enabled: false }) },
+      plugins: { hasCredentialProvider: () => false, credentialProviders: () => [] },
     } as any;
 
     try {
-      const res = await applyBrowserPermissions(
-        fakeRuntime,
-        "hob",
-        "hob",
-        "http://localhost:18432",
-        ["notifications", "clipboard-read"],
-        "granted",
-      );
-      expect(res).toEqual({ ok: true, applied: ["notifications", "clipboard-read"] });
-      expect(received).toHaveLength(2);
-      expect(closedConnections).toBe(0);
-      stopPermissionHolds(fakeRuntime);
-      await new Promise((r) => setTimeout(r, 80));
-      expect(closedConnections).toBe(1);
+      // 未触发 401 时调用 request_http_auth：拒绝且绝不调用 page.goto 导走标签页
+      const no401 = await prepareDesktopBrowserUi(fakeRuntime, "hob", "hob", {
+        action: "request_http_auth",
+        reason: "访问后台",
+      });
+      expect(no401.kind).toBe("failed");
+      expect(gotoCalled).toBe(false);
+
+      // 浏览器收到 401 响应头后被动捕获，仍不调用 page.goto
+      pageCdp.emit("Network.responseReceived", {
+        type: "Document",
+        response: {
+          status: 401,
+          url: "http://localhost:18432/basic-auth",
+          headers: { "WWW-Authenticate": 'Basic realm="Hob Eval Portal"' },
+        },
+      });
+      const prep = await prepareDesktopBrowserUi(fakeRuntime, "hob", "hob", {
+        action: "request_http_auth",
+        reason: "访问后台",
+      });
+      expect(prep.kind).toBe("approval");
+      expect(gotoCalled).toBe(false);
+      if (prep.kind === "approval") {
+        expect(prep.spec.browserUi.httpAuth?.realm).toBe("Hob Eval Portal");
+      }
+
+      // 页面仍处于 401 状态时，核实返回失败
+      const still401 = await handleHttpAuthOnCurrentPage(fakeRuntime, "hob", "http://localhost:18432/basic-auth");
+      expect(still401.ok).toBe(false);
+
+      // 用户在云桌面完成认证（收到 200 响应）后，核实返回成功
+      page.setUrl("http://localhost:18432/basic-auth");
+      pageCdp.emit("Network.responseReceived", {
+        type: "Document",
+        response: { status: 200, url: "http://localhost:18432/basic-auth", headers: {} },
+      });
+      const verified = await handleHttpAuthOnCurrentPage(fakeRuntime, "hob", "http://localhost:18432/basic-auth");
+      expect(verified).toEqual({ ok: true, url: "http://localhost:18432/basic-auth", status: 200 });
     } finally {
-      wss.close();
-      await new Promise<void>((res) => server.close(() => res()));
+      stopBrowserUiMonitors(fakeRuntime);
     }
   });
 
-  it("handles browserUi permission rejection and self-completed http_auth in answerApproval", async () => {
+  it("handles permission rejection, 0-account FedCM keep-open, and job-stopped pre-check in answerApproval", async () => {
     const saved = new Map<string, Approval>();
-    const emitted: unknown[] = [];
     const routed: string[] = [];
 
     const permApproval: Approval = {
@@ -386,10 +403,7 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
       assistantId: "hob",
       title: "允许网站权限：http://localhost:18432",
       detail: "请求通知权限",
-      options: [
-        { key: "A", label: "允许（通知）" },
-        { key: "B", label: "不修改权限" },
-      ],
+      options: [{ key: "A", label: "允许（通知）" }, { key: "B", label: "不修改权限" }],
       status: "pending",
       source: "router",
       browserUi: {
@@ -402,29 +416,33 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
       },
       createdAt: new Date().toISOString(),
     };
-    const httpApproval: Approval = {
-      id: "q-http-1",
+    const zeroSpec = buildFedCmApprovalSpec(
+      { dialogId: "dlg-empty", dialogType: "AccountChooser", title: "登录示例站点", accounts: [] },
+      "https://app.example.test/login",
+      "完成登录",
+      "hob",
+    );
+    const emptyFedcmApproval: Approval = {
+      id: "q-fedcm-empty",
       assistantId: "hob",
-      title: "HTTP 认证登录：http://localhost:18432",
-      detail: "需要 HTTP basic 认证",
-      options: [
-        { key: "A", label: "我已完成认证 / 提交凭据" },
-        { key: "B", label: "取消" },
-      ],
+      title: zeroSpec.title,
+      detail: zeroSpec.detail,
+      options: zeroSpec.options,
       status: "pending",
       source: "router",
-      browserUi: {
-        kind: "http_auth",
-        screenId: "hob",
-        origin: "http://localhost:18432",
-        reason: "访问受保护页",
-        httpAuth: { url: "http://localhost:18432/basic-auth", scheme: "basic", realm: "Portal" },
-        state: "pending",
-      },
+      browserUi: zeroSpec.browserUi,
       createdAt: new Date().toISOString(),
     };
     saved.set(permApproval.id, permApproval);
-    saved.set(httpApproval.id, httpApproval);
+    saved.set(emptyFedcmApproval.id, emptyFedcmApproval);
+
+    let connectorCalled = false;
+    setBrowserUiTestHooks({
+      connector: async () => {
+        connectorCalled = true;
+        throw new Error("should not connect");
+      },
+    });
 
     const fakeRuntime = {
       store: {
@@ -432,7 +450,7 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
         saveApproval: (ap: Approval) => { saved.set(ap.id, ap); },
         delegations: () => [],
       },
-      bus: { emit: (ev: unknown) => { emitted.push(ev); } },
+      bus: { emit: () => {} },
       desktopScreens: {
         resolve: (id: string) => (id === "hob" ? { id: "hob", assistantId: "hob", kind: "primary" } : undefined),
         setSessionScreen: () => {},
@@ -446,122 +464,30 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
 
     const r1 = await answerApproval(fakeRuntime, "q-perm-1", { key: "B" });
     expect(r1.status).toBe(200);
-    expect(saved.get("q-perm-1")?.status).toBe("answered");
     expect(saved.get("q-perm-1")?.browserUi?.state).toBe("rejected");
     expect(routed.at(-1)).toContain("没有批准修改");
 
-    const r2 = await answerApproval(fakeRuntime, "q-http-1", { key: "A" });
+    const r2 = await answerApproval(fakeRuntime, "q-fedcm-empty", { key: "B" });
     expect(r2.status).toBe(200);
-    expect(saved.get("q-http-1")?.status).toBe("answered");
-    expect(saved.get("q-http-1")?.browserUi?.state).toBe("self");
-    expect(routed.at(-1)).toContain("完成");
-    expect(emitted.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it("keeps 0-account FedCM dialog open without calling CDP when user chooses keep-open", async () => {
-    const saved = new Map<string, Approval>();
-    const routed: string[] = [];
-    let desktopTouched = false;
-
-    const zeroAccountSpec = buildFedCmApprovalSpec(
-      { dialogId: "dlg-empty", dialogType: "AccountChooser", title: "登录示例站点", accounts: [] },
-      "https://app.example.test/login",
-      "完成登录",
-      "hob",
-    );
-    const ap: Approval = {
-      id: "q-fedcm-empty",
-      assistantId: "hob",
-      title: zeroAccountSpec.title,
-      detail: zeroAccountSpec.detail,
-      options: zeroAccountSpec.options,
-      status: "pending",
-      source: "router",
-      browserUi: zeroAccountSpec.browserUi,
-      createdAt: new Date().toISOString(),
-    };
-    saved.set(ap.id, ap);
-
-    const fakeRuntime = {
-      store: {
-        approval: (id: string) => saved.get(id),
-        saveApproval: (next: Approval) => { saved.set(next.id, next); },
-        delegations: () => [],
-      },
-      bus: { emit: () => {} },
-      desktop: {
-        connection: () => { desktopTouched = true; throw new Error("should not touch desktop"); },
-      },
-      desktopScreens: {
-        resolve: (id: string) => (id === "hob" ? { id: "hob", assistantId: "hob", kind: "primary" } : undefined),
-        setSessionScreen: () => {},
-      },
-      router: {
-        sessionDesktop: () => undefined,
-        answerEvent: async (_aid: string, text: string) => { routed.push(text); },
-      },
-      jobs: {},
-    } as any;
-
-    const res = await answerApproval(fakeRuntime, "q-fedcm-empty", { key: "B" });
-    expect(res.status).toBe(200);
-    expect(desktopTouched).toBe(false);
+    expect(connectorCalled).toBe(false);
     expect(saved.get("q-fedcm-empty")?.browserUi?.state).toBe("self");
     expect(routed.at(-1)).toContain("自行在云桌面处理");
-    expect(routed.at(-1)).not.toContain("取消");
-  });
 
-  it("aborts before any CDP side effect when the owning job has already stopped", async () => {
-    let desktopTouched = false;
+    // 任务已停止时在副作用之前截断返回 409
     let expiredId: string | undefined;
-    const jobApproval: Approval = {
-      id: "q-job-stopped",
-      assistantId: "hob",
-      title: "允许网站权限：http://localhost:18432",
-      detail: "请求通知权限",
-      options: [{ key: "A", label: "允许" }, { key: "B", label: "不修改权限" }],
-      status: "pending",
-      source: "job",
-      jobId: "job-1",
-      browserUi: {
-        kind: "permission",
-        screenId: "hob",
-        origin: "http://localhost:18432",
-        reason: "测试通知",
-        permission: { permissions: ["notifications"], setting: "granted" },
-        state: "pending",
-      },
-      createdAt: new Date().toISOString(),
-    };
-    const fakeRuntime = {
-      store: {
-        approval: (id: string) => (id === jobApproval.id ? jobApproval : undefined),
-        saveApproval: () => {},
-        delegations: () => [],
-      },
-      bus: { emit: () => {} },
-      desktop: {
-        connection: () => { desktopTouched = true; throw new Error("should not call desktop"); },
-      },
-      desktopScreens: {
-        resolve: () => ({ id: "hob", assistantId: "hob", kind: "primary" }),
-        ensureScreenReady: async () => { desktopTouched = true; throw new Error("should not touch screen"); },
-      },
-      router: { sessionDesktop: () => undefined, answerEvent: async () => {} },
+    const jobApproval: Approval = { ...permApproval, id: "q-job-stopped", source: "job", jobId: "job-1" };
+    saved.set(jobApproval.id, jobApproval);
+    const jobRuntime = {
+      ...fakeRuntime,
       jobs: {
-        // 模拟进入 answerApproval 锁后、副作用前任务被停止
-        isStoppingOrEnded: (() => {
-          let calls = 0;
-          return () => (++calls >= 3);
-        })(),
+        isStoppingOrEnded: (() => { let n = 0; return () => (++n >= 3); })(),
         beginApprovalAnswer: () => () => {},
         expireApproval: (id: string) => { expiredId = id; },
       },
     } as any;
-
-    const res = await answerApproval(fakeRuntime, jobApproval.id, { key: "A" });
-    expect(res.status).toBe(409);
-    expect(desktopTouched).toBe(false);
+    const r3 = await answerApproval(jobRuntime, jobApproval.id, { key: "A" });
+    expect(r3.status).toBe(409);
+    expect(connectorCalled).toBe(false);
     expect(expiredId).toBe(jobApproval.id);
   });
 

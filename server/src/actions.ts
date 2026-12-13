@@ -17,7 +17,12 @@ import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
-import { applyBrowserPermissions, applyFedCmDecision, authenticateHttpAuthViaCdp, formatPermissionNames } from "./desktop-browser-ui.ts";
+import {
+  applyBrowserPermissions,
+  applyFedCmDecision,
+  formatPermissionNames,
+  handleHttpAuthOnCurrentPage,
+} from "./desktop-browser-ui.ts";
 import { DesktopScreenError } from "./desktop-screens.ts";
 import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
 import { disposePasskeySessionByKey, type PasskeyOutcome } from "./passkey.ts";
@@ -1477,7 +1482,6 @@ async function answerDesktopScreenDeleteApproval(
   return { status: 200, body: { approval: answered } };
 }
 
-/** 答复审批卡：记答案、写 always 规则、叫醒阻塞的 Worker 或把答案推回 Router。 */
 /** 浏览器原生界面批准卡（FedCM / 网页权限 / HTTP 基本认证）的答复与执行。密码不进审批记录或模型消息。 */
 async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, input: AnswerApprovalBody): Promise<ActionResult> {
   const browserUi = approval.browserUi;
@@ -1489,7 +1493,6 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
   const earlyCancelled = cancelIfJobStopped(runtime, approval);
   if (earlyCancelled) return earlyCancelled;
 
-  const ownerJobId = approval.source === "job" ? approval.jobId : undefined;
   let nextUi = { ...browserUi };
   let reply: string;
   let approvedScreenId: string | undefined;
@@ -1503,7 +1506,7 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
     if (fedcm.dialogType === "ConfirmIdpLogin") {
       if (option.key === "A") {
         approvedScreenId = screenId;
-        const res = await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "confirm_idp_login", expectedDialogId: fedcm.dialogId }, ownerJobId);
+        const res = await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "confirm_idp_login", expectedDialogId: fedcm.dialogId });
         if (res.ok) {
           nextUi = { ...nextUi, state: "done", result: "已确认继续" };
           reply = res.summary;
@@ -1512,14 +1515,14 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           reply = `用户批准继续联合登录，但执行失败：${res.error}`;
         }
       } else {
-        await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId }, ownerJobId);
+        await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId });
         nextUi = { ...nextUi, state: "rejected", result: "已取消" };
         reply = `用户取消了 ${browserUi.origin} 的联合登录确认。`;
       }
     } else if (fedcm.dialogType === "Error") {
       if (option.key === "A") {
         approvedScreenId = screenId;
-        const res = await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId }, ownerJobId);
+        const res = await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId });
         nextUi = { ...nextUi, state: res.ok ? "done" : "failed", result: res.ok ? "已关闭提示" : res.error };
         reply = res.ok ? res.summary : `关闭联合登录提示失败：${res.error}`;
       } else {
@@ -1527,7 +1530,6 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
         reply = "用户选择保持联合登录提示打开，自行在云桌面查看。";
       }
     } else {
-      // AccountChooser / AutoReauthn
       const selectedAccount = option.key === "A"
         ? fedcm.accounts[0]
         : option.key === "B" && fedcm.accounts.length >= 2
@@ -1535,15 +1537,14 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           : undefined;
       if (!selectedAccount) {
         if (fedcm.accounts.length === 0 && option.key === "A") {
-          await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId }, ownerJobId);
+          await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId });
           nextUi = { ...nextUi, state: "done", result: "已关闭弹窗" };
           reply = "已关闭 FedCM 弹窗。";
         } else if (fedcm.accounts.length === 0) {
-          // 0 个账号时选「保持打开」：不动浏览器弹窗，交给用户自行在云桌面处理
           nextUi = { ...nextUi, state: "self", result: "由用户自行处理" };
           reply = `用户选择保持 ${browserUi.origin} 的 FedCM 弹窗打开，自行在云桌面处理。`;
         } else {
-          await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId }, ownerJobId);
+          await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId });
           nextUi = { ...nextUi, state: "rejected", result: "已取消" };
           reply = `用户取消了 ${browserUi.origin} 的联合登录账号选择。`;
         }
@@ -1554,7 +1555,6 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           approval.assistantId,
           screenId,
           { action: "select", accountId: selectedAccount.accountId, accountIndex: selectedAccount.index, expectedDialogId: fedcm.dialogId },
-          ownerJobId,
         );
         if (res.ok) {
           nextUi = {
@@ -1587,12 +1587,15 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
         browserUi.origin,
         perm.permissions,
         perm.setting,
-        ownerJobId,
       );
       if (res.ok) {
         const settingText = perm.setting === "denied" ? "已拒绝" : "已允许";
-        nextUi = { ...nextUi, state: "done", result: `${settingText}：${label}` };
-        reply = `用户已批准，Hob 已将 ${browserUi.origin} 的浏览器权限（${label}）设为 ${perm.setting}。请重试页面操作或刷新检查权限状态。`;
+        nextUi = {
+          ...nextUi,
+          state: "done",
+          result: `${settingText}：${label}（约 ${res.expiresInMinutes} 分钟有效，断开即失效）`,
+        };
+        reply = `用户已批准，Hob 已将 ${browserUi.origin} 的浏览器权限（${label}）设为 ${perm.setting}（由当前会话持有，空闲约 ${res.expiresInMinutes} 分钟或浏览器断开后会失效）。请重试页面操作或刷新检查权限状态。`;
       } else {
         nextUi = { ...nextUi, state: "failed", result: res.error };
         reply = `用户批准了权限设置，但浏览器设置失败：${res.error}`;
@@ -1630,7 +1633,7 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
               nextUi = { ...nextUi, state: "failed", result: "凭据条目缺少用户名或密码" };
               reply = `用户批准了 ${browserUi.origin} 的 HTTP 认证，但该密码库条目缺少用户名或密码。`;
             } else {
-              const res = await authenticateHttpAuthViaCdp(runtime, approval.assistantId, checked.screenId, auth.url, username, password, ownerJobId);
+              const res = await handleHttpAuthOnCurrentPage(runtime, checked.screenId, auth.url, { username, password });
               if (res.ok) {
                 nextUi = { ...nextUi, httpAuth: { ...auth, chosenId: candidateId(chosenCandidate), username }, state: "done", result: `已通过 HTTP 认证（${username}）` };
                 reply = `用户批准了 HTTP 认证，Hob 已用账号「${username}」完成 ${res.url} 的浏览器认证（HTTP ${res.status}）。请继续查看页面内容。`;
@@ -1646,20 +1649,14 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           }
         }
       } else {
-        const providedUser = typeof input.username === "string" ? input.username.trim() : "";
-        const providedPass = typeof input.password === "string" ? input.password : "";
-        if (providedUser && providedPass) {
-          const res = await authenticateHttpAuthViaCdp(runtime, approval.assistantId, checked.screenId, auth.url, providedUser, providedPass, ownerJobId);
-          if (res.ok) {
-            nextUi = { ...nextUi, httpAuth: { ...auth, username: providedUser }, state: "done", result: `已通过 HTTP 认证（${providedUser}）` };
-            reply = `用户已提供凭据，Hob 已用账号「${providedUser}」完成 ${res.url} 的浏览器 HTTP 认证（HTTP ${res.status}）。请继续查看页面内容。`;
-          } else {
-            nextUi = { ...nextUi, state: "failed", result: res.error };
-            reply = `用户提供了 HTTP 认证凭据，但网站未通过认证：${res.error}`;
-          }
+        // 无密码库候选：核实页面确实已离开 401 / 错误页，再通知模型继续
+        const verified = await handleHttpAuthOnCurrentPage(runtime, checked.screenId, auth.url);
+        if (verified.ok) {
+          nextUi = { ...nextUi, state: "self", result: "已在云桌面通过认证" };
+          reply = `已核实 ${verified.url} 已离开 401（HTTP ${verified.status}），用户在云桌面完成了 HTTP 认证，请继续查看页面。`;
         } else {
-          nextUi = { ...nextUi, state: "self", result: "用户已在浏览器完成认证" };
-          reply = `用户确认已在云桌面浏览器完成 ${auth.url} 的 HTTP 认证，请重新查看页面。`;
+          nextUi = { ...nextUi, state: "failed", result: verified.error };
+          reply = `用户点击了已完成 HTTP 认证，但核实页面未通过：${verified.error}`;
         }
       }
     }

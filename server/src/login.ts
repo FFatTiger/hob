@@ -4,26 +4,50 @@ import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, L
 import type { HobRuntime } from "./runtime.ts";
 import { desktopProfile, DesktopToolSession, openDesktopBrowserScreen, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
 import { readLoginAuto, saveLoginAuto } from "./login-auto.ts";
+import {
+  canUseForPasskeyLogin,
+  canUseForPasswordLogin,
+  canUseForTotpLogin,
+  clearLoginSuccessCache,
+  formatUnavailableNote,
+  groupFillCandidates,
+  queryCredentialCandidates,
+  rememberLoginSuccess,
+  resolveEntryProvider,
+  selectEntryProviders,
+  summarizeInapplicablePasswordCandidates,
+  summarizeQueryFailure,
+  summarizeRequestedProviderFailure,
+  type CredentialQueryIntent,
+  type CredentialQueryOptions,
+  type CredentialQueryResult,
+} from "./login-credentials.ts";
 import { PasskeySession, fromCdpCredential, passkeyWaitMs, trackPasskeySession, type PasskeyOutcome } from "./passkey.ts";
 import { totpCode } from "./totp.ts";
 import {
-  URI_MATCH_BASE_DOMAIN,
-  URI_MATCH_NEVER,
   credentialUriText,
   displayHostOf,
-  effectiveMatchMode,
-  hasActiveUri,
-  hostPortOf,
-  hostnameOf,
   hostsMatch,
   matchCandidateUris,
-  normalizeCredentialUris,
   parseUrl,
   portOfUrl,
   urisMatchUrl,
 } from "./uri-match.ts";
 
-export { hostsMatch };
+export {
+  canUseForPasskeyLogin,
+  canUseForPasswordLogin,
+  canUseForTotpLogin,
+  groupFillCandidates,
+  hostsMatch,
+  queryCredentialCandidates,
+  rememberLoginSuccess,
+  resolveEntryProvider,
+  selectEntryProviders,
+  type CredentialQueryIntent,
+  type CredentialQueryOptions,
+  type CredentialQueryResult,
+};
 
 /** login 工具的说明（单聊、群和任务同一句）：只写做什么、参数怎么填。有凭据插件时 Hob 看过页面和密码管理器以后决定出哪张卡。 */
 export const LOGIN_DESCRIPTION = "登录云桌面浏览器里当前打开的网站，先打开网站的登录页再调用。用户的密码管理器里存了这个网站的账号时，Hob 核对网址、请用户批准后，把账号和密码直接填进页面；没存的，请用户在卡片上填一次，存进密码管理器再填；页面要扫码、第三方账号这类只能用户本人完成的，请用户在云桌面里自己登录；网站要两步验证码的也交给 login：密码管理器里存了两步验证密钥、插件开了「代填两步验证码」时 Hob 算出验证码填好，填不了时出卡请用户自己填，卡上写明原因。网站要用通行密钥或安全密钥登录的也交给 login：密码管理器里存了这条登录的通行密钥、插件开了「使用通行密钥」时 Hob 出批准卡，批准后把通行密钥挂到页面上，你点登录或验证按钮，网站发起验证时由 Hob 回应，验证完 Hob 把通行密钥摘掉；没存通行密钥或没开开关时出卡请用户自己登录，卡上写明原因。密码不经过你。填好以后由你点登录按钮；分两步的登录页（先填用户名、点下一步才出密码框），点完下一步再调一次。site 写网站网址或名称，比如 forum.example.net 或「Example 论坛」；同一个网站存了几个账号时，account 写要用的用户名或邮箱，不确定就不填，用户在卡上选；reason 一句话写为什么要登录，显示在卡上；self 填 true 时不填账号，直接请用户在云桌面里自己登录。";
@@ -51,6 +75,21 @@ export interface LoginDesktopTarget {
   place?: Place;
   /** 可选：调用方在异步步骤后复核会话是否已切屏或屏幕已失效，避免对旧屏继续操作或出卡。 */
   assertScreenUnchanged?: () => void;
+}
+export interface LoginDecisionOptions {
+  passkey?: boolean;
+  place?: Place;
+  screenId?: string;
+  ownerJobId?: string;
+  assertScreenUnchanged?: () => void;
+  /** 显式限定只从指定凭据提供者查询（不可用时绝不擅自换库） */
+  providerId?: string;
+  /** 本流程中用户已明确选过的候选（仅同授权边界内用于排序，不扩大授权） */
+  preferredCandidate?: { provider: string; id: string };
+  /** 可选页签/文档上下文键，用于收窄上次成功来源的复用边界 */
+  tabKey?: string;
+  /** 单个凭据提供者的独立查询超时（毫秒） */
+  timeoutMs?: number;
 }
 
 /**
@@ -88,7 +127,7 @@ export function assertScreenBelongsToAssistant(runtime: HobRuntime, assistantId:
   }
 }
 
-/** 删屏或归档助手时清掉该屏幕的短时登录复用与无框缓存，避免内存残留。 */
+/** 删屏或归档助手时清掉该屏幕的短时登录复用、无框缓存与上次成功来源提示，避免内存残留。 */
 export function clearLoginScreenCache(runtime: HobRuntime, screenId: string): void {
   const prefix = `${screenId}:`;
   for (const store of [recentAllowed.get(runtime), noFieldsSeen.get(runtime)]) {
@@ -97,6 +136,7 @@ export function clearLoginScreenCache(runtime: HobRuntime, screenId: string): vo
       if (key.startsWith(prefix)) store.delete(key);
     }
   }
+  clearLoginSuccessCache(runtime, screenId);
 }
 
 function desktopSessionOptions(screenId: string, ownerJobId?: string): { screenId: string; ownerJobId?: string } {
@@ -246,88 +286,47 @@ export async function inspectCurrentPage(runtime: HobRuntime, assistantId: strin
 
 const inspect = inspectCurrentPage;
 
-/** 判断助手传进来的 site 是否指向当前打开的页面：只在这种情况下把完整 pageUrl 也用于候选查找（例如精确/正则/带端口匹配）。 */
-function siteRefersToPage(site: string, pageUrl: string): boolean {
-  const parsedSite = parseUrl(site);
-  const parsedPage = parseUrl(pageUrl);
-  if (!parsedSite || !parsedPage) return false;
-  const siteHost = parsedSite.hostname.toLowerCase().replace(/\.$/, "");
-  const pageHost = parsedPage.hostname.toLowerCase().replace(/\.$/, "");
-  if (!siteHost || !pageHost) return false;
-  if (!hostsMatch(pageHost, siteHost) && !hostsMatch(siteHost, pageHost)) return false;
-  if (parsedSite.port && parsedSite.port !== portOfUrl(parsedPage)) return false;
-  return true;
+export async function credentialCandidates(
+  runtime: HobRuntime,
+  assistantId: string,
+  site: string,
+  account?: string,
+  pageUrl?: string,
+  options?: CredentialQueryOptions,
+): Promise<FillLoginCandidate[]> {
+  const result = await queryCredentialCandidates(runtime, assistantId, site, account, pageUrl, options);
+  return result.candidates;
 }
 
-export async function credentialCandidates(runtime: HobRuntime, assistantId: string, site: string, account?: string, pageUrl?: string): Promise<FillLoginCandidate[]> {
-  const providers = runtime.plugins.credentialProviders(assistantId, "list");
-  const query = site.trim().toLowerCase();
-  const siteUrl = query ? parseUrl(site.trim())?.href : undefined;
-  const queryHost = siteUrl ? hostnameOf(siteUrl) : undefined;
-  const matchPageUrl = pageUrl && siteRefersToPage(site.trim(), pageUrl) ? pageUrl : undefined;
-  const rankTarget = matchPageUrl ?? siteUrl;
-  const targetHost = rankTarget ? hostnameOf(rankTarget) : undefined;
-  const targetHostPort = rankTarget ? hostPortOf(rankTarget) : undefined;
-  const result: Array<FillLoginCandidate & { rank: number }> = [];
-  for (const provider of providers) {
-    const value = await runtime.plugins.callCredential(provider, {});
-    const logins = Array.isArray(value.logins) ? value.logins : [];
-    for (const item of logins) {
-      if (!item || typeof item !== "object") continue;
-      const login = item as Record<string, unknown>;
-      const name = typeof login.name === "string" ? login.name : "";
-      const username = typeof login.username === "string" ? login.username : "";
-      const uris = normalizeCredentialUris(login.uris);
-      if (query !== "") {
-        // 所有保存网址都设为「从不」或没有保存网址的条目不参与匹配
-        if (!hasActiveUri(uris)) continue;
-        const nameMatch = name.toLowerCase().includes(query);
-        const pageMatch = matchPageUrl !== undefined && urisMatchUrl(uris, matchPageUrl);
-        // site 是网址时按每条网址的匹配方式查；基础域名模式下允许父域名查子域名（后续再由 matchingCandidates 按真实页面严格核对）
-        const siteMatch = siteUrl !== undefined && (
-          urisMatchUrl(uris, siteUrl)
-          || (queryHost !== undefined && uris.some((entry) => {
-            if (effectiveMatchMode(entry) !== URI_MATCH_BASE_DOMAIN) return false;
-            const savedHost = hostnameOf(credentialUriText(entry));
-            return savedHost !== undefined && hostsMatch(savedHost, queryHost);
-          }))
-        );
-        if (!nameMatch && !pageMatch && !siteMatch) continue;
-      }
-      if (account && !username.toLowerCase().includes(account.trim().toLowerCase())) continue;
-      let rank = 0;
-      for (const entry of uris) {
-        if (effectiveMatchMode(entry) === URI_MATCH_NEVER) continue;
-        const uri = credentialUriText(entry);
-        if (targetHostPort !== undefined && hostPortOf(uri) === targetHostPort) rank = Math.max(rank, 2);
-        else if (targetHost !== undefined && hostnameOf(uri) === targetHost) rank = Math.max(rank, 1);
-      }
-      result.push({
-        rank,
-        provider: provider.pluginId,
-        providerName: provider.providerName,
-        id: typeof login.id === "string" ? login.id : String(login.id ?? ""),
-        name,
-        username,
-        ...(typeof login.folder === "string" && login.folder ? { folder: login.folder } : {}),
-        uris,
-        ...(login.hasTotp === true ? { hasTotp: true } : {}),
-        ...(login.hasPasskey === true ? { hasPasskey: true } : {}),
-        ...(login.hasPasskey === true && Array.isArray(login.rpIds) ? { rpIds: login.rpIds.filter((rpId): rpId is string => typeof rpId === "string") } : {}),
-      });
-    }
+async function querySiteCredentials(
+  runtime: HobRuntime,
+  assistantId: string,
+  site: string,
+  account: string | undefined,
+  info: PageInfo,
+  options: CredentialQueryOptions,
+): Promise<CredentialQueryResult> {
+  const first = await queryCredentialCandidates(runtime, assistantId, site, account, info.url, options);
+  // 登录框在别的网站的 iframe 里（统一登录这类）：用户说的网站名对不上 frame 的网址时，按 frame 的网址再找一次
+  if (!first.candidates.length && !first.requestedProviderFailure && info.frameUrl !== info.pageUrl) {
+    const byHost = await queryCredentialCandidates(runtime, assistantId, info.host, account, info.url, options);
+    if (byHost.candidates.length || !first.providerReports.length) return byHost;
   }
-  const seen = new Set<string>();
-  return result
-    .filter((candidate) => candidate.id)
-    .sort((a, b) => b.rank - a.rank)
-    .filter((candidate) => {
-      const key = candidateKey(candidate);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .map(({ rank: _rank, ...candidate }) => candidate);
+  return first;
+}
+
+function approvalQueryMeta(candidates: FillLoginCandidate[], query?: CredentialQueryResult): Pick<FillLoginApproval, "providerReports" | "queryCompleteness" | "groups"> {
+  if (!query) return {};
+  return {
+    ...(query.providerReports.length ? { providerReports: query.providerReports } : {}),
+    queryCompleteness: query.completeness,
+    ...(candidates.length ? { groups: groupFillCandidates(candidates) } : {}),
+  };
+}
+
+function appendUnavailableNote(text: string, query?: CredentialQueryResult): string {
+  const note = query ? formatUnavailableNote(query.providerReports) : undefined;
+  return note ? `${text} ${note}` : text;
 }
 
 export function matchingCandidates(candidates: FillLoginCandidate[], pageUrl: string): FillLoginCandidate[] {
@@ -357,11 +356,8 @@ function noFieldsText(info: PageInfo): string {
 }
 
 /** 录入卡、抓到的登录存到哪：自带密码库（id 是 vault）排第一当默认，其余照插件顺序；同一个插件只列一次。 */
-export function entryProviders(runtime: HobRuntime, assistantId: string): LoginEntryApproval["providers"] {
-  const seen = new Set<string>();
-  return runtime.plugins.credentialProviders(assistantId, "save")
-    .sort((a, b) => Number(b.pluginId === "vault") - Number(a.pluginId === "vault"))
-    .flatMap(({ pluginId, providerName }) => seen.has(pluginId) ? [] : (seen.add(pluginId), [{ provider: pluginId, providerName }]));
+export function entryProviders(runtime: HobRuntime, assistantId: string, preferredProvider?: string): LoginEntryApproval["providers"] {
+  return selectEntryProviders(runtime, assistantId, preferredProvider ? { preferredProvider } : {});
 }
 
 /** 两个主机是不是同一个网站：一个是另一个的子域名，或者最后两段相同（accounts.example.com 和 docs.example.com）。 */
@@ -409,7 +405,7 @@ export async function prepareLogin(
   site: string,
   account?: string,
   self = false,
-  options: { passkey?: boolean; place?: Place; screenId?: string; ownerJobId?: string; assertScreenUnchanged?: () => void } = {},
+  options: LoginDecisionOptions = {},
 ): Promise<LoginPreparation> {
   const screenId = resolveScreenId(runtime, assistantId, options.screenId);
   assertScreenBelongsToAssistant(runtime, assistantId, screenId);
@@ -436,7 +432,7 @@ export async function decideLogin(
   site: string,
   account: string | undefined,
   info: PageInfo,
-  options: { passkey?: boolean; place?: Place; screenId?: string; ownerJobId?: string; assertScreenUnchanged?: () => void } = {},
+  options: LoginDecisionOptions = {},
 ): Promise<LoginPreparation> {
   const screenId = resolveScreenId(runtime, assistantId, options.screenId);
   assertScreenBelongsToAssistant(runtime, assistantId, screenId);
@@ -447,49 +443,78 @@ export async function decideLogin(
     ...(options.place ? { place: options.place } : {}),
     ...(options.assertScreenUnchanged ? { assertScreenUnchanged: options.assertScreenUnchanged } : {}),
   };
+  const isolated = isIsolatedScreen(runtime, screenId);
+  const queryBase: CredentialQueryOptions = {
+    screenId,
+    isolated,
+    isRecent: (candidate, scope) => recentFor(runtime, screenId, candidate, scope),
+    ...(options.providerId ? { providerId: options.providerId } : {}),
+    ...(options.preferredCandidate ? { preferredCandidate: options.preferredCandidate } : {}),
+    ...(options.tabKey ? { tabKey: options.tabKey } : {}),
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+  };
   // 助手明说这个页面要用通行密钥 / 安全密钥：不管页面上有没有框，按通行密钥走
-  if (options.passkey) return preparePasskeyLogin(runtime, assistantId, site, account, info, undefined, options.place, target);
+  if (options.passkey) return preparePasskeyLogin(runtime, assistantId, site, account, info, undefined, options.place, target, undefined, queryBase);
   // 页面上有验证码框：这条登录存了两步验证密钥、插件又开了「代填两步验证码」时由 Hob 算出验证码填；其余照旧请用户自己填，原因写给模型
-  if (info.otpIndex !== undefined) return prepareTotpLogin(runtime, assistantId, site, account, info, target);
+  if (info.otpIndex !== undefined) return prepareTotpLogin(runtime, assistantId, site, account, info, target, queryBase);
   const siteHost = displayHostOf(info.url) ?? info.host;
-  let candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
-  // 登录框在别的网站的 iframe 里（统一登录这类）：用户说的网站名对不上 frame 的网址时，按 frame 的网址再找一次
-  if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
+  const query = await querySiteCredentials(runtime, assistantId, site, account, info, { ...queryBase, intent: "password" });
   target.assertScreenUnchanged?.();
-  const matched = matchingCandidates(candidates, info.url);
+  if (query.requestedProviderFailure) {
+    return { kind: "failed", text: summarizeRequestedProviderFailure(query.requestedProviderFailure, query.alternativeProviders) };
+  }
+  const { candidates, matched } = query;
   const hasFields = info.usernameIndex !== undefined || info.passwordIndex !== undefined;
   // 没有账号密码框的页面（起始页、别的网站的普通页面）骗不走密码，只是还没打开登录页，不按仿冒处理
   if (candidates.length && !matched.length && !hasFields) return { kind: "message", text: `当前页面（${info.url}）不是 ${site} 的登录页，上面也没有账号密码框。先打开 ${site} 的登录页再调 login。` };
   if (candidates.length && !matched.length) {
     return {
       kind: "mismatch",
-      text: `没有填写：当前页面是 ${siteHost}，和密码管理器里保存的网址（${savedHostsOf(candidates)}）对不上，可能是仿冒的页面。把情况告诉用户。`,
-      approval: { host: siteHost, pageUrl: info.url, currentHost: siteHost, candidates, state: "mismatch" },
+      text: appendUnavailableNote(`没有填写：当前页面是 ${siteHost}，和密码管理器里保存的网址（${savedHostsOf(candidates)}）对不上，可能是仿冒的页面。把情况告诉用户。`, query),
+      approval: { host: siteHost, pageUrl: info.url, currentHost: siteHost, candidates, ...approvalQueryMeta(candidates, query), state: "mismatch" },
     };
   }
   if (matched.length) {
     // 出卡之前就看清页面上有没有能填的框：只有搜索框之类的页面不该让用户白批一次
     if (!hasFields) {
       // 页面上没有账号密码框、对得上的登录又存了通行密钥：这个网站多半是用通行密钥登录的，按通行密钥走（开关关着也出卡说清原因，不让人白找登录框）
-      if (matched.some((candidate) => candidate.hasPasskey)) return preparePasskeyLogin(runtime, assistantId, site, account, info, matched, options.place, target);
+      if (matched.some((candidate) => candidate.hasPasskey)) return preparePasskeyLogin(runtime, assistantId, site, account, info, matched, options.place, target, query, queryBase);
       return noFieldsAgain(runtime, screenId, siteHost) ? { kind: "self", title: selfTitle(site) } : { kind: "message", text: noFieldsText(info) };
     }
-    const isolated = isIsolatedScreen(runtime, screenId);
+    // 明确 hasPassword === false（如仅通行密钥/仅动态口令）或无 secret 能力的条目不当成密码登录；未声明（undefined）兼容老插件
+    const passwordCandidates = matched.filter(canUseForPasswordLogin);
+    if (!passwordCandidates.length) {
+      const guidance = summarizeInapplicablePasswordCandidates(matched, runtime, siteHost, query);
+      if (guidance.kind === "message") return guidance;
+      return { kind: "self", title: selfTitle(site), detail: guidance.detail, why: guidance.why };
+    }
     const allowAuto = !isolated;
-    const auto = matched.filter((candidate) => {
+    const auto = passwordCandidates.filter((candidate) => {
       const hit = matchCandidateUris(candidate.uris, info.url);
       return hit !== null && ((allowAuto && Boolean(autoFor(runtime.home, candidate, hit.scope))) || recentFor(runtime, screenId, candidate, hit.scope));
     });
     if (auto.length === 1) {
       try {
         target.assertScreenUnchanged?.();
-        return { kind: "message", text: (await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, target)).text };
+        const filled = await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, target);
+        rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: auto[0]!, tabKey: options.tabKey });
+        return { kind: "message", text: filled.text };
       } catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
     }
-    return { kind: "approval", approval: { host: siteHost, pageUrl: info.url, candidates: matched, state: "pending" }, title: `在 ${siteHost} 登录`, detail: approvalDetail(matched), ...(isolated ? { isolated: true } : {}) };
+    return {
+      kind: "approval",
+      approval: { host: siteHost, pageUrl: info.url, candidates: passwordCandidates, ...approvalQueryMeta(passwordCandidates, query), state: "pending" },
+      title: `在 ${siteHost} 登录`,
+      detail: appendUnavailableNote(approvalDetail(passwordCandidates), query),
+      ...(isolated ? { isolated: true } : {}),
+    };
+  }
+  // 区分「确认无记录」与「部分或全部凭据库未就绪/失败」：存在未就绪或失败的已启用库时不误导用户重新录入
+  if (query.hasUnavailableProviders || (query.completeness === "unknown" && query.providerReports.length > 0)) {
+    return { kind: "failed", text: summarizeQueryFailure(siteHost, query) };
   }
   // 密码管理器里没有这个网站：有能填的框、又有能存的提供者，就请用户在卡上填一次
-  const providers = entryProviders(runtime, assistantId);
+  const providers = entryProviders(runtime, assistantId, options.providerId);
   if (hasFields && providers.length) {
     return { kind: "entry", approval: { host: siteHost, pageUrl: info.url, ...(account ? { account } : {}), providers, state: "pending" }, title: `在 ${siteHost} 登录`, detail: entryDetail(providers[0]!.providerName) };
   }
@@ -510,36 +535,53 @@ export async function prepareTotpLogin(
   account: string | undefined,
   info: PageInfo,
   target: LoginDesktopTarget = {},
+  queryOptions: CredentialQueryOptions = {},
 ): Promise<LoginPreparation> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
   const resolvedTarget: LoginDesktopTarget = { ...target, screenId };
+  const isolated = isIsolatedScreen(runtime, screenId);
   const siteHost = displayHostOf(info.url) ?? info.host;
   const self = (detail: string, why: string): LoginPreparation => ({ kind: "self", title: selfTitle(site), detail, why });
-  let candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
-  if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
+  const query = await querySiteCredentials(runtime, assistantId, site, account, info, {
+    screenId,
+    isolated,
+    isRecent: (candidate, scope) => recentFor(runtime, screenId, candidate, scope),
+    ...queryOptions,
+    intent: "totp",
+  });
   resolvedTarget.assertScreenUnchanged?.();
-  const matched = matchingCandidates(candidates, info.url);
-  if (!matched.length) {
-    if (!candidates.length) return self(t("密码管理器里没有 {site} 的登录，两步验证码只能你自己填。", { site: siteHost }), `密码管理器里没有 ${siteHost} 的登录，两步验证码只能用户自己填。`);
-    return self(t("密码管理器里保存的网址和这个验证码页对不上，Hob 没有填验证码，请你自己填。"), `密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和验证码页 ${siteHost} 对不上，没有填验证码，请用户自己填。`);
+  if (query.requestedProviderFailure) {
+    return { kind: "failed", text: summarizeRequestedProviderFailure(query.requestedProviderFailure, query.alternativeProviders) };
   }
-  const ready = matched.filter((candidate) => candidate.hasTotp && runtime.plugins.fillsTotp(candidate.provider));
+  const { candidates, matched } = query;
+  if (!matched.length) {
+    if (!candidates.length) {
+      if (query.hasUnavailableProviders || (query.completeness === "unknown" && query.providerReports.length > 0)) {
+        return { kind: "failed", text: summarizeQueryFailure(siteHost, query) };
+      }
+      return self(t("密码管理器里没有 {site} 的登录，两步验证码只能你自己填。", { site: siteHost }), `密码管理器里没有 ${siteHost} 的登录，两步验证码只能用户自己填。`);
+    }
+    return self(
+      appendUnavailableNote(t("密码管理器里保存的网址和这个验证码页对不上，Hob 没有填验证码，请你自己填。"), query),
+      appendUnavailableNote(`密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和验证码页 ${siteHost} 对不上，没有填验证码，请用户自己填。`, query),
+    );
+  }
+  const ready = matched.filter((candidate) => canUseForTotpLogin(candidate, runtime));
   if (!ready.length) {
     const stored = matched.filter((candidate) => candidate.hasTotp);
     if (stored.length) {
       const names = providerNamesOf(stored);
       return self(
-        t("{names}里存了 {site} 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」打开这个开关。", { names, site: siteHost }),
-        `${names}里存了 ${siteHost} 的两步验证密钥，但${names}没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」打开「代填两步验证码」。`,
+        appendUnavailableNote(t("{names}里存了 {site} 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」打开这个开关。", { names, site: siteHost }), query),
+        appendUnavailableNote(`${names}里存了 ${siteHost} 的两步验证密钥，但${names}没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」打开「代填两步验证码」。`, query),
       );
     }
     const entries = [...new Set(matched.map((candidate) => `${candidate.providerName}里的 ${candidate.username}`))].join("、");
     return self(
-      t("{names}里的这条登录没有存两步验证密钥，两步验证码只能你自己填。", { names: providerNamesOf(matched) }),
-      `密码管理器里 ${siteHost} 的登录（${entries}）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。`,
+      appendUnavailableNote(t("{names}里的这条登录没有存两步验证密钥，两步验证码只能你自己填。", { names: providerNamesOf(matched) }), query),
+      appendUnavailableNote(`密码管理器里 ${siteHost} 的登录（${entries}）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。`, query),
     );
   }
-  const isolated = isIsolatedScreen(runtime, screenId);
   const allowAuto = !isolated;
   const auto = ready.filter((candidate) => {
     const hit = matchCandidateUris(candidate.uris, info.url);
@@ -548,14 +590,16 @@ export async function prepareTotpLogin(
   if (auto.length === 1) {
     try {
       resolvedTarget.assertScreenUnchanged?.();
-      return { kind: "message", text: (await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, resolvedTarget)).text };
+      const filled = await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, resolvedTarget);
+      rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: auto[0]!, tabKey: queryOptions.tabKey });
+      return { kind: "message", text: filled.text };
     } catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
   }
   return {
     kind: "approval",
-    approval: { host: siteHost, pageUrl: info.url, candidates: ready, state: "pending" },
+    approval: { host: siteHost, pageUrl: info.url, candidates: ready, ...approvalQueryMeta(ready, query), state: "pending" },
     title: t("在 {site} 填两步验证码", { site: siteHost }),
-    detail: t("Hob 从 {providers} 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。", { providers: providerNamesOf(ready) }),
+    detail: appendUnavailableNote(t("Hob 从 {providers} 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。", { providers: providerNamesOf(ready) }), query),
     totp: true,
     ...(isolated ? { isolated: true } : {}),
   };
@@ -726,8 +770,11 @@ export async function preparePasskeyLogin(
   matchedKnown: FillLoginCandidate[] | undefined,
   place?: Place,
   target: LoginDesktopTarget = {},
+  knownQuery?: CredentialQueryResult,
+  queryOptions: CredentialQueryOptions = {},
 ): Promise<LoginPreparation> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
+  const isolated = isIsolatedScreen(runtime, screenId);
   const resolvedTarget: LoginDesktopTarget = {
     ...target,
     screenId,
@@ -735,33 +782,50 @@ export async function preparePasskeyLogin(
   };
   const siteHost = displayHostOf(info.url) ?? info.host;
   const self = (detail: string, why: string): LoginPreparation => ({ kind: "self", title: selfTitle(site), detail, why, endTurn: `${why}已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。` });
+  let query = knownQuery;
   let matched = matchedKnown;
   if (!matched) {
-    let candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
-    if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
-    matched = matchingCandidates(candidates, info.url);
+    query = await querySiteCredentials(runtime, assistantId, site, account, info, {
+      screenId,
+      isolated,
+      isRecent: (candidate, scope) => recentFor(runtime, screenId, candidate, scope),
+      ...queryOptions,
+      intent: "passkey",
+    });
+    if (query.requestedProviderFailure) {
+      return { kind: "failed", text: summarizeRequestedProviderFailure(query.requestedProviderFailure, query.alternativeProviders) };
+    }
+    const { candidates } = query;
+    matched = query.matched;
     if (!matched.length) {
-      if (!candidates.length) return self(t("密码管理器里没有 {site} 的登录，通行密钥登录 Hob 帮不上，请你自己登录。", { site: siteHost }), `密码管理器里没有 ${siteHost} 的登录，Hob 没有通行密钥可用，请用户自己登录。`);
-      return self(t("密码管理器里保存的网址和这个页面配不上，Hob 没有出示通行密钥，请你自己登录。"), `密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和页面 ${siteHost} 对不上，没有出示通行密钥，请用户自己登录。`);
+      if (!candidates.length) {
+        if (query.hasUnavailableProviders || (query.completeness === "unknown" && query.providerReports.length > 0)) {
+          return { kind: "failed", text: summarizeQueryFailure(siteHost, query) };
+        }
+        return self(t("密码管理器里没有 {site} 的登录，通行密钥登录 Hob 帮不上，请你自己登录。", { site: siteHost }), `密码管理器里没有 ${siteHost} 的登录，Hob 没有通行密钥可用，请用户自己登录。`);
+      }
+      return self(
+        appendUnavailableNote(t("密码管理器里保存的网址和这个页面配不上，Hob 没有出示通行密钥，请你自己登录。"), query),
+        appendUnavailableNote(`密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和页面 ${siteHost} 对不上，没有出示通行密钥，请用户自己登录。`, query),
+      );
     }
   }
-  const ready = matched.filter((candidate) => candidate.hasPasskey && runtime.plugins.usesPasskeys(candidate.provider));
+  const ready = matched.filter((candidate) => canUseForPasskeyLogin(candidate, runtime));
   if (!ready.length) {
     const stored = matched.filter((candidate) => candidate.hasPasskey);
     if (stored.length) {
       const names = providerNamesOf(stored);
       return self(
-        t("{names}里存了 {site} 的通行密钥，但没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」打开这个开关。", { names, site: siteHost }),
-        `${names}里存了 ${siteHost} 的通行密钥，但${names}没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → ${names}」打开「使用通行密钥」。`,
+        appendUnavailableNote(t("{names}里存了 {site} 的通行密钥，但没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」打开这个开关。", { names, site: siteHost }), query),
+        appendUnavailableNote(`${names}里存了 ${siteHost} 的通行密钥，但${names}没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → ${names}」打开「使用通行密钥」。`, query),
       );
     }
     const entries = [...new Set(matched.map((candidate) => `${candidate.providerName}里的 ${candidate.username}`))].join("、");
     return self(
-      t("{names}里的这条登录没有存通行密钥，请你自己登录。", { names: providerNamesOf(matched) }),
-      `密码管理器里 ${siteHost} 的登录（${entries}）没有存通行密钥，Hob 没有钥匙可用，请用户自己登录；在网站上添加通行密钥时让助手用 add_passkey 办，新钥匙存进密码管理器以后 Hob 才能代办。`,
+      appendUnavailableNote(t("{names}里的这条登录没有存通行密钥，请你自己登录。", { names: providerNamesOf(matched) }), query),
+      appendUnavailableNote(`密码管理器里 ${siteHost} 的登录（${entries}）没有存通行密钥，Hob 没有钥匙可用，请用户自己登录；在网站上添加通行密钥时让助手用 add_passkey 办，新钥匙存进密码管理器以后 Hob 才能代办。`, query),
     );
   }
-  const isolated = isIsolatedScreen(runtime, screenId);
   const allowAuto = !isolated;
   const auto = ready.filter((candidate) => {
     const hit = matchCandidateUris(candidate.uris, info.url);
@@ -771,15 +835,23 @@ export async function preparePasskeyLogin(
     try {
       resolvedTarget.assertScreenUnchanged?.();
       const candidate = auto[0]!;
-      await presentPasskeyLogin(runtime, assistantId, candidate, siteHost, info.url, `auto:${screenId}:${candidateKey(candidate)}:${siteHost}`, (outcome) => autoPasskeyOutcome(runtime, assistantId, candidate, siteHost, place, outcome), resolvedTarget);
+      const presented = await presentPasskeyLogin(runtime, assistantId, candidate, siteHost, info.url, `auto:${screenId}:${candidateKey(candidate)}:${siteHost}`, (outcome) => autoPasskeyOutcome(runtime, assistantId, candidate, siteHost, place, outcome), resolvedTarget);
+      rememberLoginSuccess(runtime, { assistantId, screenId, scope: presented.scope, candidate, tabKey: queryOptions.tabKey });
       return { kind: "message", text: passkeyAutoText(candidate.username, siteHost) };
     } catch (error) { return { kind: "failed", text: `没有出示通行密钥：${error instanceof Error ? error.message : String(error)}` }; }
   }
   return {
     kind: "approval",
-    approval: { host: siteHost, pageUrl: info.url, candidates: ready, state: "pending", passkey: { rpIds: [...new Set(ready.flatMap((candidate) => candidate.rpIds ?? []))] } },
+    approval: {
+      host: siteHost,
+      pageUrl: info.url,
+      candidates: ready,
+      ...approvalQueryMeta(ready, query),
+      state: "pending",
+      passkey: { rpIds: [...new Set(ready.flatMap((candidate) => candidate.rpIds ?? []))] },
+    },
     title: t("用通行密钥登录 {site}", { site: siteHost }),
-    detail: t("Hob 从 {providers} 取出 {site} 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", { providers: providerNamesOf(ready), site: siteHost }),
+    detail: appendUnavailableNote(t("Hob 从 {providers} 取出 {site} 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", { providers: providerNamesOf(ready), site: siteHost }), query),
     passkey: true,
     ...(isolated ? { isolated: true } : {}),
   };
@@ -798,6 +870,7 @@ export async function preparePasskeyAdd(
   site: string | undefined,
   account: string | undefined,
   target: LoginDesktopTarget = {},
+  queryOptions: CredentialQueryOptions = {},
 ): Promise<LoginPreparation> {
   const providers = runtime.plugins.credentialProviders(assistantId, "list").filter((provider) => runtime.plugins.credentialRolesForPlugin(provider.pluginId).includes("save") && runtime.plugins.supportsPasskeys(provider.pluginId));
   if (!providers.length) return { kind: "message", text: "没有能存通行密钥的密码管理插件，Hob 存不了新的通行密钥。请用户在网站上自己添加，用手机或 USB 安全密钥。" };
@@ -808,18 +881,35 @@ export async function preparePasskeyAdd(
   }
   const info = await inspect(runtime, assistantId, target, site);
   const siteHost = displayHostOf(info.url) ?? info.host;
-  let candidates = await credentialCandidates(runtime, assistantId, (site ?? "").trim() || info.host, account, info.url);
-  if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
-  const matched = matchingCandidates(candidates, info.url).filter((candidate) => ready.some((provider) => provider.pluginId === candidate.provider));
+  const screenId = resolveScreenId(runtime, assistantId, target.screenId);
+  const query = await querySiteCredentials(runtime, assistantId, (site ?? "").trim() || info.host, account, info, {
+    screenId,
+    isolated: isIsolatedScreen(runtime, screenId),
+    ...queryOptions,
+    intent: "passkey",
+  });
+  if (query.requestedProviderFailure) {
+    return { kind: "failed", text: summarizeRequestedProviderFailure(query.requestedProviderFailure, query.alternativeProviders) };
+  }
+  const { candidates } = query;
+  const matched = query.matched.filter((candidate) => ready.some((provider) => provider.pluginId === candidate.provider));
   if (!matched.length) {
-    if (candidates.length) return { kind: "message", text: `密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和当前页面 ${siteHost} 对不上，Hob 没有挂认证器。先把网站添加通行密钥的页面打开再调一次。` };
+    if (candidates.length) return { kind: "message", text: appendUnavailableNote(`密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和当前页面 ${siteHost} 对不上，Hob 没有挂认证器。先把网站添加通行密钥的页面打开再调一次。`, query) };
+    if (query.hasUnavailableProviders) return { kind: "failed", text: summarizeQueryFailure(siteHost, query) };
     return { kind: "message", text: `密码管理器里没有 ${siteHost} 的登录，不知道把新的通行密钥存到哪一条。先用 login 登录一次（没存账号时 Hob 会请用户在卡片上填，存进密码管理器），再回到添加通行密钥的页面调一次。` };
   }
   return {
     kind: "approval",
-    approval: { host: siteHost, pageUrl: info.url, candidates: matched, state: "pending", passkey: { rpIds: [], register: true } },
+    approval: {
+      host: siteHost,
+      pageUrl: info.url,
+      candidates: matched,
+      ...approvalQueryMeta(matched, query),
+      state: "pending",
+      passkey: { rpIds: [], register: true },
+    },
     title: t("在 {site} 添加通行密钥", { site: siteHost }),
-    detail: t("Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 {providers} 里的这条登录，助手看不到私钥。", { providers: providerNamesOf(matched) }),
+    detail: appendUnavailableNote(t("Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 {providers} 里的这条登录，助手看不到私钥。", { providers: providerNamesOf(matched) }), query),
     passkey: true,
   };
 }
@@ -1056,7 +1146,7 @@ export function rememberAutoLogin(runtime: HobRuntime, candidate: FillLoginCandi
   return saveLoginAuto(runtime.home, { provider: candidate.provider, itemId: candidate.id, host: scope, username: candidate.username });
 }
 
-/** 在指定凭据插件里按当前网址匹配规则查找同网站、同用户名的已有条目。 */
+/** 在指定凭据插件里按当前网址匹配规则查找同网站、同用户名的已有条目（限定单库、带独立超时与故障隔离）。 */
 export async function findMatchingCredential(
   runtime: HobRuntime,
   assistantId: string,
@@ -1068,20 +1158,7 @@ export async function findMatchingCredential(
   const cleanUser = username.trim().toLowerCase();
   if (!cleanUser) return undefined;
   const targetUrl = pageUrl || savedUriFor(host);
-  const providers = runtime.plugins.credentialProviders(assistantId, "list").filter((item) => item.pluginId === pluginId);
-  for (const provider of providers) {
-    const value = await runtime.plugins.callCredential(provider, {});
-    const logins = Array.isArray(value.logins) ? value.logins : [];
-    for (const item of logins) {
-      if (!item || typeof item !== "object") continue;
-      const login = item as Record<string, unknown>;
-      const id = typeof login.id === "string" ? login.id : String(login.id ?? "");
-      const itemUser = typeof login.username === "string" ? login.username.trim().toLowerCase() : "";
-      if (!id || itemUser !== cleanUser) continue;
-      const uris = normalizeCredentialUris(login.uris);
-      if (!urisMatchUrl(uris, targetUrl)) continue;
-      return { id, name: typeof login.name === "string" ? login.name : "", uris };
-    }
-  }
-  return undefined;
+  const query = await queryCredentialCandidates(runtime, assistantId, "", username, targetUrl, { providerId: pluginId });
+  const hit = query.matched.find((candidate) => candidate.provider === pluginId && candidate.username.trim().toLowerCase() === cleanUser);
+  return hit ? { id: hit.id, name: hit.name, uris: hit.uris } : undefined;
 }

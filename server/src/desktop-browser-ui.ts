@@ -449,6 +449,8 @@ class ScreenBrowserMonitor {
     this.browserCdp = browserCdp;
     browser.on("disconnected", () => this.close("disconnected"));
     for (const ctx of browser.contexts()) {
+      // 挂空 dialog 监听：阻止 Playwright connectOverCDP 在后台自动关闭 JS alert/confirm/prompt/beforeunload，避免与 playwright-cli dialog-accept 冲突
+      ctx.on("dialog", () => {});
       ctx.on("page", (page) => { void this.attachPage(page).catch(() => {}); });
       for (const page of ctx.pages()) await this.attachPage(page).catch(() => {});
     }
@@ -494,6 +496,7 @@ class ScreenBrowserMonitor {
     const cdp = await page.context().newCDPSession(page);
     if (this.closed) { await cdp.detach().catch(() => {}); return; }
     this.pageSessions.set(page, cdp);
+    page.on("dialog", () => {});
 
     cdp.on("FedCm.dialogShown", (raw: unknown) => {
       const parsed = parseFedCmDialogShown(raw);

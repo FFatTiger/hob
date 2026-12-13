@@ -236,6 +236,7 @@ describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
       expect(r2.ok).toBe(true);
       expect(connectCalls).toBe(1);
       expect(browserCdp.sent.filter((s) => s.method === "Browser.setPermission")).toHaveLength(2);
+      expect(ctx.listenerCount("dialog")).toBeGreaterThan(0);
     } finally {
       stopBrowserUiMonitors(fakeRuntime);
     }

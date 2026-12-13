@@ -200,10 +200,7 @@ export function isLocalEntryMigrated(
   baseUrl: string | null,
   entryKey?: string,
 ): boolean {
-  if (entryKey !== undefined) {
-    return records.some((item) => item.entryKey === entryKey && matchesBaseUrl(item, baseUrl));
-  }
-  return records.some((item) => item.entryKey === undefined && item.hash === hash && matchesBaseUrl(item, baseUrl));
+  return records.some((item) => item.entryKey === entryKey && item.hash === hash && matchesBaseUrl(item, baseUrl));
 }
 
 function isLegacyBackupCandidate(entry: ParsedLocalMemoryEntry): boolean {
@@ -305,14 +302,19 @@ function buildLocalMemoryMigrationPlan(
   });
 
   // 2. 按目标地址过滤已迁记录并索引
-  const keyedByEntryKey = new Map<string, MigratedRecord>();
+  const versionsByEntryKey = new Map<string, Map<string, MigratedRecord>>();
   const unkeyedByHash = new Map<string, MigratedRecord[]>();
   const legacySourceRecords = new Map<string, MigratedRecord>();
 
   for (const rec of records) {
     if (!matchesBaseUrl(rec, baseUrl)) continue;
     if (rec.entryKey !== undefined) {
-      if (!keyedByEntryKey.has(rec.entryKey)) keyedByEntryKey.set(rec.entryKey, rec);
+      let versions = versionsByEntryKey.get(rec.entryKey);
+      if (!versions) {
+        versions = new Map();
+        versionsByEntryKey.set(rec.entryKey, versions);
+      }
+      versions.set(rec.hash, rec);
       if (!rec.entryKey.startsWith("id:") && !legacySourceRecords.has(rec.hash)) {
         legacySourceRecords.set(rec.hash, rec);
       }
@@ -339,19 +341,21 @@ function buildLocalMemoryMigrationPlan(
     return bucket[idx];
   };
 
-  // Pass A：精确命中已持久化的 entryKey（目标 + 源记录一一对应）
+  // Pass A：已知来源只匹配该目标下导入过的正文版本。改过正文不能借用别条旧记忆的哈希。
+  const withoutKeyHistory: PlannedLocalMemoryItem[] = [];
   for (const item of items) {
-    if (item.entryKey !== undefined) {
-      const rec = keyedByEntryKey.get(item.entryKey);
-      if (rec) {
-        item.matched = { record: rec, needsBackfill: false };
-      }
+    const versions = item.entryKey === undefined ? undefined : versionsByEntryKey.get(item.entryKey);
+    if (!versions) {
+      withoutKeyHistory.push(item);
+      continue;
     }
+    const rec = versions.get(item.entry.hash);
+    if (rec) item.matched = { record: rec, needsBackfill: false };
   }
 
   // Pass B：按有序旧版备份映射匹配转换前已导入的来源旧记录
-  for (const item of items) {
-    if (item.matched || !item.legacySourceHash) continue;
+  for (const item of withoutKeyHistory) {
+    if (!item.legacySourceHash) continue;
     const rec = legacySourceRecords.get(item.legacySourceHash);
     if (!rec) continue;
     item.matched = { record: rec, needsBackfill: true };
@@ -361,7 +365,7 @@ function buildLocalMemoryMigrationPlan(
   }
 
   // Pass C：按未加键哈希 1-to-1 匹配（兼容转换前旧文件以及备份被删除后的单行旧记录）
-  for (const item of items) {
+  for (const item of withoutKeyHistory) {
     if (item.matched) continue;
     if (item.entryKey === undefined) {
       const rec = consumeUnkeyed(item.entry.hash);

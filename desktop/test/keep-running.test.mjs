@@ -348,3 +348,106 @@ test("keepRunning 能力、dockToken 拒绝、临时屏拒绝、防空闲回收�
   assert.equal((await srv2.req("DELETE", "/api/screens/s-keep")).status, 200);
   assert.equal(fs.existsSync(metaFile), false);
 });
+
+test("keepRunning 与 proxy/timezone/lang 环境共存持久化、停屏带认证代理可切换、PATCH /meta 保留 keepRunning", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hob-desktop-keep-env-"));
+  const dataDir = path.join(root, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const binDir = createMockBinDir(root, dataDir);
+  const proxyPort = await getFreePort();
+  const srv = await startDesktopd({
+    rootDir: root,
+    dataDir,
+    binDir,
+    extraEnv: { DESKTOP_IDLE_MINUTES: "10" },
+  });
+  t.after(async () => {
+    await srv.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const proxyMeta = { protocol: "http", host: "127.0.0.1", port: proxyPort, hasAuth: true };
+  const proxyUrl = `http://demo-user:demo-pass@127.0.0.1:${proxyPort}`;
+
+  // 1. PUT /keep-running 绝不接受 proxyUrl（防止凭据走元信息接口）
+  const rejectUrl = await srv.req("PUT", "/api/screens/s-env/keep-running", {
+    body: { keepRunning: true, isolated: true, proxyUrl },
+  });
+  assert.equal(rejectUrl.status, 400);
+  assert.equal(rejectUrl.json?.error?.code, "invalid_proxy");
+
+  // 2. 启动带认证代理、时区、语言的独立登录屏，同时开启 keepRunning
+  const startRes = await srv.req("POST", "/api/screens/s-env/start", {
+    body: {
+      isolated: true,
+      ephemeral: false,
+      keepRunning: true,
+      title: "东京演示台",
+      timezone: "Asia/Tokyo",
+      lang: "en-US",
+      proxy: proxyMeta,
+      proxyUrl,
+    },
+  });
+  assert.equal(startRes.status, 200, startRes.text);
+
+  const metaFile = path.join(dataDir, "screen-meta", "s-env.json");
+  const disk1 = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+  assert.equal(disk1.keepRunning, true);
+  assert.equal(disk1.timezone, "Asia/Tokyo");
+  assert.equal(disk1.lang, "en-US");
+  assert.deepEqual(disk1.proxy, proxyMeta);
+  assert.equal(fs.readFileSync(metaFile, "utf8").includes("demo-pass"), false);
+
+  // 3. 运行中切换 keepRunning=false -> true：保留 proxy/timezone/lang
+  assert.equal((await srv.req("PUT", "/api/screens/s-env/keep-running", { body: { keepRunning: false } })).status, 200);
+  const disk2 = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+  assert.equal(disk2.keepRunning, false);
+  assert.equal(disk2.timezone, "Asia/Tokyo");
+  assert.equal(disk2.lang, "en-US");
+  assert.deepEqual(disk2.proxy, proxyMeta);
+
+  // 4. 停屏后（带 hasAuth: true 代理），无需 proxyUrl 即可切换 keepRunning 且不丢失环境字段
+  assert.equal((await srv.req("POST", "/api/screens/s-env/stop", { body: {} })).status, 200);
+  const toggleStopped = await srv.req("PUT", "/api/screens/s-env/keep-running", {
+    body: { keepRunning: true, isolated: true, ephemeral: false, title: "东京演示台" },
+  });
+  assert.equal(toggleStopped.status, 200, toggleStopped.text);
+  const disk3 = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+  assert.equal(disk3.keepRunning, true);
+  assert.equal(disk3.timezone, "Asia/Tokyo");
+  assert.equal(disk3.lang, "en-US");
+  assert.deepEqual(disk3.proxy, proxyMeta);
+
+  // 5. PATCH /meta 更新时区/标题后仍保留 keepRunning=true
+  const patchRes = await srv.req("PATCH", "/api/screens/s-env/meta", {
+    body: { title: "首尔演示台", timezone: "Asia/Seoul" },
+  });
+  assert.equal(patchRes.status, 200, patchRes.text);
+  assert.equal(patchRes.json.timezone, "Asia/Seoul");
+  const disk4 = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+  assert.equal(disk4.keepRunning, true);
+  assert.equal(disk4.timezone, "Asia/Seoul");
+  assert.equal(disk4.lang, "en-US");
+  assert.deepEqual(disk4.proxy, proxyMeta);
+
+  // 6. 跨 desktopd 重启同时保留 keepRunning 与 proxy/timezone/lang
+  await srv.stop();
+  const srv2 = await startDesktopd({
+    rootDir: root,
+    dataDir,
+    binDir,
+    extraEnv: { DESKTOP_IDLE_MINUTES: "10" },
+  });
+  t.after(async () => {
+    await srv2.stop();
+  });
+
+  const healthAfter = await srv2.req("GET", "/api/health");
+  const envAfter = healthAfter.json.screens.find((s) => s.id === "s-env");
+  assert.equal(envAfter?.running, false);
+  assert.equal(envAfter?.keepRunning, true);
+  assert.equal(envAfter?.timezone, "Asia/Seoul");
+  assert.equal(envAfter?.lang, "en-US");
+  assert.deepEqual(envAfter?.proxy, proxyMeta);
+});

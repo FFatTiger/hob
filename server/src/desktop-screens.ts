@@ -1500,6 +1500,7 @@ export class DesktopScreenManager {
     const meta = this.resolve(screenId);
     if (!meta) throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
 
+    const wantKeepRunning = meta.kind !== "ephemeral" && this.keepRunningScreens.has(screenId);
     await this.ensureCapabilities(
       {
         multiScreen: meta.kind !== "primary" || meta.loginIsolation === "isolated",
@@ -1508,6 +1509,13 @@ export class DesktopScreenManager {
       },
       signal,
     );
+    if (wantKeepRunning && !this.healthLoaded) {
+      try {
+        await this.refreshHealth(signal);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+    }
 
     const runtimeProxy = this.resolveRuntimeProxyForMeta(meta);
 

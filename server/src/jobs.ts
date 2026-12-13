@@ -31,7 +31,7 @@ import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { availableDesktopTools, browserShellEnv, cleanupStalePlaywrightCaches, type DesktopToolSession } from "./desktop-tools.ts";
-import { validateStartJobDesktopConfig } from "./desktop-screen-tools.ts";
+import { validateStartJobDesktopConfig, type StartJobDesktopInput } from "./desktop-screen-tools.ts";
 import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
@@ -145,7 +145,7 @@ export interface StartJobInput {
   /** 发布应用到市场任务的关联参数 */
   appPublish?: JobAppPublish;
   /** 本任务使用的云桌面屏幕配置（主屏 / 临时屏 / 长期屏） */
-  desktop?: JobDesktopConfig;
+  desktop?: StartJobDesktopInput;
 }
 
 interface WorkerState {
@@ -480,10 +480,24 @@ export class JobManager {
           kind: "ephemeral",
           name: this.jobScreenName(input.title),
           loginIsolation: validatedDesktop.loginIsolation ?? "shared",
+          ...(validatedDesktop.proxy?.presetId
+            ? { proxyPresetId: validatedDesktop.proxy.presetId }
+            : validatedDesktop.proxy
+              ? { proxy: validatedDesktop.proxy }
+              : {}),
+          ...(validatedDesktop.timezone !== undefined ? { timezone: validatedDesktop.timezone } : {}),
+          ...(validatedDesktop.lang !== undefined ? { lang: validatedDesktop.lang } : {}),
           owner: { kind: "job", jobId: id, title: input.title },
-        });
+        }, signal);
         createdEphemeralId = created.id;
-        resolvedDesktop = { mode: "ephemeral", screenId: created.id, loginIsolation: created.loginIsolation };
+        resolvedDesktop = {
+          mode: "ephemeral",
+          screenId: created.id,
+          loginIsolation: created.loginIsolation,
+          ...(created.proxy ? { proxy: created.proxy } : {}),
+          ...(created.timezone !== undefined ? { timezone: created.timezone } : {}),
+          ...(created.lang !== undefined ? { lang: created.lang } : {}),
+        };
       } else {
         resolvedDesktop = validatedDesktop;
       }
@@ -677,13 +691,28 @@ export class JobManager {
       kind: "ephemeral",
       name: this.jobScreenName(job.title),
       loginIsolation: config.loginIsolation ?? "shared",
+      ...(config.proxy?.presetId
+        ? { proxyPresetId: config.proxy.presetId }
+        : config.proxy
+          ? { proxy: config.proxy }
+          : {}),
+      ...(config.timezone !== undefined ? { timezone: config.timezone } : {}),
+      ...(config.lang !== undefined ? { lang: config.lang } : {}),
       owner: { kind: "job", jobId: job.id, title: job.title },
     });
     const current = this.store.job(job.id) ?? job;
     const { destroyedAt: _destroyedAt, ...prevDesktop } = current.desktop ?? config;
     const updated: Job = {
       ...current,
-      desktop: { ...prevDesktop, mode: "ephemeral", screenId: created.id, loginIsolation: created.loginIsolation },
+      desktop: {
+        ...prevDesktop,
+        mode: "ephemeral",
+        screenId: created.id,
+        loginIsolation: created.loginIsolation,
+        ...(created.proxy ? { proxy: created.proxy } : {}),
+        ...(created.timezone !== undefined ? { timezone: created.timezone } : {}),
+        ...(created.lang !== undefined ? { lang: created.lang } : {}),
+      },
     };
     this.store.saveJob(updated);
     this.bus.emit({ type: "job", job: updated });
@@ -1424,11 +1453,25 @@ export class JobManager {
               kind: "ephemeral",
               name: this.jobScreenName(job.title),
               loginIsolation: rest.desktop.loginIsolation ?? "shared",
+              ...(rest.desktop.proxy?.presetId
+                ? { proxyPresetId: rest.desktop.proxy.presetId }
+                : rest.desktop.proxy
+                  ? { proxy: rest.desktop.proxy }
+                  : {}),
+              ...(rest.desktop.timezone !== undefined ? { timezone: rest.desktop.timezone } : {}),
+              ...(rest.desktop.lang !== undefined ? { lang: rest.desktop.lang } : {}),
               owner: { kind: "job", jobId: job.id, title: job.title },
             });
             createdEphemeralId = created.id;
             const { destroyedAt: _destroyedAt, ...desktopRest } = rest.desktop;
-            nextDesktop = { ...desktopRest, screenId: created.id, loginIsolation: created.loginIsolation };
+            nextDesktop = {
+              ...desktopRest,
+              screenId: created.id,
+              loginIsolation: created.loginIsolation,
+              ...(created.proxy ? { proxy: created.proxy } : {}),
+              ...(created.timezone !== undefined ? { timezone: created.timezone } : {}),
+              ...(created.lang !== undefined ? { lang: created.lang } : {}),
+            };
             if (hadPreviousScreen) {
               ephemeralNote = "上一轮使用的临时云桌面屏幕已在任务结束时销毁，本轮已分配新的临时屏幕，原有标签页需重新打开。\n\n";
             }

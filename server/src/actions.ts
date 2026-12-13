@@ -25,6 +25,7 @@ import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPa
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
 import { answerAppReleaseApproval } from "./app-publish.ts";
 import { setTopicRule } from "./topic-config.ts";
+import { redactDesktopProxySecrets } from "./desktop-proxy.ts";
 import { saveSecretField } from "./settings-areas.ts";
 
 export interface ActionResult {
@@ -870,12 +871,39 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   }
 
   const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : {};
-  const rawValue = typeof fields.secret === "string" ? fields.secret : "";
-  if (!rawValue.trim()) {
-    const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: { secret: t("这是必填项") } }, updatedAt: new Date().toISOString() };
-    store.saveCard(next);
-    bus.emit({ type: "card", card: next });
-    return { status: 200, body: { card: next } };
+  const isDesktopProxyCreds = secretSpec.area === "desktop" && secretSpec.field.startsWith("proxy:");
+  let payloadToSave: string;
+  let redactInputs: Array<string | { username?: string; password?: string }> = [];
+  const maskedFields: Record<string, string> = isDesktopProxyCreds
+    ? { username: "••••••", password: "••••••" }
+    : { secret: "••••••" };
+
+  if (isDesktopProxyCreds) {
+    const username = typeof fields.username === "string" ? fields.username : "";
+    const password = typeof fields.password === "string" ? fields.password : "";
+    if (!username.trim() && !password) {
+      const next: CardRecord = {
+        ...record,
+        version: nextCardVersion(record),
+        feedback: { errors: { username: t("请填写用户名或密码"), password: t("请填写用户名或密码") } },
+        updatedAt: new Date().toISOString(),
+      };
+      store.saveCard(next);
+      bus.emit({ type: "card", card: next });
+      return { status: 200, body: { card: next } };
+    }
+    payloadToSave = JSON.stringify({ username: username.trim(), password });
+    redactInputs = [{ username: username.trim(), password }, username, password];
+  } else {
+    const rawValue = typeof fields.secret === "string" ? fields.secret : "";
+    if (!rawValue.trim()) {
+      const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: { secret: t("这是必填项") } }, updatedAt: new Date().toISOString() };
+      store.saveCard(next);
+      bus.emit({ type: "card", card: next });
+      return { status: 200, body: { card: next } };
+    }
+    payloadToSave = rawValue;
+    redactInputs = [rawValue.trim(), rawValue];
   }
 
   let outcome: { label: string; testResult?: string };
@@ -884,11 +912,15 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
       { runtime, home: runtime.home, releaseSessions: () => router.releaseSessions() },
       secretSpec.area,
       secretSpec.field,
-      rawValue,
+      payloadToSave,
     );
   } catch (error) {
-    const message = (error instanceof Error ? error.message : String(error)).split(rawValue.trim()).join("[已隐藏]");
-    const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: { secret: message } }, updatedAt: new Date().toISOString() };
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const message = redactDesktopProxySecrets(rawMsg, redactInputs);
+    const feedbackErrors: Record<string, string> = isDesktopProxyCreds
+      ? { username: message, password: message }
+      : { secret: message };
+    const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: feedbackErrors }, updatedAt: new Date().toISOString() };
     store.saveCard(next);
     bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -905,7 +937,7 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
     ...cleanRecord,
     version: nextCardVersion(record),
     status: "done",
-    result: { action, buttonText, fields: { secret: "••••••" }, values: { secret: "••••••" } },
+    result: { action, buttonText, fields: maskedFields, values: maskedFields },
     pendingDelivery: { id: newId("cev-"), text: reply, createdAt: now },
     updatedAt: now,
   };

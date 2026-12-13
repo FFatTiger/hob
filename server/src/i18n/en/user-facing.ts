@@ -747,4 +747,9 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "这个审批已失效": "This approval has expired.",
   "这个审批正在处理中": "This approval is already being processed.",
   "关联任务已结束，这个审批已失效": "The associated job has ended, so this approval has expired.",
+  "Hob 从 {providers} 取出密码，在当前登录页自动填写并提交登录（分步登录页会自动继续填写密码），助手看不到密码。": "Hob takes the password from {providers} and automatically fills and submits this sign-in form (continuing to the password step on multi-step sign-in pages). Assistants never see the password.",
+  "Hob 从 {providers} 取出密码，在当前登录页自动填写并提交登录；如该账号存有两步验证密钥且已开启代填，也会继续完成验证器动态口令步骤，助手看不到凭据。": "Hob takes the password from {providers} and automatically fills and submits this sign-in form; if this login also has a stored 2FA secret with 2FA autofill enabled, Hob continues through the authenticator code step too. Assistants never see the credentials.",
+  "Hob 从 {providers} 取出两步验证密钥，算出当前的验证码并在当前验证页自动填写提交，助手看不到。": "Hob takes the 2FA secret from {providers}, computes the current code, and automatically fills and submits this verification step. Assistants never see it.",
+  "Hob 从 {providers} 取出密码和两步验证密钥，在当前登录页自动填写并提交验证，助手看不到凭据。": "Hob takes the password and 2FA secret from {providers} and automatically fills and submits this sign-in form. Assistants never see the credentials.",
+  "密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并在当前登录页自动填写并提交登录，助手看不到密码。": "The password manager has no account for this site yet. Enter it once here: Hob will save it to {provider} and automatically fill and submit this sign-in form. Assistants never see the password.",
 };

@@ -1,7 +1,8 @@
 import { createPrivateKey } from "node:crypto";
-import type { Browser, CDPSession } from "playwright-core";
+import type { Browser, CDPSession, Page, Response } from "playwright-core";
 import type { CredentialUri, PasskeyCredential, Place } from "../../shared/types.ts";
 import { desktopProfile, DesktopToolSession } from "./desktop-tools.ts";
+import { observePostPasskeyAssertion, type HttpErrorRecord, type LoginPageInfoLike, type PasskeyPostCheck } from "./login-flow.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { displayHostOf, hostsMatch, matchCandidateUris, portOfUrl, parseUrl } from "./uri-match.ts";
 
@@ -86,14 +87,16 @@ export function passkeysForHost(passkeys: PasskeyCredential[], host: string): Pa
 }
 
 export type PasskeyOutcome =
-  /** 网站发起了验证，认证器回应了；credential 带着新的计数 */
-  | { kind: "asserted"; credential: CdpCredential }
+  /** 网站发起了验证，认证器已完成签名；credential 带着新的计数，check 为签名后的网站页面回查结论 */
+  | { kind: "asserted"; credential: CdpCredential; check?: PasskeyPostCheck }
   /** 网站注册了一把新的钥匙（挂出来等登录时也可能碰到：助手点成了「添加」）；credential 带着私钥 */
   | { kind: "created"; credential: CdpCredential }
   /** 等到超时网站什么都没发起 */
   | { kind: "timeout" }
   /** 连接断了（用户接管云桌面、云桌面重启、标签页关了）：认证器跟着没了 */
-  | { kind: "disconnected"; reason: string };
+  | { kind: "disconnected"; reason: string }
+  /** 审批失效、任务停止或流程主动取消：仅清理认证器，不误报超时也不唤醒模型 */
+  | { kind: "cancelled" };
 
 /** 调试协议事件里的凭据 → 这里的 CdpCredential；缺关键字段的当没有。 */
 function protocolCredential(credential: ProtocolCredential | undefined): CdpCredential | undefined {
@@ -114,9 +117,13 @@ function protocolCredential(credential: ProtocolCredential | undefined): CdpCred
 export class PasskeySession {
   private timer?: NodeJS.Timeout;
   private settled = false;
+  private settlingAssertion = false;
+  private authenticatorRemoved = false;
   private resolveDone!: (outcome: PasskeyOutcome) => void;
   readonly done: Promise<PasskeyOutcome>;
   private closed = false;
+  private readonly httpErrors: HttpErrorRecord[] = [];
+  private readonly onResponse?: (response: Response) => void;
   private readonly onAsserted: (event: { credential?: ProtocolCredential }) => void;
   private readonly onAdded: (event: { credential?: ProtocolCredential }) => void;
   private readonly onSessionClosed: () => void;
@@ -125,22 +132,98 @@ export class PasskeySession {
   private constructor(
     private readonly session: DesktopToolSession,
     private readonly close: () => Promise<void>,
+    private readonly page: Page,
     private readonly cdp: CDPSession,
     private readonly browser: Browser,
     private readonly authenticatorId: string,
     waitMs: number,
+    meta: {
+      expectedHost: string;
+      uris: CredentialUri[];
+      beforeUrl: string;
+      readPageInfo?: (page: Page) => Promise<LoginPageInfoLike>;
+    },
   ) {
     this.done = new Promise<PasskeyOutcome>((resolve) => { this.resolveDone = resolve; });
-    this.onAsserted = (event) => { const credential = protocolCredential(event.credential); if (credential) this.finish({ kind: "asserted", credential }); };
+    if (typeof page.on === "function") {
+      this.onResponse = (response: Response) => {
+        try {
+          const status = response.status();
+          if (status < 400) return;
+          const req = response.request();
+          const resourceType = req.resourceType();
+          if (resourceType !== "document" && resourceType !== "fetch" && resourceType !== "xhr") return;
+          const resUrl = response.url();
+          if (/\/favicon\.ico(?:$|\?)/i.test(resUrl)) return;
+          const parsed = parseUrl(resUrl);
+          if (!parsed) return;
+          const hostOk = hostsMatch(parsed.hostname.toLowerCase(), meta.expectedHost)
+            || hostsMatch(meta.expectedHost, parsed.hostname.toLowerCase())
+            || Boolean(matchCandidateUris(meta.uris, resUrl));
+          if (!hostOk) return;
+          this.httpErrors.push({ status, url: resUrl.split("?")[0]!, method: req.method() });
+        } catch { /* ignore */ }
+      };
+      page.on("response", this.onResponse);
+    }
+    this.onAsserted = (event) => {
+      const credential = protocolCredential(event.credential);
+      if (!credential || this.settled || this.settlingAssertion) return;
+      this.settlingAssertion = true;
+      if (this.timer) clearTimeout(this.timer);
+      void this.settleAssertion(credential, meta);
+    };
     this.onAdded = (event) => { const credential = protocolCredential(event.credential); if (credential) this.finish({ kind: "created", credential }); };
-    this.onSessionClosed = () => this.finish({ kind: "disconnected", reason: "和页面的调试连接断了" });
-    this.onBrowserGone = () => this.finish({ kind: "disconnected", reason: "和云桌面的连接断了（用户可能接管了云桌面，或者云桌面重启了）" });
+    this.onSessionClosed = () => { if (!this.settlingAssertion) this.finish({ kind: "disconnected", reason: "和页面的调试连接断了" }); };
+    this.onBrowserGone = () => { if (!this.settlingAssertion) this.finish({ kind: "disconnected", reason: "和云桌面的连接断了（用户可能接管了云桌面，或者云桌面重启了）" }); };
     cdp.on("WebAuthn.credentialAsserted", this.onAsserted);
     cdp.on("WebAuthn.credentialAdded", this.onAdded);
     cdp.on("close", this.onSessionClosed);
     browser.on("disconnected", this.onBrowserGone);
     this.timer = setTimeout(() => this.finish({ kind: "timeout" }), waitMs);
     this.timer.unref();
+  }
+
+  private async removeAuthenticatorOnce(): Promise<void> {
+    if (this.authenticatorRemoved) return;
+    this.authenticatorRemoved = true;
+    try { await this.cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: this.authenticatorId }); } catch { /* 会话已经断了 */ }
+  }
+
+  private async settleAssertion(
+    credential: CdpCredential,
+    meta: { expectedHost: string; uris: CredentialUri[]; beforeUrl: string; readPageInfo?: (page: Page) => Promise<LoginPageInfoLike> },
+  ): Promise<void> {
+    // 签名完成后立刻摘除虚拟认证器，防止后续误自动响应第二次 get()，同时短暂观察网站验签结果
+    await this.removeAuthenticatorOnce();
+    const readInfo = meta.readPageInfo ?? (async (targetPage: Page): Promise<LoginPageInfoLike> => {
+      const url = targetPage.url();
+      const parsed = parseUrl(url);
+      return {
+        url,
+        pageUrl: url,
+        host: parsed?.hostname.toLowerCase() ?? meta.expectedHost,
+        port: parsed ? portOfUrl(parsed) : "",
+        frameUrl: url,
+        frameOrdinal: 0,
+        inputs: [],
+      };
+    });
+    let check: PasskeyPostCheck | undefined;
+    try {
+      check = await observePostPasskeyAssertion({
+        page: this.page,
+        expectedHost: meta.expectedHost,
+        uris: meta.uris,
+        httpErrors: this.httpErrors,
+        beforeUrl: meta.beforeUrl,
+        isAborted: () => this.closed || this.settled,
+        readPageInfo: readInfo,
+      });
+    } catch {
+      check = { phase: "submitted", reason: "passkey_asserted", host: meta.expectedHost, pageUrl: meta.beforeUrl };
+    }
+    this.finish({ kind: "asserted", credential, check });
   }
 
   private finish(outcome: PasskeyOutcome): void {
@@ -172,6 +255,7 @@ export class PasskeySession {
       ownerJobId?: string;
       place?: Place;
       assertScreenUnchanged?: () => void;
+      readPageInfo?: (page: Page) => Promise<LoginPageInfoLike>;
     },
   ): Promise<PasskeySession> {
     const screenId = options.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId) ?? desktopProfile(assistantId);
@@ -221,7 +305,12 @@ export class PasskeySession {
       await cdp.send("WebAuthn.enable");
       const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
       for (const passkey of loadable) await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: toCdpCredential(passkey) });
-      const mounted = new PasskeySession(session, handle.close, cdp, handle.browser, authenticatorId, passkeyWaitMs());
+      const mounted = new PasskeySession(session, handle.close, page, cdp, handle.browser, authenticatorId, passkeyWaitMs(), {
+        expectedHost: currentHost,
+        uris: options.uris,
+        beforeUrl: page.url(),
+        ...(options.readPageInfo ? { readPageInfo: options.readPageInfo } : {}),
+      });
       void mounted.done.then(() => { void mounted.dispose(); });
       return mounted;
     } catch (error) {
@@ -238,16 +327,17 @@ export class PasskeySession {
     catch { return []; }
   }
 
-  /** 摘掉认证器、断开连接；怎么调都不报错。 */
-  async dispose(): Promise<void> {
+  /** 摘掉认证器、断开连接；怎么调都不报错。显式取消时传 "cancelled"，避免误报超时。 */
+  async dispose(mode: "timeout" | "cancelled" = "cancelled"): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.finish({ kind: "timeout" });
+    this.finish(mode === "timeout" ? { kind: "timeout" } : { kind: "cancelled" });
+    if (this.onResponse && typeof this.page.off === "function") this.page.off("response", this.onResponse);
     this.cdp.off("WebAuthn.credentialAsserted", this.onAsserted);
     this.cdp.off("WebAuthn.credentialAdded", this.onAdded);
     this.cdp.off("close", this.onSessionClosed);
     this.browser.off("disconnected", this.onBrowserGone);
-    try { await this.cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: this.authenticatorId }); } catch { /* 会话已经断了 */ }
+    await this.removeAuthenticatorOnce();
     try { await this.cdp.detach().catch(() => {}); } catch { /* 已经断开 */ }
     await this.close();
     await this.session.dispose();
@@ -257,12 +347,18 @@ export class PasskeySession {
 /** 所有挂着的认证器（按审批 id），测试收尾和进程退出时摘掉。 */
 const mounted = new WeakMap<HobRuntime, Map<string, PasskeySession>>();
 
-/** 挂着认证器的那一次登记在这里，stopPasskeySessions 能一起摘掉。 */
-export function trackPasskeySession(runtime: HobRuntime, key: string, passkey: PasskeySession): void {
+/** 挂着认证器的那一次登记在这里，stopPasskeySessions 能一起摘掉；可选等收尾落盘完成再移除，避免并发读取旧结果。 */
+export function trackPasskeySession(runtime: HobRuntime, key: string, passkey: PasskeySession, settled?: Promise<unknown>): void {
   let map = mounted.get(runtime);
   if (!map) mounted.set(runtime, map = new Map());
+  const previous = map.get(key);
+  if (previous && previous !== passkey) void previous.dispose("cancelled").catch(() => {});
   map.set(key, passkey);
-  void passkey.done.finally(() => mounted.get(runtime)?.delete(key));
+  const done = settled ?? passkey.done;
+  void done.finally(() => {
+    const currentMap = mounted.get(runtime);
+    if (currentMap?.get(key) === passkey) currentMap.delete(key);
+  });
 }
 
 /** 现在挂着哪几次（测试看「没一直挂着」）。 */
@@ -286,7 +382,7 @@ export async function disposePasskeySessionByKey(runtime: HobRuntime, key: strin
   const session = map?.get(key);
   if (!session) return;
   map?.delete(key);
-  await session.dispose().catch(() => {});
+  await session.dispose("cancelled").catch(() => {});
 }
 
 /** 摘掉属于指定任务的全部挂载通行密钥认证器。 */
@@ -298,12 +394,12 @@ export async function disposePasskeySessionsForJob(runtime: HobRuntime, jobId: s
     if (session.ownerJobId === jobId) targets.push([key, session]);
   }
   for (const [key] of targets) map.delete(key);
-  await Promise.all(targets.map(([, session]) => session.dispose().catch(() => {})));
+  await Promise.all(targets.map(([, session]) => session.dispose("cancelled").catch(() => {})));
 }
 
 /** 摘掉所有认证器（测试收尾、进程退出）；不等它们摘完。 */
 export function stopPasskeySessions(runtime: HobRuntime): void {
   const sessions = [...(mounted.get(runtime)?.values() ?? [])];
   mounted.get(runtime)?.clear();
-  for (const session of sessions) void session.dispose().catch(() => {});
+  for (const session of sessions) void session.dispose("cancelled").catch(() => {});
 }

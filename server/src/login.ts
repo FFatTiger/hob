@@ -1,6 +1,6 @@
 import type { Frame, Page } from "playwright-core";
 import { t } from "../../shared/i18n.ts";
-import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginApprovalScope, LoginAuthorizedMethod, LoginAutoEntry, LoginEntryApproval, PasskeyCredential, Place } from "../../shared/types.ts";
+import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginApprovalScope, LoginAuthorizedMethod, LoginAutoEntry, LoginEntryApproval, LoginFlowState, PasskeyCredential, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import {
   clearScreenBrowserAuthTrackers,
@@ -10,7 +10,6 @@ import {
   openDesktopBrowserScreen,
   pageFunction,
   parseObservedSiteTarget,
-  rememberFilledSecret,
   resolveLoginPage,
   sanitizeUrlPathname,
   type BrowserAuthObservation,
@@ -34,8 +33,13 @@ import {
   type CredentialQueryOptions,
   type CredentialQueryResult,
 } from "./login-credentials.ts";
+import {
+  buildPasskeySettlement,
+  cancelLoginFlowsForScreen,
+  runLoginProgression,
+  type LoginExecutionAuthorization,
+} from "./login-flow.ts";
 import { PasskeySession, fromCdpCredential, passkeyWaitMs, trackPasskeySession, type PasskeyOutcome } from "./passkey.ts";
-import { totpCode } from "./totp.ts";
 import {
   credentialUriText,
   displayHostOf,
@@ -69,6 +73,7 @@ export const LOGIN_PARAM_DESCRIPTIONS = {
   self: "用户要自己登录，或确认当前步骤只能由用户本人完成／授权时填 true",
   passkey: "页面要用通行密钥或安全密钥登录时填 true；页面明确显示通行密钥入口时可不填",
 } as const;
+export type { LoginExecutionAuthorization };
 
 /** login 工具的说明（单聊、群和任务同一句）：只写做什么、参数怎么填。有凭据插件时 Hob 看过页面和密码管理器以后决定出哪张卡。 */
 export const LOGIN_DESCRIPTION = "登录云桌面浏览器里当前打开的网站，先打开登录页再调用。密码管理器里存了账号时，Hob 核对网址、请用户批准后直接填进页面；没存时请用户在卡片上填一次并保存。页面要验证器动态口令（TOTP）时也交给 login（存了密钥且开了「代填两步验证码」就代填，否则出卡说明原因）；短信或邮件验证码不能用验证器密钥代填。页面要用通行密钥或安全密钥时也交给 login（存了密钥且开了「使用通行密钥」就挂到页面由你点登录按钮，否则出卡说明原因）。遇到加载中、空白弹窗、只有第三方按钮、隐藏入口、来源不明的验证码或非登录表单（注册、改密、优惠码等）时，login 返回脱敏的页面状态而不自动转给用户，你先在外部检查非敏感页面和关联页签，有进展再续调。密码和验证码不经过你。Hob 在批准范围内自动提交明确的登录步骤，返回已填写、已提交或网站验证结果。site 写网址或名称；account 写用户名或邮箱（不确定就不填）；reason 一句话写原因；仅在用户要自己登录、或确认当前步骤只能由用户本人完成／授权时 self 填 true；页面明确要通行密钥且未自动识别时 passkey 填 true。";
@@ -89,11 +94,23 @@ export type LoginPreparation =
   | { kind: "self"; title: string; note?: string; why?: string; detail?: string; endTurn?: string };
 
 export type LoginCredentials = { username: string; password: string; totp?: string };
-export type FillLoginResult = { kind: "filled" | "username" | "totp"; host: string; scope: string; username: string; text: string };
+export type FillLoginResult = {
+  kind: "filled" | "username" | "totp";
+  host: string;
+  scope: string;
+  username: string;
+  text: string;
+  flow?: LoginFlowState;
+  steps?: string[];
+};
 export interface LoginDesktopTarget {
   screenId?: string;
   ownerJobId?: string;
   place?: Place;
+  /** 审批触发的执行用于绑定与失效清理。 */
+  approvalId?: string;
+  /** 本次调用获准的纯代码推进范围；缺省时沿用当前能力做自动推进（旧版无 scope 审批卡在 actions.ts 显式传 autoSubmit: false）。 */
+  authorization?: LoginExecutionAuthorization;
   /** 可选：调用方在异步步骤后复核会话是否已切屏或屏幕已失效，避免对旧屏继续操作或出卡。 */
   assertScreenUnchanged?: () => void;
 }
@@ -206,8 +223,9 @@ export function assertScreenBelongsToAssistant(runtime: HobRuntime, assistantId:
   }
 }
 
-/** 删屏或归档助手时清掉该屏幕的短时登录复用、无框缓存、观察流转缓存与上次成功来源提示，避免内存残留。 */
+/** 清理屏幕授权和窗口缓存，并中止在途登录。 */
 export function clearLoginScreenCache(runtime: HobRuntime, screenId: string): void {
+  cancelLoginFlowsForScreen(runtime, screenId, "screen_changed");
   const prefix = `${screenId}:`;
   for (const store of [recentAllowed.get(runtime), noFieldsState.get(runtime)]) {
     if (!store) continue;
@@ -263,6 +281,10 @@ function recentFor(runtime: HobRuntime, screenId: string, candidate: Pick<FillLo
 }
 
 /** 只复用同一条目的一次完整批准。近期单次批准优先，不能拼接永久授权补齐缺少的方式。 */
+function executionForGrant(grant: LoginApprovalScope): LoginExecutionAuthorization {
+  return { autoSubmit: grant.autoSubmit === true, allowTotp: grant.methods.includes("totp"), allowPassword: grant.methods.includes("password") };
+}
+
 function approvedCandidates(runtime: HobRuntime, screenId: string, candidates: FillLoginCandidate[], info: PageInfo, method: LoginAuthorizedMethod) {
   const isolated = isIsolatedScreen(runtime, screenId);
   return candidates.flatMap((candidate) => {
@@ -1418,8 +1440,8 @@ export async function decideLogin(
       const approved = auto[0]!;
       try {
         target.assertScreenUnchanged?.();
-        const filled = await fillCandidate(runtime, assistantId, approved.candidate, siteHost, info.url, target);
-        rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: approved.candidate, tabKey: options.tabKey });
+        const filled = await fillCandidate(runtime, assistantId, approved.candidate, siteHost, info.url, { ...target, authorization: executionForGrant(approved.grant) });
+        if (filled.flow?.phase === "completed") rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: approved.candidate, tabKey: options.tabKey });
         return { kind: "message", text: filled.text };
       } catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
     }
@@ -1507,16 +1529,20 @@ export async function prepareTotpLogin(
     const approved = auto[0]!;
     try {
       resolvedTarget.assertScreenUnchanged?.();
-      const filled = await fillCandidate(runtime, assistantId, approved.candidate, siteHost, info.url, resolvedTarget);
-      rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: approved.candidate, tabKey: queryOptions.tabKey });
+      const filled = await fillCandidate(runtime, assistantId, approved.candidate, siteHost, info.url, { ...resolvedTarget, authorization: executionForGrant(approved.grant) });
+      if (filled.flow?.phase === "completed") rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: approved.candidate, tabKey: queryOptions.tabKey });
       return { kind: "message", text: filled.text };
     } catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
   }
+  const hasLoginInputs = info.usernameIndex !== undefined || info.passwordIndex !== undefined;
+  const totpScope: LoginApprovalScope = { methods: hasLoginInputs ? ["password", "totp"] : ["totp"], autoSubmit: true };
   return {
     kind: "approval",
-    approval: { host: siteHost, pageUrl: info.url, candidates: ready, ...approvalQueryMeta(ready, query), state: "pending", scope: { methods: info.usernameIndex !== undefined || info.passwordIndex !== undefined ? ["password", "totp"] : ["totp"], autoSubmit: true } },
+    approval: { host: siteHost, pageUrl: info.url, candidates: ready, ...approvalQueryMeta(ready, query), state: "pending", scope: totpScope },
     title: t("在 {site} 填两步验证码", { site: siteHost }),
-    detail: appendUnavailableNote(t("Hob 从 {providers} 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。", { providers: providerNamesOf(ready) }), query),
+    detail: appendUnavailableNote(hasLoginInputs
+      ? t("Hob 从 {providers} 取出密码和两步验证密钥，在当前登录页自动填写并提交验证，助手看不到凭据。", { providers: providerNamesOf(ready) })
+      : t("Hob 从 {providers} 取出两步验证密钥，算出当前的验证码并在当前验证页自动填写提交，助手看不到。", { providers: providerNamesOf(ready) }), query),
     totp: true,
     ...(isolated ? { isolated: true } : {}),
   };
@@ -1575,13 +1601,19 @@ export async function presentPasskeyLogin(
     passkeys,
     purpose: "present",
     screenId,
+    readPageInfo: pageInfo,
     ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}),
     ...(target.place ? { place: target.place } : {}),
     ...(target.assertScreenUnchanged ? { assertScreenUnchanged: target.assertScreenUnchanged } : {}),
   });
-  trackPasskeySession(runtime, key, session);
   const scope = matchCandidateUris(candidate.uris, expectedUrl ?? host)?.scope ?? host;
-  void session.done.then((outcome) => onOutcome(outcome)).catch((error) => console.error("通行密钥这一轮收尾失败：", error instanceof Error ? error.message : error));
+  const settled = session.done
+    .then(async (outcome) => {
+      await session.dispose().catch(() => {});
+      await onOutcome(outcome);
+    })
+    .catch((error) => console.error("通行密钥这一轮收尾失败：", error instanceof Error ? error.message : error));
+  trackPasskeySession(runtime, key, session, settled);
   return { scope, text: passkeyMountedText(candidate.username, host) };
 }
 
@@ -1606,12 +1638,18 @@ export async function registerPasskey(
     passkeys: [],
     purpose: "create",
     screenId,
+    readPageInfo: pageInfo,
     ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}),
     ...(target.place ? { place: target.place } : {}),
     ...(target.assertScreenUnchanged ? { assertScreenUnchanged: target.assertScreenUnchanged } : {}),
   });
-  trackPasskeySession(runtime, key, session);
-  void session.done.then((outcome) => onOutcome(outcome)).catch((error) => console.error("通行密钥这一轮收尾失败：", error instanceof Error ? error.message : error));
+  const settled = session.done
+    .then(async (outcome) => {
+      await session.dispose().catch(() => {});
+      await onOutcome(outcome);
+    })
+    .catch((error) => console.error("通行密钥这一轮收尾失败：", error instanceof Error ? error.message : error));
+  trackPasskeySession(runtime, key, session, settled);
   const minutes = Math.max(1, Math.round(passkeyWaitMs() / 60_000));
   return `用户允许了在 ${host} 给 ${candidate.username} 添加通行密钥，Hob 已在这个页面上挂好临时的认证器（${minutes} 分钟内有效）。现在去点页面上的「添加通行密钥」按钮，网站让给密钥起名时填「Hob」；网站要先验证身份（密码或已有的通行密钥）时用 login 完成那一步。网站创建好以后 Hob 会把新钥匙存进 ${candidate.providerName} 的这条登录并摘掉认证器，没等到会告诉你。`;
 }
@@ -1635,42 +1673,104 @@ async function savePasskeys(runtime: HobRuntime, assistantId: string, candidate:
 }
 
 /**
- * 网站回应了或者超时以后：出示 → 把新的计数存回密码管理器；注册 → 把网站刚创建的钥匙存进这条登录；挂出来等登录时网站却注册了一把新钥匙 → 也存回去（不丢）；
- * 超时、连接断了 → 只摘掉。result 写在卡上，tell 是要让模型知道的事（注册成功也要告诉模型，它才知道可以接着做；出示顺利时不打扰模型，它自己看得到页面）。
+ * 网站回应了或者超时以后：出示 → 把新的计数存回密码管理器并结合页面回查给出真实结论（绝不把浏览器签名等同于网站已登录）；
+ * 注册 → 把网站刚创建的钥匙存进这条登录；超时、连接断了 → 摘掉并汇报；显式取消 → 仅摘掉不打扰。
  */
-export async function settlePasskeyOutcome(runtime: HobRuntime, assistantId: string, candidate: FillLoginCandidate, host: string, outcome: PasskeyOutcome, purpose: "present" | "register" = "present"): Promise<{ result: string; tell?: string }> {
+export async function settlePasskeyOutcome(
+  runtime: HobRuntime,
+  assistantId: string,
+  candidate: FillLoginCandidate,
+  host: string,
+  outcome: PasskeyOutcome,
+  purpose: "present" | "register" = "present",
+): Promise<{ result: string; tell?: string; flow: LoginFlowState }> {
   const minutes = Math.max(1, Math.round(passkeyWaitMs() / 60_000));
   const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+  const updatedAt = new Date().toISOString();
+  if (outcome.kind === "cancelled") {
+    return {
+      result: "通行密钥已摘掉",
+      flow: { phase: "cancelled", reason: "approval_expired", host, username: candidate.username, updatedAt },
+    };
+  }
   if (outcome.kind === "created") {
     try {
       await savePasskeys(runtime, assistantId, candidate, [fromCdpCredential(outcome.credential)]);
-      if (purpose === "register") return { result: `新的通行密钥已存进 ${candidate.providerName}`, tell: `Hob 已把 ${host} 新创建的通行密钥存进 ${candidate.providerName} 的这条登录（${candidate.name} · ${candidate.username}），认证器已摘掉。接下来按页面上的提示做完（有的网站要再验证一次）。` };
-      return { result: `网站创建了一把新的通行密钥 · 已存进 ${candidate.providerName}`, tell: `${host} 没有发起验证，而是创建了一把新的通行密钥（点到的可能是「添加通行密钥」而不是登录），Hob 已把它存进 ${candidate.providerName} 的这条登录，认证器已摘掉。要登录的话回到登录页再调一次 login。` };
+      if (purpose === "register") {
+        return {
+          result: `新的通行密钥已存进 ${candidate.providerName}`,
+          tell: `Hob 已把 ${host} 新创建的通行密钥存进 ${candidate.providerName} 的这条登录（${candidate.name} · ${candidate.username}），认证器已摘掉。接下来按页面上的提示做完（有的网站要再验证一次）。`,
+          flow: { phase: "completed", reason: "ok", host, username: candidate.username, updatedAt },
+        };
+      }
+      return {
+        result: `网站创建了一把新的通行密钥 · 已存进 ${candidate.providerName}`,
+        tell: `${host} 没有发起验证，而是创建了一把新的通行密钥（点到的可能是「添加通行密钥」而不是登录），Hob 已把它存进 ${candidate.providerName} 的这条登录，认证器已摘掉。要登录的话回到登录页再调一次 login。`,
+        flow: { phase: "needs_assistant", reason: "passkey_created_instead", host, username: candidate.username, updatedAt },
+      };
     } catch (error) {
       const reason = reasonOf(error);
-      return { result: `网站创建了新的通行密钥，但没存进密码管理器：${reason}`, tell: `${host} 创建了一把新的通行密钥，但没存进 ${candidate.providerName}：${reason}。告诉用户在网站上删掉这把密钥，再试一次。` };
+      return {
+        result: `网站创建了新的通行密钥，但没存进密码管理器：${reason}`,
+        tell: `${host} 创建了一把新的通行密钥，但没存进 ${candidate.providerName}：${reason}。告诉用户在网站上删掉这把密钥，再试一次。`,
+        flow: { phase: "failed", reason: "passkey_save_failed", host, username: candidate.username, siteError: reason, updatedAt },
+      };
     }
   }
   if (outcome.kind === "asserted") {
-    const { credential } = outcome;
+    const { credential, check } = outcome;
+    let counterSaved = false;
+    let saveError: string | undefined;
     try {
       await savePasskeys(runtime, assistantId, candidate, [{ credentialId: credential.credentialId, rpId: credential.rpId, userHandle: credential.userHandle ?? "", keyValue: credential.privateKey, counter: credential.signCount, discoverable: credential.isResidentCredential !== false }]);
-      return { result: "已用通行密钥登录 · 计数已存回" };
+      counterSaved = true;
     } catch (error) {
-      const reason = reasonOf(error);
-      return { result: `已用通行密钥登录，但计数没存回：${reason}`, tell: `${host} 已经用通行密钥验证通过，但新的计数没存进 ${candidate.providerName}：${reason}。告诉用户到密码管理器里核对这条登录的通行密钥，下次验证可能被网站拒。` };
+      saveError = reasonOf(error);
     }
+    return buildPasskeySettlement({ candidate, host, check, counterSaved, saveError });
   }
-  if (outcome.kind === "timeout") return purpose === "register"
-    ? { result: `${minutes} 分钟内网站没有创建通行密钥 · 已摘掉`, tell: `Hob 等了 ${minutes} 分钟，${host} 没有创建新的通行密钥，认证器已摘掉。网站要先验证身份（密码或已有的通行密钥）的话，先用 login 完成那一步，回到添加通行密钥的页面再调一次 add_passkey。` }
-    : { result: `${minutes} 分钟内网站没有发起通行密钥验证 · 已摘掉`, tell: `Hob 等了 ${minutes} 分钟，${host} 没有发起通行密钥验证，通行密钥已经摘掉。要再试一次就再调一次 login；网站用的是别的登录方式就照常继续。` };
-  return { result: "连接断了 · 通行密钥已摘掉", tell: `${outcome.reason}，${host} 的通行密钥已经摘掉。用户在接管云桌面的话等他登完；要 Hob 再出示就再调一次 login。` };
+  if (outcome.kind === "timeout") {
+    return purpose === "register"
+      ? {
+          result: `${minutes} 分钟内网站没有创建通行密钥 · 已摘掉`,
+          tell: `Hob 等了 ${minutes} 分钟，${host} 没有创建新的通行密钥，认证器已摘掉。网站要先验证身份（密码或已有的通行密钥）的话，先用 login 完成那一步，回到添加通行密钥的页面再调一次 add_passkey。`,
+          flow: { phase: "failed", reason: "passkey_timeout", host, username: candidate.username, updatedAt },
+        }
+      : {
+          result: `${minutes} 分钟内网站没有发起通行密钥验证 · 已摘掉`,
+          tell: `Hob 等了 ${minutes} 分钟，${host} 没有发起通行密钥验证，通行密钥已经摘掉。要再试一次就再调一次 login；网站用的是别的登录方式就照常继续。`,
+          flow: { phase: "failed", reason: "passkey_timeout", host, username: candidate.username, updatedAt },
+        };
+  }
+  return {
+    result: "连接断了 · 通行密钥已摘掉",
+    tell: `${outcome.reason}，${host} 的通行密钥已经摘掉。用户在接管云桌面的话等他登完；要 Hob 再出示就再调一次 login。`,
+    flow: { phase: "cancelled", reason: "passkey_disconnected", host, username: candidate.username, siteError: outcome.reason, updatedAt },
+  };
 }
 
-/** 直接出示那一路的收尾：顺利验证不打扰模型，其余（超时、存不回去、断了）告诉模型；key 用审批 id 的位置，这里没有审批就用一个临时键。 */
-async function autoPasskeyOutcome(runtime: HobRuntime, assistantId: string, candidate: FillLoginCandidate, host: string, place: Place | undefined, outcome: PasskeyOutcome): Promise<void> {
+/** 直接出示那一路的收尾：需要告知调用方的结果（站点拒绝、仍需验证、超时、存不回去、断了）精准送回原任务或原会话，且按键去重不重复唤醒。 */
+async function autoPasskeyOutcome(
+  runtime: HobRuntime,
+  assistantId: string,
+  candidate: FillLoginCandidate,
+  host: string,
+  place: Place | undefined,
+  outcome: PasskeyOutcome,
+  meta: { ownerJobId?: string; key: string },
+): Promise<void> {
   const { tell } = await settlePasskeyOutcome(runtime, assistantId, candidate, host, outcome);
-  if (tell && place) await runtime.router.answerEvent(assistantId, tell, place);
+  if (!tell) return;
+  const deliveryKey = `auto-passkey:${meta.key}:${outcome.kind}`;
+  if (meta.ownerJobId) {
+    runtime.jobs?.deliverLoginOutcome?.(meta.ownerJobId, tell, { deliveryKey });
+    return;
+  }
+  if (place) {
+    void runtime.router.answerEvent(assistantId, tell, place, deliveryKey).catch((error) => {
+      console.error("自动通行密钥结果回送失败：", error instanceof Error ? error.message : error);
+    });
+  }
 }
 
 /**
@@ -1749,8 +1849,18 @@ export async function preparePasskeyLogin(
     try {
       resolvedTarget.assertScreenUnchanged?.();
       const candidate = approved.candidate;
-      const presented = await presentPasskeyLogin(runtime, assistantId, candidate, siteHost, info.url, `auto:${screenId}:${candidateKey(candidate)}:${siteHost}`, (outcome) => autoPasskeyOutcome(runtime, assistantId, candidate, siteHost, place, outcome), resolvedTarget);
-      rememberLoginSuccess(runtime, { assistantId, screenId, scope: presented.scope, candidate, tabKey: queryOptions.tabKey });
+      const autoKey = `auto:${screenId}:${candidateKey(candidate)}:${siteHost}`;
+      const deliveryScope = `${autoKey}:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      await presentPasskeyLogin(
+        runtime,
+        assistantId,
+        candidate,
+        siteHost,
+        info.url,
+        autoKey,
+        (outcome) => autoPasskeyOutcome(runtime, assistantId, candidate, siteHost, place, outcome, { ownerJobId: resolvedTarget.ownerJobId, key: deliveryScope }),
+        resolvedTarget,
+      );
       return { kind: "message", text: passkeyAutoText(candidate.username, siteHost) };
     } catch (error) { return { kind: "failed", text: `没有出示通行密钥：${error instanceof Error ? error.message : String(error)}` }; }
   }
@@ -1831,7 +1941,7 @@ export async function preparePasskeyAdd(
 }
 
 export function entryDetail(providerName: string): string {
-  return `密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进${providerName}再填进登录页，助手看不到。`;
+  return t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并在当前登录页自动填写并提交登录，助手看不到密码。", { provider: providerName });
 }
 
 /** 存进密码管理器的名称：助手写的网站名去掉「」这类引号；写的是网址时用主机名。 */
@@ -1972,13 +2082,15 @@ async function verifyLoginFill(
 }
 
 /**
- * 把账号、密码（页面上有的话还有两步验证码）填进当前页面：填之前再核对一次网址（用户批准期间页面可能跳走），对不上按仿冒页处理。
- * credentials 在核对通过以后才取，密码和两步验证密钥只在这次调用的内存里经过；验证码由 Hob 算出来填，填进去的码和密码一样登记，命令输出里抹掉。
+ * 把账号、密码（以及获准时的两步验证码）填进当前页面并按授权范围纯代码推进连续步骤与结果回查：
+ * - 每步前复核网址匹配、屏幕归属与接管状态，对不上按仿冒页或来源变更停止；
+ * - credentials 在核对通过以后才取，密码和两步验证密钥只在这次调用的内存里经过；
+ * - 保留原有入口签名与返回接口，额外附带脱敏 flow 与 steps 供调用方和卡片记录。
  */
 export async function fillLoginPage(
   runtime: HobRuntime,
   assistantId: string,
-  candidate: Pick<FillLoginCandidate, "provider" | "id" | "providerName" | "uris">,
+  candidate: Pick<FillLoginCandidate, "provider" | "id" | "providerName" | "uris"> & { hasTotp?: boolean },
   host: string,
   credentials: () => Promise<LoginCredentials>,
   expectedUrl?: string,
@@ -1986,59 +2098,27 @@ export async function fillLoginPage(
 ): Promise<FillLoginResult> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
   assertScreenBelongsToAssistant(runtime, assistantId, screenId);
-  const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, desktopSessionOptions(screenId, target.ownerJobId));
-  let password = "";
-  let code = "";
-  try {
-    return await session.withCurrentPage(async (page) => {
-      target.assertScreenUnchanged?.();
-      const current = await pageInfo(page);
-      const currentSite = displayHostOf(current.url) ?? current.host;
-      const expectedParsed = parseUrl(expectedUrl ?? host);
-      const expectedHost = expectedParsed ? expectedParsed.hostname.toLowerCase().replace(/\.$/, "") : host.toLowerCase().replace(/\.$/, "");
-      const expectedPort = expectedUrl && expectedParsed ? portOfUrl(expectedParsed) : (expectedParsed?.port || undefined);
-      const samePage = current.host === expectedHost && (expectedPort === undefined || current.port === expectedPort);
-      const matched = matchCandidateUris(candidate.uris, current.url);
-      if (!samePage || !matched) {
-        throw new Error(`当前页面是 ${currentSite}，和保存的网址对不上，可能是仿冒的页面。`);
-      }
-      const fields = current;
-      const hasOtp = fields.otpIndex !== undefined;
-      if (fields.usernameIndex === undefined && fields.passwordIndex === undefined && !hasOtp) throw new Error(`当前页面（${current.url}）上没有找到登录框。先打开登录表单再调 login。`);
-      const secret = await credentials();
-      target.assertScreenUnchanged?.();
-      const username = secret.username;
-      password = secret.password;
-      if (!password && fields.passwordIndex !== undefined) throw new Error("密码管理器没有存密码。");
-      if (hasOtp && !secret.totp) throw new Error("密码管理器没有存两步验证密钥。");
-      if (fields.usernameIndex !== undefined) await fillInputAt(page, current, fields.usernameIndex, username);
-      if (fields.passwordIndex === undefined && !hasOtp) {
-        const problem = await verifyLoginFill(page, current, { usernameIndex: fields.usernameIndex }, username, 0);
-        if (problem) throw new Error(problem);
-        markRecent(runtime, screenId, candidate, matched.scope, username);
-        return { kind: "username", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好用户名 ${username}，点下一步后再调一次 login 填密码。` };
-      }
-      if (fields.passwordIndex !== undefined) {
-        await fillInputAt(page, current, fields.passwordIndex, password);
-        rememberFilledSecret(runtime, screenId, password);
-      }
-      if (hasOtp) {
-        code = (await totpCode(secret.totp!)).code;
-        rememberFilledSecret(runtime, screenId, code);
-        await fillInputAt(page, current, fields.otpIndex!, code);
-        if (fields.passwordIndex !== undefined) {
-          const problem = await verifyLoginFill(page, current, fields, username, password.length);
-          if (problem) throw new Error(problem);
-        }
-        return { kind: "totp", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好${fields.passwordIndex !== undefined ? ` ${username} 的账号、密码和两步验证码` : "两步验证码"}，接下来点验证按钮。` };
-      }
-      const problem = await verifyLoginFill(page, current, fields, username, password.length);
-      if (problem) throw new Error(problem);
-      return { kind: "filled", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好 ${username} 的账号和密码，接下来点登录按钮。` };
-    }, expectedUrl ?? host);
-  } catch (error) {
-    throw new Error(hideSecrets(error, [password, code]));
-  } finally { await session.dispose(); }
+  const authorization: LoginExecutionAuthorization = target.authorization ?? { autoSubmit: false, allowTotp: false };
+  return await runLoginProgression({
+    runtime,
+    assistantId,
+    screenId,
+    ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}),
+    ...(target.approvalId ? { approvalId: target.approvalId } : {}),
+    ...(target.assertScreenUnchanged ? { assertScreenUnchanged: target.assertScreenUnchanged } : {}),
+    candidate,
+    host,
+    expectedUrl,
+    authorization,
+    credentials,
+    readPageInfo: pageInfo,
+    fillInputAt,
+    verifyLoginFill,
+    markRecent: (rt, screen, item, scope, username) => markRecent(rt, screen, item, scope, username, {
+      methods: authorization.allowTotp ? ["password", "totp"] : ["password"], autoSubmit: authorization.autoSubmit,
+    }),
+    hideSecrets,
+  });
 }
 
 export async function fillCandidate(

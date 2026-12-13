@@ -51,8 +51,10 @@ import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
 import { registerAddPasskeyTool, registerAskTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
-import { disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
+import { disposePasskeySessionByKey, disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
 import { stopLoginCaptureForApproval } from "./login-capture.ts";
+import { cancelLoginFlowForApproval, cancelLoginFlowsForJob, clearLoginHandbackTimers, watchLoginDesktopControl } from "./login-flow.ts";
+import { settleSelfLoginHandback } from "./actions.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { searchTools } from "./search.ts";
@@ -166,6 +168,8 @@ interface WorkerState {
   nextReminder: number;
   finishTimer?: NodeJS.Timeout;
   ask?: (label: string) => void;
+  /** 当前阻塞等待的审批卡 id：防止过期/旧审批误唤醒新的等待点 */
+  askApprovalId?: string;
   /** 用户叫停了：收尾期间这个 worker 的 report/追问都不再算数 */
   stopped?: boolean;
   /** 正在跑的工具步骤，按 toolCallId 存：输出更新、跑完都按同一个步骤 id 替换 */
@@ -304,7 +308,10 @@ export class JobManager {
   private finishing = new Map<string, Promise<void>>();
   private stoppingJobs = new Set<string>();
   private inFlightApprovals = new Map<string, { approvalId: string; jobId?: string; done: Promise<void> }>();
+  /** 已送达给任务的登录异步结果去重键（按 jobId 归类，任务结束后清理），保证不重复唤醒。 */
+  private deliveredLoginOutcomes = new Map<string, Set<string>>();
   private sediments = new Map<string, SedimentState>();
+  private stopLoginControlWatch?: () => void;
 
   private watchdog?: NodeJS.Timeout;
   /** 测试中将模型和工具的时限调到毫秒级。 */
@@ -312,6 +319,7 @@ export class JobManager {
 
   constructor(private readonly runtime: HobRuntime) {
     this.runtime.store.onJobChange = (job) => this.trackJob(job);
+    this.stopLoginControlWatch = watchLoginDesktopControl(runtime, (approvalId) => settleSelfLoginHandback(runtime, approvalId));
   }
 
   private trackJob(job: Job): void {
@@ -1256,9 +1264,12 @@ export class JobManager {
         if (worker.finishTimer) clearTimeout(worker.finishTimer);
         const pendingAsk = worker.ask;
         worker.ask = undefined;
+        worker.askApprovalId = undefined;
         pendingAsk?.("（任务已结束）");
       }
       this.followUps.delete(jobId);
+      this.deliveredLoginOutcomes.delete(jobId);
+      cancelLoginFlowsForJob(this.runtime, jobId);
       worker?.scriptRevokes?.forEach((revoke) => revoke());
       // 先失效该任务的非在途待答卡，等待正在执行的审批安全退出后再兜底失效并清理认证器与桌面资源
       this.expireJobApprovals(jobId, { skipInFlight: true });
@@ -1758,11 +1769,13 @@ export class JobManager {
     }
   }
 
-  /** 安全失效单张待答审批卡，并同步清理登录抓取会话与群待办计数。 */
+  /** 安全失效单张待答审批卡，并同步清理登录抓取会话、在途自动登录、通行密钥认证器与群待办计数。 */
   expireApproval(approvalId: string): Approval | undefined {
     const current = this.store.approval(approvalId);
     this.deliveredQuestions.delete(approvalId);
     stopLoginCaptureForApproval(this.runtime, approvalId);
+    cancelLoginFlowForApproval(this.runtime, approvalId);
+    void disposePasskeySessionByKey(this.runtime, approvalId);
     if (!current || current.status !== "pending") return undefined;
     const expired: Approval = { ...current, status: "expired" };
     this.store.saveApproval(expired);
@@ -1792,9 +1805,11 @@ export class JobManager {
         worker.stopped = true;
       }
       this.expireJobApprovals(jobId, { skipInFlight: true });
+      cancelLoginFlowsForJob(this.runtime, jobId);
       if (worker) {
         const pendingAsk = worker.ask;
         worker.ask = undefined;
+        worker.askApprovalId = undefined;
         pendingAsk?.("（任务已停止）");
         // abort 会把正在执行的工具（bash 子进程）一起终止
         await worker.session?.abort().catch(() => undefined);
@@ -1843,11 +1858,15 @@ export class JobManager {
     const answer = new Promise<string>((resolve) => {
       resolveAnswer = (value) => { resumeTimeout(); resolve(value); };
       worker.ask = resolveAnswer;
+      worker.askApprovalId = approval.id;
     });
     this.beginWait(worker);
     const cancel = () => {
       const wasCurrent = worker.ask === resolveAnswer;
-      if (wasCurrent) worker.ask = undefined;
+      if (wasCurrent) {
+        worker.ask = undefined;
+        worker.askApprovalId = undefined;
+      }
       if (!this.inFlightApprovals.has(approval.id)) {
         this.expireApproval(approval.id);
       }
@@ -1896,12 +1915,16 @@ export class JobManager {
     const answer = new Promise<string>((resolve) => {
       resolveAnswer = (value) => { resumeTimeout(); resolve(value); };
       worker.ask = resolveAnswer;
+      worker.askApprovalId = approval.id;
     });
     const delegationId = !job.routineId && job.delegationId && this.runtime.delegations.resume(job.delegationId) ? job.delegationId : undefined;
     this.beginWait(worker);
     const cancel = () => {
       const wasCurrent = worker.ask === resolveAnswer;
-      if (wasCurrent) worker.ask = undefined;
+      if (wasCurrent) {
+        worker.ask = undefined;
+        worker.askApprovalId = undefined;
+      }
       if (!this.inFlightApprovals.has(approval.id)) {
         this.expireApproval(approval.id);
       }
@@ -2004,14 +2027,49 @@ export class JobManager {
     }
   }
 
-  /** Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）。 */
+  /** Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）；严格核对 approvalId 避免过期审批误唤醒新等待点。 */
   resolveAsk(approval: Approval, answer: string): void {
     if (!approval.jobId) return;
     const worker = this.workers.get(approval.jobId);
     if (!worker?.ask || worker.stopped || this.isStoppingOrEnded(approval.jobId)) return;
+    if (worker.askApprovalId && worker.askApprovalId !== approval.id && (approval.login || approval.status !== "pending")) return;
     worker.ask(answer);
     worker.ask = undefined;
+    worker.askApprovalId = undefined;
     this.endWait(worker);
+  }
+
+  /**
+   * 将登录流程后到的异步结果（通行密钥验签/拒绝/注册/超时/断连等）送回原任务：
+   * - 按 deliveryKey 去重，确保同一结果不重复唤醒；
+   * - 任务已停止、正在结束或已交 report 时丢弃，不误唤醒也不重启；
+   * - 若任务仍阻塞在同一审批的等待点则直接唤醒一次，否则作为系统提醒送入运行中的任务会话。
+   */
+  deliverLoginOutcome(
+    jobId: string,
+    text: string,
+    options: { approvalId?: string; deliveryKey?: string } = {},
+  ): boolean {
+    const worker = this.workers.get(jobId);
+    if (!worker || worker.stopped || worker.reported || this.isStoppingOrEnded(jobId)) return false;
+    const canResolveAsk = Boolean(options.approvalId && worker.ask && worker.askApprovalId === options.approvalId);
+    if (!canResolveAsk && !worker.session) return false;
+    const key = options.deliveryKey ?? (options.approvalId ? `approval:${options.approvalId}` : undefined);
+    if (key) {
+      let seen = this.deliveredLoginOutcomes.get(jobId);
+      if (!seen) this.deliveredLoginOutcomes.set(jobId, seen = new Set());
+      if (seen.has(key)) return false;
+      seen.add(key);
+    }
+    if (canResolveAsk) {
+      worker.ask!(text);
+      worker.ask = undefined;
+      worker.askApprovalId = undefined;
+      this.endWait(worker);
+      return true;
+    }
+    this.remindWorker(worker, text);
+    return true;
   }
 
   startWatchdog(): void {
@@ -2101,16 +2159,24 @@ export class JobManager {
     }
     for (const approval of this.store.pendingApprovals()) {
       if (approval.status === "pending" && approval.source === "job") {
+        stopLoginCaptureForApproval(this.runtime, approval.id);
+        cancelLoginFlowForApproval(this.runtime, approval.id);
+        void disposePasskeySessionByKey(this.runtime, approval.id);
         this.store.saveApproval({ ...approval, status: "expired" });
       }
     }
     this.queue = [];
     this.followUps.clear();
+    this.deliveredLoginOutcomes.clear();
     void cleanupStalePlaywrightCaches(this.runtime);
   }
 
   disposeAll(): void {
     this.stopWatchdog();
+    this.stopLoginControlWatch?.();
+    this.stopLoginControlWatch = undefined;
+    clearLoginHandbackTimers(this.runtime);
+    this.deliveredLoginOutcomes.clear();
     for (const state of this.sediments.values()) { state.cancelled = true; void state.session?.abort(); }
     for (const worker of this.workers.values()) { worker.scriptRevokes?.forEach((revoke) => revoke()); worker.session?.dispose(); void worker.desktop?.dispose(); }
     this.workers.clear();

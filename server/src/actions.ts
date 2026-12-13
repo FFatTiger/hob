@@ -5,7 +5,7 @@ import { faceById } from "../../shared/faces.ts";
 import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
-import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
+import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval, LoginFlowState } from "../../shared/types.ts";
 import { cardIsQuickChoice } from "../../shared/inline-cards.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf, sessionKey } from "./place.ts";
@@ -18,7 +18,8 @@ import { validate } from "./routines.ts";
 import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
 import { DesktopScreenError } from "./desktop-screens.ts";
-import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
+import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, pageInfo, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
+import { cancelLoginFlowForApproval, recheckSelfLoginOutcome } from "./login-flow.ts";
 import { disposePasskeySessionByKey, type PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
@@ -120,10 +121,10 @@ function answersText(approval: Approval, questions: ApprovalQuestion[], answers:
 }
 
 /** 答案的去向：转交回合回到目标助手，群里回到群会话，其余回到这个助手的对话。 */
-async function routeAnswer(runtime: HobRuntime, approval: Approval, reply: string, delegationId?: string): Promise<void> {
+async function routeAnswer(runtime: HobRuntime, approval: Approval, reply: string, delegationId?: string, deliveryId?: string): Promise<void> {
   if (delegationId) {
-    void runtime.router.relay(approval.assistantId, reply, delegationId, { userInitiated: true }).catch(() => runtime.delegations.turnEnded(delegationId, "目标助手处理失败", true));
-  } else await runtime.router.answerEvent(approval.assistantId, reply, placeOf(approval));
+    void runtime.router.relay(approval.assistantId, reply, delegationId, { userInitiated: true, ...(deliveryId ? { deliveryId } : {}) }).catch(() => runtime.delegations.turnEnded(delegationId, "目标助手处理失败", true));
+  } else await runtime.router.answerEvent(approval.assistantId, reply, placeOf(approval), deliveryId);
 }
 
 function cardChildren(element: CardElement): CardElement[] {
@@ -949,16 +950,16 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   return { status: 200, body: { card: publicAnswered } };
 }
 
-/** 登录卡的答案记下以后：推给界面；任务里问的叫醒任务，其余回到助手（转交回合回到目标助手，群里回到群会话）。 */
+/** 登录卡的答案记下以后：推给界面；任务里问的叫醒任务，其余回到助手（转交回合回到目标助手，群里回到群会话），按审批 id 去重避免重复唤醒。 */
 async function settleLoginAnswer(runtime: HobRuntime, approval: Approval, answered: Approval, reply: string): Promise<void> {
-  const { store, bus, router, jobs } = runtime;
+  const { store, bus, jobs } = runtime;
   store.saveApproval(answered);
   if (answered.groupId) runtime.groups.publish(answered.groupId);
   const delegation = approval.source === "job" ? undefined : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
   const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
   bus.emit({ type: "approval", approval: answered });
   if (approval.source === "job" && approval.jobId) jobs.resolveAsk(answered, reply);
-  else await routeAnswer(runtime, approval, reply, delegationId);
+  else await routeAnswer(runtime, approval, reply, delegationId, `login-answer:${approval.id}`);
 }
 
 function approvalScreenId(approval: Approval): string {
@@ -1031,6 +1032,7 @@ function cancelIfJobStopped(runtime: HobRuntime, approval: Approval): ActionResu
 function approvalDesktopTarget(runtime: HobRuntime, approval: Approval, screenId: string): LoginDesktopTarget {
   return {
     screenId,
+    approvalId: approval.id,
     ...(approval.source === "job" && approval.jobId ? { ownerJobId: approval.jobId } : {}),
     place: placeOf(approval),
     assertScreenUnchanged: () => {
@@ -1061,6 +1063,8 @@ function switchLoginToSelf(runtime: HobRuntime, approval: Approval): ActionResul
   if (login.fillLogin?.passkey?.register) return { status: 400, body: { error: "添加通行密钥的卡没有「我自己登录」" } };
   const checked = checkApprovalScreen(runtime, approval);
   if ("error" in checked) return checked.error;
+  cancelLoginFlowForApproval(runtime, approval.id);
+  void disposePasskeySessionByKey(runtime, approval.id);
   const switched: Approval = {
     ...approval,
     login: {
@@ -1076,12 +1080,56 @@ function switchLoginToSelf(runtime: HobRuntime, approval: Approval): ActionResul
   return { status: 200, body: { approval: switched } };
 }
 
+/**
+ * 用户手动交还云桌面控制权（desktop-control taken:false）后的自动复查结算：
+ * 与显式点击「已登录」共用同一把 beginApprovalAnswer 锁，确保只唤醒原任务或助手一次；
+ * 仅当页面回查确认已离开登录页且无负证据时自动收卡，否则保持原卡待答不打扰用户。
+ */
+export async function settleSelfLoginHandback(runtime: HobRuntime, approvalId: string): Promise<void> {
+  const initial = runtime.store.approval(approvalId);
+  if (!initial || initial.status !== "pending" || !initial.login || initial.login.fillNewPassword) return;
+  const isSelf = initial.login.fillLogin
+    ? initial.login.fillLogin.state === "self"
+    : initial.login.entry
+      ? initial.login.entry.state === "self"
+      : true;
+  if (!isSelf || initial.login.capture?.state === "pending") return;
+  const ownerJobId = initial.source === "job" ? initial.jobId : undefined;
+  if (ownerJobId && runtime.jobs?.isStoppingOrEnded?.(ownerJobId)) {
+    runtime.jobs.expireApproval(initial.id);
+    return;
+  }
+  const releaseAnswer = runtime.jobs?.beginApprovalAnswer?.(initial.id, ownerJobId);
+  if (releaseAnswer === null) return;
+  try {
+    const approval = runtime.store.approval(approvalId);
+    if (!approval || approval.status !== "pending" || !approval.login || approval.login.capture?.state === "pending") return;
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return;
+    if (runtime.desktopControl.state("", checked.screenId).taken) return;
+    const recheck = await recheckSelfLoginOutcome(runtime, approval, checked.screenId, pageInfo, { fromHandback: true });
+    if (!recheck.completed) return;
+    if (cancelIfJobStopped(runtime, approval)) return;
+    await syncRouterScreenForLoginApproval(runtime, approval, checked.screenId);
+    const answered: Approval = {
+      ...approval,
+      status: "answered",
+      chosen: "A",
+      login: { ...approval.login, flow: recheck.flow },
+      answeredAt: new Date().toISOString(),
+    };
+    await settleLoginAnswer(runtime, approval, answered, recheck.reply);
+  } finally {
+    releaseAnswer?.();
+  }
+}
+
 /** 填登录批准卡的答案：凭据只在这次 CDP 操作里取用，不进入审批记录。 */
 async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, input: AnswerApprovalBody): Promise<ActionResult> {
   const fill = approval.login?.fillLogin;
   if (!fill) return { status: 400, body: { error: "登录批准卡数据不完整" } };
   const option = input.key ? approval.options.find((item) => item.key === input.key) : undefined;
-  // 换成自己登录卡以后，用户点的是「已登录」（选项 A）
+  // 换成自己登录卡以后，用户点的是「已登录」（选项 A）：必须先复查当前页面，绝不凭点击直接报成功
   if (fill.state === "self") {
     if (!option) return { status: 400, body: { error: "没有这个选项" } };
     if (option.key !== "A") return { status: 400, body: { error: "这张卡在等用户自己登录" } };
@@ -1089,9 +1137,18 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     if ("error" in checked) return checked.error;
     const cancelled = cancelIfJobStopped(runtime, approval);
     if (cancelled) return cancelled;
+    const recheck = await recheckSelfLoginOutcome(runtime, approval, checked.screenId, pageInfo);
+    const cancelledAfter = cancelIfJobStopped(runtime, approval);
+    if (cancelledAfter) return cancelledAfter;
     await syncRouterScreenForLoginApproval(runtime, approval, checked.screenId);
-    const answered: Approval = { ...approval, status: "answered", chosen: option.key, answeredAt: new Date().toISOString() };
-    await settleLoginAnswer(runtime, approval, answered, `用户已在「${approval.login!.site}」完成登录。`);
+    const answered: Approval = {
+      ...approval,
+      status: "answered",
+      chosen: option.key,
+      login: { ...approval.login!, flow: recheck.flow },
+      answeredAt: new Date().toISOString(),
+    };
+    await settleLoginAnswer(runtime, approval, answered, recheck.reply);
     return { status: 200, body: { approval: answered } };
   }
   const wantsAlways = input.key === "C" || Boolean(option?.always);
@@ -1112,9 +1169,17 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   if (option.key !== "A" && !candidate) return { status: 400, body: { error: "请选择要填写的账号" } };
   let reply: string;
   let nextFill = { ...fill, ...(selectedId ? { chosenId: selectedId } : {}) };
+  let nextFlow: LoginFlowState | undefined;
   let approvedScreenId: string | undefined;
   if (option.key === "A") {
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
+    nextFlow = {
+      phase: "rejected",
+      reason: "user_rejected",
+      host: fill.host,
+      ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}),
+      updatedAt: new Date().toISOString(),
+    };
     reply = `用户没有允许在 ${fill.host} ${fill.passkey?.register ? "添加通行密钥" : fill.passkey ? "用通行密钥登录" : "填写登录"}。`;
   } else {
     const checked = checkApprovalScreen(runtime, approval);
@@ -1133,16 +1198,25 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
           return cancelled;
         }
         nextFill = { ...nextFill, state: "filled", result: "认证器已挂上 · 等网站创建通行密钥" };
+        nextFlow = {
+          phase: "approved",
+          reason: "passkey_mounted",
+          host: fill.host,
+          ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}),
+          username: candidate!.username,
+          updatedAt: new Date().toISOString(),
+        };
         reply = text;
       } catch (error) {
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
         nextFill = { ...nextFill, state: "failed", result: `没有挂上：${reason}` };
+        nextFlow = { phase: "failed", reason: "passkey_disconnected", host: fill.host, ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}), siteError: reason, updatedAt: new Date().toISOString() };
         reply = `用户允许了在 ${fill.host} 添加通行密钥，但没有挂上认证器：${reason}`;
       }
     } else if (fill.passkey) {
-      // 用通行密钥登录：把这条登录的通行密钥挂到云桌面的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉模型）
+      // 用通行密钥登录：把这条登录的通行密钥挂到云桌面的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉原任务或助手）
       try {
         const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome), target);
         const cancelled = cancelIfJobStopped(runtime, approval);
@@ -1152,31 +1226,119 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
         }
         rememberPasskeyApproval(runtime, candidate!, scope, allowAlways, screenId);
         nextFill = { ...nextFill, state: "filled", result: "通行密钥已挂上 · 等网站验证" };
+        nextFlow = {
+          phase: "approved",
+          reason: "passkey_mounted",
+          host: fill.host,
+          ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}),
+          username: candidate!.username,
+          updatedAt: new Date().toISOString(),
+        };
         reply = text;
       } catch (error) {
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
         nextFill = { ...nextFill, state: "failed", result: `没有出示：${reason}` };
+        nextFlow = { phase: "failed", reason: "passkey_disconnected", host: fill.host, ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}), siteError: reason, updatedAt: new Date().toISOString() };
         reply = `用户允许了用通行密钥登录 ${fill.host}，但没有出示：${reason}`;
       }
     } else {
+      // 严格遵循卡片上写明的批准范围：旧版无 scope 的仅填表审批卡绝不静默扩权为自动提交或代填验证码
+      const autoSubmit = Boolean(fill.scope?.autoSubmit);
+      const allowTotp = Boolean(fill.scope?.methods.includes("totp"))
+        && Boolean(candidate!.hasTotp)
+        && Boolean(runtime.plugins.fillsTotp?.(candidate!.provider));
       try {
-        const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, target);
+        const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, {
+          ...target,
+          authorization: { autoSubmit, allowTotp },
+        });
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) return cancelled;
-        nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : result.kind === "totp" ? `验证码已填好 · ${allowAlways ? "以后都允许" : "这次允许"}` : allowAlways ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
-        if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope);
-        reply = result.kind === "username"
-          ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
-          : result.kind === "totp"
-            ? `用户允许了在 ${fill.host} 填两步验证码，Hob 已填好，接下来点验证按钮。`
-            : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
+        const flow = result.flow;
+        nextFlow = flow;
+        if (!flow || flow.reason === "filled_only") {
+          nextFill = {
+            ...nextFill,
+            state: "filled",
+            result: result.kind === "username"
+              ? `已填好用户名 ${result.username}`
+              : result.kind === "totp"
+                ? `验证码已填好 · ${allowAlways ? "以后都允许" : "这次允许"}`
+                : allowAlways
+                  ? "已填好账号和密码 · 以后都允许"
+                  : "已填好账号和密码 · 这次允许",
+          };
+          if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope);
+          reply = result.kind === "username"
+            ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
+            : result.kind === "totp"
+              ? `用户允许了在 ${fill.host} 填两步验证码，Hob 已填好，接下来点验证按钮。`
+              : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
+        } else if (flow.phase === "completed") {
+          nextFill = {
+            ...nextFill,
+            state: "filled",
+            result: result.kind === "totp"
+              ? (allowAlways ? "已提交验证，页面已离开验证页 · 以后都允许" : "已提交验证，页面已离开验证页 · 这次允许")
+              : (allowAlways ? "已提交登录，页面已离开登录页 · 以后都允许" : "已提交登录，页面已离开登录页 · 这次允许"),
+          };
+          if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope);
+          reply = `用户允许了在 ${fill.host} 登录，${result.text}`;
+        } else if (flow.phase === "failed") {
+          nextFill = {
+            ...nextFill,
+            state: "failed",
+            result: flow.siteError ? `网站未通过验证：${flow.siteError}` : "网站未通过验证，请查看页面",
+          };
+          reply = `用户允许了在 ${fill.host} 登录，${result.text}`;
+        } else if (flow.phase === "cancelled") {
+          nextFill = {
+            ...nextFill,
+            state: "failed",
+            result: flow.reason === "user_takeover" ? "用户接管了云桌面，已暂停自动登录" : "已停止自动登录",
+          };
+          reply = result.text;
+        } else if (flow.phase === "needs_verification" || flow.phase === "needs_user") {
+          nextFill = {
+            ...nextFill,
+            state: "filled",
+            result: flow.reason === "totp_not_allowed"
+              ? "已提交密码 · 未开启代填两步验证码"
+              : flow.reason === "otp_source_not_totp"
+                ? "已提交密码 · 需非验证器验证码"
+                : "已提交密码 · 仍需进一步验证",
+          };
+          if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope);
+          reply = `用户允许了在 ${fill.host} 登录，${result.text}`;
+        } else {
+          nextFill = {
+            ...nextFill,
+            state: "filled",
+            result: flow.reason === "unsafe_action"
+              ? "已填写，未点击非登录按钮"
+              : flow.reason === "submit_not_found"
+                ? "已填写，未找到明确提交按钮"
+                : "已提交登录 · 待核实页面状态",
+          };
+          if (allowAlways && flow.reason !== "unsafe_action") rememberAutoLogin(runtime, candidate!, result.scope);
+          reply = `用户允许了在 ${fill.host} 登录，${result.text}`;
+        }
       } catch (error) {
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) return cancelled;
         const reason = error instanceof Error ? error.message : String(error);
         nextFill = { ...nextFill, state: "failed", result: `没有填写：${reason}` };
+        nextFlow = {
+          phase: "failed",
+          reason: "site_rejected",
+          host: fill.host,
+          ...(fill.pageUrl ? { pageUrl: fill.pageUrl } : {}),
+          username: candidate!.username,
+          siteError: reason,
+          updatedAt: new Date().toISOString(),
+        };
         reply = `用户允许了在 ${fill.host} 登录，但没有填上：${reason}`;
       }
     }
@@ -1184,24 +1346,50 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   const finalCancelled = cancelIfJobStopped(runtime, approval);
   if (finalCancelled) return finalCancelled;
   if (approvedScreenId) await syncRouterScreenForLoginApproval(runtime, approval, approvedScreenId);
-  const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, fillLogin: nextFill }, answeredAt: new Date().toISOString() };
+  const answered: Approval = {
+    ...approval,
+    status: "answered",
+    chosen: option.key,
+    login: { ...approval.login!, fillLogin: nextFill, ...(nextFlow ? { flow: nextFlow } : {}) },
+    answeredAt: new Date().toISOString(),
+  };
   await settleLoginAnswer(runtime, approval, answered, reply);
   return { status: 200, body: { approval: answered } };
 }
 
-/** 通行密钥挂出去以后网站回应了或者超时：结果写在卡上（卡已经答完，只改那一行文字），要让模型知道的事再送一句回助手（出示顺利时不送，注册成功要送）。 */
+/**
+ * 通行密钥挂出去以后网站回应、拒绝或超时：
+ * - 先落盘卡片结果与脱敏流程状态（绝不把浏览器签名误写成已登录）；
+ * - 后到的需要调用方知晓的结果（站点拒绝、仍需验证、注册完成、计数保存失败、超时、断连）精准送回原任务或原助手，且按审批 id 去重不重复唤醒；
+ * - 显式取消、审批已失效或关联任务已结束时静默清理，不再覆盖卡面或唤醒调用方。
+ */
 async function settlePasskeyApproval(runtime: HobRuntime, approval: Approval, candidate: FillLoginCandidate, host: string, outcome: PasskeyOutcome, purpose: "present" | "register" = "present"): Promise<void> {
-  const { result, tell } = await settlePasskeyOutcome(runtime, approval.assistantId, candidate, host, outcome, purpose);
+  if (outcome.kind === "cancelled") return;
+  const currentBefore = runtime.store.approval(approval.id);
+  if (!currentBefore || currentBefore.status === "expired") return;
+  if (approval.source === "job" && approval.jobId && runtime.jobs?.isStoppingOrEnded?.(approval.jobId)) return;
+
+  const { result, tell, flow } = await settlePasskeyOutcome(runtime, approval.assistantId, candidate, host, outcome, purpose);
   const current = runtime.store.approval(approval.id);
   const fill = current?.login?.fillLogin;
-  if (current && current.status === "answered" && fill) {
-    const next: Approval = { ...current, login: { ...current.login!, fillLogin: { ...fill, result } } };
+  if (!current || current.status === "expired") return;
+  if (current.status === "answered" && fill) {
+    const next: Approval = { ...current, login: { ...current.login!, fillLogin: { ...fill, result }, flow } };
     runtime.store.saveApproval(next);
     if (next.groupId) runtime.groups.publish(next.groupId);
     runtime.bus.emit({ type: "approval", approval: next });
   }
-  // 任务里问的卡：任务拿到批准那句以后就接着跑了，后面的事没有通道告诉它，只写在卡上
-  if (tell && approval.source !== "job") await routeAnswer(runtime, approval, tell);
+  if (!tell) return;
+  const deliveryKey = `passkey:${approval.id}:${outcome.kind}`;
+  if (approval.source === "job" && approval.jobId) {
+    runtime.jobs?.deliverLoginOutcome?.(approval.jobId, tell, { approvalId: approval.id, deliveryKey });
+    return;
+  }
+  if (approval.source !== "job") {
+    void routeAnswer(runtime, approval, tell, undefined, deliveryKey).catch((error) => {
+      console.error("通行密钥审批结果回送失败：", error instanceof Error ? error.message : error);
+    });
+  }
 }
 
 /** 录入卡的「保存并登录」：密码只在这一次请求、提供者的 save 和 CDP 填写之间经过，不进审批记录、事件、日志和回给模型的文字。 */
@@ -1218,18 +1406,35 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     if ("error" in checked) return checked.error;
     const cancelled = cancelIfJobStopped(runtime, approval);
     if (cancelled) return cancelled;
+    const recheck = await recheckSelfLoginOutcome(runtime, approval, checked.screenId, pageInfo);
+    const cancelledAfter = cancelIfJobStopped(runtime, approval);
+    if (cancelledAfter) return cancelledAfter;
     await syncRouterScreenForLoginApproval(runtime, approval, checked.screenId);
-    const answered: Approval = { ...approval, status: "answered", chosen: option.key, answeredAt: new Date().toISOString() };
-    await settleLoginAnswer(runtime, approval, answered, `用户已在「${site}」完成登录。`);
+    const answered: Approval = {
+      ...approval,
+      status: "answered",
+      chosen: option.key,
+      login: { ...approval.login!, flow: recheck.flow },
+      answeredAt: new Date().toISOString(),
+    };
+    await settleLoginAnswer(runtime, approval, answered, recheck.reply);
     return { status: 200, body: { approval: answered } };
   }
   let reply: string;
   let next: LoginEntryApproval;
+  let nextFlow: LoginFlowState | undefined;
   let approvedScreenId: string | undefined;
   if (option.key === "A") {
     const withoutError = { ...entry };
     delete withoutError.error;
     next = { ...withoutError, state: "rejected", result: "没有登录" };
+    nextFlow = {
+      phase: "rejected",
+      reason: "user_rejected",
+      host: entry.host,
+      ...(entry.pageUrl ? { pageUrl: entry.pageUrl } : {}),
+      updatedAt: new Date().toISOString(),
+    };
     reply = `用户没有登录 ${entry.host}。`;
   } else {
     const username = typeof input.username === "string" ? input.username.trim() : "";
@@ -1279,28 +1484,63 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     const cancelledBeforeFill = cancelIfJobStopped(runtime, approval);
     if (cancelledBeforeFill) return cancelledBeforeFill;
     const candidate = { provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris: candidateUris };
+    const autoSubmit = Boolean(entry.scope?.autoSubmit);
     try {
-      const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl, target);
+      const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl, {
+        ...target,
+        authorization: { autoSubmit, allowTotp: false },
+      });
       const cancelledAfterFill = cancelIfJobStopped(runtime, approval);
       if (cancelledAfterFill) return cancelledAfterFill;
       const withoutError = { ...entry };
       delete withoutError.error;
-      next = { ...withoutError, provider: provider.pluginId, username, twoStep: result.kind === "username", state: "filled", result: result.kind === "username" ? "已填好用户名" : "已填好" };
-      reply = result.kind === "username"
-        ? `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，并填好用户名 ${username}，点下一步后再调一次 login 填密码。`
-        : `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，并填好 ${username} 的账号和密码，接下来点登录按钮。`;
+      const flow = result.flow;
+      nextFlow = flow;
+      if (!flow || flow.reason === "filled_only") {
+        next = { ...withoutError, provider: provider.pluginId, username, twoStep: result.kind === "username", state: "filled", result: result.kind === "username" ? "已填好用户名" : "已填好" };
+        reply = result.kind === "username"
+          ? `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，并填好用户名 ${username}，点下一步后再调一次 login 填密码。`
+          : `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，并填好 ${username} 的账号和密码，接下来点登录按钮。`;
+      } else if (flow.phase === "completed") {
+        next = { ...withoutError, provider: provider.pluginId, username, twoStep: false, state: "filled", result: "已提交登录，页面已离开登录页" };
+        reply = `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，${result.text}`;
+      } else if (flow.phase === "failed") {
+        next = { ...withoutError, provider: provider.pluginId, username, twoStep: false, state: "failed", result: flow.siteError ? `网站未通过验证：${flow.siteError}` : "网站未通过验证" };
+        reply = `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，${result.text}`;
+      } else if (flow.phase === "cancelled") {
+        next = { ...withoutError, provider: provider.pluginId, username, twoStep: false, state: "failed", result: flow.reason === "user_takeover" ? "用户接管了云桌面，已暂停自动登录" : "已停止自动登录" };
+        reply = `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，但${result.text}`;
+      } else {
+        next = { ...withoutError, provider: provider.pluginId, username, twoStep: result.kind === "username", state: "filled", result: flow.phase === "needs_verification" || flow.phase === "needs_user" ? "已提交密码 · 仍需进一步验证" : "已填写并提交 · 待核实页面状态" };
+        reply = `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，${result.text}`;
+      }
     } catch (error) {
       const cancelledOnFillErr = cancelIfJobStopped(runtime, approval);
       if (cancelledOnFillErr) return cancelledOnFillErr;
       const reason = hideSecrets(error, [password]);
       next = { ...entry, provider: provider.pluginId, username, state: "failed", result: reason };
+      nextFlow = {
+        phase: "failed",
+        reason: "site_rejected",
+        host: entry.host,
+        ...(entry.pageUrl ? { pageUrl: entry.pageUrl } : {}),
+        username,
+        siteError: reason,
+        updatedAt: new Date().toISOString(),
+      };
       reply = `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，但没有填上：${reason}`;
     }
   }
   const finalCancelled = cancelIfJobStopped(runtime, approval);
   if (finalCancelled) return finalCancelled;
   if (approvedScreenId) await syncRouterScreenForLoginApproval(runtime, approval, approvedScreenId);
-  const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, entry: next }, answeredAt: new Date().toISOString() };
+  const answered: Approval = {
+    ...approval,
+    status: "answered",
+    chosen: option.key,
+    login: { ...approval.login!, entry: next, ...(nextFlow ? { flow: nextFlow } : {}) },
+    answeredAt: new Date().toISOString(),
+  };
   await settleLoginAnswer(runtime, approval, answered, reply);
   return { status: 200, body: { approval: answered } };
 }
@@ -1531,10 +1771,16 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
       if (text.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `其他想法最多 ${MAX_ANSWER_TEXT} 字` } };
     }
     let selfLoginScreenId: string | undefined;
+    let selfLoginRecheck: Awaited<ReturnType<typeof recheckSelfLoginOutcome>> | undefined;
     if (approval.login) {
       const checked = checkApprovalScreen(runtime, approval);
       if ("error" in checked) return checked.error;
       selfLoginScreenId = checked.screenId;
+      if (option?.key === "A") {
+        selfLoginRecheck = await recheckSelfLoginOutcome(runtime, approval, checked.screenId, pageInfo);
+        const cancelledAfterRecheck = cancelIfJobStopped(runtime, approval);
+        if (cancelledAfterRecheck) return cancelledAfterRecheck;
+      }
     }
 
     const answered: Approval = {
@@ -1545,6 +1791,7 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
         : option
           ? { chosen: option.key }
           : { answerText: text }),
+      ...(selfLoginRecheck && approval.login ? { login: { ...approval.login, flow: selfLoginRecheck.flow } } : {}),
       answeredAt: new Date().toISOString(),
     };
     store.saveApproval(answered);
@@ -1603,16 +1850,19 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
       await syncRouterScreenForLoginApproval(runtime, approval, selfLoginScreenId);
     }
 
-    // 回给模型：自己写的那句要说明是用户写的、没选给出的选项；多问题卡一行一个问题
-    const reply = approval.login && option?.key === "A"
-      ? `用户已在「${approval.login.site}」完成登录。`
+    // 回给模型：自己写的那句要说明是用户写的、没选给出的选项；多问题卡一行一个问题；自己登录卡绝不凭点完成报成功，只送复查结果
+    const reply = selfLoginRecheck
+      ? selfLoginRecheck.reply
       : questions
         ? answersText(approval, questions, answers, note)
         : option
           ? `用户选择了 ${option.key}：${option.label}`
           : `用户没有选给出的选项，而是回复：${text}`;
-    if (approval.source === "job" && approval.jobId) jobs.resolveAsk(answered, option ? `用户选择了：${option.label}` : reply);
-    else await routeAnswer(runtime, approval, reply, delegationId);
+    if (approval.source === "job" && approval.jobId) {
+      jobs.resolveAsk(answered, selfLoginRecheck ? selfLoginRecheck.reply : (option ? `用户选择了：${option.label}` : reply));
+    } else {
+      await routeAnswer(runtime, approval, reply, delegationId, selfLoginRecheck ? `login-answer:${approval.id}` : undefined);
+    }
 
     return { status: 200, body: { approval: answered } };
   } finally {

@@ -1275,12 +1275,81 @@ export interface FillNewPasswordApproval {
   state?: "pending" | "filled" | "rejected" | "failed";
   result?: string;
 }
+/** 本次登录批准明确授权的认证方式（写明后才允许对应连续步骤，不静默扩权）。 */
+export type LoginAuthorizedMethod = "password" | "totp" | "passkey";
+
+/** 登录批准卡或录入卡明确覆盖的执行范围元数据（供卡片展示与服务端执行守卫共用）。 */
+export interface LoginApprovalScope {
+  methods: LoginAuthorizedMethod[];
+  /** 是否允许在已核对的目标登录页内自动点击明确的下一步/登录/验证按钮并推进连续步骤 */
+  autoSubmit?: boolean;
+}
+
+/** 单次登录流程的有限阶段：区分已批准、已提交、仍需验证、待助手检查、需人工介入、完成与失败/取消。 */
+export type LoginFlowPhase =
+  | "approved"
+  | "submitted"
+  | "needs_verification"
+  | "needs_assistant"
+  | "needs_user"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "cancelled";
+
+/** 脱敏后的单次登录流程原因码（不包含密码、验证码、私钥或页面敏感正文）。 */
+export type LoginFlowReason =
+  | "ok"
+  | "filled_only"
+  | "username_submitted"
+  | "password_submitted"
+  | "totp_submitted"
+  | "passkey_mounted"
+  | "passkey_asserted"
+  | "user_reported_done"
+  | "still_on_login_page"
+  | "still_needs_otp"
+  | "site_rejected"
+  | "origin_changed"
+  | "page_blank_or_loading"
+  | "submit_not_found"
+  | "submit_disabled"
+  | "unsafe_action"
+  | "totp_not_allowed"
+  | "totp_missing_secret"
+  | "otp_source_not_totp"
+  | "no_progress"
+  | "user_takeover"
+  | "screen_changed"
+  | "approval_expired"
+  | "user_rejected"
+  | "job_stopped"
+  | "passkey_timeout"
+  | "passkey_disconnected"
+  | "passkey_save_failed"
+  | "passkey_created_instead"
+  | "recheck_unavailable";
+
+/** 脱敏后的单次登录流程状态（挂在 Approval.login.flow 上，供回查、恢复与追踪）。 */
+export interface LoginFlowState {
+  phase: LoginFlowPhase;
+  reason: LoginFlowReason;
+  host?: string;
+  pageUrl?: string;
+  username?: string;
+  steps?: string[];
+  siteError?: string;
+  updatedAt: Iso;
+}
+
 export interface FillLoginApproval {
   host: string;
   pageUrl?: string;
   currentHost?: string;
   candidates: FillLoginCandidate[];
   chosenId?: string;
+  /** 本次批准明确覆盖的方法与自动推进范围；缺省时仅允许填写，不静默扩权。 */
+  scope?: LoginApprovalScope;
   /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证；register 是 add_passkey 的批准卡：挂上空的认证器等网站创建新钥匙，再存进这条登录 */
   passkey?: { rpIds: string[]; register?: boolean };
   /** self：用户在卡上点了「我自己登录」，卡换成「自己登录」卡的样子，等用户登完 */
@@ -1299,6 +1368,8 @@ export interface LoginEntryApproval {
   providers: LoginEntryProvider[]; // 带 save 角色的提供者，第一个是默认（自带密码库）
   provider?: string; // 用户选的提供者 id
   username?: string; // 提交后记下的用户名，收起后显示
+  /** 录入并登录时明确覆盖的执行范围；缺省时仅允许填写，不静默扩权。 */
+  scope?: LoginApprovalScope;
   /** self：用户在卡上点了「我自己登录」 */
   state?: "pending" | "filled" | "rejected" | "failed" | "self";
   /** 保存失败时只在当前卡片上显示一次，重试成功后清掉；不包含密码。 */
@@ -1391,7 +1462,7 @@ export interface Approval {
   groupId?: string; // 在群里提的问题：卡片进群的时间线
   topicId?: string; // 在助手话题里提的问题：答案回话题
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
-  login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
+  login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture; flow?: LoginFlowState }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡、抓到的登录，或单次登录流程状态
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
   desktopScreenDelete?: DesktopScreenDeleteApproval; // 删除长期云桌面屏幕确认卡：选 A 确认删除，选 B 保留

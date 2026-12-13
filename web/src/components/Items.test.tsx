@@ -379,12 +379,10 @@ describe("对话卡片出处", () => {
       createdAt: "2026-01-01T00:00:00Z",
       login: { site: "sso.example.org", reason: "需要扫码登录" },
     });
-    expect(loginCardExpired).toContain("hc-ended-tag");
+    expect(loginCardExpired).toContain("qhandoff-done");
     expect(loginCardExpired).toContain("已结束");
-    expect(loginCardExpired).toContain("sso.example.org");
-    expect(loginCardExpired).toContain("需要扫码登录");
-    expect(loginCardExpired).toContain("去登录");
-    expect(loginCardExpired).toMatch(/<button[^>]*disabled=""[^>]*>.*?去登录<\/button>/);
+    expect(loginCardExpired).toContain("登录 sso.example.org");
+    expect(loginCardExpired).not.toContain("qhandoff-bar");
 
     state.approvals = {};
     vi.unstubAllGlobals();
@@ -783,9 +781,10 @@ describe("对话卡片出处", () => {
           fillLogin: { host: "portal.example.org", state: "self", candidates: [dupAccount] },
         },
       });
-      expect(isolatedSelf).toContain("需要登录：portal.example.org");
-      expect(isolatedSelf).toContain("屏幕：项目演示后台（独立登录）");
-      expect(isolatedSelf).toContain("去登录");
+      expect(isolatedSelf).toContain("登录 portal.example.org");
+      expect(isolatedSelf).toContain("qhandoff-screen");
+      expect(isolatedSelf).toContain("项目演示后台 · 独立登录");
+      expect(isolatedSelf).toContain("在浏览器打开");
     } finally {
       state.desktop.catalog = origCatalog;
       state.approvals = {};
@@ -793,9 +792,14 @@ describe("对话卡片出处", () => {
     }
   });
 
-  it("登录审批卡仅在 screenId 指向非主屏时显示屏幕名称与隔离属性", () => {
+  it("在浏览器打开交接卡：覆盖待做、主屏与非主屏、做完、过期以及自己登录拼「登录 {site}」", () => {
     vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
     const at = "2026-01-01T00:00:00Z";
+    const origCatalog = state.desktop.catalog;
+    state.desktop.catalog = [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", createdAt: at },
+      { id: "sc-demo", assistantId: "hob", kind: "named", name: "项目演示后台", loginIsolation: "isolated", createdAt: at },
+    ];
     try {
       state.approvals = {
         "ap-primary": {
@@ -818,15 +822,70 @@ describe("对话卡片出处", () => {
           createdAt: at,
           login: { site: "demo.example.org", reason: "登录演示后台", screenId: "sc-demo" },
         },
+        "ap-handoff-pending": {
+          id: "ap-handoff-pending",
+          assistantId: "hob",
+          title: "在浏览器打开",
+          options: [{ key: "A", label: "已完成" }],
+          status: "pending",
+          source: "router",
+          createdAt: at,
+          browserHandoff: { task: "拖动滑块完成 shop.example.com 的验证", url: "https://shop.example.com/verify", screenId: "sc-demo" },
+        },
+        "ap-handoff-done": {
+          id: "ap-handoff-done",
+          assistantId: "hob",
+          title: "在浏览器打开",
+          options: [{ key: "A", label: "已完成" }],
+          status: "answered",
+          chosen: "A",
+          source: "router",
+          createdAt: at,
+          browserHandoff: { task: "在 calendar.example.org 点「允许通知」" },
+        },
+        "ap-handoff-expired": {
+          id: "ap-handoff-expired",
+          assistantId: "hob",
+          title: "在浏览器打开",
+          options: [{ key: "A", label: "已完成" }],
+          status: "expired",
+          source: "router",
+          createdAt: at,
+          browserHandoff: { task: "确认 pay.example.org 付款信息" },
+        },
       };
       const primaryHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q1", at, approvalId: "ap-primary" }]} />);
-      expect(primaryHtml).not.toContain("qlogin-screen");
+      expect(primaryHtml).toContain("登录 docs.example.org");
+      expect(primaryHtml).toContain("在浏览器打开");
+      expect(primaryHtml).not.toContain("qhandoff-screen");
       expect(primaryHtml).not.toContain("项目演示后台");
 
       const namedHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q2", at, approvalId: "ap-named" }]} />);
-      expect(namedHtml).toContain("qlogin-screen");
-      expect(namedHtml).toContain("屏幕：项目演示后台（独立登录）");
+      expect(namedHtml).toContain("登录 demo.example.org");
+      expect(namedHtml).toContain("qhandoff-screen");
+      expect(namedHtml).toContain("项目演示后台 · 独立登录");
+      expect(namedHtml).toContain("在浏览器打开");
+
+      const handoffPendingHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q3", at, approvalId: "ap-handoff-pending" }]} />);
+      expect(handoffPendingHtml).toContain("拖动滑块完成 shop.example.com 的验证");
+      expect(handoffPendingHtml).toContain("qhandoff-screen");
+      expect(handoffPendingHtml).toContain("项目演示后台 · 独立登录");
+      expect(handoffPendingHtml).toContain("qhandoff-bar");
+      expect(handoffPendingHtml).toContain("在浏览器打开");
+
+      const handoffDoneHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q4", at, approvalId: "ap-handoff-done" }]} />);
+      expect(handoffDoneHtml).toContain("qhandoff-done");
+      expect(handoffDoneHtml).toContain("已完成");
+      expect(handoffDoneHtml).toContain("在 calendar.example.org 点「允许通知」");
+      expect(handoffDoneHtml).not.toContain("qhandoff-bar");
+
+      const handoffExpiredHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q5", at, approvalId: "ap-handoff-expired" }]} />);
+      expect(handoffExpiredHtml).toContain("qhandoff-done");
+      expect(handoffExpiredHtml).toContain("已结束");
+      expect(handoffExpiredHtml).toContain("确认 pay.example.org 付款信息");
+      expect(handoffExpiredHtml).not.toContain("qhandoff-bar");
     } finally {
+      state.desktop.catalog = origCatalog;
       state.approvals = {};
       vi.unstubAllGlobals();
     }

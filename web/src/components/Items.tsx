@@ -567,15 +567,16 @@ const ApprovalCard = memo(function ApprovalCard({ approval, fresh }: { approval:
 });
 
 const QuestionCard = memo(function QuestionCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
+  if (approval.browserHandoff) return <BrowserHandoffCard approval={approval} fresh={fresh} />;
   if (approval.login?.fillNewPassword) return <FillNewPasswordCard approval={approval} fresh={fresh} />;
   if (approval.login?.fillLogin) return <FillLoginCard approval={approval} fresh={fresh} />;
   if (approval.login?.entry) return <LoginEntryCard approval={approval} fresh={fresh} />;
-  return approval.login ? <LoginCard approval={approval} fresh={fresh} /> : <ApprovalCard approval={approval} fresh={fresh} />;
+  return approval.login ? <BrowserHandoffCard approval={approval} fresh={fresh} /> : <ApprovalCard approval={approval} fresh={fresh} />;
 });
 
-/** 批准卡、录入卡上点了「我自己登录」：同一张卡换成自己登录卡的样子（标题换成「需要登录：网站」，reason 照旧），还挂着等用户登完 */
+/** 批准卡、录入卡上点了「我自己登录」：同一张卡换成「在浏览器打开」交接卡的样子，还挂着等用户登完 */
 function SelfLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
-  return <LoginCard approval={{ ...approval, title: t("需要登录：{site}", { site: approval.login!.site }) }} fresh={fresh} />;
+  return <BrowserHandoffCard approval={approval} fresh={fresh} />;
 }
 
 /** 「我自己登录」的文字按钮：放按钮行最左边，右边仍是原来的按钮 */
@@ -592,7 +593,7 @@ function passwordCharacterText(characters: string[]): string {
 
 function useLoginScreenInfo(approval: Approval): { name: string; isolated: boolean; isolationText?: string } | null {
   const desktop = useDesktopScreens();
-  const screenId = approval.login?.screenId;
+  const screenId = approval.browserHandoff?.screenId ?? approval.login?.screenId;
   if (!screenId) return null;
   const meta = desktopCatalogOf(desktop).find((item) => item.id === screenId);
   if (meta?.kind === "primary") return null;
@@ -812,26 +813,30 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
   );
 }
 
-/** 「在浏览器打开」：要用户在云桌面上亲手做的一件事。一句要做的事，不是主屏时带上屏幕名，一个按钮；做完收成一行。 */
-function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
-  const login = approval.login!;
+/** 「在浏览器打开」：要用户在云桌面上亲手做的一件事（含自己登录交接）。一句要做的事，不是主屏时带上屏幕名，一个按钮；做完收成一行。 */
+function BrowserHandoffCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
+  const handoff = approval.browserHandoff;
+  const login = approval.login;
   const screenInfo = useLoginScreenInfo(approval);
   const pending = approval.status === "pending";
   const done = approval.status === "answered";
   const expired = approval.status === "expired";
-  const capture = login.capture && login.capture.state !== "dismissed" && (pending || login.capture.state === "saved");
+  const taskText = handoff ? handoff.task : t("登录 {site}", { site: login!.site });
+  const screenId = handoff?.screenId ?? login?.screenId;
+  const url = handoff?.url;
+  const capture = !handoff && login?.capture && login.capture.state !== "dismissed" && (pending || login.capture.state === "saved");
   if (!pending && !capture) {
     return (
       <div className={`b q qhandoff qhandoff-done${fresh ? " enter" : ""}`}>
         <Icon name={done ? "check" : "pointer"} size={14} />
         <span className="qhandoff-done-state">{done ? t("已完成") : expired ? t("已结束") : t("已取消")}</span>
-        <span className="qhandoff-done-text">{login.reason}</span>
+        <span className="qhandoff-done-text">{taskText}</span>
       </div>
     );
   }
   return (
     <div className={`b q qhandoff${fresh ? " enter" : ""}`}>
-      <div className="qhandoff-task">{login.reason}</div>
+      <div className="qhandoff-task">{taskText}</div>
       {screenInfo ? (
         <div className="qhandoff-screen">
           <Icon name={screenInfo.isolated ? "lock" : "monitor"} size={12} />
@@ -840,7 +845,7 @@ function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) 
       ) : null}
       {capture ? <LoginCaptureBlock approval={approval} /> : null}
       {pending ? (
-        <button className="qhandoff-bar" onClick={() => openLoginDesktop(approval.id, approval.assistantId, login.screenId)}>
+        <button className="qhandoff-bar" onClick={() => openLoginDesktop(approval.id, approval.assistantId, screenId, url)}>
           <Icon name="pointer" size={14} />{t("在浏览器打开")}
         </button>
       ) : null}

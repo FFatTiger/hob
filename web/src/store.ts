@@ -3599,13 +3599,16 @@ export async function saveLoginCapture(approvalId: string, input: import("../../
 }
 
 /**
- * 登录卡的「去登录」：电脑上把右栏展开成这块屏幕就地接管，左边对话还在；手机上全屏。
- * 同时把这个助手的浏览器拉起来、提到最前（浏览器可能已被空闲回收），用户一进去看到的就是要登录的页面。
+ * 「在浏览器打开」交接卡（含自己登录卡）：电脑上把右栏展开成这块屏幕就地接管，左边对话还在；手机上全屏。
+ * 同时把这个屏幕的浏览器拉起来、提到最前（若带网址则打开该页），用户一进去看到的就是要处理的页面。
  */
-export function openLoginDesktop(approvalId: string, assistantId: string, screenId?: string) {
+export function openLoginDesktop(approvalId: string, assistantId: string, screenId?: string, url?: string) {
   if (!isNarrow()) { closePanelPages(); showNowWide(); }
   set({ desktopLogin: { approvalId, assistantId, ...(screenId ? { screenId } : {}) } });
-  api.openDesktopBrowser(screenId ? { screen: screenId } : { assistantId }).catch((e) => set({ notice: t("没能打开云桌面里的浏览器：{error}", { error: errText(e) }) }));
+  api.openDesktopBrowser({
+    ...(screenId ? { screen: screenId } : { assistantId }),
+    ...(url ? { url } : {}),
+  }).catch((e) => set({ notice: t("没能打开云桌面里的浏览器：{error}", { error: errText(e) }) }));
 }
 
 /** 登录视图里点「完成」：用户登完了，卡答「已登录」。 */

@@ -109,6 +109,8 @@ it("提交后摘要读不完整时不展示过期成功提示或原始异常", a
 });
 
 it.each([
+  ["marker_read_failed", /upgrade record.*permissions/, /升级记录.*读取权限/],
+  ["backup_missing", /backup is missing.*previous imports/, /缺少旧版记忆备份.*原始备份/],
   ["backup_checksum_failed", /backup checksum.*Keep/, /备份校验失败.*保留/],
   ["entry_too_large", /50000-character limit.*split/, /50000 字符.*拆分/],
 ] as const)("%s 阻止导入并按界面语言提示恢复操作", async (incompleteCode, en, zh) => {

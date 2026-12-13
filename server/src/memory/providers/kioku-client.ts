@@ -378,6 +378,15 @@ function buildLocalMemoryMigrationPlan(
     }
   }
 
+  // 旧目标可能已按整段导入。缺少备份时无法从拆分片段反推原哈希，不能贸然重发。
+  if (
+    legacyMapping.missingLegacyBackup &&
+    legacySourceRecords.size > 0 &&
+    withoutKeyHistory.some(({ matched, entry }) => !matched && isLegacyBackupCandidate(entry))
+  ) {
+    return { items, incomplete: true, incompleteCode: "backup_missing" };
+  }
+
   // 先完成历史匹配，再整批预检。不能只提交正文前缀，却按全文哈希记账。
   if (items.some(({ matched, entry }) => !matched && entry.content.length > KIOKU_IMPORT_MAX_CHARS)) {
     return { items, incomplete: true, incompleteCode: "entry_too_large" };

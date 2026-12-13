@@ -93,6 +93,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "「{tool}」执行失败": "“{tool}” failed",
   "{assistant} 无响应，已停止，可重新发送": "{assistant} did not respond and was stopped. Send another message to retry.",
   "未能回复：{detail}。可重新发送。": "No reply: {detail}. Send again to retry.",
+  "未能回复：对话已达到模型上下文上限，自动整理对话也未能完成（{error}）。请更换上下文更大的模型，或创建新话题继续。": "No reply: the conversation reached the model's context limit and automatic organization failed ({error}). Switch to a model with a larger context window or create a new topic to continue.",
   "{model} 调用失败（{error}）": "{model} call failed ({error})",
   "模型调用失败（{error}）": "Model call failed ({error})",
   "执行失败：{reason}": "Failed: {reason}",

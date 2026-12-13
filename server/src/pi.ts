@@ -24,6 +24,7 @@ import { stabilizeMemorySnapshot } from "./memory/providers/local.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
 import { retryStalledModel } from "./model-stall.ts";
+import { wrapReasoningFallback } from "./reasoning-fallback.ts";
 import { protectedFileTools } from "./write-protection.ts";
 
 export { bundledPluginEntry, stabilizeMemorySnapshot };
@@ -320,6 +321,8 @@ export class PiHost {
       });
       for (const provider of this.options.nativeProviders ?? []) runtime.registerNativeProvider(provider);
       await this.configure?.(runtime);
+      const baseStreamSimple = runtime.streamSimple.bind(runtime);
+      runtime.streamSimple = wrapReasoningFallback(baseStreamSimple);
       return runtime;
     })();
     return this.runtimePromise;

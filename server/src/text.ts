@@ -32,3 +32,10 @@ export function modelCallFailureText(raw: string | undefined, modelName?: string
     : t("模型调用失败（{error}）", { error });
   return forReply ? t("未能回复：{detail}。可重新发送。", { detail }) : detail;
 }
+
+/** 上下文已满且自动整理对话也失败时的用户提示：告知原因并给出可行的恢复办法，不误导重发。 */
+export function overflowCompactionFailureText(raw: string | undefined): string {
+  return t("未能回复：对话已达到模型上下文上限，自动整理对话也未能完成（{error}）。请更换上下文更大的模型，或创建新话题继续。", {
+    error: briefModelError(raw),
+  });
+}

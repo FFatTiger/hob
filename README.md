@@ -43,7 +43,7 @@ The feed is where assistants post what they found for you: news about the things
 
 ## Cards in the chat
 
-Assistants and plugins can send structured cards right inside a conversation—tables, collapsible details, toggles and forms—so you don't have to copy things back and forth. When an assistant needs your input, it uses a card too, combining multiple-choice questions and fill-in fields so you can answer everything in one go.
+Assistants write cards right into their replies, between ordinary text: tables, status lists, trends, bars, shares, timelines and forms, so you don't have to copy things back and forth. When an assistant needs your input, the card carries the question: pick, fill in and press a button, and the answer goes back to it. A card without buttons stays live: you can tick and edit it whenever you like, and the assistant sees what changed the next time it speaks.
 
 ![Answering a question card in the chat: choose, fill in, submit, and the assistant replies](docs/screenshots/en/cards.webp)
 
@@ -63,7 +63,7 @@ When you want something that stays up, like a small dashboard or a tool page, th
 
 ## Cloud desktop
 
-Optional. Each assistant gets its own browser; a site you sign in to in one is signed in for all of them. The side panel shows the desktop live whenever it is awake, and you can watch or take over: the panel expands in place, you click and type on the page yourself, then hand it back. Logins are filled by Hob itself after you approve, so passwords never pass through the assistant.
+Optional. Each assistant has a main screen with its own browser and can open more: long-term screens that keep their sign-ins, tabs and files, and temporary screens that are cleared when the job ends. Screens share sign-ins by default; a screen can instead keep its own sign-ins, with its own proxy, time zone and language. Besides the browser, assistants can run commands, install software, keep desktop apps running and pass files to and from each screen. All screens live in one container, so separate sign-ins keep browser sessions apart, not files or processes. The side panel shows the desktop live whenever it is awake, and you can watch or take over: the panel expands in place, you click and type on the page yourself, then hand it back. Passwords, two-step codes and passkeys are filled by Hob itself after you approve, so they never pass through the assistant.
 
 ![The assistant's browser moves in the side panel; Take over expands the panel in place, the user clicks and types on the page, then hands it back](docs/screenshots/en/desktop.webp)
 

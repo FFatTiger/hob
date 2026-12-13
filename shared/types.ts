@@ -1241,19 +1241,84 @@ export type UriMatchMode = 0 | 1 | 2 | 3 | 4 | 5;
 /** 凭据服务商返回的网址条目：可以是字符串（老插件），也可以带按条匹配方式。 */
 export type CredentialUri = string | { uri: string; match?: UriMatchMode | null };
 
+export interface FillLoginCandidateCapabilities {
+  canSecret: boolean;
+  canSave: boolean;
+  fillTotp: boolean;
+  usePasskeys: boolean;
+  supportsPasskeys: boolean;
+}
+
 export interface FillLoginCandidate {
   provider: string;
   providerName: string;
+  /** 来源服务名（插件含多个服务时区分具体来源） */
+  service?: string;
   id: string;
   name: string;
   username: string;
   folder?: string;
+  /** 账号用途标签（仅接受非敏感元数据，绝不读取备注 notes） */
+  purpose?: string;
   uris: CredentialUri[];
+  /**
+   * 这条登录是否存了密码（凭据插件 list 返回的 hasPassword）：
+   * true 明确有密码，false 明确无密码（如仅通行密钥/仅动态口令），undefined 表示老插件未声明（未知）。
+   */
+  hasPassword?: boolean;
   /** 这条登录存了两步验证密钥（凭据插件 list 返回的 hasTotp） */
   hasTotp?: boolean;
   /** 这条登录存了通行密钥（凭据插件 list 返回的 hasPasskey）和它们属于哪些网站（rpIds） */
   hasPasskey?: boolean;
   rpIds?: string[];
+  /** 按当前真实页面匹配到的网址作用域与匹配模式（用于排序、去重和后续 UI 展示） */
+  matchScope?: string;
+  matchMode?: UriMatchMode;
+  /** 所属凭据提供者的公开能力开关快照（不含任何凭据或私钥） */
+  capabilities?: FillLoginCandidateCapabilities;
+}
+
+/** 单个凭据提供者在本次查询中的状态分类（仅含脱敏状态，绝不披露当前助手无权访问的库）。 */
+export type CredentialProviderStatus =
+  | "ok"
+  | "empty"
+  | "unconfigured"
+  | "unauthorized"
+  | "needs_login"
+  | "locked"
+  | "disabled"
+  | "timeout"
+  | "failed"
+  | "unavailable";
+
+/** 整体查询完整性：complete=所有已启用库均返回确定结果，partial=至少一个成功且至少一个未就绪/失败，unknown=无确定结果。 */
+export type CredentialQueryCompleteness = "complete" | "partial" | "unknown";
+
+export interface CredentialProviderCapabilities extends FillLoginCandidateCapabilities {
+  canList: boolean;
+}
+
+export interface CredentialProviderReport {
+  provider: string;
+  providerName: string;
+  service?: string;
+  status: CredentialProviderStatus;
+  /** 该提供者命中的可用候选数（仅查询成功时填写，失败或未就绪时省略以区分未知） */
+  matchedCount?: number;
+  /** 该提供者中存在但对当前页面或方式不适用的条数 */
+  inapplicableCount?: number;
+  capabilities?: CredentialProviderCapabilities;
+  /** 脱敏后的简短状态原因或可执行建议（不含密码、密钥、令牌） */
+  reason?: string;
+  durationMs?: number;
+}
+
+/** 按用户名分组后的候选视图（仅供展示分组，绝不合并不同来源的密码、验证码、通行密钥或授权状态）。 */
+export interface FillLoginCandidateGroup {
+  key: string;
+  label: string;
+  candidates: FillLoginCandidate[];
+  multiProvider: boolean;
 }
 
 export type PasswordCharacter = "lowercase" | "uppercase" | "numbers" | "symbols";
@@ -1283,6 +1348,12 @@ export interface FillLoginApproval {
   chosenId?: string;
   /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证；register 是 add_passkey 的批准卡：挂上空的认证器等网站创建新钥匙，再存进这条登录 */
   passkey?: { rpIds: string[]; register?: boolean };
+  /** 脱敏的凭据提供者状态报告（供后续 UI 展示部分库离线/锁定/超时，不披露无权访问的库） */
+  providerReports?: CredentialProviderReport[];
+  /** 本次候选查询完整性（complete / partial / unknown） */
+  queryCompleteness?: CredentialQueryCompleteness;
+  /** 同名候选按用户名分组视图（不合并不同库的条目） */
+  groups?: FillLoginCandidateGroup[];
   /** self：用户在卡上点了「我自己登录」，卡换成「自己登录」卡的样子，等用户登完 */
   state?: "pending" | "filled" | "rejected" | "mismatch" | "failed" | "self";
   result?: string;

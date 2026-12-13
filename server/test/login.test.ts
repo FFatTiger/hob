@@ -262,7 +262,8 @@ describe("login safety boundaries", () => {
       { id: "svc-exact", name: "精确匹配", username: "ops-exact", uris: [{ uri: "http://10.0.0.5:8080/login", match: URI_MATCH_EXACT }] },
     ];
     const hostCandidates = await credentialCandidates(makeRuntime(hostLogins), "hob", "10.0.0.5", undefined, "http://10.0.0.5:8080/login?from=home");
-    expect(matchingCandidates(hostCandidates, "http://10.0.0.5:8080/login?from=home").map((c) => c.id)).toEqual(["svc-8080", "svc-starts", "svc-base-override"]);
+    // 匹配模式更具体者优先：开始于（4）> 主机（3）> 基础域名（1）
+    expect(matchingCandidates(hostCandidates, "http://10.0.0.5:8080/login?from=home").map((c) => c.id)).toEqual(["svc-starts", "svc-8080", "svc-base-override"]);
   });
 
   it("always-allow recorded on one port does not auto-fill another port under Host match", async () => {

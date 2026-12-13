@@ -85,6 +85,7 @@ import { embeddingKey } from "./embedding.ts";
 import { groupDefaultModelPick, groupModelPick } from "./models.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { verifyPassword } from "./password.ts";
+import { forwardedPrefix } from "./apps.ts";
 import { webhookError } from "./webhooks.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { replyPlainText } from "../../shared/inline-cards.ts";
@@ -334,7 +335,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       const parsed = new URL(`${proto}://${host}`);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return fallback;
-      return parsed.origin;
+      const prefix = forwardedPrefix(c.req.header("x-forwarded-prefix"));
+      return `${parsed.origin}${prefix}`;
     } catch {
       return fallback;
     }

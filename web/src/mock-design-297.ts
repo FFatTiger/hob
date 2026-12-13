@@ -29,5 +29,5 @@ export const MOCK_MONSTER_SERIES: AvatarSeries = (() => {
 export const MOCK_MONSTER_CHARACTERS = [monsterGen1, monsterGen2, monsterGen3, monsterGen4].map((raw) => {
   const entry = parse<GeneratedAvatarCharacter>(raw);
   const character = entry.character as ImageAvatarCharacter;
-  return { ...entry, character: { ...character, src: `/mock/design-297/monster/${character.id}.webp` } };
+  return { ...entry, character: { ...character, src: `mock/design-297/monster/${character.id}.webp` } };
 });

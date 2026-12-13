@@ -37,16 +37,21 @@ RUN apt-get update \
      *) apt-get install -y --no-install-recommends chromium chromium-l10n ;; esac \
   && mkdir -p /app \
   && apt-mark showmanual | sort -u > /app/base-packages.list \
-  && (dbus-uuidgen --ensure || true) \
   && rm -rf /var/lib/apt/lists/* \
   && localedef -i zh_CN -f UTF-8 zh_CN.UTF-8 \
   && useradd -u 1000 -m -d /data/home -s /bin/bash hob \
+  && rm -f /etc/machine-id /var/lib/dbus/machine-id \
   && mkdir -p \
+       /var/lib/dbus \
        /data/profiles /data/screen-meta /data/files \
        /data/home/.local/bin /data/home/.config /data/home/.local/share /data/home/.cache \
        /data/apps/bin \
        /data/system-packages/debs /data/system-packages/sources /data/system-packages/keyrings \
        /tmp/runtime-hob \
+  && : > /etc/machine-id \
+  && : > /var/lib/dbus/machine-id \
+  && chown hob:hob /etc/machine-id /var/lib/dbus/machine-id \
+  && chmod 0644 /etc/machine-id /var/lib/dbus/machine-id \
   && chmod 0700 /data/screen-meta /data/files /tmp/runtime-hob \
   && chown -R hob:hob /data /tmp/runtime-hob /usr/lib/locale
 RUN mkdir -p /shared && chown hob:hob /shared

@@ -1,6 +1,6 @@
 // 首页动态：设置默认值和校验、存储（链接块、发满、重复网址、打不开）、用户反应和未读、调度（安静时段、每天上限、只排最近聊过的助手）。
 // 不碰真实模型和真实网络：链接用假的 fetch，调度把 runRound 换掉。
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -298,6 +298,94 @@ describe("动态会话记忆与工具边界", () => {
       }
     } finally {
       hob.close();
+    }
+  });
+
+  it("readPromptMemory 返回 undefined（符号链接 MEMORY.md / 符号链接目录 / 清洗后为空）时，Feed 不回退原始文件读取且不泄露外部标记", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "hob-feed-outside-"));
+    const externalMarker = "EXTERNAL-SYMLINK-SECRET-FEED-MARKER-9911";
+    const outsideFile = join(outsideDir, "outside-memory.md");
+    writeFileSync(outsideFile, `# Memory\n\n## Secrets\n- ${externalMarker}\n`);
+    const outsideMemDir = join(outsideDir, "outside-mem-dir");
+    mkdirSync(outsideMemDir, { recursive: true });
+    writeFileSync(join(outsideMemDir, "MEMORY.md"), `# Memory\n\n## Secrets\n- ${externalMarker}\n`);
+
+    const captureFeedPrompts = async (hob: TestHob): Promise<string[]> => {
+      hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "tavily", enabled: true }]);
+      const assistant = hob.runtime.store.assistant("hob")!;
+      const prompts: string[] = [];
+      const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
+      vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (opts) => {
+        const opened = await origOpen(opts);
+        const origPrompt = opened.session.prompt.bind(opened.session);
+        vi.spyOn(opened.session, "prompt").mockImplementation(async (input) => {
+          const res = await origPrompt(input);
+          prompts.push(opened.session.systemPrompt);
+          return res;
+        });
+        return opened;
+      });
+      hob.faux.setResponses([text("暂不发布。"), text("今天没有新动态。")]);
+      const now = new Date("2026-11-27T01:30:00Z");
+      await hob.runtime.feed.runJudge(assistant, [{
+        id: "c-sym", assistantId: "hob", itemId: "w-sym", kind: "rss", target: "https://example.test/feed.xml", why: "测试", title: "条目", foundAt: now.toISOString(),
+      }], now);
+      await hob.runtime.feed.runRound(assistant, now);
+      return prompts;
+    };
+
+    try {
+      // 1. MEMORY.md 是指向目录外的符号链接
+      const hobSymlinkFile = makeHob({}, { memory: "local" });
+      try {
+        mkdirSync(join(hobSymlinkFile.home, "system", "memory"), { recursive: true });
+        symlinkSync(outsideFile, join(hobSymlinkFile.home, "system", "memory", "MEMORY.md"));
+        const prompts = await captureFeedPrompts(hobSymlinkFile);
+        expect(prompts).toHaveLength(2);
+        for (const prompt of prompts) {
+          expect(prompt).not.toContain(externalMarker);
+          expect(prompt).not.toContain("记忆里记着的");
+        }
+      } finally {
+        hobSymlinkFile.close();
+      }
+
+      // 2. system/memory 目录本身是指向目录外的符号链接
+      const hobSymlinkDir = makeHob({}, { memory: "local" });
+      try {
+        mkdirSync(join(hobSymlinkDir.home, "system"), { recursive: true });
+        symlinkSync(outsideMemDir, join(hobSymlinkDir.home, "system", "memory"));
+        const prompts = await captureFeedPrompts(hobSymlinkDir);
+        expect(prompts).toHaveLength(2);
+        for (const prompt of prompts) {
+          expect(prompt).not.toContain(externalMarker);
+          expect(prompt).not.toContain("记忆里记着的");
+        }
+      } finally {
+        hobSymlinkDir.close();
+      }
+
+      // 3. MEMORY.md 全是 superseded 条目（清洗后为空）
+      const hobSanitizedEmpty = makeHob({}, { memory: "local" });
+      try {
+        mkdirSync(join(hobSanitizedEmpty.home, "system", "memory"), { recursive: true });
+        const staleMarker = "SUPERSEDED-ONLY-ENTRY-MUST-STAY-EMPTY";
+        writeFileSync(
+          join(hobSanitizedEmpty.home, "system", "memory", "MEMORY.md"),
+          `# Memory\n\n## Old\n- ${staleMarker} <!-- m:id=mem_dead01;c=2026-11-20;status=superseded -->\n`,
+        );
+        const prompts = await captureFeedPrompts(hobSanitizedEmpty);
+        expect(prompts).toHaveLength(2);
+        for (const prompt of prompts) {
+          expect(prompt).not.toContain(staleMarker);
+          expect(prompt).not.toContain("<!-- m:");
+          expect(prompt).not.toContain("记忆里记着的");
+        }
+      } finally {
+        hobSanitizedEmpty.close();
+      }
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
     }
   });
 

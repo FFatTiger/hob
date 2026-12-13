@@ -3,8 +3,8 @@
 // 插件开关（PI_MEMORY_RECALL_INJECT=user、PI_MEMORY_WATCH=0、PI_MEMORY_AUTO_CAPTURE=0、PI_MEMORY_AUTO_DREAM=0、PI_MEMORY_IMPORT_LEGACY=1）、
 // 工具分类以及 MEMORY.md（含新格式 <!-- m:... --> 与 status=superseded 过滤）纯解析。
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { t } from "../../../../shared/i18n.ts";
 import { memoryDir } from "../../config.ts";
 import { clip, inlineText, isSymlinkPath } from "../http-utils.ts";
@@ -29,7 +29,13 @@ const LOCAL_MEMORY_SCRUB_ENV_PREFIXES = [
   "MEM0_",
 ] as const;
 
-/** 启动及扩展加载均强制锁定的本地记忆开关：纯本地模式、用户消息注入召回、禁用 watch/自动沉淀/自动 Dream、首次幂等导入旧数据。 */
+/**
+ * 启动及扩展加载均强制锁定的本地记忆开关：
+ * - 纯本地模式、用户消息注入召回、禁用 watch / 自动沉淀 / 自动 Dream、首次幂等导入旧数据；
+ * - 关闭 @tea-agent/pi-agent-memory 0.1.3+ 默认开启的 Episode TTL（PI_MEMORY_EPISODE_TTL_DAYS=0、
+ *   PI_MEMORY_EPISODE_AUTO_CLEANUP=0）：Hob 本地记忆此前从不自动过期或物理删除会话笔记，
+ *   保持关闭可避免升级后 session_start 自动删除或隐藏已有会话笔记，维持行为稳定。
+ */
 const LOCAL_MEMORY_LOCKED_ENV: Readonly<Record<string, string>> = {
   PI_MEMORY_BACKEND: "local",
   PI_MEMORY_RECALL_INJECT: "user",
@@ -37,6 +43,8 @@ const LOCAL_MEMORY_LOCKED_ENV: Readonly<Record<string, string>> = {
   PI_MEMORY_AUTO_CAPTURE: "0",
   PI_MEMORY_AUTO_DREAM: "0",
   PI_MEMORY_IMPORT_LEGACY: "1",
+  PI_MEMORY_EPISODE_TTL_DAYS: "0",
+  PI_MEMORY_EPISODE_AUTO_CLEANUP: "0",
 };
 
 /**
@@ -467,8 +475,9 @@ export function sanitizeLocalPromptMemory(markdown: string): string {
  * - 支持 `@tea-agent/pi-agent-memory` 新格式：剥离 `<!-- m:... -->` / `<!-- c:... -->` 元数据，
  *   排除 `status=superseded` 条目，并按列表项（而非整节 `##`）拆分为独立条目，避免 Kioku 导入触发 50 KB 截断；
  * - 哈希兼容性说明：单行旧条目经 legacy-import 迁入后剥离 `- ` 与元数据得到的正文与原正文一致，
- *   `system/kioku/migrated-local.json` 的 SHA-256 哈希可自动继续命中；多行旧条目若在 legacy-import 中被拆为多条列表项，
- *   其按条计算的哈希将不同于旧多行块哈希。
+ *   `system/kioku/migrated-local.json` 的 SHA-256 哈希可直接命中；带前导 `- `、多行笔记、清单与 overwrite 章节
+ *   则通过 `.legacy-import.json` 指向的原始备份经 `readLegacyConvertedHashMap()` 建立旧哈希 -> 新条目映射，
+ *   按 Kioku 目标保留升级前已导入历史。
  */
 export function parseLocalMemoryEntries(markdown: string): ParsedLocalMemoryEntry[] {
   const normalized = markdown.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "").trim();
@@ -611,11 +620,379 @@ export function readUtf8BoundedLines(file: string, maxBytes = LOCAL_MEMORY_MAX_B
   }
 }
 
+const LEGACY_IMPORT_MARKER_FILE = ".legacy-import.json";
+const LEGACY_BACKUP_NAME_RE = /^MEMORY\.pi-memory\.bak(?:\.\d+)?$/;
+
+function isPathInsideDir(parentReal: string, childReal: string): boolean {
+  const rel = relative(parentReal, childReal);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+/**
+ * 严格校验 `home -> system -> memory -> fileName` 目录边界：
+ * 拒绝路径上任何一节（含中间目录、memory 根目录与目标文件）为符号链接，
+ * 并要求真实路径严格落在 `realpath(home)` 与 `realpath(memoryDir)` 之内且为普通文件。
+ */
+function resolveSafeLocalMemoryFile(home: string, fileName: string): string | undefined {
+  const dir = memoryDir(home);
+  const file = join(dir, fileName);
+  const rel = relative(home, file);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return undefined;
+
+  let cur = home;
+  for (const segment of rel.split(sep)) {
+    if (!segment || segment === ".") continue;
+    cur = join(cur, segment);
+    if (isSymlinkPath(cur)) return undefined;
+  }
+
+  try {
+    if (!lstatSync(file).isFile()) return undefined;
+    const realHome = realpathSync(home);
+    const realDir = realpathSync(dir);
+    const realFile = realpathSync(file);
+    if (!isPathInsideDir(realHome, realDir) || !isPathInsideDir(realDir, realFile)) return undefined;
+    return realFile;
+  } catch {
+    return undefined;
+  }
+}
+
+type LegacyBaseEntryKind = "stamp" | "overwrite-section" | "last-updated" | "preamble";
+
+interface LegacyBaseEntry {
+  content: string;
+  hash: string;
+  kind: LegacyBaseEntryKind;
+}
+
+/** 与旧版 Hob (74ce15f) 完全一致的无戳分段逻辑：不拆顶层列表项，按 ## 或代码块外空行分块。 */
+function splitLegacyUnstampedMarkdown(text: string): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const lines = trimmed.split("\n");
+  let start = 0;
+  if (/^#\s+/.test(lines[0]!)) {
+    start = 1;
+    while (start < lines.length && lines[start]!.trim() === "") start += 1;
+  }
+  const bodyLines = lines.slice(start);
+  const body = bodyLines.join("\n").trim();
+  if (!body) return [];
+
+  if (countTopLevelH2(bodyLines) > 0) {
+    const chunks: string[] = [];
+    let current: string[] = [];
+    let fence: FenceState | null = null;
+    for (const line of bodyLines) {
+      const nextFence = updateFenceState(line, fence);
+      const inFence = fence !== null || nextFence !== null;
+      fence = nextFence;
+      if (!inFence && /^##\s+/.test(line) && current.length > 0) {
+        const joined = current.join("\n").trim();
+        if (joined) chunks.push(joined);
+        current = [line];
+      } else {
+        current.push(line);
+      }
+    }
+    const tail = current.join("\n").trim();
+    if (tail) chunks.push(tail);
+    return chunks;
+  }
+
+  const chunks: string[] = [];
+  let current: string[] = [];
+  let fence: FenceState | null = null;
+  for (const line of bodyLines) {
+    const nextFence = updateFenceState(line, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+    if (!inFence && line.trim() === "") {
+      if (current.length > 0) {
+        const joined = current.join("\n").trim();
+        if (joined) chunks.push(joined);
+        current = [];
+      }
+    } else {
+      current.push(line);
+    }
+  }
+  const tail = current.join("\n").trim();
+  if (tail) chunks.push(tail);
+  return chunks;
+}
+
+/** 复现旧版 Hob (74ce15f) 对历史 pi-memory MEMORY.md 的拆条与 SHA-256 哈希计算。 */
+function parseLegacyBaseEntries(markdown: string): LegacyBaseEntry[] {
+  const normalized = markdown.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "").trim();
+  if (!normalized) return [];
+
+  const rawBlocks: Array<{ body: string; stamp?: string; isLastUpdated?: boolean }> = [];
+  const lines = normalized.split("\n");
+  let currentLines: string[] = [];
+  let currentStamp: string | undefined;
+  let currentIsLastUpdated = false;
+  let seenStamp = false;
+  let stampCount = 0;
+  let fence: FenceState | null = null;
+
+  const flush = () => {
+    const joined = currentLines.join("\n").trim();
+    if (!joined) return;
+    if (seenStamp && currentStamp !== undefined) {
+      rawBlocks.push({ body: joined, stamp: currentStamp, isLastUpdated: currentIsLastUpdated });
+    } else {
+      for (const chunk of splitLegacyUnstampedMarkdown(joined)) {
+        rawBlocks.push({ body: chunk });
+      }
+    }
+  };
+
+  for (const line of lines) {
+    const nextFence = updateFenceState(line, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+    const match = !inFence ? LOCAL_MEMORY_STAMP_RE.exec(line.trim()) : null;
+    if (match) {
+      flush();
+      seenStamp = true;
+      stampCount += 1;
+      currentIsLastUpdated = Boolean(match[1]);
+      currentStamp = `${match[2] ?? match[3] ?? ""} [${match[4] ?? ""}]`.trim();
+      currentLines = [];
+    } else {
+      currentLines.push(line);
+    }
+  }
+  flush();
+
+  const entries: LegacyBaseEntry[] = [];
+  if (
+    stampCount === 1 &&
+    rawBlocks.length === 1 &&
+    rawBlocks[0]!.isLastUpdated &&
+    rawBlocks[0]!.stamp &&
+    countTopLevelH2(rawBlocks[0]!.body.split("\n")) > 1
+  ) {
+    for (const chunk of splitLegacyUnstampedMarkdown(rawBlocks[0]!.body)) {
+      const content = chunk.trim();
+      if (!content) continue;
+      entries.push({ content, hash: sha256(content), kind: "overwrite-section" });
+    }
+  } else {
+    for (const block of rawBlocks) {
+      const content = block.body.trim();
+      if (!content) continue;
+      const kind: LegacyBaseEntryKind = !block.stamp
+        ? "preamble"
+        : block.isLastUpdated
+          ? "last-updated"
+          : "stamp";
+      entries.push({ content, hash: sha256(content), kind });
+    }
+  }
+  return entries;
+}
+
+/** 复现 @tea-agent/pi-agent-memory legacy-import 对单段正文的列表/围栏转换。 */
+function renderLegacySectionMarkdown(sectionName: string, content: string): string {
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const out: string[] = [`## ${sectionName}`];
+  let fence: FenceState | null = null;
+  let fenceBuf: string[] = [];
+
+  const flushFence = () => {
+    if (fenceBuf.length === 0) return;
+    for (const line of fenceBuf) {
+      out.push(line.length === 0 ? "" : `  ${line}`);
+    }
+    fenceBuf = [];
+  };
+
+  for (const line of lines) {
+    const nextFence = updateFenceState(line, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+    if (inFence) {
+      fenceBuf.push(line);
+      continue;
+    }
+    flushFence();
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const bulletContent = trimmed.replace(/^[-*]\s+/, "").trim();
+    if (!bulletContent) continue;
+    out.push(`- ${bulletContent}`);
+  }
+  flushFence();
+  return out.length > 1 ? out.join("\n") : "";
+}
+
+/** 复现 legacy-import 的 splitByHeadingsOrParagraphs，用于 overwrite/preamble 块。 */
+function splitLegacyHeadingsOrParagraphs(content: string): Array<{ section: string; content: string }> {
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  let fence: FenceState | null = null;
+  let hasH2 = false;
+  for (const line of lines) {
+    const nextFence = updateFenceState(line, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+    if (!inFence && /^## .+$/.test(line)) {
+      hasH2 = true;
+      break;
+    }
+  }
+
+  const splitParagraphs = (paraLines: readonly string[], section: string): Array<{ section: string; content: string }> => {
+    const out: Array<{ section: string; content: string }> = [];
+    let pFence: FenceState | null = null;
+    let buf: string[] = [];
+    const flush = () => {
+      let start = 0;
+      let end = buf.length;
+      while (start < end && buf[start]!.trim() === "") start += 1;
+      while (end > start && buf[end - 1]!.trim() === "") end -= 1;
+      const trimmed = buf.slice(start, end);
+      buf = [];
+      if (trimmed.length === 0) return;
+      if (trimmed.length === 1 && trimmed[0]!.trim() === "# Memory") return;
+      out.push({ section, content: trimmed.join("\n") });
+    };
+    for (const line of paraLines) {
+      const nextFence = updateFenceState(line, pFence);
+      const inFence = pFence !== null || nextFence !== null;
+      pFence = nextFence;
+      if (!inFence && line.trim() === "") {
+        flush();
+        continue;
+      }
+      buf.push(line);
+    }
+    flush();
+    return out;
+  };
+
+  if (!hasH2) return splitParagraphs(lines, "Imported Insights");
+
+  const leadLines: string[] = [];
+  const out: Array<{ section: string; content: string }> = [];
+  let currentHeading: string | null = null;
+  let currentBody: string[] = [];
+  fence = null;
+
+  const flushSection = () => {
+    if (currentHeading === null) return;
+    let start = 0;
+    let end = currentBody.length;
+    while (start < end && currentBody[start]!.trim() === "") start += 1;
+    while (end > start && currentBody[end - 1]!.trim() === "") end -= 1;
+    const trimmed = currentBody.slice(start, end);
+    if (trimmed.length > 0) {
+      out.push({ section: currentHeading, content: trimmed.join("\n") });
+    }
+    currentHeading = null;
+    currentBody = [];
+  };
+
+  for (const line of lines) {
+    const nextFence = updateFenceState(line, fence);
+    const inFence = fence !== null || nextFence !== null;
+    fence = nextFence;
+    if (!inFence) {
+      const h2 = /^## (.+)$/.exec(line);
+      if (h2) {
+        flushSection();
+        currentHeading = h2[1]!.trim() || "Imported Insights";
+        continue;
+      }
+    }
+    if (currentHeading === null) leadLines.push(line);
+    else currentBody.push(line);
+  }
+  flushSection();
+
+  return [...splitParagraphs(leadLines, "Imported Insights"), ...out];
+}
+
+/**
+ * 计算旧版 MEMORY.md（`MEMORY.pi-memory.bak`）各条目哈希与转换后新格式条目哈希的映射：
+ * 返回 `Map<convertedEntryHash, Set<legacyEntryHash>>`，覆盖纯文本、`- ` 开头单行、多行笔记、清单、
+ * 围栏代码块与 overwrite 章节。
+ */
+export function buildLegacyConvertedHashMap(legacyMarkdown: string): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>();
+  const addLink = (convertedHash: string, legacyHash: string) => {
+    let set = map.get(convertedHash);
+    if (!set) {
+      set = new Set<string>();
+      map.set(convertedHash, set);
+    }
+    set.add(legacyHash);
+  };
+
+  for (const legacy of parseLegacyBaseEntries(legacyMarkdown)) {
+    addLink(legacy.hash, legacy.hash);
+    const sectionChunks =
+      legacy.kind === "stamp"
+        ? [renderLegacySectionMarkdown("Imported Insights", legacy.content)]
+        : splitLegacyHeadingsOrParagraphs(legacy.content).map((part) =>
+            renderLegacySectionMarkdown(part.section, part.content),
+          );
+    const convertedDoc = sectionChunks.filter(Boolean).join("\n\n");
+    if (!convertedDoc) continue;
+    for (const converted of parseLocalMemoryEntries(`# Memory\n\n${convertedDoc}\n`)) {
+      addLink(converted.hash, legacy.hash);
+    }
+  }
+
+  return map;
+}
+
+/**
+ * 读取 `.legacy-import.json` 指向的原始旧版备份（校验目录边界与 `sourceMemorySha256`），
+ * 构建转换后条目哈希 -> 旧条目哈希的映射表；缺失、符号链接或校验不匹配时安全返回空映射。
+ */
+export function readLegacyConvertedHashMap(
+  home: string,
+  maxBytes = LOCAL_MEMORY_MAX_BYTES,
+): Map<string, Set<string>> {
+  const markerPath = resolveSafeLocalMemoryFile(home, LEGACY_IMPORT_MARKER_FILE);
+  if (!markerPath) return new Map();
+
+  let backupFile = "";
+  let expectedSha256 = "";
+  try {
+    const markerStat = statSync(markerPath);
+    if (markerStat.size <= 0 || markerStat.size > 64 * 1024) return new Map();
+    const parsed = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return new Map();
+    if (typeof parsed.backupFile !== "string" || !LEGACY_BACKUP_NAME_RE.test(parsed.backupFile)) return new Map();
+    backupFile = parsed.backupFile;
+    if (typeof parsed.sourceMemorySha256 === "string") expectedSha256 = parsed.sourceMemorySha256;
+  } catch {
+    return new Map();
+  }
+
+  const backupPath = resolveSafeLocalMemoryFile(home, backupFile);
+  if (!backupPath) return new Map();
+  try {
+    const backupStat = statSync(backupPath);
+    if (backupStat.size <= 0 || backupStat.size > maxBytes) return new Map();
+    const rawBytes = readFileSync(backupPath);
+    if (expectedSha256 && createHash("sha256").update(rawBytes).digest("hex") !== expectedSha256) {
+      return new Map();
+    }
+    return buildLegacyConvertedHashMap(rawBytes.toString("utf8"));
+  } catch {
+    return new Map();
+  }
+}
+
 /** 严格只读 HOB_HOME/system/memory/MEMORY.md；显式排除 SCRATCHPAD.md、recovery/*.json、daily/*.md。 */
 export function readLocalMemoryEntries(home: string, maxBytes = LOCAL_MEMORY_MAX_BYTES): ParsedLocalMemoryEntry[] {
-  const dir = memoryDir(home);
-  const file = join(dir, "MEMORY.md");
-  if (isSymlinkPath(dir) || isSymlinkPath(file) || !existsSync(file)) return [];
+  const file = resolveSafeLocalMemoryFile(home, "MEMORY.md");
+  if (!file) return [];
   const raw = readUtf8BoundedLines(file, maxBytes);
   if (!raw) return [];
   return parseLocalMemoryEntries(raw);
@@ -652,8 +1029,8 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
   }
 
   async readPromptMemory(home: string): Promise<string | undefined> {
-    const file = join(memoryDir(home), "MEMORY.md");
-    if (isSymlinkPath(memoryDir(home)) || isSymlinkPath(file) || !existsSync(file)) return undefined;
+    const file = resolveSafeLocalMemoryFile(home, "MEMORY.md");
+    if (!file) return undefined;
     const raw = readUtf8BoundedLines(file, 64 * 1024);
     if (!raw) return undefined;
     const text = sanitizeLocalPromptMemory(raw);

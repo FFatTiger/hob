@@ -272,6 +272,8 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     PI_MEMORY_IMPORT_LEGACY: process.env.PI_MEMORY_IMPORT_LEGACY,
     PI_MEMORY_AUTO_CAPTURE: process.env.PI_MEMORY_AUTO_CAPTURE,
     PI_MEMORY_AUTO_DREAM: process.env.PI_MEMORY_AUTO_DREAM,
+    PI_MEMORY_EPISODE_TTL_DAYS: process.env.PI_MEMORY_EPISODE_TTL_DAYS,
+    PI_MEMORY_EPISODE_AUTO_CLEANUP: process.env.PI_MEMORY_EPISODE_AUTO_CLEANUP,
     PI_MEMORY_EMBEDDING_BASE_URL: process.env.PI_MEMORY_EMBEDDING_BASE_URL,
     PI_MEMORY_EMBEDDING_MODEL: process.env.PI_MEMORY_EMBEDDING_MODEL,
     PI_MEMORY_EMBEDDING_API_KEY: process.env.PI_MEMORY_EMBEDDING_API_KEY,
@@ -548,22 +550,35 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
       ),
       "",
       "## Deployment Runbooks",
-      `- Canary rollout requires verifying deploy-canary-token-alpha checksum and health endpoint before promoting traffic. <!-- m:id=mem_dep000000001;c=${todayStr};status=active -->`,
-      `- PostgreSQL archive retention follows postgres-wal-retention-beta policy with 14-day point-in-time recovery windows. <!-- m:id=mem_dep000000002;c=${todayStr};status=active -->`,
-      `- Redis failover requires redis-sentinel-quorum-gamma set to 2 out of 3 sentinel nodes across separate racks. <!-- m:id=mem_dep000000003;c=${todayStr};status=active -->`,
+      `- Canary rollout checksum health endpoint verification runbook requires double-checking release artifact signatures and verifying CANARY-ANSWER-TOKEN-ALPHA before promoting traffic. <!-- m:id=mem_dep000000001;c=${yesterdayStr};status=active -->`,
+      `- PostgreSQL WAL archive retention backup recovery runbook requires validating continuous basebackup checkpoints under PG-ARCHIVE-TOKEN-BETA policy with 14-day point-in-time recovery windows. <!-- m:id=mem_dep000000002;c=${yesterdayStr};status=active -->`,
+      `- Redis sentinel failover quorum cluster topology runbook requires verifying automatic leader election stability under REDIS-QUORUM-TOKEN-GAMMA set to 2 out of 3 sentinel nodes across separate racks. <!-- m:id=mem_dep000000003;c=${yesterdayStr};status=active -->`,
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `- Routine deployment checklist item ${i + 1}: confirm staging smoke metrics, TLS certificate expiry margins, and alert routing silence windows for batch ${i + 1}. <!-- m:id=mem_dep0000001${String(i).padStart(2, "0")};c=${todayStr};status=active -->`,
+      ),
       "",
     ];
     const largeMemory = largeMemoryLines.join("\n");
     expect(Buffer.byteLength(largeMemory, "utf8")).toBeGreaterThan(2048);
 
+    const answerMarkers = [
+      "CANARY-ANSWER-TOKEN-ALPHA",
+      "PG-ARCHIVE-TOKEN-BETA",
+      "REDIS-QUORUM-TOKEN-GAMMA",
+      "DAILY-YESTERDAY-MARKER-OOM",
+      "DAILY-TODAY-MARKER-GQL",
+    ] as const;
+
     writeFileSync(join(memDir, "MEMORY.md"), largeMemory);
     writeFileSync(
       join(memDir, `${yesterdayStr}.md`),
-      `# ${yesterdayStr}\n\n- Investigated daily-incident-kube-oom-yesterday caused by unbounded worker cache buffer.\n`,
+      `# ${yesterdayStr}\n\n- Investigated Kubernetes worker OOM incident caused by unbounded cache buffer (marker DAILY-YESTERDAY-MARKER-OOM).\n`,
     );
     writeFileSync(
       join(memDir, `${todayStr}.md`),
-      `# ${todayStr}\n\n- Reviewed daily-standup-graphql-timeout-today mitigation plan with upstream gateway team.\n`,
+      `# ${todayStr}\n\n- Reviewed GraphQL upstream gateway timeout mitigation plan (marker DAILY-TODAY-MARKER-GQL).\n`,
     );
 
     const heavyAssistant: Assistant = {
@@ -579,13 +594,17 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     runtime.router.releaseSessions();
 
     const start = captured.length;
+    // 用户提问只含查询主题词，绝不包含答案标记，确保下面断言命中真正注入的 recall 消息而非原提问
     const prompts = [
-      "第一轮：帮我核对 deploy-canary-token-alpha 的发布检查步骤",
-      "第二轮：回顾一下昨天 daily-incident-kube-oom-yesterday 的根因",
-      "第三轮：确认 postgres-wal-retention-beta 和 redis-sentinel-quorum-gamma 约定",
-      "第四轮：结合今天 daily-standup-graphql-timeout-today 给个下一步建议",
+      "第一轮：帮我核对 canary rollout checksum health endpoint 的发布检查步骤",
+      "第二轮：回顾一下昨天 Kubernetes worker OOM cache buffer 的根因",
+      "第三轮：确认 PostgreSQL WAL archive retention 和 Redis sentinel failover quorum 约定",
+      "第四轮：结合今天 GraphQL upstream gateway timeout 给个下一步建议",
     ];
     for (const promptText of prompts) {
+      for (const marker of answerMarkers) {
+        expect(promptText).not.toContain(marker);
+      }
       await runtime.router.send("local-large-cache", { text: promptText });
       await runtime.router.waitIdle("local-large-cache", 20_000);
     }
@@ -598,14 +617,58 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     expect(sys0).toContain("## Long-term Memory");
     expect(sys0).not.toContain("<!-- pi-memory-recall -->");
     expect(sys0).not.toContain("## Recent Context");
-    expect(sys0).not.toContain("daily-incident-kube-oom-yesterday");
-    expect(sys0).not.toContain("daily-standup-graphql-timeout-today");
+    for (const marker of answerMarkers) {
+      expect(sys0).not.toContain(marker);
+    }
 
-    // 验证动态召回/每日日志确实通过用户上下文消息注入（PI_MEMORY_RECALL_INJECT=user 生效）
-    const allMessagesJson = JSON.stringify(turns.map((t) => t.body.messages));
-    expect(allMessagesJson).toContain("daily-incident-kube-oom-yesterday");
-    expect(allMessagesJson).toContain("daily-standup-graphql-timeout-today");
-    expect(allMessagesJson).toContain("deploy-canary-token-alpha");
+    // 仅检查每轮新注入的 recall/recent-context 消息（剥离用户提问块），确认 PI_MEMORY_RECALL_INJECT=user 真实注入答案标记
+    const extractTextBlocks = (content: unknown): string[] => {
+      if (typeof content === "string") return [content];
+      if (!Array.isArray(content)) return [];
+      return content
+        .filter((b): b is { text?: unknown } => Boolean(b) && typeof b === "object")
+        .map((b) => (typeof b.text === "string" ? b.text : ""))
+        .filter(Boolean);
+    };
+    const isRecallBlock = (block: string) =>
+      block.includes("<!-- pi-memory-recall -->") || block.includes("## Recent Context");
+
+    const newlyInjectedRecallByTurn: string[] = [];
+    for (let i = 0; i < turns.length; i++) {
+      const prevLen = i === 0 ? 0 : (turns[i - 1]!.body.messages?.length ?? 0);
+      const addedMessages = (turns[i]!.body.messages ?? []).slice(prevLen);
+      const recallBlocks: string[] = [];
+      for (const msg of addedMessages) {
+        if (msg.role !== "user") continue;
+        for (const block of extractTextBlocks(msg.content)) {
+          if (isRecallBlock(block)) {
+            recallBlocks.push(block);
+          } else {
+            // 非 recall 的用户提问块绝不能包含任何答案标记
+            for (const marker of answerMarkers) {
+              expect(block).not.toContain(marker);
+            }
+          }
+        }
+      }
+      newlyInjectedRecallByTurn.push(recallBlocks.join("\n"));
+    }
+
+    // 第 1 轮注入的 recall 消息应命中 canary rollout 答案标记以及首轮 Recent Context（今日/昨日日志标记）
+    expect(newlyInjectedRecallByTurn[0]).toContain("<!-- pi-memory-recall -->");
+    expect(newlyInjectedRecallByTurn[0]).toContain("CANARY-ANSWER-TOKEN-ALPHA");
+    expect(newlyInjectedRecallByTurn[0]).toContain("## Recent Context");
+    expect(newlyInjectedRecallByTurn[0]).toContain("DAILY-YESTERDAY-MARKER-OOM");
+    expect(newlyInjectedRecallByTurn[0]).toContain("DAILY-TODAY-MARKER-GQL");
+    // 第 2/3/4 轮注入的 recall 消息分别命中对应查询的答案标记（答案标记不在用户提问、也不在 systemPrompt 中）
+    expect(newlyInjectedRecallByTurn[1]).toContain("DAILY-YESTERDAY-MARKER-OOM");
+    expect(newlyInjectedRecallByTurn[2]).toContain("PG-ARCHIVE-TOKEN-BETA");
+    expect(newlyInjectedRecallByTurn[2]).toContain("REDIS-QUORUM-TOKEN-GAMMA");
+    expect(newlyInjectedRecallByTurn[3]).toContain("DAILY-TODAY-MARKER-GQL");
+    // 0.1.4 recent context 去重：未变化的每日日志段落不应在后续轮次重复追加
+    for (let i = 1; i < turns.length; i++) {
+      expect(newlyInjectedRecallByTurn[i]).not.toContain("## Recent Context");
+    }
 
     // 4 轮不同查询之间 body.system 严格字节一致，缓存键与历史前缀完全稳定
     for (let i = 0; i < turns.length - 1; i++) {

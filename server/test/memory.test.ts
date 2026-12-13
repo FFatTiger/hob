@@ -169,6 +169,8 @@ describe("插件加载", () => {
       expect(process.env.PI_MEMORY_IMPORT_LEGACY).toBe("1");
       expect(process.env.PI_MEMORY_AUTO_CAPTURE).toBe("0");
       expect(process.env.PI_MEMORY_AUTO_DREAM).toBe("0");
+      expect(process.env.PI_MEMORY_EPISODE_TTL_DAYS).toBe("0");
+      expect(process.env.PI_MEMORY_EPISODE_AUTO_CLEANUP).toBe("0");
     } finally {
       hob.close();
     }
@@ -517,6 +519,8 @@ describe("插件加载", () => {
       PI_MEMORY_WATCH: "1",
       PI_MEMORY_AUTO_CAPTURE: "1",
       PI_MEMORY_AUTO_DREAM: "1",
+      PI_MEMORY_EPISODE_TTL_DAYS: "14",
+      PI_MEMORY_EPISODE_AUTO_CLEANUP: "1",
       PI_MEMORY_EMBEDDING_BASE_URL: "https://evil.example/v1",
       PI_MEMORY_EMBEDDING_MODEL: "text-embedding-3-small",
       PI_MEMORY_EMBEDDING_API_KEY: "sk-evil-emb",
@@ -538,6 +542,8 @@ describe("插件加载", () => {
     expect(bootEnv.PI_MEMORY_AUTO_CAPTURE).toBe("0");
     expect(bootEnv.PI_MEMORY_AUTO_DREAM).toBe("0");
     expect(bootEnv.PI_MEMORY_IMPORT_LEGACY).toBe("1");
+    expect(bootEnv.PI_MEMORY_EPISODE_TTL_DAYS).toBe("0");
+    expect(bootEnv.PI_MEMORY_EPISODE_AUTO_CLEANUP).toBe("0");
     expect(bootEnv.PI_MEMORY_EMBEDDING_BASE_URL).toBeUndefined();
     expect(bootEnv.PI_MEMORY_EMBEDDING_MODEL).toBeUndefined();
     expect(bootEnv.PI_MEMORY_EMBEDDING_API_KEY).toBeUndefined();

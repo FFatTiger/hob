@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -1517,6 +1518,322 @@ describe("本机 ~/.config/kioku 导入与本地 MEMORY.md 幂等迁移", () => 
       expect(existsSync(join(memRoot, "SCRATCHPAD.md"))).toBe(true);
       expect(existsSync(join(memRoot, "daily", "2026-11-25.md"))).toBe(true);
       expect(existsSync(join(memRoot, "recovery", "11111111-1111-4111-8111-111111111111.json"))).toBe(true);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("升级本地格式转换后保留按 Kioku 目标的旧哈希导入历史：4 条全导入（纯文本 / - 开头 / 多行 / 清单）转换 7 条后 0 次新建，换目标独立计数", async () => {
+    const destA = "http://127.0.0.1:19025";
+    const destB = "http://127.0.0.1:19026";
+    const createdByDest: Record<string, Array<{ title: string; content: string }>> = {
+      [destA]: [],
+      [destB]: [],
+    };
+    const fakeFetch = async (url: string, init?: RequestInit) => {
+      const origin = new URL(url).origin;
+      if (url.endsWith("/v1/health")) {
+        return new Response(JSON.stringify({ status: "ok", version: "1.1.0", api: 3 }), { status: 200 });
+      }
+      if (url.endsWith("/v1/whoami")) {
+        return new Response(
+          JSON.stringify({
+            accountName: "Tester",
+            key: {
+              id: "k-mig-upgrade",
+              name: "Hob",
+              prefix: "kk",
+              runtimeFamily: "hob",
+              envs: [],
+              allowedRealms: null,
+              focusRealms: null,
+              canWrite: true,
+              canResolveCredentials: false,
+            },
+            client: { slug: "hob", name: "Hob", runtimeFamily: "hob" },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/mcp")) {
+        const rpc = JSON.parse(String(init?.body ?? "{}")) as {
+          id: number;
+          method: string;
+          params?: { name?: string; arguments?: { title?: string; content?: string } };
+        };
+        if (rpc.method === "tools/call" && rpc.params?.name === "kioku_create") {
+          createdByDest[origin]?.push({
+            title: String(rpc.params.arguments?.title ?? ""),
+            content: String(rpc.params.arguments?.content ?? ""),
+          });
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "created" }] } }),
+            { status: 200 },
+          );
+        }
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    // 复现 review fixture 的 4 条旧格式记忆：纯文本、`- ` 开头单行、两行多行笔记、三项清单
+    const legacyMemory = [
+      "<!-- 2026-11-24 06:00:00 [00000001] -->",
+      "User prefers concise summary tables.",
+      "",
+      "<!-- 2026-11-24 06:01:00 [00000002] -->",
+      "- Drink oolong tea without sugar.",
+      "",
+      "<!-- 2026-11-24 06:02:00 [00000003] -->",
+      "Release process notes",
+      "Always tag releases with semver.",
+      "",
+      "<!-- 2026-11-24 06:03:00 [00000004] -->",
+      "- [x] Run unit tests",
+      "- [ ] Update changelog",
+      "- [ ] Notify team",
+      "",
+    ].join("\n");
+
+    const hob = makeHob({}, { memory: "local", fetchImpl: fakeFetch as typeof fetch });
+    try {
+      const memRoot = join(hob.home, "system", "memory");
+      mkdirSync(memRoot, { recursive: true });
+      writeFileSync(join(memRoot, "MEMORY.md"), legacyMemory);
+
+      // Step 1：按旧版（转换前）将全部 4 条导入目标 A
+      saveKiokuConnection(hob.home, { baseUrl: destA, apiKey: "kk_dest_a" });
+      const kiokuAdapter = hob.runtime.memory.get("kioku") as KiokuMemoryAdapter;
+      await kiokuAdapter.service!.probe({});
+
+      const preUpgrade = await kiokuAdapter.service!.importLocalMemoryToKioku();
+      expect(preUpgrade).toEqual({
+        total: 4,
+        imported: 4,
+        skipped: 0,
+        failed: 0,
+        errors: [],
+        localMemory: { hasEntries: true, entryCount: 4, migratedCount: 4, remainingCount: 0 },
+      });
+      expect(createdByDest[destA]).toHaveLength(4);
+
+      // Step 2：首次打开新本地引擎，触发 @tea-agent/pi-agent-memory 将 4 条转换为 7 条并生成原始备份
+      const opened = await hob.runtime.pi.open({
+        file: join(hob.home, "legacy-convert.jsonl"),
+        cwd: hob.home,
+        model: "hob-faux/faux-1",
+        thinking: "off",
+        systemPrompt: () => "x",
+        tools: [],
+        customTools: [],
+        memory: "local",
+      });
+      opened.session.dispose();
+
+      const backupPath = join(memRoot, "MEMORY.pi-memory.bak");
+      expect(existsSync(backupPath)).toBe(true);
+      expect(readFileSync(backupPath, "utf8")).toBe(legacyMemory);
+
+      const convertedEntries = parseLocalMemoryEntries(readFileSync(join(memRoot, "MEMORY.md"), "utf8"));
+      expect(convertedEntries).toHaveLength(7);
+
+      // Step 3：升级后直接统计目标 A -> 全部 7 条均识别为已导入，导入按钮不再重新出现
+      expect(inspectLocalMemory(hob.home, destA)).toEqual({
+        hasEntries: true,
+        entryCount: 7,
+        migratedCount: 7,
+        remainingCount: 0,
+      });
+
+      // Step 4：升级后首次触发导入目标 A -> 0 次 kioku_create
+      const postUpgradeA = await kiokuAdapter.service!.importLocalMemoryToKioku();
+      expect(postUpgradeA).toEqual({
+        total: 7,
+        imported: 0,
+        skipped: 7,
+        failed: 0,
+        errors: [],
+        localMemory: { hasEntries: true, entryCount: 7, migratedCount: 7, remainingCount: 0 },
+      });
+      expect(createdByDest[destA]).toHaveLength(4);
+
+      // Step 5：换到尚未导入过的新目标 B -> 按目标隔离，7 条均为待导入，导入后创建 7 条
+      expect(inspectLocalMemory(hob.home, destB)).toEqual({
+        hasEntries: true,
+        entryCount: 7,
+        migratedCount: 0,
+        remainingCount: 7,
+      });
+      saveKiokuConnection(hob.home, { baseUrl: destB, apiKey: "kk_dest_b" });
+      await kiokuAdapter.service!.probe({});
+      const importB = await kiokuAdapter.service!.importLocalMemoryToKioku();
+      expect(importB).toEqual({
+        total: 7,
+        imported: 7,
+        skipped: 0,
+        failed: 0,
+        errors: [],
+        localMemory: { hasEntries: true, entryCount: 7, migratedCount: 7, remainingCount: 0 },
+      });
+      expect(createdByDest[destB]).toHaveLength(7);
+
+      // Step 6：即使后续删除备份文件，目标 A 与 B 的转换后哈希已持久化在 migrated-local.json 中
+      rmSync(backupPath, { force: true });
+      expect(inspectLocalMemory(hob.home, destA)).toEqual({
+        hasEntries: true,
+        entryCount: 7,
+        migratedCount: 7,
+        remainingCount: 0,
+      });
+      expect(inspectLocalMemory(hob.home, destB)).toEqual({
+        hasEntries: true,
+        entryCount: 7,
+        migratedCount: 7,
+        remainingCount: 0,
+      });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("升级本地格式转换后对部分导入 fixture 只创建真正缺失的条目（含 - 开头与清单已导入、纯文本与多行未导入）", async () => {
+    const destUrl = "http://127.0.0.1:19027";
+    const created: Array<{ title: string; content: string }> = [];
+    const fakeFetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/health")) {
+        return new Response(JSON.stringify({ status: "ok", version: "1.1.0", api: 3 }), { status: 200 });
+      }
+      if (url.endsWith("/v1/whoami")) {
+        return new Response(
+          JSON.stringify({
+            accountName: "Tester",
+            key: {
+              id: "k-mig-partial",
+              name: "Hob",
+              prefix: "kk",
+              runtimeFamily: "hob",
+              envs: [],
+              allowedRealms: null,
+              focusRealms: null,
+              canWrite: true,
+              canResolveCredentials: false,
+            },
+            client: { slug: "hob", name: "Hob", runtimeFamily: "hob" },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/mcp")) {
+        const rpc = JSON.parse(String(init?.body ?? "{}")) as {
+          id: number;
+          method: string;
+          params?: { name?: string; arguments?: { title?: string; content?: string } };
+        };
+        if (rpc.method === "tools/call" && rpc.params?.name === "kioku_create") {
+          created.push({
+            title: String(rpc.params.arguments?.title ?? ""),
+            content: String(rpc.params.arguments?.content ?? ""),
+          });
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "created" }] } }),
+            { status: 200 },
+          );
+        }
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const legacyMemory = [
+      "<!-- 2026-11-24 06:00:00 [00000001] -->",
+      "User prefers concise summary tables.",
+      "",
+      "<!-- 2026-11-24 06:01:00 [00000002] -->",
+      "- Drink oolong tea without sugar.",
+      "",
+      "<!-- 2026-11-24 06:02:00 [00000003] -->",
+      "Release process notes",
+      "Always tag releases with semver.",
+      "",
+      "<!-- 2026-11-24 06:03:00 [00000004] -->",
+      "- [x] Run unit tests",
+      "- [ ] Update changelog",
+      "- [ ] Notify team",
+      "",
+    ].join("\n");
+
+    const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+    const hob = makeHob({}, { memory: "local", fetchImpl: fakeFetch as typeof fetch });
+    try {
+      const memRoot = join(hob.home, "system", "memory");
+      mkdirSync(memRoot, { recursive: true });
+      writeFileSync(join(memRoot, "MEMORY.md"), legacyMemory);
+
+      // 模拟升级前只导入了第 2 条（`- ` 开头单行）和第 4 条（3 项清单）到 destUrl
+      saveKiokuConnection(hob.home, { baseUrl: destUrl, apiKey: "kk_dest_partial" });
+      writeFileSync(
+        join(hob.home, "system", "kioku", "migrated-local.json"),
+        JSON.stringify(
+          {
+            version: 1,
+            items: [
+              {
+                hash: sha256("- Drink oolong tea without sugar."),
+                migratedAt: "2026-11-24T06:05:00.000Z",
+                baseUrl: destUrl,
+              },
+              {
+                hash: sha256("- [x] Run unit tests\n- [ ] Update changelog\n- [ ] Notify team"),
+                migratedAt: "2026-11-24T06:05:01.000Z",
+                baseUrl: destUrl,
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+      );
+
+      // 打开新本地引擎触发 4 -> 7 转换
+      const opened = await hob.runtime.pi.open({
+        file: join(hob.home, "legacy-partial.jsonl"),
+        cwd: hob.home,
+        model: "hob-faux/faux-1",
+        thinking: "off",
+        systemPrompt: () => "x",
+        tools: [],
+        customTools: [],
+        memory: "local",
+      });
+      opened.session.dispose();
+
+      // 已导入的 2 条旧记录映射为 1 + 3 = 4 条新条目，真正缺失的是纯文本（1）+ 多行笔记（2）= 3 条
+      expect(inspectLocalMemory(hob.home, destUrl)).toEqual({
+        hasEntries: true,
+        entryCount: 7,
+        migratedCount: 4,
+        remainingCount: 3,
+      });
+
+      const kiokuAdapter = hob.runtime.memory.get("kioku") as KiokuMemoryAdapter;
+      await kiokuAdapter.service!.probe({});
+      const firstImport = await kiokuAdapter.service!.importLocalMemoryToKioku();
+      expect(firstImport).toEqual({
+        total: 7,
+        imported: 3,
+        skipped: 4,
+        failed: 0,
+        errors: [],
+        localMemory: { hasEntries: true, entryCount: 7, migratedCount: 7, remainingCount: 0 },
+      });
+      expect(created.map((c) => c.content)).toEqual([
+        "User prefers concise summary tables.",
+        "Release process notes",
+        "Always tag releases with semver.",
+      ]);
+
+      // 再次导入：0 次新建
+      const secondImport = await kiokuAdapter.service!.importLocalMemoryToKioku();
+      expect(secondImport).toMatchObject({ total: 7, imported: 0, skipped: 7, failed: 0 });
+      expect(created).toHaveLength(3);
     } finally {
       hob.close();
     }

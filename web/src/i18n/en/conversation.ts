@@ -167,6 +167,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "对不上": "Doesn't match",
   "登录页的网址和 {provider} 里保存的不一致，可能是仿冒的页面。": "The login page URL doesn't match what {provider} has saved. It may be a phishing page.",
   "网站": "Website",
+  "登录用途": "Sign-in purpose",
   "账号": "Account",
   "不允许": "Don't allow",
   "允许": "Allow",

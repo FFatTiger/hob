@@ -51,6 +51,25 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
     await server?.close();
   });
 
+  it("允许登录前就能核对用途、真实网站和账号来源", async () => {
+    for (const size of [NARROW_PHONE, DESKTOP]) {
+      const { context, page, scroller } = await openScene("login-cards", size);
+      try {
+        const card = page.locator(`${scroller} .qfill`).filter({ hasText: "forum.example.net" }).filter({ hasText: "Bitwarden" }).first();
+        const info = card.locator(".qfill-group");
+        expect(await info.innerText()).toContain("查看新私信");
+        expect(await info.innerText()).toContain("forum.example.net");
+        const choice = card.locator(".qfill-options .opt").filter({ hasText: "Bitwarden" });
+        await choice.click();
+        expect(await choice.getAttribute("aria-pressed")).toBe("true");
+        expect(await card.locator(".qfill-row").filter({ hasText: "查看新私信" }).count()).toBe(1);
+        expect(await info.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      } finally {
+        await context.close();
+      }
+    }
+  }, TIMEOUT);
+
   it("登录批准卡：信息块补充说明和值左对齐，同账号有区分且顺序编号，答完无未选按钮，手机待答按钮排布整齐", async () => {
     for (const [size, dark] of [[PHONE, true], [PHONE, false], [DESKTOP, false]] as const) {
       const { context, page, scroller } = await openScene("login-cards", size, dark);

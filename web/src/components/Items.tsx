@@ -754,6 +754,7 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
       : "";
   const hasAlwaysOption = !fill.passkey?.register && approval.options.some((option) => option.key === "C" || option.always);
   const allowAlways = hasAlwaysOption && !screenInfo?.isolated;
+  const purpose = approval.login!.reason?.trim();
   return (
     <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
       <div className="qfill-source"><Icon name="key" size={16} />{fill.passkey ? t("Hob · 通行密钥") : t("Hob · 填写登录")}</div>
@@ -765,8 +766,8 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
       {fill.state === "mismatch" ? (
         <>
           <div className="qfill-group">
-            <div className="qfill-row"><span className="qfill-label">{t("当前页面")}</span><div className="qfill-main"><span className="qfill-value">{fill.currentHost ?? fill.host}</span><span className="qfill-bad"><Icon name="alert" size={13} />{t("对不上")}</span></div></div>
-            <div className="qfill-row"><span className="qfill-label">{t("保存的网址")}</span><div className="qfill-main"><span className="qfill-value">{savedHosts.join("、")}</span></div></div>
+            <div className="qfill-row"><span className="qfill-label">{t("当前页面")}</span><div className="qfill-main"><bdi className="qfill-wrap" dir="ltr">{fill.currentHost ?? fill.host}</bdi><span className="qfill-bad"><Icon name="alert" size={13} />{t("对不上")}</span></div></div>
+            <div className="qfill-row"><span className="qfill-label">{t("保存的网址")}</span><div className="qfill-main"><bdi className="qfill-wrap" dir="ltr">{savedHosts.join("、")}</bdi></div></div>
             {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
           </div>
           <div className="qfill-hint">{t("登录页的网址和 {provider} 里保存的不一致，可能是仿冒的页面。", { provider: providerNames })}</div>
@@ -774,8 +775,11 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
       ) : (
         <>
           <div className="qfill-group">
-            <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><div className="qfill-main"><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{t("和保存的网址一致")}</span></div></div>
+            <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><div className="qfill-main"><bdi className="qfill-value qfill-wrap" dir="ltr">{fill.host}</bdi><span className="qfill-ok"><Icon name="check" size={13} />{t("和保存的网址一致")}</span></div></div>
             {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
+            {pending && purpose && purpose !== approval.detail?.trim() && purpose !== approval.title?.trim() && (
+              <div className="qfill-row"><span className="qfill-label">{t("登录用途")}</span><bdi className="qfill-wrap">{purpose}</bdi></div>
+            )}
             {chosen && (candidates.length === 1 || (!pending && Boolean(fill.chosenId))) ? <div className="qfill-row"><span className="qfill-label">{t("账号")}</span><div className="qfill-main"><span className="qfill-value">{chosen.username}</span>{chosenRowMeta ? <span className="qfill-provider">{chosenRowMeta}</span> : null}</div></div> : null}
           </div>
           {candidates.length > 1 && !answered ? (

@@ -302,7 +302,7 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
     // 尊重宿主外部传入的 PI_MEMORY_DIR（共享记忆根）；未设置、或仍是我们上次
     // 写入的默认值（同进程换 home 重启/测试多实例）时，按当前 home 重算。
     const current = env.PI_MEMORY_DIR?.trim();
-    if (!current || current === memoryDir(home) || isAppliedMemoryDir(current)) {
+    if (!current || current === join(home, "system", "memory") || isAppliedMemoryDir(current)) {
       env.PI_MEMORY_DIR = join(home, "system", "memory");
       markAppliedMemoryDir(env.PI_MEMORY_DIR);
     }

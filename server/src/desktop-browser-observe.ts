@@ -34,7 +34,8 @@ export type CorrelationProofKind = "opener" | "same_target";
 
 export type BrowserAuthAmbiguityReason =
   | "multiple_origin_targets"
-  | "multiple_correlated_popups";
+  | "multiple_correlated_popups"
+  | "multiple_unclear_pages";
 
 export type BrowserAuthReturnSignal =
   | "popup_closed_origin_alive"
@@ -231,6 +232,55 @@ const RETURN_CALLBACK_PATH_RE = /(?:^|\/)(?:callback|oauth[-_]?callback|auth[-_]
 const AUTH_URL_HINT_RE = /(?:^|[/?._-])(?:login|signin|sign-in|log-in|oauth|oauth2|oidc|sso|fedcm|authorize|auth|accounts|idp|callback|session|verify|challenge|consent)(?:$|[/?._-])/i;
 const AUTH_OUTPUT_HINT_RE = /\b(?:oauth|openid|oidc|fedcm|sso|sign[\s-]?in|log[\s-]?in|continue with|authorize|callback)\b|第三方登录|联合登录|账号登录|继续登录|授权登录/i;
 
+const SENSITIVE_PATH_TOKEN_MARKER_RE = /^(?:token|tokens|ticket|tickets|magic|magic-link|otp|verify-token|reset-token|session|sessions|auth-code|code|callback-token|invite|invitation|secret|key|state|nonce|assertion|grant)$/i;
+const CALLBACK_OR_VERIFY_MARKER_RE = /^(?:callback|oauth[-_]?callback|auth[-_]?callback|verify|confirm|activate)$/i;
+const SENSITIVE_PATH_IDENTITY_MARKER_RE = /^(?:user|users|account|accounts|profile|profiles|member|members|identity|identities|person|uid|u|email|login-hint|hint|principal|subject|sub)$/i;
+const SAFE_STATIC_ROUTE_SEGMENT_RE = /^(?:login|signin|sign-in|log-in|logout|signout|sign-out|auth|oauth|oauth2|oidc|authorize|callback|verify|verification|settings|security|recovery|choose|chooser|select|add|switch|new|register|signup|sign-up|password|passkey|passkeys|totp|mfa|2fa|sso|service|servicelogin|identifier|challenge|consent|v1|v2|v3|o|check|status|billing|invoices|home|dashboard|overview|index|blank-popup|loading|federated|passkey-entry|hidden-entry|coupon|complete|done|error|success)$/i;
+const JWT_SEGMENT_RE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/;
+const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SECRET_PREFIX_SEGMENT_RE = /^(?:sk|pk|gho|ghp|ghu|ghs|ghr|ya29|tok|sess|code|pat|api|key)[_.-][A-Za-z0-9._~+-]{6,}$/i;
+const OPAQUE_TOKEN_SEGMENT_RE = /^(?:[a-f0-9]{16,}|(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9._~+-]{20,})$/i;
+const EMAIL_SEGMENT_RE = /^[^/\s]+(?:@|%40)[^/\s]+\.[^/\s]+$/i;
+
+/**
+ * 严格脱敏 URL 路径中的令牌段（JWT/UUID/长随机串/敏感前缀/敏感路径键后的值）与身份标识段（邮箱或 user/account/profile 等后的具体身份 ID）。
+ */
+export function sanitizeUrlPathname(pathname: string): string {
+  const normalized = pathname || "/";
+  const segments = normalized.split("/");
+  const safeSegments = segments.map((segment, index) => {
+    if (!segment) return segment;
+    let decoded = segment;
+    try { decoded = decodeURIComponent(segment); } catch {}
+    const prev = index > 0 ? segments[index - 1] ?? "" : "";
+    if (
+      JWT_SEGMENT_RE.test(segment)
+      || JWT_SEGMENT_RE.test(decoded)
+      || UUID_SEGMENT_RE.test(segment)
+      || SECRET_PREFIX_SEGMENT_RE.test(segment)
+      || SECRET_PREFIX_SEGMENT_RE.test(decoded)
+      || OPAQUE_TOKEN_SEGMENT_RE.test(segment)
+      || EMAIL_SEGMENT_RE.test(segment)
+      || EMAIL_SEGMENT_RE.test(decoded)
+      || SENSITIVE_PATH_TOKEN_MARKER_RE.test(prev)
+    ) {
+      return "[已省略]";
+    }
+    if (
+      CALLBACK_OR_VERIFY_MARKER_RE.test(prev)
+      && !SAFE_STATIC_ROUTE_SEGMENT_RE.test(segment)
+      && (/\d/.test(segment) || segment.length >= 12)
+    ) {
+      return "[已省略]";
+    }
+    if (SENSITIVE_PATH_IDENTITY_MARKER_RE.test(prev) && !SAFE_STATIC_ROUTE_SEGMENT_RE.test(segment)) {
+      return "[已省略]";
+    }
+    return segment;
+  });
+  return safeSegments.join("/") || "/";
+}
+
 export function isIgnoredBrowserTargetUrl(raw: string): boolean {
   const lower = raw.trim().toLowerCase();
   return (
@@ -273,7 +323,7 @@ export function sanitizeObservedUrl(raw: string | undefined): SanitizedUrlInfo {
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
       const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
       if (!host) return { sanitizedUrl: `${parsed.protocol}//`, isBlank: false, isErrorPage: false };
-      const pathname = parsed.pathname || "/";
+      const pathname = sanitizeUrlPathname(parsed.pathname || "/");
       return {
         sanitizedUrl: `${parsed.origin}${pathname}`,
         origin: parsed.origin,
@@ -703,20 +753,26 @@ export function evaluateBrowserAuthObservation(
     }
   }
 
-  const prevFlow = tracker?.getFlow(originTarget.targetId);
+  const rawPrevFlow = tracker?.getFlow(originTarget.targetId);
   const keepTrackedOriginSite = Boolean(
     options.preferTrackedOriginOnRedirect
-    && prevFlow?.originSiteTarget
-    && (!parsedSite || !siteTargetsOverlap(prevFlow.originSiteTarget, parsedSite)),
+    && rawPrevFlow?.originSiteTarget
+    && (!parsedSite || !siteTargetsOverlap(rawPrevFlow.originSiteTarget, parsedSite)),
   );
   const originSiteTarget: SiteTarget | undefined =
     keepTrackedOriginSite
-      ? prevFlow!.originSiteTarget
+      ? rawPrevFlow!.originSiteTarget
       : (
           parsedSite
-          ?? prevFlow?.originSiteTarget
+          ?? rawPrevFlow?.originSiteTarget
           ?? (originTarget.host ? { host: originTarget.host, ...(originTarget.port ? { port: originTarget.port } : {}) } : undefined)
         );
+  // 若调用方显式切换到另一独立站点，绝不沿用上一站点残留的同标签跳转/弹窗记录
+  const prevFlow = rawPrevFlow && (
+    !originSiteTarget
+    || !rawPrevFlow.originSiteTarget
+    || siteTargetsOverlap(rawPrevFlow.originSiteTarget, originSiteTarget)
+  ) ? rawPrevFlow : undefined;
 
   const correlatedChildren = targets.filter((t) => {
     if (isOpenerDescendant(t, originTarget!.targetId, byId, originTarget!.browserContextId)) return true;
@@ -1282,8 +1338,10 @@ export function formatBrowserAuthObservation(obs: BrowserAuthObservation): strin
     case "ambiguous": {
       const reasonText = obs.ambiguity?.reason === "multiple_correlated_popups"
         ? `原站同时关联了 ${obs.ambiguity.candidateCount} 个弹窗`
-        : `存在 ${obs.ambiguity?.candidateCount ?? 2} 个候选原站页面（分布于 ${obs.ambiguity?.distinctWindowCount ?? 1} 个窗口）且缺少唯一关联证明`;
-      return `检测到多窗口/多标签歧义（${reasonText}）。已拒绝猜测具体窗口，请先明确目标标签或关闭多余窗口，避免跨窗口预授权、误点或误填。`;
+        : obs.ambiguity?.reason === "multiple_unclear_pages"
+          ? `存在 ${obs.ambiguity.candidateCount} 个不明目的的页面（分布于 ${obs.ambiguity.distinctWindowCount || 1} 个窗口）且缺少唯一关联证明`
+          : `存在 ${obs.ambiguity?.candidateCount ?? 2} 个候选原站页面（分布于 ${obs.ambiguity?.distinctWindowCount ?? 1} 个窗口）且缺少唯一关联证明`;
+      return `检测到多窗口/多标签歧义（${reasonText}）。已停止猜测与填写，也未扩大授权，请先明确目标标签或关闭多余窗口，避免跨窗口预授权、误点或误填。`;
     }
   }
 }

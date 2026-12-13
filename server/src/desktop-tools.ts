@@ -40,6 +40,7 @@ import {
   resolveLoginPage,
   sanitizeObservedUrl,
   sanitizeRawTargets,
+  sanitizeUrlPathname,
   selectBoundTargetsForFedCm,
   shouldProbeBrowserAuthFromPlaywrightOutput,
   type BrowserAuthAmbiguity,
@@ -331,6 +332,19 @@ function getOrCreateScreenAuthTracker(runtime: HobRuntime, screenId: string, tra
   return tracker;
 }
 
+/** 清理指定屏幕在运行时缓存的只读浏览器观察流转状态。 */
+export function clearScreenBrowserAuthTrackers(runtime: HobRuntime, screenId: string): void {
+  const trackers = screenAuthTrackers.get(runtime);
+  if (!trackers) return;
+  const normalized = desktopProfile(screenId);
+  for (const key of [...trackers.keys()]) {
+    if (key.startsWith(`${screenId}\0`) || key.startsWith(`${normalized}\0`)) {
+      trackers.get(key)?.clear();
+      trackers.delete(key);
+    }
+  }
+}
+
 /** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据与浏览器观察流转缓存。 */
 export function clearFilledSecrets(runtime: HobRuntime, screenId: string): void {
   const byScreen = filledSecrets.get(runtime);
@@ -339,15 +353,7 @@ export function clearFilledSecrets(runtime: HobRuntime, screenId: string): void 
     byScreen.delete(screenId);
     if (normalized !== screenId) byScreen.delete(normalized);
   }
-  const trackers = screenAuthTrackers.get(runtime);
-  if (trackers) {
-    for (const key of [...trackers.keys()]) {
-      if (key.startsWith(`${screenId}\0`) || key.startsWith(`${normalized}\0`)) {
-        trackers.get(key)?.clear();
-        trackers.delete(key);
-      }
-    }
-  }
+  clearScreenBrowserAuthTrackers(runtime, screenId);
 }
 
 export interface ObserveBrowserAuthOptions {
@@ -1895,6 +1901,7 @@ export {
   resolveLoginPage,
   sanitizeObservedUrl,
   sanitizeRawTargets,
+  sanitizeUrlPathname,
   selectBoundTargetsForFedCm,
   shouldProbeBrowserAuthFromPlaywrightOutput,
   type BrowserAuthAmbiguity,

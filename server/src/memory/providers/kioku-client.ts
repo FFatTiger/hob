@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, join } from "node:path";
+import { localMemoryIssueText, type LocalMemoryIssue } from "../../../../shared/local-memory.ts";
 import type { Locale } from "../../../../shared/i18n.ts";
 import type {
   KiokuConnectionInfo,
@@ -228,7 +229,7 @@ interface PlannedLocalMemoryItem {
 interface LocalMemoryMigrationPlan {
   items: PlannedLocalMemoryItem[];
   incomplete: boolean;
-  incompleteReason?: string;
+  incompleteCode?: LocalMemoryIssue;
 }
 
 /**
@@ -249,7 +250,7 @@ function buildLocalMemoryMigrationPlan(
     return {
       items: [],
       incomplete: true,
-      ...(readResult.incompleteReason ? { incompleteReason: readResult.incompleteReason } : {}),
+      incompleteCode: readResult.incompleteCode,
     };
   }
   const entries = readResult.entries;
@@ -258,11 +259,11 @@ function buildLocalMemoryMigrationPlan(
   }
 
   const legacyMapping = readLegacyConvertedMapping(home, maxBytes);
-  if (legacyMapping.incompleteReason) {
+  if (legacyMapping.incompleteCode) {
     return {
       items: [],
       incomplete: true,
-      incompleteReason: legacyMapping.incompleteReason,
+      incompleteCode: legacyMapping.incompleteCode,
     };
   }
 
@@ -425,7 +426,8 @@ export function inspectLocalMemory(
       migratedCount: 0,
       remainingCount: 0,
       incomplete: true,
-      ...(plan.incompleteReason ? { incompleteReason: plan.incompleteReason } : {}),
+      incompleteCode: plan.incompleteCode,
+      incompleteReason: localMemoryIssueText(plan.incompleteCode),
     };
   }
   if (!plan.items.length) {
@@ -2144,7 +2146,7 @@ export class KiokuService {
     const migrated = prepareMigratedLocalStore(this.home);
     const plan = buildLocalMemoryMigrationPlan(this.home, migrated.items, resolved.baseUrl);
     if (plan.incomplete) {
-      throw new Error(plan.incompleteReason ?? "本地记忆文件读取不完整，已取消导入且没有调用远端。");
+      throw new Error(localMemoryIssueText(plan.incompleteCode));
     }
 
     let imported = 0;

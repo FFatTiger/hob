@@ -8,6 +8,7 @@ import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
 import { setCustomFaces } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { localMemoryIssueText } from "../../shared/local-memory.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
 import { closeReadShownNotifications, closeShownNotificationsOf } from "./push.ts";
@@ -1304,12 +1305,19 @@ export async function importKioku(profile?: string): Promise<MemoryResult> {
 }
 
 export async function migrateLocalMemoryToKioku(): Promise<
-  { ok: true; result: LocalMemoryMigrateResult } | { ok: false; error: string }
+  { ok: true; result: LocalMemoryMigrateResult } | { ok: false; error: string; blocked?: boolean }
 > {
   try {
     return { ok: true, result: await api.migrateLocalMemoryToKioku() };
   } catch (e) {
-    return { ok: false, error: errText(e) };
+    // 读取设置后文件可能已改变。预检拒绝时重查摘要，避免直接显示异常文本和本机路径。
+    if (e instanceof ApiError && e.status === 400) {
+      const fresh = await loadMemory();
+      if (fresh.ok && fresh.config.localMemory.incomplete) {
+        return { ok: false, error: localMemoryIssueText(fresh.config.localMemory.incompleteCode), blocked: true };
+      }
+    }
+    return { ok: false, error: t("导入未完成。请检查 Kioku 连接和导入记录，确认后再试。") };
   }
 }
 

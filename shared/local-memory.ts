@@ -1,0 +1,26 @@
+import { t } from "./i18n.ts";
+
+export const LOCAL_MEMORY_STREAM_MAX_BYTES = 64 * 1024 * 1024;
+export type LocalMemoryIssue = "memory_too_large" | "backup_too_large" | "memory_read_failed" | "backup_read_failed";
+
+export interface LocalMemoryIssueInfo {
+  incompleteCode?: LocalMemoryIssue;
+  incompleteReason?: string;
+}
+
+/** API 保留可读的原因，界面按当前语言和错误码重新生成，不展示文件系统异常。 */
+export function localMemoryIssueText(code?: LocalMemoryIssue): string {
+  const limit = LOCAL_MEMORY_STREAM_MAX_BYTES / (1024 * 1024);
+  switch (code) {
+    case "memory_too_large":
+      return t("MEMORY.md 超过 {limit} MiB，无法导入。请先备份，再拆分文件并刷新。", { limit });
+    case "backup_too_large":
+      return t("旧版记忆备份超过 {limit} MiB，无法核对导入历史。请保留原备份，联系管理员。", { limit });
+    case "memory_read_failed":
+      return t("无法完整读取 MEMORY.md。请检查文件和读取权限后刷新。");
+    case "backup_read_failed":
+      return t("无法完整读取旧版记忆备份。请保留原备份，检查读取权限后刷新。");
+    default:
+      return t("无法核对本地记忆和导入历史。请保留原文件和备份，检查后刷新。");
+  }
+}

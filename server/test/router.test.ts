@@ -244,7 +244,7 @@ describe("Router", () => {
     const hob = makeHob();
     try {
       hob.faux.setResponses([
-        call("memory_write", { target: "long_term", content: "我不看融资新闻" }),
+        call("memory_write", { section: "Preferences", content: "我不看融资新闻", mode: "append" }),
         text("记下了。"),
       ]);
       await hob.runtime.router.send("hob", { text: "记住：我不看融资新闻" });
@@ -253,7 +253,7 @@ describe("Router", () => {
       const page = hob.runtime.router.items("hob");
       expect(page.items.map((item) => item.kind)).toEqual(["user", "assistant"]);
       expect(page.items[1]).toMatchObject({ kind: "assistant", text: "记下了。" });
-      // 写进了本地记忆文件（pi-memory 的默认目录，测试里指向临时目录）
+      // 写进了本地记忆文件（本地记忆插件目录，测试里指向临时目录）
       expect(readFileSync(join(memoryDir(), "MEMORY.md"), "utf8")).toContain("我不看融资新闻");
     } finally {
       hob.close();
@@ -576,7 +576,7 @@ describe("Router", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
 
       // 第二条在上一轮还没出结果时发出去（走 steer），事件顺序会和会话文件顺序不一致
-      hob.faux.appendResponses([call("memory_write", { target: "daily", content: "说话用短句" }), text("记好了。")]);
+      hob.faux.appendResponses([call("memory_log", { content: "说话用短句" }), text("记好了。")]);
       await hob.runtime.router.send("hob", { text: "以后说话用短句" });
       hob.faux.appendResponses([text("加好了。")]);
       await hob.runtime.router.send("hob", { text: "再说一遍" });
@@ -940,7 +940,7 @@ describe("Router", () => {
   it("重启后条目推导一致", async () => {
     const hob = makeHob();
     try {
-      hob.faux.setResponses([call("memory_write", { target: "long_term", content: "标题不超过 20 字" }), text("好。")]);
+      hob.faux.setResponses([call("memory_write", { section: "Preferences", content: "标题不超过 20 字", mode: "append" }), text("好。")]);
       await hob.runtime.router.send("hob", { text: "记住：标题不超过 20 字" });
       await hob.runtime.router.waitIdle("hob");
       const before = hob.runtime.router.items("hob").items;

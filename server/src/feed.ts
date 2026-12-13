@@ -9,7 +9,7 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Assistant, FeedLink, FeedPost, FeedSettings, FeedWatchGroup, FeedWatchItem, FeedWatchKind, FeedWatchView } from "../../shared/types.ts";
 import { feedSettings } from "../../shared/feed.ts";
-import { assistantDir, memoryDir } from "./config.ts";
+import { assistantDir } from "./config.ts";
 import { fitThinking, thinkingLevelsOf, assistantForPlace, jobModel } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { WebSearch, searchTools, webFetchTool } from "./search.ts";
@@ -1041,26 +1041,15 @@ export class FeedService {
     if (about.length) lines.push("", "用户：", ...about.map((line) => `- ${line}`));
     const rules = [...this.runtime.store.globalRules(), ...this.runtime.store.rules(assistant.id)];
     if (rules.length) lines.push("", "用户定的规则：", ...rules.map((rule) => `- ${rule.text}`));
-    const memory = preloadedMemory !== undefined ? (preloadedMemory || undefined) : this.memoryText();
+    const memory = preloadedMemory?.trim() || undefined;
     if (memory) lines.push("", "记忆里记着的（用户以前的偏好、决定和约定）：", memory);
     return lines;
   }
 
   private async loadMemoryText(): Promise<string> {
-    const loaded = await this.runtime.memory.readPromptMemory();
-    if (loaded !== undefined) return loaded;
-    return this.memoryText() ?? "";
-  }
-
-  private memoryText(): string | undefined {
-    const provider = this.runtime.settings.memory().provider;
-    if (provider !== "local") return undefined;
-    try {
-      const text = readFileSync(join(memoryDir(this.runtime.home), "MEMORY.md"), "utf8").trim();
-      return text ? text.slice(0, 8_000) : undefined;
-    } catch {
-      return undefined;
-    }
+    // readPromptMemory() 返回 undefined 表示被安全策略拒绝、清洗后为空或当前提供者无记忆；
+    // 绝不回退到原始文件读取，避免绕过目录边界检查与元数据/superseded 清洗。
+    return (await this.runtime.memory.readPromptMemory()) ?? "";
   }
 
   /** 带给模型的事实：用户最近 14 天的原话、这个助手以前发过的动态和用户的反应、现在几点、今天还能发几条。 */

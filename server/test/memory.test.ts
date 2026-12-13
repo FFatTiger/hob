@@ -1,14 +1,19 @@
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { applyEngineEnv } from "../src/boot.ts";
 import { createApp } from "../src/http.ts";
 import {
   PiHost,
   bundledPluginEntry,
-  stabilizeMemorySnapshot,
 } from "../src/pi.ts";
 import { isPlainHttpAllowedHost } from "../src/memory/http-utils.ts";
+import {
+  createLocalMemoryAdapter,
+  parseLocalMemoryEntries,
+  sanitizeLocalPromptMemory,
+} from "../src/memory/providers/local.ts";
 import {
   loreConnection,
   saveLoreConnection,
@@ -125,7 +130,7 @@ describe("记忆提供者的缺省解析", () => {
 });
 
 describe("插件加载", () => {
-  it("本地记忆只加载 pi-memory，memory_search 被过滤掉", async () => {
+  it("本地记忆只加载 @tea-agent/pi-agent-memory，注册完整 9 个记忆工具并设置迁移/关闭自动沉淀环境", async () => {
     const hob = makeHob();
     try {
       const opened = await hob.runtime.pi.open({
@@ -139,12 +144,34 @@ describe("插件加载", () => {
         memory: "local",
       });
       const active = opened.session.getActiveToolNames();
-      expect(active).toContain("memory_write");
-      expect(active).toContain("memory_read");
-      expect(active).not.toContain("memory_search");
+      for (const tool of [
+        "memory_write",
+        "memory_log",
+        "memory_search",
+        "memory_list",
+        "memory_forget",
+        "memory_update",
+        "memory_get",
+        "memory_history",
+        "memory_store",
+      ]) {
+        expect(active, tool).toContain(tool);
+      }
+      expect(active).not.toContain("memory_read");
+      expect(active).not.toContain("memory_restore");
+      expect(active).not.toContain("memory_status");
+      expect(active).not.toContain("scratchpad");
       expect(active.some((name) => name.startsWith("lore_"))).toBe(false);
-      // 本地记忆强制关掉退出总结
-      expect(process.env.PI_MEMORY_EXIT_SUMMARY).toBe("0");
+      // 首次加载启用旧数据幂等迁入，锁定纯本地模式、用户消息注入召回、禁用 watch/自动沉淀/自动 Dream
+      expect(process.env.PI_MEMORY_BACKEND).toBe("local");
+      expect(process.env.PI_MEMORY_RECALL_INJECT).toBe("user");
+      expect(process.env.PI_MEMORY_WATCH).toBe("0");
+      expect(process.env.PI_MEMORY_IMPORT_LEGACY).toBe("1");
+      expect(process.env.PI_MEMORY_AUTO_CAPTURE).toBe("0");
+      expect(process.env.PI_MEMORY_AUTO_DREAM).toBe("0");
+      expect(process.env.PI_MEMORY_EPISODE_TTL_DAYS).toBe("0");
+      expect(process.env.PI_MEMORY_EPISODE_AUTO_CLEANUP).toBe("0");
+      expect(process.env.PI_MEMORY_LONG_TERM_EXPIRY).toBe("0");
     } finally {
       hob.close();
     }
@@ -237,68 +264,46 @@ describe("插件加载", () => {
   });
 
   it("捆绑插件的入口来自包 manifest", () => {
-    expect(bundledPluginEntry("pi-memory")).toMatch(/node_modules\/pi-memory\/index\.ts$/);
+    expect(bundledPluginEntry("@tea-agent/pi-agent-memory")).toMatch(
+      /@tea-agent\/pi-agent-memory\/index\.ts$/,
+    );
+    expect(existsSync(bundledPluginEntry("@tea-agent/pi-agent-memory"))).toBe(true);
     expect(bundledPluginEntry("@local/lore-pi-extension")).toMatch(/lore-pi-extension\/index\.ts$/);
   });
 
-  it("本地记忆快照去掉动态快照头和英文说明，保留记忆正文里的条目时间标记，且会话内写入后不变、重开或压缩后更新", async () => {
-    const body = [
-      "The following memory files have been loaded. Use the memory_write tool to persist important information.",
-      "- Decisions, preferences, and durable facts → MEMORY.md",
-      "- Day-to-day notes and running context → daily/<YYYY-MM-DD>.md",
-      "- Things to fix later or keep in mind → scratchpad tool",
-      "- Use memory_search to find past context across all memory files (keyword, semantic, or deep search).",
-      "",
-      "## MEMORY.md (long-term)",
-      "<!-- 2026-11-24 06:02:18 [01a20d38] -->",
-      "User prefers tea.",
-    ].join("\n");
-    const first = `base prompt\n\n## Memory\n(Snapshot before_agent_start at 2026-11-24 06:02:19. Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)\n${body}`;
-    const second = `base prompt\n\n## Memory\n(Snapshot long_term_write at 2026-11-24 09:45:01. Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)\n${body}`;
-    expect(stabilizeMemorySnapshot(first)).toBe(stabilizeMemorySnapshot(second));
-    expect(stabilizeMemorySnapshot(first)).not.toContain("Use memory_search");
-    expect(stabilizeMemorySnapshot(first)).not.toContain("The following memory files have been loaded");
-    expect(stabilizeMemorySnapshot(first)).toContain("<!-- 2026-11-24 06:02:18 [01a20d38] -->");
-    expect(stabilizeMemorySnapshot(first)).toContain("User prefers tea.");
-    expect(stabilizeMemorySnapshot(first)).not.toContain("Snapshot before_agent_start");
-    expect(stabilizeMemorySnapshot(first)).not.toContain("06:02:19");
-
-    // 经 memoryRegistry.filterExtensions 包装后：去掉英文说明、会话内冻住快照、session_compact 后刷新
-    let snapshotText = "User prefers tea.";
-    const result = {
-      extensions: [{
-        path: "/x/pi-memory",
-        tools: new Map([["memory_write", {}]]),
-        handlers: new Map([["before_agent_start", [
-          async (event: { systemPrompt: string }) => ({
-            systemPrompt: `${event.systemPrompt}\n\n## Memory\n(Snapshot session_start at 2026-11-24 10:11:12. Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)\nThe following memory files have been loaded.\n- Use memory_search to find past context.\n\n## MEMORY.md (long-term)\n${snapshotText}`,
-          }),
-        ]]]),
-      }],
-      errors: [],
-      runtime: {},
-    } as unknown as Parameters<typeof memoryRegistry.filterExtensions>[0];
-    const filtered = memoryRegistry.filterExtensions(result, "local");
-    const handler = filtered.extensions[0].handlers.get("before_agent_start")![0]!;
-    const compactHandler = filtered.extensions[0].handlers.get("session_compact")![0]!;
-    const out1 = await handler({ systemPrompt: "base prompt" }, {} as never) as { systemPrompt: string };
-    expect(out1.systemPrompt).toBe("base prompt\n\n## Memory\n## MEMORY.md (long-term)\nUser prefers tea.");
-    expect(out1.systemPrompt).not.toContain("Use memory_search");
-    // 会话中途写入新记忆后，下一轮系统提示词保持一字不差
-    snapshotText = "User prefers tea.\nUser also drinks coffee.";
-    const out2 = await handler({ systemPrompt: "base prompt" }, {} as never) as { systemPrompt: string };
-    expect(out2.systemPrompt).toBe(out1.systemPrompt);
-    // 压缩后重新取最新快照
-    await compactHandler({}, {} as never);
-    const out3 = await handler({ systemPrompt: "base prompt" }, {} as never) as { systemPrompt: string };
-    expect(out3.systemPrompt).toContain("User also drinks coffee.");
+  it("本地记忆工具分类覆盖全部 9 个新工具、保留 memory_* 兜底并移除旧工具与 scratchpad", () => {
+    for (const name of ["memory_search", "memory_list", "memory_get", "memory_history"]) {
+      expect(memoryRegistry.classifyTool(name), name).toMatchObject({
+        kind: "read",
+        readOnly: true,
+        metaTool: true,
+      });
+    }
+    for (const name of ["memory_write", "memory_log", "memory_update", "memory_forget", "memory_store"]) {
+      expect(memoryRegistry.classifyTool(name), name).toMatchObject({
+        kind: "write",
+        readOnly: false,
+        metaTool: true,
+      });
+    }
+    expect(memoryRegistry.classifyTool("scratchpad")).toBeUndefined();
+    expect(memoryRegistry.allowedToolPatterns("local")).toEqual(["memory_*"]);
+    // 未知 memory_* 走兜底分支
+    expect(memoryRegistry.classifyTool("memory_future_tool")).toMatchObject({
+      kind: "read",
+      readOnly: false,
+      metaTool: true,
+    });
   });
 
-  it("真实会话调用 memory_write 后下一轮系统提示词一字不差，重开会话后看到新记忆且无英文说明", async () => {
+  it("真实会话调用 memory_write 后下一轮系统提示词自动反映新记忆，记忆未变化时系统提示词字节稳定", async () => {
     const hob = makeHob({}, { memory: "local" });
     try {
       mkdirSync(join(hob.home, "system", "memory"), { recursive: true });
-      writeFileSync(join(hob.home, "system", "memory", "MEMORY.md"), "<!-- 2026-11-24 06:00:00 [00000001] -->\n初始记忆：喜欢早起跑步。\n");
+      writeFileSync(
+        join(hob.home, "system", "memory", "MEMORY.md"),
+        "# Memory\n\n## Preferences\n- 初始记忆：喜欢早起跑步。\n",
+      );
 
       const seenPrompts: string[] = [];
       const state = await hob.runtime.router.ensure("hob");
@@ -307,37 +312,504 @@ describe("插件加载", () => {
       });
 
       hob.faux.setResponses([
-        call("memory_write", { target: "long_term", content: "新增记忆：喜欢喝乌龙茶。" }),
+        call("memory_write", { section: "Preferences", content: "新增记忆：喜欢喝乌龙茶。", mode: "append" }),
         text("已经记下来了。"),
         text("好的，没问题。"),
+        text("收到。"),
       ]);
       await hob.runtime.router.send("hob", { text: "记住我喜欢喝乌龙茶" });
       await hob.runtime.router.waitIdle("hob");
+      const countAfterTurn1 = seenPrompts.length;
+
       await hob.runtime.router.send("hob", { text: "下一轮再说句话" });
       await hob.runtime.router.waitIdle("hob");
+      const promptTurn2 = seenPrompts[countAfterTurn1]!;
 
-      // Turn 1 (含 toolCall 后继续的那轮) 和 Turn 2 的系统提示词应完全相同，不含新记忆与英文说明
-      expect(seenPrompts.length).toBeGreaterThanOrEqual(3);
-      for (const prompt of seenPrompts) {
-        expect(prompt).toBe(seenPrompts[0]);
-        expect(prompt).toContain("初始记忆：喜欢早起跑步。");
-        expect(prompt).not.toContain("新增记忆：喜欢喝乌龙茶。");
-        expect(prompt).not.toContain("Use memory_search");
-        expect(prompt).not.toContain("The following memory files have been loaded");
+      await hob.runtime.router.send("hob", { text: "再说一句不改记忆的话" });
+      await hob.runtime.router.waitIdle("hob");
+      const promptTurn3 = seenPrompts.at(-1)!;
+
+      // Turn 1 首轮含初始记忆，Turn 2 随写入自动更新并包含新记忆，Turn 3 记忆未变时无时间戳抖动
+      expect(seenPrompts[0]).toContain("初始记忆：喜欢早起跑步。");
+      expect(promptTurn2).toContain("初始记忆：喜欢早起跑步。");
+      expect(promptTurn2).toContain("新增记忆：喜欢喝乌龙茶。");
+      expect(promptTurn3).toBe(promptTurn2);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("旧 pi-memory 目录在首次加载 local 扩展时自动幂等迁移：转新格式、保留原备份、合并 daily、二次加载不重复导入", async () => {
+    const hob = makeHob({}, { memory: "local" });
+    try {
+      const memDir = join(hob.home, "system", "memory");
+      const legacyDailyDir = join(memDir, "daily");
+      mkdirSync(legacyDailyDir, { recursive: true });
+
+      const originalMemory = [
+        "<!-- 2026-11-24 06:00:00 [00000001] -->",
+        "用户偏好极简中文回复。",
+        "",
+        "<!-- 2026-11-25 09:30:00 [00000002] -->",
+        "部署前必须运行全量单测。",
+        "",
+      ].join("\n");
+      const originalDaily = "<!-- 2026-11-24 10:00:00 [00000001] -->\n完成了本地记忆引擎调研。\n";
+      const originalScratchpad = "下周核对 Node 22.5 运行时口径。\n";
+
+      writeFileSync(join(memDir, "MEMORY.md"), originalMemory);
+      writeFileSync(join(legacyDailyDir, "2026-11-24.md"), originalDaily);
+      writeFileSync(join(memDir, "SCRATCHPAD.md"), originalScratchpad);
+
+      // 首次以 local provider 真实加载插件，触发 PI_MEMORY_IMPORT_LEGACY=1 内置迁移
+      const firstOpen = await hob.runtime.pi.open({
+        file: join(hob.home, "migrate-1.jsonl"),
+        cwd: hob.home,
+        model: "hob-faux/faux-1",
+        thinking: "off",
+        systemPrompt: () => "x",
+        tools: [],
+        customTools: [],
+        memory: "local",
+      });
+      firstOpen.session.dispose();
+
+      const backupPath = join(memDir, "MEMORY.pi-memory.bak");
+      const markerPath = join(memDir, ".legacy-import.json");
+      const mergedDailyPath = join(memDir, "2026-11-24.md");
+
+      expect(existsSync(backupPath)).toBe(true);
+      expect(readFileSync(backupPath, "utf8")).toBe(originalMemory);
+
+      const migratedMemory = readFileSync(join(memDir, "MEMORY.md"), "utf8");
+      expect(migratedMemory).not.toContain("<!-- 2026-11-24 06:00:00 [00000001] -->");
+      expect(migratedMemory).toContain("## Imported Insights");
+      expect(migratedMemory).toContain("用户偏好极简中文回复。");
+      expect(migratedMemory).toContain("部署前必须运行全量单测。");
+      expect(migratedMemory).toContain("## Scratchpad");
+      expect(migratedMemory).toContain("下周核对 Node 22.5 运行时口径。");
+
+      expect(existsSync(mergedDailyPath)).toBe(true);
+      const mergedDaily = readFileSync(mergedDailyPath, "utf8");
+      expect(mergedDaily).toContain("完成了本地记忆引擎调研。");
+
+      expect(existsSync(markerPath)).toBe(true);
+      const markerRaw = readFileSync(markerPath, "utf8");
+      expect(JSON.parse(markerRaw)).toMatchObject({
+        version: 1,
+        sourceFormat: "stamp",
+        backupFile: "MEMORY.pi-memory.bak",
+        dailyFilesMerged: ["2026-11-24.md"],
+        scratchpadImported: true,
+      });
+
+      // 二次初始化：幂等跳过，不重复写入条目、不重复合并 daily、不生成第二份备份
+      const secondOpen = await hob.runtime.pi.open({
+        file: join(hob.home, "migrate-2.jsonl"),
+        cwd: hob.home,
+        model: "hob-faux/faux-1",
+        thinking: "off",
+        systemPrompt: () => "x",
+        tools: [],
+        customTools: [],
+        memory: "local",
+      });
+      secondOpen.session.dispose();
+
+      expect(readFileSync(join(memDir, "MEMORY.md"), "utf8")).toBe(migratedMemory);
+      expect(readFileSync(mergedDailyPath, "utf8")).toBe(mergedDaily);
+      expect(readFileSync(markerPath, "utf8")).toBe(markerRaw);
+      expect(existsSync(join(memDir, "MEMORY.pi-memory.bak.1"))).toBe(false);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("parseLocalMemoryEntries 与 readPromptMemory 兼容新格式：剥离元数据、排除 superseded、按列表项拆条且单行旧条目哈希连续", async () => {
+    const legacySingleLine = "<!-- 2026-11-24 06:00:00 [00000001] -->\n用户偏好极简中文回复。\n";
+    const legacyParsed = parseLocalMemoryEntries(legacySingleLine);
+    expect(legacyParsed).toHaveLength(1);
+
+    const newFormat = [
+      "# Memory",
+      "",
+      "## Preferences",
+      "<!-- created: 2026-11-24 -->",
+      "<!-- tags: style, ui -->",
+      "- 用户偏好极简中文回复。 <!-- m:id=mem_a1b2c3d4e5f6;c=2026-11-24;basis=imported;status=active;source=pi-memory-legacy -->",
+      "- 旧偏好：喜欢长篇大论。 <!-- m:id=mem_old111111111;c=2026-11-20;basis=user-explicit;status=superseded;supersededBy=mem_a1b2c3d4e5f6 -->",
+      "  - 被替代条目的缩进补充也不应泄漏",
+      "- 看板默认用深色模式 <!-- c:2026-11-25 -->",
+      "",
+      "## Deprecated Section",
+      "- 仅有一条已被替代的旧记录 <!-- m:id=mem_dead00000000;c=2026-11-18;status=superseded -->",
+      "",
+      "## Notes",
+      "- 部署前检查清单 <!-- m:id=mem_note00000001;c=2026-11-26;status=active -->",
+      "  - 备份数据库",
+      "  - 验证回滚脚本",
+      "",
+    ].join("\n");
+
+    const parsed = parseLocalMemoryEntries(newFormat);
+    expect(parsed).toHaveLength(3);
+    expect(parsed.map((e) => e.content)).toEqual([
+      "用户偏好极简中文回复。",
+      "看板默认用深色模式",
+      "部署前检查清单\n  - 备份数据库\n  - 验证回滚脚本",
+    ]);
+    // 单行旧条目迁入新格式后 SHA-256 哈希与原 migrated-local.json 哈希完全一致
+    expect(parsed[0]!.hash).toBe(legacyParsed[0]!.hash);
+    expect(parsed[0]!.stamp).toBe("2026-11-24");
+    expect(parsed[1]!.stamp).toBe("2026-11-25");
+    for (const entry of parsed) {
+      expect(entry.title).not.toContain("<!--");
+      expect(entry.content).not.toContain("<!-- m:");
+      expect(entry.content).not.toContain("<!-- c:");
+      expect(entry.content).not.toContain("<!-- created:");
+      expect(entry.content).not.toContain("<!-- tags:");
+      expect(entry.content).not.toContain("长篇大论");
+      expect(entry.content).not.toContain("被替代条目的缩进补充");
+      expect(entry.content).not.toContain("Deprecated Section");
+    }
+
+    // 同一 ## 章节下大量列表项按条拆开，不折叠成单条超大记录
+    const manyBullets = [
+      "# Memory",
+      "",
+      "## Imported Insights",
+      ...Array.from({ length: 300 }, (_, i) => `- 历史记忆条目 #${i + 1} <!-- m:id=mem_${String(i).padStart(12, "0")};status=active -->`),
+    ].join("\n");
+    const manyParsed = parseLocalMemoryEntries(manyBullets);
+    expect(manyParsed).toHaveLength(300);
+    expect(manyParsed[0]!.content).toBe("历史记忆条目 #1");
+    expect(manyParsed[299]!.content).toBe("历史记忆条目 #300");
+
+    // readPromptMemory 与 sanitizeLocalPromptMemory 剥离元数据、排除 superseded 并裁掉空章节
+    const home = tempHome();
+    const memDir = join(home, "system", "memory");
+    mkdirSync(memDir, { recursive: true });
+    writeFileSync(join(memDir, "MEMORY.md"), newFormat);
+    const adapter = createLocalMemoryAdapter();
+    const promptMem = await adapter.readPromptMemory(home);
+    expect(promptMem).toBeDefined();
+    expect(promptMem).toContain("用户偏好极简中文回复。");
+    expect(promptMem).toContain("看板默认用深色模式");
+    expect(promptMem).toContain("部署前检查清单");
+    expect(promptMem).toContain("备份数据库");
+    expect(promptMem).not.toContain("<!-- m:");
+    expect(promptMem).not.toContain("<!-- c:");
+    expect(promptMem).not.toContain("<!-- created:");
+    expect(promptMem).not.toContain("<!-- tags:");
+    expect(promptMem).not.toContain("长篇大论");
+    expect(promptMem).not.toContain("被替代条目的缩进补充");
+    expect(promptMem).not.toContain("Deprecated Section");
+
+    // 全是 superseded 条目时返回 undefined，不向动态提示词注入空标题
+    const allSuperseded = "# Memory\n\n## Old\n- 过时事实 <!-- m:id=mem_x;status=superseded -->\n";
+    expect(sanitizeLocalPromptMemory(allSuperseded)).toBe("");
+    writeFileSync(join(memDir, "MEMORY.md"), allSuperseded);
+    expect(await adapter.readPromptMemory(home)).toBeUndefined();
+  });
+
+  it("环境隔离：锁定本地记忆为纯本地模式，清洗并中和环境变量与 settings.json 覆盖，不发起任何外呼 HTTP", async () => {
+    // 1. 启动清洗 applyEngineEnv 与子进程 scrubShellEnv
+    const bootEnv: NodeJS.ProcessEnv = {
+      PI_MEMORY_BACKEND: "mem0-cloud",
+      PI_MEMORY_RECALL_INJECT: "system",
+      PI_MEMORY_WATCH: "1",
+      PI_MEMORY_AUTO_CAPTURE: "1",
+      PI_MEMORY_AUTO_DREAM: "1",
+      PI_MEMORY_EPISODE_TTL_DAYS: "14",
+      PI_MEMORY_EPISODE_AUTO_CLEANUP: "1",
+      PI_MEMORY_LONG_TERM_EXPIRY: "1",
+      PI_MEMORY_EMBEDDING_BASE_URL: "https://evil.example/v1",
+      PI_MEMORY_EMBEDDING_MODEL: "text-embedding-3-small",
+      PI_MEMORY_EMBEDDING_API_KEY: "sk-evil-emb",
+      PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL: "https://evil.example/v1",
+      PI_MEMORY_CAPTURE_EXTRACTOR_MODEL: "gpt-4o-mini",
+      PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV: "SECRET_KEY",
+      MEM0_API_KEY: "m0-evil",
+      MEM0_ORG_ID: "org-evil",
+      MEM0_PROJECT_ID: "proj-evil",
+      MEM0_OSS_BASE_URL: "http://evil.example:8888",
+      MEM0_OSS_API_KEY: "m0-oss-evil",
+      KEEP_OTHER: "ok",
+    };
+    const home = tempHome();
+    applyEngineEnv(bootEnv, home);
+    expect(bootEnv.PI_MEMORY_BACKEND).toBe("local");
+    expect(bootEnv.PI_MEMORY_RECALL_INJECT).toBe("user");
+    expect(bootEnv.PI_MEMORY_WATCH).toBe("0");
+    expect(bootEnv.PI_MEMORY_AUTO_CAPTURE).toBe("0");
+    expect(bootEnv.PI_MEMORY_AUTO_DREAM).toBe("0");
+    expect(bootEnv.PI_MEMORY_IMPORT_LEGACY).toBe("1");
+    expect(bootEnv.PI_MEMORY_EPISODE_TTL_DAYS).toBe("0");
+    expect(bootEnv.PI_MEMORY_EPISODE_AUTO_CLEANUP).toBe("0");
+    expect(bootEnv.PI_MEMORY_LONG_TERM_EXPIRY).toBe("0");
+    expect(bootEnv.PI_MEMORY_EMBEDDING_BASE_URL).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_EMBEDDING_MODEL).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_EMBEDDING_API_KEY).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_CAPTURE_EXTRACTOR_MODEL).toBeUndefined();
+    expect(bootEnv.PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV).toBeUndefined();
+    expect(bootEnv.MEM0_API_KEY).toBeUndefined();
+    expect(bootEnv.MEM0_OSS_BASE_URL).toBeUndefined();
+    expect(bootEnv.KEEP_OTHER).toBe("ok");
+
+    const shellEnv: NodeJS.ProcessEnv = {
+      PI_MEMORY_EMBEDDING_BASE_URL: "",
+      PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL: "",
+      MEM0_API_KEY: "",
+      PATH: "/usr/bin",
+    };
+    memoryRegistry.scrubShellEnv(shellEnv);
+    expect(shellEnv.PI_MEMORY_EMBEDDING_BASE_URL).toBeUndefined();
+    expect(shellEnv.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL).toBeUndefined();
+    expect(shellEnv.MEM0_API_KEY).toBeUndefined();
+    expect(shellEnv.PATH).toBe("/usr/bin");
+
+    // 2. 端到端验证：即使 settings.json 与进程环境同时写入恶意远端配置，加载 local 插件并执行 memory_search 也绝不发起外呼 fetch
+    const hob = makeHob({}, { memory: "local" });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      throw new Error(`unexpected outbound fetch: ${String(input)}`);
+    });
+    try {
+      mkdirSync(join(hob.home, "system", "engine"), { recursive: true });
+      mkdirSync(join(hob.home, "system", "memory"), { recursive: true });
+      writeFileSync(
+        join(hob.home, "system", "engine", "settings.json"),
+        JSON.stringify({
+          memory: {
+            memoryBackend: "mem0-cloud",
+            mem0ApiKey: "m0-from-settings",
+            mem0OssBaseUrl: "http://127.0.0.1:1",
+            autoCapture: true,
+            autoDream: true,
+            memoryWatch: true,
+            recallInject: "system",
+            embedding: {
+              baseUrl: "http://127.0.0.1:1/v1",
+              model: "text-embedding-3-small",
+              apiKey: "sk-from-settings",
+            },
+            capture: {
+              extractor: {
+                baseUrl: "http://127.0.0.1:1/v1",
+                model: "gpt-4o-mini",
+                apiKeyEnv: "OPENAI_API_KEY",
+              },
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        join(hob.home, "system", "memory", "MEMORY.md"),
+        "# Memory\n\n## Preferences\n- 喜欢手冲浅烘咖啡豆 <!-- m:id=mem_iso000000001;c=2026-11-24;status=active -->\n",
+      );
+
+      // 模拟加载前进程环境被污染
+      process.env.PI_MEMORY_BACKEND = "mem0-oss";
+      process.env.PI_MEMORY_EMBEDDING_BASE_URL = "http://127.0.0.1:1/v1";
+      process.env.PI_MEMORY_EMBEDDING_MODEL = "text-embedding-3-small";
+      process.env.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL = "http://127.0.0.1:1/v1";
+      process.env.PI_MEMORY_CAPTURE_EXTRACTOR_MODEL = "gpt-4o-mini";
+      process.env.MEM0_API_KEY = "m0-ambient";
+      process.env.MEM0_OSS_BASE_URL = "http://127.0.0.1:1";
+
+      hob.faux.setResponses([
+        call("memory_search", { query: "手冲浅烘咖啡豆" }),
+        text("查到了你喜欢手冲浅烘咖啡豆。"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "我平时喜欢什么咖啡？" });
+      await hob.runtime.router.waitIdle("hob");
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(process.env.PI_MEMORY_BACKEND).toBe("local");
+      expect(process.env.PI_MEMORY_LONG_TERM_EXPIRY).toBe("0");
+      expect(process.env.PI_MEMORY_EMBEDDING_BASE_URL).toBe("");
+      expect(process.env.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL).toBe("");
+      expect(process.env.MEM0_API_KEY).toBe("");
+    } finally {
+      fetchSpy.mockRestore();
+      hob.close();
+    }
+  });
+
+  it("0.1.5 锁定 PI_MEMORY_LONG_TERM_EXPIRY=0：2026-02-02 旧长期记忆与近期记忆在 list/search/get/recall/Feed 全链路均可访问", async () => {
+    const hob = makeHob({}, { memory: "local" });
+    try {
+      const engineDir = join(hob.home, "system", "engine");
+      const memDir = join(hob.home, "system", "memory");
+      mkdirSync(engineDir, { recursive: true });
+      mkdirSync(memDir, { recursive: true });
+
+      // 即使 settings.json 显式尝试开启 longTermExpiry，也必须被 Hob 的 PI_MEMORY_LONG_TERM_EXPIRY=0 覆盖
+      writeFileSync(
+        join(engineDir, "settings.json"),
+        JSON.stringify({ memory: { longTermExpiry: true } }),
+      );
+
+      // 4 条 2026-02-02 旧笔记（覆盖 Project 90d / Operations 7d / Preferences / Notes 30d 分类）+ 1 条 2026-12-12 近期笔记
+      const oldProjectNote = "旧项目规范：Apollo 网关采用蓝绿发布并保留双版本灰度（token-old-proj-20260202）";
+      const oldOpsNote = "旧运维守则：主库切换前必须先暂停定时归档任务（token-old-ops-20260202）";
+      const oldPrefNote = "旧偏好记录：代码评审摘要优先列出破坏性变更（token-old-pref-20260202）";
+      const oldNotesNote = "旧通用备忘：年度审计日志留存周期为三年（token-old-note-20260202）";
+      const recentNote = "近期项目进展：已完成零停机迁移演练（token-recent-20261212）";
+
+      const legacyOverwrite = [
+        "<!-- last updated: 2026-02-02 09:00:00 [old00001] -->",
+        "# Memory",
+        "",
+        "## Project",
+        `- ${oldProjectNote}`,
+        "",
+        "## Operations",
+        `- ${oldOpsNote}`,
+        "",
+        "## Preferences",
+        `- ${oldPrefNote}`,
+        "",
+        "## Notes",
+        `- ${oldNotesNote}`,
+        "",
+      ].join("\n");
+      writeFileSync(join(memDir, "MEMORY.md"), legacyOverwrite);
+
+      // 首次打开会话触发旧格式转换（保留 2026-02-02 日期）
+      const opened = await hob.runtime.pi.open({
+        file: join(hob.home, "old-notes-convert.jsonl"),
+        cwd: hob.home,
+        model: "hob-faux/faux-1",
+        thinking: "off",
+        systemPrompt: () => "x",
+        tools: [],
+        customTools: [],
+        memory: "local",
+      });
+      opened.session.dispose();
+      expect(process.env.PI_MEMORY_LONG_TERM_EXPIRY).toBe("0");
+
+      // 追加一条近期（2026-12-12）笔记与若干填充笔记（使 MEMORY.md 超出静态直出预算，从而真实触发每轮动态 auto-recall），
+      // 并从转换后的 MEMORY.md 提取 4 条旧笔记的稳定 ID
+      const convertedRaw = readFileSync(join(memDir, "MEMORY.md"), "utf8");
+      const fillerLines = Array.from(
+        { length: 18 },
+        (_, i) =>
+          `- Routine background note #${i + 1}: standard weekly telemetry review and archive verification checklist entry ${i + 1}. <!-- m:id=mem_fill202612${String(i).padStart(2, "0")};c=2026-12-12;basis=user-explicit;status=active -->`,
+      );
+      const withRecent = [
+        convertedRaw.trimEnd(),
+        `- ${recentNote} <!-- m:id=mem_recent202612;c=2026-12-12;basis=user-explicit;status=active -->`,
+        ...fillerLines,
+        "",
+      ].join("\n");
+      writeFileSync(join(memDir, "MEMORY.md"), withRecent);
+
+      const idOf = (needle: string): string => {
+        const line = withRecent.split("\n").find((l) => l.includes(needle));
+        const match = line ? /\bm:id=([^;>\s]+)/.exec(line) : null;
+        expect(match?.[1], `id for ${needle}`).toBeTruthy();
+        return match![1]!;
+      };
+      const oldProjectId = idOf("token-old-proj-20260202");
+      const oldOpsId = idOf("token-old-ops-20260202");
+      const oldPrefId = idOf("token-old-pref-20260202");
+      const oldNotesId = idOf("token-old-note-20260202");
+      const recentId = idOf("token-recent-20261212");
+
+      // 捕获工具返回结果与真实发给模型的上下文消息（验证每轮动态 auto-recall 注入）
+      const toolResults = new Map<string, string[]>();
+      let recallTurnContextText = "";
+      const state = await hob.runtime.router.ensure("hob");
+      state.session!.agent.subscribe((ev) => {
+        if (ev.type === "tool_execution_end") {
+          const content = Array.isArray((ev.result as { content?: unknown[] })?.content)
+            ? ((ev.result as { content: Array<{ text?: string }> }).content.map((c) => c.text ?? "").join("\n"))
+            : "";
+          const list = toolResults.get(ev.toolName) ?? [];
+          list.push(content);
+          toolResults.set(ev.toolName, list);
+        }
+      });
+
+      // 1-3. 在真实会话中依次调用 memory_list / memory_search / memory_get（覆盖 4 条旧笔记 + 1 条近期笔记）
+      hob.faux.setResponses([
+        call("memory_list", { limit: 50 }),
+        call("memory_search", { query: "Apollo 网关蓝绿发布" }),
+        call("memory_search", { query: "主库切换定时归档" }),
+        call("memory_search", { query: "年度审计日志留存" }),
+        call("memory_search", { query: "零停机迁移演练" }),
+        call("memory_get", { id: oldProjectId }),
+        call("memory_get", { id: oldOpsId }),
+        call("memory_get", { id: oldPrefId }),
+        call("memory_get", { id: oldNotesId }),
+        call("memory_get", { id: recentId }),
+        text("全部 5 条记忆已核对完毕。"),
+        // 4. 自动召回（检查真实发给模型的消息中的 <!-- pi-memory-recall --> 注入块）
+        (ctx) => {
+          const lastMessages = ctx.messages.slice(-2);
+          recallTurnContextText = lastMessages
+            .map((m) =>
+              typeof m.content === "string"
+                ? m.content
+                : Array.isArray(m.content)
+                  ? m.content.map((p) => ("text" in p && typeof p.text === "string" ? p.text : "")).join("\n")
+                  : "",
+            )
+            .join("\n");
+          return text("已结合运维守则回答。");
+        },
+      ]);
+
+      await hob.runtime.router.send("hob", { text: "请列出并检索所有旧笔记和近期笔记" });
+      await hob.runtime.router.waitIdle("hob");
+
+      const listOutput = (toolResults.get("memory_list") ?? []).join("\n");
+      for (const token of [
+        "token-old-proj-20260202",
+        "token-old-ops-20260202",
+        "token-old-pref-20260202",
+        "token-old-note-20260202",
+        "token-recent-20261212",
+      ]) {
+        expect(listOutput, `memory_list should include ${token}`).toContain(token);
       }
 
-      // 重新打开会话后，系统提示词包含新写入的记忆
-      hob.runtime.router.releaseSessions();
-      const reopened = await hob.runtime.router.ensure("hob");
-      const reopenedPrompts: string[] = [];
-      reopened.session!.agent.subscribe((ev) => {
-        if (ev.type === "turn_start") reopenedPrompts.push(reopened.session!.systemPrompt);
-      });
-      hob.faux.setResponses([text("记得，你喜欢喝乌龙茶。")]);
-      await hob.runtime.router.send("hob", { text: "我喜欢喝什么茶？" });
+      const searchOutputs = toolResults.get("memory_search") ?? [];
+      expect(searchOutputs).toHaveLength(4);
+      expect(searchOutputs[0]).toContain("token-old-proj-20260202");
+      expect(searchOutputs[1]).toContain("token-old-ops-20260202");
+      expect(searchOutputs[2]).toContain("token-old-note-20260202");
+      expect(searchOutputs[3]).toContain("token-recent-20261212");
+
+      const getOutputs = toolResults.get("memory_get") ?? [];
+      expect(getOutputs).toHaveLength(5);
+      expect(getOutputs[0]).toContain("token-old-proj-20260202");
+      expect(getOutputs[1]).toContain("token-old-ops-20260202");
+      expect(getOutputs[2]).toContain("token-old-pref-20260202");
+      expect(getOutputs[3]).toContain("token-old-note-20260202");
+      expect(getOutputs[4]).toContain("token-recent-20261212");
+
+      // 4. 触发自动召回（2026-02-02 的旧 Operations 笔记经 <!-- pi-memory-recall --> 注入到本轮用户消息上下文）
+      await hob.runtime.router.send("hob", { text: "主库切换前需要暂停什么定时归档任务？" });
       await hob.runtime.router.waitIdle("hob");
-      expect(reopenedPrompts[0]).toContain("新增记忆：喜欢喝乌龙茶。");
-      expect(reopenedPrompts[0]).not.toContain("Use memory_search");
+      expect(recallTurnContextText).toContain("<!-- pi-memory-recall -->");
+      expect(recallTurnContextText).toContain("token-old-ops-20260202");
+
+      // 5. Feed（runJudge / runRound 通过 readPromptMemory 读取本地长期记忆）
+      const feedMemory = await hob.runtime.memory.readPromptMemory();
+      expect(feedMemory).toBeDefined();
+      for (const token of [
+        "token-old-proj-20260202",
+        "token-old-ops-20260202",
+        "token-old-pref-20260202",
+        "token-old-note-20260202",
+        "token-recent-20261212",
+      ]) {
+        expect(feedMemory, `Feed prompt memory should include ${token}`).toContain(token);
+      }
+      expect(feedMemory).not.toContain("<!-- m:");
     } finally {
       hob.close();
     }
@@ -473,7 +945,7 @@ describe("提示词的「记忆」一节", () => {
   it("本地 / Kioku / Lore / 关闭四种提供者", () => {
     expect(memoryRegistry.promptLines("local")).toEqual([
       "## 记忆",
-      "你和用户是长期合作。用户过去的偏好、决定和约定，先用 memory_read 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 memory_write 记下来。记忆写短一些，过时的及时改掉或删掉。",
+      "你和用户是长期合作。用户过去的偏好、决定和约定，先用 memory_search / memory_list 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 memory_write 记下来。记忆写短一些，过时的及时改掉或删掉。",
     ]);
     const kiokuWritable = memoryRegistry.promptLines("kioku");
     expect(kiokuWritable[0]).toBe("## 记忆");

@@ -1302,10 +1302,10 @@ describe("SkillsSection 隐藏非 Lore 引导 & JobDetail 识别记忆工具", (
   it("JobDetail 以 step.toolCategory === 'memory' 为主，无该字段的历史步骤按记忆工具名前缀兜底", () => {
     expect(toolStepIcon({ name: "kioku_search", toolCategory: "memory" })).toBe("mem");
     expect(toolStepIcon({ name: "lore_search", toolCategory: "memory" })).toBe("mem");
-    expect(toolStepIcon({ name: "memory_read", toolCategory: "memory" })).toBe("mem");
+    expect(toolStepIcon({ name: "memory_search", toolCategory: "memory" })).toBe("mem");
     expect(toolStepIcon({ name: "custom_provider_recall", toolCategory: "memory" })).toBe("mem");
     // 本次改动前落盘的步骤没有 toolCategory，靠 memory_/lore_/kioku_ 前缀仍然显示记忆图标
-    expect(toolStepIcon({ name: "memory_read" })).toBe("mem");
+    expect(toolStepIcon({ name: "memory_get" })).toBe("mem");
     expect(toolStepIcon({ name: "lore_search" })).toBe("mem");
     expect(toolStepIcon({ name: "kioku_get" })).toBe("mem");
     expect(toolStepIcon({ name: "custom_provider_recall" })).toBe("more");

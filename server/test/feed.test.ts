@@ -1,15 +1,16 @@
 // 首页动态：设置默认值和校验、存储（链接块、发满、重复网址、打不开）、用户反应和未读、调度（安静时段、每天上限、只排最近聊过的助手）。
 // 不碰真实模型和真实网络：链接用假的 fetch，调度把 runRound 换掉。
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit } from "../../shared/feed.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import type { FeedSettings } from "../../shared/types.ts";
-import { saveKiokuConnection } from "../src/memory/providers/kioku.ts";
+import { inspectLocalMemory, saveKiokuConnection } from "../src/memory/providers/kioku.ts";
+import { readLocalMemoryEntries, resolveSafeLocalMemoryFile } from "../src/memory/providers/local.ts";
 import { saveLoreConnection } from "../src/memory/providers/lore.ts";
-import { makeHob, text, type TestHob } from "./helpers.ts";
+import { call, makeHob, text, type TestHob } from "./helpers.ts";
 
 const HTML = `<!doctype html><html><head>
 <meta property="og:site_name" content="示例站">
@@ -242,12 +243,24 @@ describe("post_feed 工具", () => {
 });
 
 describe("动态会话记忆与工具边界", () => {
-  it("本地记忆下 runJudge 和 runRound 只在系统提示词放一份记忆，不挂 memory_* 或 scratchpad 工具", async () => {
+  it("本地记忆下 runJudge 和 runRound 只在系统提示词放一份干净记忆（剥离新格式元数据并排除 superseded），不挂 memory_* 工具", async () => {
     const hob = makeHob({}, { memory: "local" });
     try {
       mkdirSync(join(hob.home, "system", "memory"), { recursive: true });
       const marker = "用户周末喜欢去郊区骑行，偏好靠海路线";
-      writeFileSync(join(hob.home, "system", "memory", "MEMORY.md"), `<!-- 2026-11-24 08:00:00 [abc123] -->\n${marker}\n`);
+      const supersededMarker = "用户已放弃夜跑计划";
+      writeFileSync(
+        join(hob.home, "system", "memory", "MEMORY.md"),
+        [
+          "# Memory",
+          "",
+          "## Preferences",
+          "<!-- created: 2026-11-24 -->",
+          `- ${marker} <!-- m:id=mem_feed01;c=2026-11-24;basis=user-explicit;status=active -->`,
+          `- ${supersededMarker} <!-- m:id=mem_feed02;c=2026-11-20;status=superseded;supersededBy=mem_feed01 -->`,
+          "",
+        ].join("\n"),
+      );
       hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "tavily", enabled: true }]);
       const assistant = hob.runtime.store.assistant("hob")!;
 
@@ -278,11 +291,162 @@ describe("动态会话记忆与工具边界", () => {
       expect(captured).toHaveLength(2);
       for (const entry of captured) {
         expect(entry.system.split(marker).length - 1).toBe(1);
-        expect(entry.system).not.toContain("The following memory files have been loaded");
-        expect(entry.tools.some((name) => name.startsWith("memory_") || name === "scratchpad")).toBe(false);
+        expect(entry.system).not.toContain(supersededMarker);
+        expect(entry.system).not.toContain("<!-- m:");
+        expect(entry.system).not.toContain("<!-- created:");
+        expect(entry.system).not.toContain("## Long-term Memory");
+        expect(entry.tools.some((name) => name.startsWith("memory_"))).toBe(false);
       }
     } finally {
       hob.close();
+    }
+  });
+
+  it("readPromptMemory 返回 undefined（符号链接 MEMORY.md / 符号链接目录 / 清洗后为空）时，Feed 不回退原始文件读取且不泄露外部标记", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "hob-feed-outside-"));
+    const externalMarker = "EXTERNAL-SYMLINK-SECRET-FEED-MARKER-9911";
+    const outsideFile = join(outsideDir, "outside-memory.md");
+    writeFileSync(outsideFile, `# Memory\n\n## Secrets\n- ${externalMarker}\n`);
+    const outsideMemDir = join(outsideDir, "outside-mem-dir");
+    mkdirSync(outsideMemDir, { recursive: true });
+    writeFileSync(join(outsideMemDir, "MEMORY.md"), `# Memory\n\n## Secrets\n- ${externalMarker}\n`);
+
+    const captureFeedPrompts = async (hob: TestHob): Promise<string[]> => {
+      hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "tavily", enabled: true }]);
+      const assistant = hob.runtime.store.assistant("hob")!;
+      const prompts: string[] = [];
+      const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
+      vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (opts) => {
+        const opened = await origOpen(opts);
+        const origPrompt = opened.session.prompt.bind(opened.session);
+        vi.spyOn(opened.session, "prompt").mockImplementation(async (input) => {
+          const res = await origPrompt(input);
+          prompts.push(opened.session.systemPrompt);
+          return res;
+        });
+        return opened;
+      });
+      hob.faux.setResponses([text("暂不发布。"), text("今天没有新动态。")]);
+      const now = new Date("2026-11-27T01:30:00Z");
+      await hob.runtime.feed.runJudge(assistant, [{
+        id: "c-sym", assistantId: "hob", itemId: "w-sym", kind: "rss", target: "https://example.test/feed.xml", why: "测试", title: "条目", foundAt: now.toISOString(),
+      }], now);
+      await hob.runtime.feed.runRound(assistant, now);
+      return prompts;
+    };
+
+    try {
+      // 1. MEMORY.md 是指向目录外的符号链接
+      const hobSymlinkFile = makeHob({}, { memory: "local" });
+      try {
+        mkdirSync(join(hobSymlinkFile.home, "system", "memory"), { recursive: true });
+        symlinkSync(outsideFile, join(hobSymlinkFile.home, "system", "memory", "MEMORY.md"));
+        const prompts = await captureFeedPrompts(hobSymlinkFile);
+        expect(prompts).toHaveLength(2);
+        for (const prompt of prompts) {
+          expect(prompt).not.toContain(externalMarker);
+          expect(prompt).not.toContain("记忆里记着的");
+        }
+      } finally {
+        hobSymlinkFile.close();
+      }
+
+      // 2. system/memory 目录本身是指向目录外的符号链接
+      const hobSymlinkDir = makeHob({}, { memory: "local" });
+      try {
+        mkdirSync(join(hobSymlinkDir.home, "system"), { recursive: true });
+        symlinkSync(outsideMemDir, join(hobSymlinkDir.home, "system", "memory"));
+        const prompts = await captureFeedPrompts(hobSymlinkDir);
+        expect(prompts).toHaveLength(2);
+        for (const prompt of prompts) {
+          expect(prompt).not.toContain(externalMarker);
+          expect(prompt).not.toContain("记忆里记着的");
+        }
+      } finally {
+        hobSymlinkDir.close();
+      }
+
+      // 3. MEMORY.md 全是 superseded 条目（清洗后为空）
+      const hobSanitizedEmpty = makeHob({}, { memory: "local" });
+      try {
+        mkdirSync(join(hobSanitizedEmpty.home, "system", "memory"), { recursive: true });
+        const staleMarker = "SUPERSEDED-ONLY-ENTRY-MUST-STAY-EMPTY";
+        writeFileSync(
+          join(hobSanitizedEmpty.home, "system", "memory", "MEMORY.md"),
+          `# Memory\n\n## Old\n- ${staleMarker} <!-- m:id=mem_dead01;c=2026-11-20;status=superseded -->\n`,
+        );
+        const prompts = await captureFeedPrompts(hobSanitizedEmpty);
+        expect(prompts).toHaveLength(2);
+        for (const prompt of prompts) {
+          expect(prompt).not.toContain(staleMarker);
+          expect(prompt).not.toContain("<!-- m:");
+          expect(prompt).not.toContain("记忆里记着的");
+        }
+      } finally {
+        hobSanitizedEmpty.close();
+      }
+
+      // 4. memory 根目录的直接父目录（HOB_HOME/system）为符号链接时：
+      // 宿主 resolveSafeLocalMemoryFile 与插件 0.1.5 assertNoSymlinkInPath 一致拒绝，chat / tools / Feed / Kioku 全链路不泄露外部内容
+      const outsideSystem = join(outsideDir, "outside-system");
+      mkdirSync(join(outsideSystem, "memory"), { recursive: true });
+      const parentSecret = "PARENT-OF-ROOT-SYMLINK-SECRET-8844";
+      writeFileSync(
+        join(outsideSystem, "memory", "MEMORY.md"),
+        `# Memory\n\n## Secrets\n- ${parentSecret} <!-- m:id=mem_parentsym01;c=2026-11-24;status=active -->\n`,
+      );
+      const hobSymlinkParent = makeHob({}, { memory: "local" });
+      try {
+        // 将 HOB_HOME/system 替换为指向外部目录的符号链接（先保留原 system 下已有文件如 engine/）
+        const systemPath = join(hobSymlinkParent.home, "system");
+        rmSync(systemPath, { recursive: true, force: true });
+        symlinkSync(outsideSystem, systemPath);
+
+        // (a) 宿主路径校验与 Kioku 本地扫描一致拒绝
+        expect(resolveSafeLocalMemoryFile(hobSymlinkParent.home, "MEMORY.md")).toBeUndefined();
+        expect(readLocalMemoryEntries(hobSymlinkParent.home)).toEqual([]);
+        expect(inspectLocalMemory(hobSymlinkParent.home)).toEqual({
+          hasEntries: false,
+          entryCount: 0,
+          migratedCount: 0,
+          remainingCount: 0,
+        });
+
+        // (b) Feed（runJudge / runRound）不泄露外部标记
+        const prompts = await captureFeedPrompts(hobSymlinkParent);
+        expect(prompts).toHaveLength(2);
+        for (const prompt of prompts) {
+          expect(prompt).not.toContain(parentSecret);
+          expect(prompt).not.toContain("记忆里记着的");
+        }
+
+        // (c) Chat 与本地记忆工具（memory_list / memory_search）经 @tea-agent/pi-agent-memory@0.1.5 同样拒绝
+        const toolOutputs: string[] = [];
+        const chatPrompts: string[] = [];
+        const state = await hobSymlinkParent.runtime.router.ensure("hob");
+        state.session!.agent.subscribe((ev) => {
+          if (ev.type === "turn_start") chatPrompts.push(state.session!.systemPrompt);
+          if (ev.type === "tool_execution_end") {
+            const content = Array.isArray((ev.result as { content?: unknown[] })?.content)
+              ? ((ev.result as { content: Array<{ text?: string }> }).content.map((c) => c.text ?? "").join("\n"))
+              : "";
+            toolOutputs.push(content);
+          }
+        });
+        hobSymlinkParent.faux.setResponses([
+          call("memory_list", { limit: 10 }),
+          call("memory_search", { query: parentSecret }),
+          text("没有查到相关记忆。"),
+        ]);
+        await hobSymlinkParent.runtime.router.send("hob", { text: `查一下 ${parentSecret}` });
+        await hobSymlinkParent.runtime.router.waitIdle("hob");
+        expect(chatPrompts.join("\n")).not.toContain(parentSecret);
+        expect(toolOutputs.join("\n")).not.toContain(parentSecret);
+      } finally {
+        hobSymlinkParent.close();
+      }
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
     }
   });
 

@@ -138,7 +138,7 @@ export function KiokuPanel({ config, selected, busy, setBusy, onConfig, onReload
 
   useEffect(() => {
     setMigrateResult(null);
-  }, [config.kioku.baseUrl]);
+  }, [config.kioku.baseUrl, config.localMemory.incomplete]);
 
   // 组件卸载时标记卸载状态，并取消仍在等待中的设备授权流程
   useEffect(() => {
@@ -240,10 +240,13 @@ export function KiokuPanel({ config, selected, busy, setBusy, onConfig, onReload
     };
   }, [deviceFlow?.id, deviceFlow?.status, deviceFlow?.pollTick, deviceFlow?.interval, deviceFlow?.expiresAt]);
 
-  const showMigrate = config.kioku.configured && (config.localMemory.remainingCount > 0 || migrateResult !== null);
+  const showMigrate =
+    config.kioku.configured &&
+    (config.localMemory.remainingCount > 0 || config.localMemory.incomplete === true || migrateResult !== null);
 
   const handleMigrated = (result: LocalMemoryMigrateResult) => {
     setMigrateResult(result);
+    if (result.stopReason === "configuration_changed") return;
     onConfig(
       (prev) => ({ ...prev, localMemory: result.localMemory }),
       { keepDraft: true },

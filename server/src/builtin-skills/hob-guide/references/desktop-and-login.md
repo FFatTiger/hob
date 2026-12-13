@@ -38,7 +38,7 @@
 - 开启「执行命令」后，用 `playwright-cli` 接续当前网页。用 `desktop_window`、`desktop_screenshot` 和 `desktop_action` 管理窗口、裁剪截图及定向输入，非 ASCII 文字自动粘贴。
 - `desktop_exec` 在当前屏执行命令（跟随 `DISPLAY`，默认目录 `/data/home`，默认 60 秒，可选 1–600 秒，单流 128 KiB）。`desktop_app` 托管非浏览器图形程序，可查最近 500 行日志、启停、退避重启。长期屏支持自启，临时屏只跑一次性程序（`autostart=false`、`restart="never"`）。
 - `desktop_files` 支持 `list`、`push`、`pull`、`delete`。拉回文件需「修改文件」权限。`start_job` 的 `desktop` 可指定屏幕。任务可用 `desktop_screen` 切到同助手已有长期屏，只能创建和关闭自有临时屏。删除长期屏时，助手先发确认卡。确认后，屏内的浏览器登录状态、标签页和收件箱、下载目录中的文件都会永久删除。请先下载需要的文件。
-- 主屏沿用默认环境。创建屏幕时可选 IANA 时区、BCP 47 语言及代理，如 `desktop_screen(action="create", kind="ephemeral", timezone="Asia/Tokyo", lang="ja-JP", proxy_preset="office")`。也可改用无认证地址 `proxy`。代理要求独立登录，建屏时自动启用。只有浏览器和遵循代理变量的程序会使用代理。临时屏环境固定，助手可用 `desktop_screen(action="update")` 修改空闲长期屏。
+- 主屏沿用默认环境。创建屏幕时可选 IANA 时区、BCP 47 语言及代理，如 `desktop_screen(action="create", kind="ephemeral", timezone="Asia/Tokyo", lang="ja-JP", proxy_preset="office")`。也可改用无认证地址 `proxy`。代理要求独立登录，建屏时自动启用。只有浏览器和遵循代理变量的程序会使用代理。临时屏环境固定，助手可用 `desktop_screen(action="update")` 修改空闲长期屏，某项传 `null` 就清除这一项，回到默认。
 - 禁「执行命令」后仅保留分屏、文件和登录交接。接管时桌面操作暂停。助手和任务的 `bash` 脚本只能调用 `desktop_files` 这一个桌面工具。定时检查脚本和 Hob 应用均无桌面工具或浏览器环境。
 - 登录用 `login`，注册或改密用 `fill_new_password`。主助手先用 `show_settings` 查配置。部署锁定连接地址时仍可改 `desktop.proxyPresets`。用 `update_settings(area="desktop", changes={proxyPresets: [...]})` 保存完整的无凭据预设列表。需认证时用 `request_secret(area="desktop", field="proxy:<预设id>", reason="…")` 请用户在卡片里填账密，勿写进聊天、地址或工具参数。
 

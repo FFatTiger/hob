@@ -452,6 +452,59 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
     expect(emitted.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("keeps 0-account FedCM dialog open without calling CDP when user chooses keep-open", async () => {
+    const saved = new Map<string, Approval>();
+    const routed: string[] = [];
+    let desktopTouched = false;
+
+    const zeroAccountSpec = buildFedCmApprovalSpec(
+      { dialogId: "dlg-empty", dialogType: "AccountChooser", title: "登录示例站点", accounts: [] },
+      "https://app.example.test/login",
+      "完成登录",
+      "hob",
+    );
+    const ap: Approval = {
+      id: "q-fedcm-empty",
+      assistantId: "hob",
+      title: zeroAccountSpec.title,
+      detail: zeroAccountSpec.detail,
+      options: zeroAccountSpec.options,
+      status: "pending",
+      source: "router",
+      browserUi: zeroAccountSpec.browserUi,
+      createdAt: new Date().toISOString(),
+    };
+    saved.set(ap.id, ap);
+
+    const fakeRuntime = {
+      store: {
+        approval: (id: string) => saved.get(id),
+        saveApproval: (next: Approval) => { saved.set(next.id, next); },
+        delegations: () => [],
+      },
+      bus: { emit: () => {} },
+      desktop: {
+        connection: () => { desktopTouched = true; throw new Error("should not touch desktop"); },
+      },
+      desktopScreens: {
+        resolve: (id: string) => (id === "hob" ? { id: "hob", assistantId: "hob", kind: "primary" } : undefined),
+        setSessionScreen: () => {},
+      },
+      router: {
+        sessionDesktop: () => undefined,
+        answerEvent: async (_aid: string, text: string) => { routed.push(text); },
+      },
+      jobs: {},
+    } as any;
+
+    const res = await answerApproval(fakeRuntime, "q-fedcm-empty", { key: "B" });
+    expect(res.status).toBe(200);
+    expect(desktopTouched).toBe(false);
+    expect(saved.get("q-fedcm-empty")?.browserUi?.state).toBe("self");
+    expect(routed.at(-1)).toContain("自行在云桌面处理");
+    expect(routed.at(-1)).not.toContain("取消");
+  });
+
   it("disables intrusive browser bubbles in desktop/chromium-policies.json", () => {
     const policyPath = resolve(import.meta.dirname, "../../desktop/chromium-policies.json");
     const policy = JSON.parse(readFileSync(policyPath, "utf8")) as Record<string, unknown>;

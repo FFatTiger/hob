@@ -1534,6 +1534,10 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss" }, ownerJobId);
           nextUi = { ...nextUi, state: "done", result: "已关闭弹窗" };
           reply = "已关闭 FedCM 弹窗。";
+        } else if (fedcm.accounts.length === 0) {
+          // 0 个账号时选「保持打开」：不动浏览器弹窗，交给用户自行在云桌面处理
+          nextUi = { ...nextUi, state: "self", result: "由用户自行处理" };
+          reply = `用户选择保持 ${browserUi.origin} 的 FedCM 弹窗打开，自行在云桌面处理。`;
         } else {
           await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss" }, ownerJobId);
           nextUi = { ...nextUi, state: "rejected", result: "已取消" };

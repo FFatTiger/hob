@@ -1304,7 +1304,7 @@ describe("P2A-5 代理缺失/更新/删除/引用关系与长期屏更新占用�
       action: "update",
       screen_id: named.id,
       timezone: "America/Los_Angeles",
-      lang: "",
+      lang: null,
     });
     expect(idleRunUpdate.isError).toBeUndefined();
     expect(toolText(idleRunUpdate)).toContain("自动重启");

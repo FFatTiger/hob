@@ -22,6 +22,7 @@ import type { ThinkingLevel } from "./config.ts";
 import { bundledPluginEntry } from "./memory/plugin-entry.ts";
 import { stabilizeMemorySnapshot } from "./memory/providers/local.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
+import { stripEmptyToolArgs } from "./tool-args.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
@@ -517,16 +518,17 @@ export class PiHost {
       tools: [...options.tools, ...memoryTools],
       customTools: toolFailureText(customTools),
     });
-    if (options.stall) {
-      const stall = options.stall;
-      const agentState = session.agent.state;
-      const descriptor = Object.getOwnPropertyDescriptor(agentState, "tools")!;
-      Object.defineProperty(agentState, "tools", {
-        ...descriptor,
-        set(tools) { descriptor.set!.call(agentState, limitToolCalls(tools, stall.milliseconds)); },
-      });
-      agentState.tools = agentState.tools;
-    }
+    const stall = options.stall;
+    const agentState = session.agent.state;
+    const descriptor = Object.getOwnPropertyDescriptor(agentState, "tools")!;
+    Object.defineProperty(agentState, "tools", {
+      ...descriptor,
+      set(tools) {
+        const cleaned = stripEmptyToolArgs(tools);
+        descriptor.set!.call(agentState, stall ? limitToolCalls(cleaned, stall.milliseconds) : cleaned);
+      },
+    });
+    agentState.tools = agentState.tools;
     const originalStream = session.agent.streamFunction;
     const retryStream = options.stall ? retryStalledModel(originalStream, options.stall.milliseconds, options.stall.onRetry) : originalStream;
     session.agent.streamFunction = (reqModel, context, request) => {

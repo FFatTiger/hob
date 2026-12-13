@@ -236,11 +236,11 @@ export async function pageInfo(page: Page): Promise<PageInfo> {
   return { url, pageUrl: page.url(), host, port, frameUrl: chosen.frame.url(), frameOrdinal: Math.max(ordinal, 0), inputs: chosen.inputs, ...(chosen.usernameIndex === undefined ? {} : { usernameIndex: chosen.usernameIndex }), ...(chosen.passwordIndex === undefined ? {} : { passwordIndex: chosen.passwordIndex }), ...(chosen.otpIndex === undefined ? {} : { otpIndex: chosen.otpIndex }) };
 }
 
-export async function inspectCurrentPage(runtime: HobRuntime, assistantId: string, target: LoginDesktopTarget = {}): Promise<PageInfo> {
+export async function inspectCurrentPage(runtime: HobRuntime, assistantId: string, target: LoginDesktopTarget = {}, site?: string): Promise<PageInfo> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
   assertScreenBelongsToAssistant(runtime, assistantId, screenId);
   const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, desktopSessionOptions(screenId, target.ownerJobId));
-  try { return await session.withCurrentPage(pageInfo); }
+  try { return await session.withCurrentPage(pageInfo, site); }
   finally { await session.dispose(); }
 }
 
@@ -387,11 +387,14 @@ async function openSiteForLogin(runtime: HobRuntime, assistantId: string, site: 
       if (!host) return;
       const current = parseUrl(page.url());
       const web = current !== undefined && /^https?:$/.test(current.protocol);
-      if (web && sameSite(current.hostname.toLowerCase(), host)) return;
+      if (web && sameSite(current.hostname.toLowerCase(), host)) {
+        if (typeof page.bringToFront === "function") await page.bringToFront().catch(() => {});
+        return;
+      }
       const tab = web ? await page.context().newPage() : page;
       await tab.goto(parsed!.href, { waitUntil: "commit", timeout: 20_000 });
       await tab.bringToFront();
-    });
+    }, site);
     target.assertScreenUnchanged?.();
     await openDesktopBrowserScreen(runtime, screenId);
     return undefined;
@@ -423,7 +426,7 @@ export async function prepareLogin(
     options.assertScreenUnchanged?.();
     return { kind: "self", title: selfTitle(site), note: failed ? `但没能在云桌面里打开它：${failed}。把这个情况告诉用户` : "页面已在云桌面的浏览器里打开" };
   }
-  return decideLogin(runtime, assistantId, site, account, await inspect(runtime, assistantId, target), { ...options, screenId });
+  return decideLogin(runtime, assistantId, site, account, await inspect(runtime, assistantId, target, site), { ...options, screenId });
 }
 
 /** 看过页面以后的决定。读页面那一步在 prepareLogin 里，这里直接给页面信息，测试不用真浏览器。 */
@@ -803,7 +806,7 @@ export async function preparePasskeyAdd(
     const names = [...new Set(providers.map((provider) => provider.providerName))].join("、");
     return { kind: "message", text: `${names}没开「使用通行密钥」，Hob 不能替用户注册通行密钥。告诉用户：要 Hob 代办，到「插件 → ${names}」打开「使用通行密钥」；不打开就请用户自己在网站上添加，用手机或 USB 安全密钥。` };
   }
-  const info = await inspect(runtime, assistantId, target);
+  const info = await inspect(runtime, assistantId, target, site);
   const siteHost = displayHostOf(info.url) ?? info.host;
   let candidates = await credentialCandidates(runtime, assistantId, (site ?? "").trim() || info.host, account, info.url);
   if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
@@ -1026,7 +1029,7 @@ export async function fillLoginPage(
       const problem = await verifyLoginFill(page, current, fields, username, password.length);
       if (problem) throw new Error(problem);
       return { kind: "filled", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好 ${username} 的账号和密码，接下来点登录按钮。` };
-    });
+    }, expectedUrl ?? host);
   } catch (error) {
     throw new Error(hideSecrets(error, [password, code]));
   } finally { await session.dispose(); }

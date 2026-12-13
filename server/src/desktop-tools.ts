@@ -22,6 +22,7 @@ import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
+import { hostsMatch, parseUrl, portOfUrl } from "./uri-match.ts";
 import {
   deleteScreenFile,
   formatBytes,
@@ -692,8 +693,8 @@ export class DesktopToolSession {
     }
   }
 
-  async withCurrentPage<T>(run: (page: Page) => Promise<T>): Promise<T> {
-    const handle = await this.openCurrentPage();
+  async withCurrentPage<T>(run: (page: Page) => Promise<T>, site?: string): Promise<T> {
+    const handle = await this.openCurrentPage(site);
     try { return await run(handle.page); } finally { await handle.close(); }
   }
 
@@ -701,8 +702,9 @@ export class DesktopToolSession {
    * 连上当前页面交给调用方，调用方用完调 close 断开。withCurrentPage 是用完就断；要连着不断的用这个
    * （挂着 WebAuthn 虚拟认证器等网站发起验证：认证器跟着 CDP 会话走，断了就没了）。
    * 连着期间这块屏幕算这个会话在用；用户接管云桌面时转发入口会断开连接，页面也就跟着没了。
+   * 传入 site 时优先挑出主机和 site 对得上的页面（或含对应 iframe 的页面），找不到再退回焦点/可见规则。
    */
-  async openCurrentPage(): Promise<{ page: Page; browser: Browser; close: () => Promise<void> }> {
+  async openCurrentPage(site?: string): Promise<{ page: Page; browser: Browser; close: () => Promise<void> }> {
     if (this.disposed) throw new Error("任务已结束。");
     this.check();
     this.relay ??= new BrowserRelay(
@@ -718,7 +720,7 @@ export class DesktopToolSession {
       this.check();
       const pages = browser.contexts().flatMap((context) => context.pages());
       // 浏览器刚启动、一个标签页都没有时开一个空白页：后面的人看到的是 about:blank，会按「先打开登录页」处理
-      const page = await currentPage(pages) ?? await browser.contexts()[0]?.newPage();
+      const page = await currentPage(pages, site) ?? await browser.contexts()[0]?.newPage();
       if (!page) throw new Error("云桌面里没有打开的页面。");
       let closed = false;
       return {
@@ -1505,23 +1507,77 @@ export function desktopProfile(assistantId: string): string {
   return /^[a-z0-9-]{1,64}$/.test(assistantId) ? assistantId : `p-${createHash("sha256").update(assistantId).digest("hex").slice(0, 62)}`;
 }
 
+function parseSiteTarget(site?: string): { host: string; port?: string } | undefined {
+  const trimmed = site?.trim();
+  if (!trimmed) return undefined;
+  const parsed = parseUrl(trimmed);
+  if (!parsed) return undefined;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host) return undefined;
+  // 纯网站名称（不含协议、点号、端口且非 localhost）不当作主机名匹配
+  if (!trimmed.includes("://") && !host.includes(".") && host !== "localhost" && !parsed.port) return undefined;
+  return { host, ...(parsed.port ? { port: portOfUrl(parsed) } : {}) };
+}
+
+function urlMatchesSite(url: string, target: { host: string; port?: string }): 0 | 1 | 2 {
+  const parsed = parseUrl(url);
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) return 0;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host) return 0;
+  if (target.port && portOfUrl(parsed) !== target.port) return 0;
+  if (host === target.host) return 2;
+  if (hostsMatch(host, target.host) || hostsMatch(target.host, host)) return 1;
+  return 0;
+}
+
 /**
  * 用户正在看的那个标签页。Playwright 列出的页面顺序和 Chrome 的 Target.getTargets 顺序都不可靠，不能用位置当「当前页面」。
- * 前台标签页 document.hasFocus() 为 true（headless Chrome 里也只能靠它：visibilityState 全是 visible）；
+ * 传了 site（网址或域名）时，在所有打开的页面和 frame 里先找主机和 site 对得上的那个（主页面优先于子 frame，精确主机优先于子域/父域，同级再按焦点/可见/最后一个）；
+ * 找不到或没传 site 时退回原规则：前台标签页 document.hasFocus() 为 true（headless Chrome 里也只能靠它：visibilityState 全是 visible）；
  * 窗口本身没有焦点时（用户在看别的窗口）退到可见的标签页；都没有就取最后一个。
  */
-export async function currentPage(pages: Page[]): Promise<Page | undefined> {
-  const states: Array<{ page: Page; focus: boolean; visible: boolean }> = [];
+export async function currentPage(pages: Page[], site?: string): Promise<Page | undefined> {
+  const target = parseSiteTarget(site);
+  const states: Array<{ page: Page; focus: boolean; visible: boolean; mainMatch: 0 | 1 | 2; frameMatch: 0 | 1 | 2 }> = [];
   for (const page of pages) {
+    let mainMatch: 0 | 1 | 2 = 0;
+    let frameMatch: 0 | 1 | 2 = 0;
+    if (target) {
+      mainMatch = urlMatchesSite(page.url(), target);
+      if (typeof page.frames === "function") {
+        const main = typeof page.mainFrame === "function" ? page.mainFrame() : undefined;
+        for (const frame of page.frames()) {
+          if (main && frame === main) continue;
+          const score = urlMatchesSite(frame.url(), target);
+          if (score > frameMatch) frameMatch = score;
+        }
+      }
+    }
     states.push({
       page,
+      mainMatch,
+      frameMatch,
       ...(await Promise.race([
         page.evaluate(pageFunction(() => ({ focus: document.hasFocus(), visible: document.visibilityState === "visible" }))).catch(() => ({ focus: false, visible: false })),
         new Promise<{ focus: false; visible: false }>((resolve) => setTimeout(() => resolve({ focus: false, visible: false }), 2_000)),
       ])),
     });
   }
-  return states.find((state) => state.focus)?.page ?? states.find((state) => state.visible)?.page ?? pages.at(-1);
+  const pick = (pool: typeof states): Page | undefined =>
+    pool.find((state) => state.focus)?.page
+    ?? pool.find((state) => state.visible)?.page
+    ?? pool.at(-1)?.page;
+  if (target) {
+    for (const pool of [
+      states.filter((state) => state.mainMatch === 2),
+      states.filter((state) => state.mainMatch === 1),
+      states.filter((state) => state.frameMatch === 2),
+      states.filter((state) => state.frameMatch === 1),
+    ]) {
+      if (pool.length) return pick(pool);
+    }
+  }
+  return pick(states);
 }
 
 /** 在云桌面里打开（或提到最前）指定屏幕的浏览器，供用户接管并手动登录。 */

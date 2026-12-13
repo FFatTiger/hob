@@ -22,6 +22,7 @@ import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
+import { detectPlaywrightOutputNativeUiHints, probeFedCmOverRawCdp } from "./desktop-browser-ui.ts";
 import { hostsMatch, parseUrl, portOfUrl } from "./uri-match.ts";
 import {
   deleteScreenFile,
@@ -373,7 +374,15 @@ class BrowserRelay {
         const texts = body && typeof body === "object" && !Array.isArray(body) && Array.isArray((body as { texts?: unknown }).texts)
           ? (body as { texts: unknown[] }).texts
           : [];
-        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: texts.map((text) => typeof text === "string" ? redactSecrets(text, secrets) : text) }));
+        const redacted = texts.map((text) => typeof text === "string" ? redactSecrets(text, secrets) : text);
+        if (typeof redacted[0] === "string" && redacted[0].length > 0) {
+          const fedcm = this.sockets.size > 0
+            ? await probeFedCmOverRawCdp(this.runtime, screen, 450).catch(() => undefined)
+            : undefined;
+          const hints = detectPlaywrightOutputNativeUiHints(redacted[0], fedcm);
+          if (hints) redacted[0] = `${redacted[0]}${hints}`;
+        }
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: redacted }));
         return;
       }
       response.writeHead(200).end("ok");

@@ -4,7 +4,7 @@ description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要�
 metadata:
   title: Hob 使用手册
   checked: 2026-12-13
-  sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/desktop-tools.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts
+  sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts
 ---
 
 Hob 功能与设置手册目录。找到对应主题后用 read 读同目录 `references/<文件名>.md` 再回答或动手；涉及开发实现细节（写应用、卡片、页面、技能、检查脚本）时改读专门技能。

@@ -1370,6 +1370,54 @@ export interface DesktopScreenDeleteApproval {
   loginIsolation: DesktopLoginIsolation;
 }
 
+export type BrowserPermissionName =
+  | "notifications"
+  | "geolocation"
+  | "camera"
+  | "microphone"
+  | "clipboard-read"
+  | "clipboard-write";
+
+export interface BrowserNativeUiFedCmAccount {
+  index: number;
+  accountId: string;
+  name: string;
+  email: string;
+  idpConfigUrl?: string;
+  idpLoginUrl?: string;
+  loginState?: string;
+}
+
+/** 浏览器原生界面（FedCM 联合登录、网页权限授权、HTTP 基本认证）的用户批准卡信息；密码不进此记录。 */
+export interface BrowserNativeUiApproval {
+  kind: "fedcm" | "permission" | "http_auth";
+  screenId?: string;
+  origin: string;
+  pageUrl?: string;
+  reason: string;
+  fedcm?: {
+    dialogType: "AccountChooser" | "AutoReauthn" | "ConfirmIdpLogin" | "Error";
+    title: string;
+    subtitle?: string;
+    accounts: BrowserNativeUiFedCmAccount[];
+    chosenAccountId?: string;
+  };
+  permission?: {
+    permissions: BrowserPermissionName[];
+    setting: "granted" | "denied";
+  };
+  httpAuth?: {
+    url: string;
+    scheme: string;
+    realm?: string;
+    candidates?: FillLoginCandidate[];
+    chosenId?: string;
+    username?: string;
+  };
+  state?: "pending" | "done" | "rejected" | "failed" | "self";
+  result?: string;
+}
+
 export interface Approval {
   id: string;
   assistantId: string; // 提问的助手
@@ -1395,6 +1443,7 @@ export interface Approval {
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
   desktopScreenDelete?: DesktopScreenDeleteApproval; // 删除长期云桌面屏幕确认卡：选 A 确认删除，选 B 保留
+  browserUi?: BrowserNativeUiApproval; // 浏览器原生界面批准卡（FedCM / 权限 / HTTP 认证）
   createdAt: Iso;
   answeredAt?: Iso;
 }

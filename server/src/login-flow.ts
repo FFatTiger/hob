@@ -1,3 +1,4 @@
+import { sanitizeObservedUrl } from "./desktop-browser-observe.ts";
 import type { Frame, Page, Response } from "playwright-core";
 import type {
   Approval,
@@ -29,6 +30,8 @@ export type LoginStepKind = "username" | "password" | "totp" | "password_totp";
 
 /** 单次 DOM 扫描的脱敏页面信号（绝不读取密码框或验证码框的值，也不导出长页面正文）。 */
 export interface LoginPageSignals {
+  identity?: "match" | "mismatch" | "unknown";
+  hasAccountContent?: boolean;
   url: string;
   frameUrl: string;
   readyState: string;
@@ -187,7 +190,7 @@ const TAKEOVER_GRACE_MS = 300;
 const NEGATIVE_EVIDENCE_RE = /登录失败|登入失败|登陆失败|验证失败|认证失败|校验失败|密码错误|密码不对|用户名或密码不对|账号或密码错误|验证码错误|验证码不对|验证码无效|验证码已过期|验证请求已失效|口令错误|口令无效|已拒绝|拒绝登录|无权访问|账号已锁定|账户被锁定|账号不存在|没有验成|无效的凭据|login\s*failed|sign[\s-]*in\s*failed|authentication\s*failed|verification\s*failed|invalid\s*(?:credentials|password|username|email|code|otp|token|passkey|challenge|signature)|incorrect\s*(?:password|username|code|otp)|wrong\s*(?:password|username|code)|expired|rejected|denied|unauthorized|forbidden|locked\s*out|too\s*many\s*attempts|try\s*again/i;
 
 /** 通用正文（非告警/错误容器）只认明确与登录/验证失败相关的短语，避免登录后正常内容里的普通词误伤。 */
-const BODY_NEGATIVE_EVIDENCE_RE = /登录失败|登入失败|登陆失败|验证失败|认证失败|校验失败|密码错误|密码不对|用户名或密码不对|账号或密码错误|验证码错误|验证码不对|验证码无效|验证码已过期|验证请求已失效|口令错误|口令无效|拒绝登录|账号已锁定|账户被锁定|账号不存在|没有验成|无效的凭据|login\s*failed|sign[\s-]*in\s*failed|authentication\s*failed|verification\s*failed|invalid\s*(?:credentials|password|username|email|code|otp|token|passkey|challenge|signature)|incorrect\s*(?:password|username|code|otp)|wrong\s*(?:password|username|code)|account\s*(?:is\s*)?locked|too\s*many\s*(?:failed\s*)?(?:attempts|tries)|access\s*denied|unauthorized/i;
+const BODY_NEGATIVE_EVIDENCE_RE = /无权访问|没有访问权限|access denied|登录失败|登入失败|登陆失败|验证失败|认证失败|校验失败|密码错误|密码不对|用户名或密码不对|账号或密码错误|验证码错误|验证码不对|验证码无效|验证码已过期|验证请求已失效|口令错误|口令无效|拒绝登录|账号已锁定|账户被锁定|账号不存在|没有验成|无效的凭据|login\s*failed|sign[\s-]*in\s*failed|authentication\s*failed|verification\s*failed|invalid\s*(?:credentials|password|username|email|code|otp|token|passkey|challenge|signature)|incorrect\s*(?:password|username|code|otp)|wrong\s*(?:password|username|code)|account\s*(?:is\s*)?locked|too\s*many\s*(?:failed\s*)?(?:attempts|tries)|access\s*denied|unauthorized/i;
 
 const HUMAN_CHALLENGE_RE = /请在手机上确认|手机上确认|设备确认|扫码登录|扫描二维码|扫一扫|人机验证|图形验证码|approve\s*on\s*your\s*(?:phone|device)|tap\s*yes|scan\s*(?:the\s*)?qr|captcha|verify\s*you\s*are\s*human|insert\s*(?:your\s*)?security\s*key/i;
 
@@ -247,6 +250,10 @@ export function isSafeSubmitLabel(label: string, stepKind: LoginStepKind, isExpl
   return { safe: SAFE_PASSWORD_BUTTON_RE.test(normalized) || (isExplicitSubmit && normalized.length <= 16 && /^(ok|go|进入|确定|确认)$/i.test(normalized)) };
 }
 
+function reportUrl(url: string): string {
+  return sanitizeObservedUrl(url).sanitizedUrl;
+}
+
 function sameSiteLoose(a: string, b: string): boolean {
   const cleanA = a.toLowerCase().replace(/\.$/, "");
   const cleanB = b.toLowerCase().replace(/\.$/, "");
@@ -273,6 +280,7 @@ export async function inspectLoginPageSignals(
   page: Page,
   info: LoginPageInfoLike,
   secrets: string[] = [],
+  expectedUsername?: string,
 ): Promise<LoginPageSignals | undefined> {
   const frame = frameOf(page, info);
   if (typeof frame.evaluate !== "function") return undefined;
@@ -392,6 +400,16 @@ export async function inspectLoginPageSignals(
     ? classifyOtpSource(raw.otpContextText, raw.otpFieldMeta)
     : "unknown";
 
+  // Compare the visible signed-in identity locally. Never return another account's name.
+  const identities = Array.from(raw.bodySample.matchAll(/(?:^|[\s，。！？,;!])(?:已登录(?:为)?|当前(?:登录)?(?:账号|账户|用户)|欢迎(?:回来)?|(?:signed|logged) in as|welcome(?: back)?)(?:\s*[，,：:]\s*|\s+)([^\s，。！？、,;!<>]+)/giu), m => m[1]!.replace(/\.$/, ""));
+  const identity = expectedUsername && identities.length === 1
+    ? identities[0] === expectedUsername ? "match" : "mismatch"
+    : "unknown";
+  // A greeting alone can appear on a public landing page. Look for distinct account data.
+  const accountArea = /(?:退出登录|注销登录|sign\s*out|log\s*out)/i.test(joinedButtons);
+  const personalSummary = /(?:私信|未读|待办|余额|unread|inbox|balance|notifications?)\s*[:：]?\s*(?:[¥$€£]\s*)?\d+/i.test(raw.bodySample);
+  const hasAccountContent = personalSummary || (accountArea && raw.visibleTextLength > (identities[0]?.length ?? 0) + 16);
+
   const inputSig = info.inputs.map((i) => `${i.index}:${i.type}:${i.autocomplete}:${i.name}`).join(",");
   const fingerprint = `${pageUrl}|${info.frameUrl}|${inputSig}|${raw.statusText}|${negativeEvidence ?? ""}|${raw.visibleTextLength}`;
 
@@ -401,6 +419,8 @@ export async function inspectLoginPageSignals(
     readyState: raw.readyState,
     isBlank,
     visibleTextLength: raw.visibleTextLength,
+    identity,
+    hasAccountContent,
     statusText: sanitizeText(raw.statusText, secrets, 120),
     ...(negativeEvidence ? { negativeEvidence } : {}),
     ...(challengeEvidence ? { challengeEvidence } : {}),
@@ -607,7 +627,7 @@ export function evaluatePostActionState(input: {
   /** 发起登录时的页面 URL */
   loginPageUrl?: string;
 }): { phase: LoginFlowPhase; reason: LoginFlowReason; siteError?: string } {
-  const { afterInfo, afterSignals, httpErrors, expectedHost, candidateUris, changed, wasIframeLogin, iframePostText, submittedCredentials, loginPageUrl } = input;
+  const { afterInfo, afterSignals, httpErrors, expectedHost, changed, wasIframeLogin, iframePostText, submittedCredentials, loginPageUrl } = input;
 
   // 1. 可见负证据或 HTTP 4xx/5xx 拒绝：最高优先级，绝对不能报成功
   const negText = iframePostText?.hasNegative || afterSignals?.negativeEvidence;
@@ -674,22 +694,18 @@ export function evaluatePostActionState(input: {
     return { phase: "needs_assistant", reason: "still_on_login_page" };
   }
 
-  // 7. 来源核对：检查当前页是否仍属于目标站点（跨源 iframe 登录完成时允许停留在原外层页面）
-  const currentUrl = wasIframeLogin && iframePostText?.frameUrl ? iframePostText.frameUrl : afterInfo.url;
-  const currentHost = displayHostOf(currentUrl) ?? afterInfo.host;
-  if (!wasIframeLogin) {
-    if (candidateUris?.length) {
-      const uriOk = Boolean(matchCandidateUris(candidateUris, currentUrl));
-      const hostOk = expectedHost ? sameSiteLoose(currentHost, expectedHost) : false;
-      if (!uriOk && !hostOk) {
-        return { phase: "needs_assistant", reason: "origin_changed" };
-      }
-    } else if (expectedHost && currentHost && !sameSiteLoose(currentHost, expectedHost)) {
-      return { phase: "needs_assistant", reason: "origin_changed" };
-    }
+  // A different origin or an unverified iframe cannot certify a session on the original site.
+  const original = loginPageUrl && parseUrl(loginPageUrl);
+  const current = parseUrl(afterInfo.pageUrl);
+  if (!current || (original && original.origin !== current.origin) ||
+      (!wasIframeLogin && expectedHost && current.hostname.toLowerCase() !== expectedHost.toLowerCase())) {
+    return { phase: "needs_assistant", reason: "origin_changed" };
   }
-
-  // 8. 既无负证据/HTTP 错，又无登录/验证框、非空白、且仍在目标站点
+  if (afterSignals?.identity === "mismatch") return { phase: "failed", reason: "account_mismatch", siteError: "网站当前账号与所选账号不一致" };
+  if (!expectedHost || !changed || wasIframeLogin || !afterSignals?.hasAccountContent || afterSignals.identity !== "match" ||
+      afterSignals.readyState !== "complete" || afterSignals.hasRegistrationForm || afterSignals.hasUnsafeIntent) {
+    return { phase: "needs_assistant", reason: "identity_unconfirmed" };
+  }
   return { phase: "completed", reason: "ok" };
 }
 
@@ -864,7 +880,7 @@ export async function runLoginProgression(params: {
             lastScope = matched.scope;
           } else {
             // 后续步骤：先用纯代码检查当前页面（负证据、空白、来源变更、是否已离开登录页）
-            const signals = await inspectLoginPageSignals(page, current, [password, code]);
+            const signals = await inspectLoginPageSignals(page, current, [password, code], lastUsername);
             const iframePostText = await probeIframePostState();
             const reportHost = wasIframeLogin ? initialLoginHost : currentSite;
 
@@ -896,7 +912,7 @@ export async function runLoginProgression(params: {
                 phase: verdict.phase,
                 reason: verdict.reason,
                 host: reportHost,
-                pageUrl: current.pageUrl,
+                pageUrl: reportUrl(current.pageUrl),
                 ...(lastUsername ? { username: lastUsername } : {}),
                 steps: [...completedSteps],
                 ...(verdict.siteError ? { siteError: verdict.siteError } : {}),
@@ -921,7 +937,7 @@ export async function runLoginProgression(params: {
                 phase: "failed",
                 reason: "site_rejected",
                 host: currentSite,
-                pageUrl: current.pageUrl,
+                pageUrl: reportUrl(current.pageUrl),
                 ...(lastUsername ? { username: lastUsername } : {}),
                 steps: [...completedSteps],
                 siteError,
@@ -944,7 +960,7 @@ export async function runLoginProgression(params: {
                 phase: "needs_assistant",
                 reason: "origin_changed",
                 host: currentSite,
-                pageUrl: current.pageUrl,
+                pageUrl: reportUrl(current.pageUrl),
                 ...(lastUsername ? { username: lastUsername } : {}),
                 steps: [...completedSteps],
                 updatedAt: nowIso(),
@@ -954,7 +970,7 @@ export async function runLoginProgression(params: {
                 host: currentSite,
                 scope: lastScope,
                 username: lastUsername,
-                text: `已提交 ${summarizeSteps(completedSteps)}，但页面跳转到 ${currentSite}（${current.url}），与密码管理器中保存的网址不匹配，已停止自动填写。请先检查当前页面或关联窗口后再决定下一步。`,
+                text: `已提交 ${summarizeSteps(completedSteps)}，但页面跳转到 ${currentSite}（${reportUrl(current.url)}），与密码管理器中保存的网址不匹配，已停止自动填写。请先检查当前页面或关联窗口后再决定下一步。`,
                 flow,
                 steps: [...completedSteps],
               };
@@ -970,7 +986,7 @@ export async function runLoginProgression(params: {
             throw new Error("当前批准只允许验证器动态口令，请重新核对账号和密码授权。");
           }
           if (!hasUsername && !hasPassword && !hasOtp) {
-            throw new Error(`当前页面（${current.url}）上没有找到登录框。先打开登录表单再调 login。`);
+            throw new Error(`当前页面（${reportUrl(current.url)}）上没有找到登录框。先打开登录表单再调 login。`);
           }
 
           const stepKind: LoginStepKind = hasOtp && hasPassword
@@ -983,7 +999,7 @@ export async function runLoginProgression(params: {
 
           // 防止在同一页重复提交同一步骤
           const stepKey = `${stepKind}:${current.frameUrl}:${current.usernameIndex ?? "-"}:${current.passwordIndex ?? "-"}:${current.otpIndex ?? "-"}`;
-          const signals = await inspectLoginPageSignals(page, current, [password, code]);
+          const signals = await inspectLoginPageSignals(page, current, [password, code], lastUsername);
 
           if (attemptedStepKeys.has(stepKey)) {
             const verdict = evaluatePostActionState({
@@ -1009,7 +1025,7 @@ export async function runLoginProgression(params: {
               phase,
               reason,
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               ...(lastUsername ? { username: lastUsername } : {}),
               steps: [...completedSteps],
               ...(verdict.siteError ? { siteError: verdict.siteError } : {}),
@@ -1033,7 +1049,7 @@ export async function runLoginProgression(params: {
               phase: "needs_assistant",
               reason: "unsafe_action",
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               ...(lastUsername ? { username: lastUsername } : {}),
               steps: [...completedSteps],
               siteError: label,
@@ -1045,8 +1061,8 @@ export async function runLoginProgression(params: {
               scope: lastScope,
               username: lastUsername,
               text: completedSteps.length
-                ? `已完成 ${summarizeSteps(completedSteps)}，但当前页面（${current.url}）显示为「${label}」，超出登录自动推进范围，未自动提交。请先检查页面确认后再决定下一步。`
-                : `当前页面（${current.url}）疑似「${label}」，超出普通登录自动推进范围，未自动填写或提交。请先检查页面确认后再继续。`,
+                ? `已完成 ${summarizeSteps(completedSteps)}，但当前页面（${reportUrl(current.url)}）显示为「${label}」，超出登录自动推进范围，未自动提交。请先检查页面确认后再决定下一步。`
+                : `当前页面（${reportUrl(current.url)}）疑似「${label}」，超出普通登录自动推进范围，未自动填写或提交。请先检查页面确认后再继续。`,
               flow,
               steps: [...completedSteps],
             };
@@ -1060,7 +1076,7 @@ export async function runLoginProgression(params: {
                 phase: signals.otpSource === "coupon" ? "needs_assistant" : "needs_user",
                 reason: "otp_source_not_totp",
                 host: currentSite,
-                pageUrl: current.pageUrl,
+                pageUrl: reportUrl(current.pageUrl),
                 ...(lastUsername ? { username: lastUsername } : {}),
                 steps: [...completedSteps],
                 siteError: sourceName,
@@ -1072,8 +1088,8 @@ export async function runLoginProgression(params: {
                 scope: lastScope,
                 username: lastUsername,
                 text: completedSteps.length
-                  ? `已在 ${currentSite} 提交 ${summarizeSteps(completedSteps)}，但当前页面（${current.url}）要求填写${sourceName}（不是验证器动态口令），Hob 没有代填。请先检查页面并由用户完成对应验证，或在必要时调用 login(self: true)。`
-                  : `当前页面（${current.url}）的输入框是${sourceName}，不是验证器动态口令，Hob 没有代填。请先检查页面确认后再处理。`,
+                  ? `已在 ${currentSite} 提交 ${summarizeSteps(completedSteps)}，但当前页面（${reportUrl(current.url)}）要求填写${sourceName}（不是验证器动态口令），Hob 没有代填。请先检查页面并由用户完成对应验证，或在必要时调用 login(self: true)。`
+                  : `当前页面（${reportUrl(current.url)}）的输入框是${sourceName}，不是验证器动态口令，Hob 没有代填。请先检查页面确认后再处理。`,
                 flow,
                 steps: [...completedSteps],
               };
@@ -1085,7 +1101,7 @@ export async function runLoginProgression(params: {
                   phase: "needs_user",
                   reason: "totp_not_allowed",
                   host: currentSite,
-                  pageUrl: current.pageUrl,
+                  pageUrl: reportUrl(current.pageUrl),
                   ...(lastUsername ? { username: lastUsername } : {}),
                   steps: [...completedSteps],
                   updatedAt: nowIso(),
@@ -1098,7 +1114,7 @@ export async function runLoginProgression(params: {
                   host: currentSite,
                   scope: lastScope,
                   username: lastUsername,
-                  text: `已在 ${currentSite} 提交 ${summarizeSteps(completedSteps)}，当前页面（${current.url}）要求输入两步验证码，但${why}，Hob 已停止自动推进。请先检查页面，如需继续验证可重新调用 login。`,
+                  text: `已在 ${currentSite} 提交 ${summarizeSteps(completedSteps)}，当前页面（${reportUrl(current.url)}）要求输入两步验证码，但${why}，Hob 已停止自动推进。请先检查页面，如需继续验证可重新调用 login。`,
                   flow,
                   steps: [...completedSteps],
                 };
@@ -1121,7 +1137,7 @@ export async function runLoginProgression(params: {
               phase: "needs_user",
               reason: "still_on_login_page",
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               username,
               steps: [...completedSteps],
               updatedAt: nowIso(),
@@ -1142,7 +1158,7 @@ export async function runLoginProgression(params: {
               phase: "needs_user",
               reason: "totp_missing_secret",
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               username,
               steps: [...completedSteps],
               updatedAt: nowIso(),
@@ -1152,7 +1168,7 @@ export async function runLoginProgression(params: {
               host: currentSite,
               scope: lastScope,
               username,
-              text: `已在 ${currentSite} 提交 ${summarizeSteps(completedSteps)}，当前页面（${current.url}）要求输入两步验证码，但 ${candidate.providerName} 里的这条登录没有存两步验证密钥，Hob 已停止自动推进。请检查页面或请用户完成验证。`,
+              text: `已在 ${currentSite} 提交 ${summarizeSteps(completedSteps)}，当前页面（${reportUrl(current.url)}）要求输入两步验证码，但 ${candidate.providerName} 里的这条登录没有存两步验证密钥，Hob 已停止自动推进。请检查页面或请用户完成验证。`,
               flow,
               steps: [...completedSteps],
             };
@@ -1188,7 +1204,7 @@ export async function runLoginProgression(params: {
                 phase: "failed",
                 reason: "submit_disabled",
                 host: currentSite,
-                pageUrl: current.pageUrl,
+                pageUrl: reportUrl(current.pageUrl),
                 username,
                 steps: [...completedSteps],
                 siteError: problem,
@@ -1199,7 +1215,7 @@ export async function runLoginProgression(params: {
                 host: currentSite,
                 scope: lastScope,
                 username,
-                text: `已完成 ${summarizeSteps(completedSteps)}，但在后续步骤未能顺利填写或提交：${problem}。请检查当前页面（${current.url}）。`,
+                text: `已完成 ${summarizeSteps(completedSteps)}，但在后续步骤未能顺利填写或提交：${problem}。请检查当前页面（${reportUrl(current.url)}）。`,
                 flow,
                 steps: [...completedSteps],
               };
@@ -1227,7 +1243,7 @@ export async function runLoginProgression(params: {
               phase: "approved",
               reason: "filled_only",
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               username,
               steps: [stepKind],
               updatedAt: nowIso(),
@@ -1251,7 +1267,7 @@ export async function runLoginProgression(params: {
               phase: "approved",
               reason: "filled_only",
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               username,
               steps: [stepKind],
               updatedAt: nowIso(),
@@ -1271,7 +1287,7 @@ export async function runLoginProgression(params: {
               phase: "needs_assistant",
               reason: "unsafe_action",
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               username,
               steps: [...completedSteps, stepKind],
               ...(submitMatch.reason ? { siteError: submitMatch.reason } : {}),
@@ -1296,7 +1312,7 @@ export async function runLoginProgression(params: {
               phase: "failed",
               reason: "submit_disabled",
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               username,
               steps: [...completedSteps],
               siteError: problem,
@@ -1307,7 +1323,7 @@ export async function runLoginProgression(params: {
               host: currentSite,
               scope: lastScope,
               username,
-              text: `已完成 ${summarizeSteps(completedSteps)}，但当前步骤的提交按钮仍不可点（${problem}）。请检查当前页面（${current.url}）。`,
+              text: `已完成 ${summarizeSteps(completedSteps)}，但当前步骤的提交按钮仍不可点（${problem}）。请检查当前页面（${reportUrl(current.url)}）。`,
               flow,
               steps: [...completedSteps],
             };
@@ -1317,7 +1333,7 @@ export async function runLoginProgression(params: {
               phase: "needs_assistant",
               reason: "submit_not_found",
               host: currentSite,
-              pageUrl: current.pageUrl,
+              pageUrl: reportUrl(current.pageUrl),
               username,
               steps: [...completedSteps, stepKind],
               updatedAt: nowIso(),
@@ -1360,7 +1376,7 @@ export async function runLoginProgression(params: {
           // 如果已经没有剩余步骤预算，在循环外做最终回查
           if (stepIndex + 1 >= maxSteps) {
             const finalInfo = transition.info;
-            const finalSignals = transition.signals;
+            const finalSignals = await inspectLoginPageSignals(page, finalInfo, [password, code], lastUsername);
             const finalSite = wasIframeLogin ? initialLoginHost : (displayHostOf(finalInfo.url) ?? finalInfo.host);
             const iframePostText = await probeIframePostState();
             const submittedCredentials = completedSteps.includes("password") || completedSteps.includes("password_totp") || completedSteps.includes("totp");
@@ -1380,7 +1396,7 @@ export async function runLoginProgression(params: {
               phase: verdict.phase,
               reason: verdict.reason,
               host: finalSite,
-              pageUrl: finalInfo.pageUrl,
+              pageUrl: reportUrl(finalInfo.pageUrl),
               username,
               steps: [...completedSteps],
               ...(verdict.siteError ? { siteError: verdict.siteError } : {}),
@@ -1460,6 +1476,9 @@ function formatPostCheckText(flow: LoginFlowState, host: string, username: strin
   const stepsText = flow.steps?.length ? `（已提交：${summarizeSteps(flow.steps)}）` : "";
   const pageHint = flow.pageUrl ? `，当前页面：${flow.pageUrl}` : "";
 
+  if (flow.reason === "identity_unconfirmed") {
+    return `已在 ${host} 提交登录${stepsText}${pageHint}。尚未确认当前账号与目标内容，请先核实原站身份和访问权限，不重复提交。`;
+  }
   if (flow.phase === "completed") {
     return `已在 ${host} 提交登录${who}${stepsText}，页面已离开登录表单且未见报错${pageHint}。请核实当前账号与目标页面内容后继续原任务。`;
   }
@@ -1494,13 +1513,14 @@ export async function observePostPasskeyAssertion(params: {
   httpErrors: HttpErrorRecord[];
   beforeUrl: string;
   beforeStatusText?: string;
+  expectedUsername?: string;
   isAborted?: () => boolean;
   readPageInfo: (page: Page) => Promise<LoginPageInfoLike>;
   timeoutMs?: number;
 }): Promise<PasskeyPostCheck> {
   const { page, expectedHost, uris, httpErrors, beforeUrl, beforeStatusText = "", isAborted, readPageInfo, timeoutMs = PASSKEY_POST_WAIT_MS } = params;
   if (typeof page.evaluate !== "function") {
-    return { phase: "submitted", reason: "passkey_asserted", host: expectedHost, pageUrl: beforeUrl };
+    return { phase: "submitted", reason: "passkey_asserted", host: expectedHost, pageUrl: reportUrl(beforeUrl) };
   }
   const deadline = Date.now() + timeoutMs;
   let lastInfo: LoginPageInfoLike | undefined;
@@ -1512,7 +1532,7 @@ export async function observePostPasskeyAssertion(params: {
     if (isAborted?.()) break;
     try {
       lastInfo = await readPageInfo(page);
-      lastSignals = await inspectLoginPageSignals(page, lastInfo);
+      lastSignals = await inspectLoginPageSignals(page, lastInfo, [], params.expectedUsername);
     } catch {
       continue;
     }
@@ -1528,7 +1548,7 @@ export async function observePostPasskeyAssertion(params: {
         await new Promise((resolve) => setTimeout(resolve, 180));
         try {
           lastInfo = await readPageInfo(page);
-          lastSignals = await inspectLoginPageSignals(page, lastInfo);
+          lastSignals = await inspectLoginPageSignals(page, lastInfo, [], params.expectedUsername);
         } catch { /* ignore */ }
       }
       const errStatus = httpErrors.find((e) => e.status >= 400)?.status;
@@ -1536,7 +1556,7 @@ export async function observePostPasskeyAssertion(params: {
         phase: "failed",
         reason: "site_rejected",
         host: displayHostOf(lastInfo.url) ?? expectedHost,
-        pageUrl: lastInfo.pageUrl,
+        pageUrl: reportUrl(lastInfo.pageUrl),
         ...(errStatus ? { httpStatus: errStatus } : {}),
         siteError: lastSignals?.negativeEvidence || (errStatus ? `HTTP ${errStatus}` : "网站拒绝了通行密钥验证"),
       };
@@ -1550,7 +1570,7 @@ export async function observePostPasskeyAssertion(params: {
         phase: "needs_verification",
         reason: otpReason,
         host: displayHostOf(lastInfo.url) ?? expectedHost,
-        pageUrl: lastInfo.pageUrl,
+        pageUrl: reportUrl(lastInfo.pageUrl),
       };
     }
 
@@ -1561,13 +1581,14 @@ export async function observePostPasskeyAssertion(params: {
         httpErrors,
         expectedHost,
         candidateUris: uris,
+        loginPageUrl: beforeUrl,
         changed: true,
       });
       return {
         phase: verdict.phase,
         reason: verdict.phase === "completed" ? "ok" : verdict.reason,
         host: displayHostOf(lastInfo.url) ?? expectedHost,
-        pageUrl: lastInfo.pageUrl,
+        pageUrl: reportUrl(lastInfo.pageUrl),
         ...(verdict.siteError ? { siteError: verdict.siteError } : {}),
       };
     }
@@ -1577,7 +1598,7 @@ export async function observePostPasskeyAssertion(params: {
       await new Promise((resolve) => setTimeout(resolve, 150));
       try {
         lastInfo = await readPageInfo(page);
-        lastSignals = await inspectLoginPageSignals(page, lastInfo);
+        lastSignals = await inspectLoginPageSignals(page, lastInfo, [], params.expectedUsername);
       } catch { /* ignore */ }
       if (lastSignals?.negativeEvidence || httpErrors.some((e) => e.status >= 400)) {
         const errStatus = httpErrors.find((e) => e.status >= 400)?.status;
@@ -1585,7 +1606,7 @@ export async function observePostPasskeyAssertion(params: {
           phase: "failed",
           reason: "site_rejected",
           host: displayHostOf(lastInfo.url) ?? expectedHost,
-          pageUrl: lastInfo.pageUrl,
+          pageUrl: reportUrl(lastInfo.pageUrl),
           ...(errStatus ? { httpStatus: errStatus } : {}),
           siteError: lastSignals?.negativeEvidence || (errStatus ? `HTTP ${errStatus}` : "网站拒绝了通行密钥验证"),
         };
@@ -1594,7 +1615,7 @@ export async function observePostPasskeyAssertion(params: {
         phase: "submitted",
         reason: "passkey_asserted",
         host: displayHostOf(lastInfo.url) ?? expectedHost,
-        pageUrl: lastInfo.pageUrl,
+        pageUrl: reportUrl(lastInfo.pageUrl),
       };
     }
   }
@@ -1603,9 +1624,9 @@ export async function observePostPasskeyAssertion(params: {
   const currentHost = lastInfo ? (displayHostOf(lastInfo.url) ?? expectedHost) : expectedHost;
   const currentUrl = lastInfo?.pageUrl ?? beforeUrl;
   if (lastSignals?.isBlank) {
-    return { phase: "needs_assistant", reason: "page_blank_or_loading", host: currentHost, pageUrl: currentUrl };
+    return { phase: "needs_assistant", reason: "page_blank_or_loading", host: currentHost, pageUrl: reportUrl(currentUrl) };
   }
-  return { phase: "submitted", reason: "passkey_asserted", host: currentHost, pageUrl: currentUrl };
+  return { phase: "submitted", reason: "passkey_asserted", host: currentHost, pageUrl: reportUrl(currentUrl) };
 }
 
 /** 根据通行密钥签名回查结果与计数保存状态构造脱敏的卡片文案、流程状态和回传说明（绝不把浏览器签名当成已登录）。 */
@@ -1629,7 +1650,7 @@ export function buildPasskeySettlement(input: {
       tell: `${host} 浏览器已提交 ${candidate.username} 的通行密钥签名（${countNote}），但网站拒绝了本次验证${errText}，尚未完成登录。请检查页面状态后再决定下一步。`,
       flow: {
         phase: "failed",
-        reason: "site_rejected",
+        reason: check.reason,
         host: check.host ?? host,
         ...(check.pageUrl ? { pageUrl: check.pageUrl } : {}),
         username: candidate.username,
@@ -1655,9 +1676,9 @@ export function buildPasskeySettlement(input: {
   }
 
   if (check?.phase === "needs_assistant") {
-    const why = check.reason === "page_blank_or_loading"
-      ? "当前页面为空白或仍在加载"
-      : "页面已跳转到其他来源";
+    const why = check.reason === "page_blank_or_loading" ? "当前页面为空白或仍在加载"
+      : check.reason === "origin_changed" ? "页面已跳转到其他来源"
+      : "还需核对原站账号和目标内容";
     return {
       result: `已提交通行密钥签名，${why} · ${countTag}`,
       tell: `${host} 浏览器已提交 ${candidate.username} 的通行密钥签名（${countNote}），但${why}（${check.pageUrl ?? host}），尚未确认完成登录。请先检查页面或关联标签页。`,
@@ -1801,7 +1822,9 @@ export async function recheckSelfLoginOutcome(
   try {
     return await session.withCurrentPage(async (page) => {
       const afterInfo = await readPageInfo(page);
-      const afterSignals = await inspectLoginPageSignals(page, afterInfo);
+      const fill = approval.login?.fillLogin;
+      const account = fill?.candidates.find(c => `${c.provider}:${c.id}` === fill.chosenId)?.username ?? approval.login?.entry?.account;
+      const afterSignals = await inspectLoginPageSignals(page, afterInfo, [], account);
       const currentHost = displayHostOf(afterInfo.url) ?? afterInfo.host;
       const verdict = evaluatePostActionState({
         afterInfo,
@@ -1814,16 +1837,19 @@ export async function recheckSelfLoginOutcome(
         phase: verdict.phase,
         reason: verdict.reason,
         host: currentHost || expectedHost,
-        pageUrl: afterInfo.pageUrl,
+        pageUrl: reportUrl(afterInfo.pageUrl),
         ...(verdict.siteError ? { siteError: verdict.siteError } : {}),
         updatedAt: nowIso(),
       };
       const triggerText = `用户点击了「${site}」的已登录`;
+      if (verdict.reason === "identity_unconfirmed") {
+        return { completed: false, flow, reply: `${triggerText}。尚未确认原站账号与目标内容，请核实身份和访问权限后继续原任务。` };
+      }
       if (verdict.phase === "completed") {
         return {
           completed: true,
           flow,
-          reply: `${triggerText}，复查当前页面（${afterInfo.pageUrl}）已离开登录表单且未见报错；请核实当前账号与目标页面内容后继续原任务。`,
+          reply: `${triggerText}，复查当前页面（${reportUrl(afterInfo.pageUrl)}）已离开登录表单且未见报错；请核实当前账号与目标页面内容后继续原任务。`,
         };
       }
       if (verdict.phase === "failed") {
@@ -1831,7 +1857,7 @@ export async function recheckSelfLoginOutcome(
         return {
           completed: false,
           flow,
-          reply: `${triggerText}，但复查当前页面（${afterInfo.pageUrl}）仍显示失败提示${err}，尚未确认完成登录。请先检查页面状态后再继续或请用户完成。`,
+          reply: `${triggerText}，但复查当前页面（${reportUrl(afterInfo.pageUrl)}）仍显示失败提示${err}，尚未确认完成登录。请先检查页面状态后再继续或请用户完成。`,
         };
       }
       if (verdict.phase === "needs_verification" || verdict.phase === "needs_user") {
@@ -1839,27 +1865,27 @@ export async function recheckSelfLoginOutcome(
         return {
           completed: false,
           flow,
-          reply: `${triggerText}，但复查当前页面（${afterInfo.pageUrl}）仍停留在验证码或额外验证步骤${err}，尚未确认完成登录。请核实当前步骤后再继续。`,
+          reply: `${triggerText}，但复查当前页面（${reportUrl(afterInfo.pageUrl)}）仍停留在验证码或额外验证步骤${err}，尚未确认完成登录。请核实当前步骤后再继续。`,
         };
       }
       if (verdict.reason === "page_blank_or_loading") {
         return {
           completed: false,
           flow,
-          reply: `${triggerText}，但复查当前页面为空白或仍在加载（${afterInfo.pageUrl}），尚未确认完成登录。请等待加载或检查关联标签页后再继续。`,
+          reply: `${triggerText}，但复查当前页面为空白或仍在加载（${reportUrl(afterInfo.pageUrl)}），尚未确认完成登录。请等待加载或检查关联标签页后再继续。`,
         };
       }
       if (verdict.reason === "origin_changed") {
         return {
           completed: false,
           flow,
-          reply: `${triggerText}，但复查当前页面位于 ${currentHost}（${afterInfo.pageUrl}），尚未回到目标网站或确认完成登录。请先检查页面和关联窗口。`,
+          reply: `${triggerText}，但复查当前页面位于 ${currentHost}（${reportUrl(afterInfo.pageUrl)}），尚未回到目标网站或确认完成登录。请先检查页面和关联窗口。`,
         };
       }
       return {
         completed: false,
         flow,
-        reply: `${triggerText}，但复查当前页面（${afterInfo.pageUrl}）仍停留在登录页，尚未确认完成登录。请先检查页面状态，必要时继续登录步骤。`,
+        reply: `${triggerText}，但复查当前页面（${reportUrl(afterInfo.pageUrl)}）仍停留在登录页，尚未确认完成登录。请先检查页面状态，必要时继续登录步骤。`,
       };
     }, expectedHost ?? site);
   } catch (error) {

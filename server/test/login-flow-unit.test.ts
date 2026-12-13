@@ -100,6 +100,19 @@ describe("纯代码登录分类、按钮安全守卫与提交后状态判断", (
     expect(isSafeSubmitLabel("", "password").safe).toBe(false);
   });
 
+  it("表单消失后仍核对账号、原始来源和受保护内容", () => {
+    const original = "https://customer.example.co.uk/login";
+    const payload = { expectedHost: "customer.example.co.uk", loginPageUrl: original, httpErrors: [], changed: true };
+    const afterInfo = fakePageInfo("https://customer.example.co.uk/dashboard");
+    const verified = fakeSignals({ identity: "match", hasAccountContent: true });
+    for (const url of ["https://other.example.co.uk/dashboard", "http://customer.example.co.uk/dashboard", "https://customer.example.co.uk:8443/dashboard"]) {
+      expect(evaluatePostActionState({ ...payload, afterInfo: fakePageInfo(url), afterSignals: verified })).toMatchObject({ phase: "needs_assistant", reason: "origin_changed" });
+    }
+    for (const signals of [fakeSignals(), fakeSignals({ identity: "match" }), fakeSignals({ hasAccountContent: true })]) {
+      expect(evaluatePostActionState({ ...payload, afterInfo, afterSignals: signals })).toMatchObject({ phase: "needs_assistant", reason: "identity_unconfirmed" });
+    }
+  });
+
   it("提交后状态判断：任何负证据、HTTP 4xx/5xx、空白、挑战、仍留登录页或来源跑偏绝不判 completed", () => {
     expect(evaluatePostActionState({
       afterInfo: fakePageInfo("https://app.example.test/dashboard"),
@@ -168,7 +181,7 @@ describe("纯代码登录分类、按钮安全守卫与提交后状态判断", (
 
     expect(evaluatePostActionState({
       afterInfo: fakePageInfo("https://app.example.test/account/passkeys", { usernameIndex: 0 }),
-      afterSignals: fakeSignals(),
+      afterSignals: fakeSignals({ identity: "match", hasAccountContent: true }),
       httpErrors: [],
       expectedHost: "app.example.test",
       candidateUris: ["https://app.example.test/"],

@@ -298,24 +298,26 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
   });
 
   it("以后都允许：记下自动填写，下次直接填并提交，不再出卡", async () => {
-    await goto("http://forum.example.net/login");
-    await login({ site: "forum.example.net" });
-    const before = approvals().length;
-    await approve({ key: "C", candidateId: "vault:login-forum" });
-    expect(readLoginAuto(hob.home)).toEqual([expect.objectContaining({ provider: "vault", itemId: "login-forum", host: "forum.example.net", username: "lin@example.com" })]);
-    expect(approvals().length).toBe(before);
-    expect(page.url()).toBe("http://forum.example.net/inbox");
+    try {
+      await goto("http://forum.example.net/login");
+      await login({ site: "forum.example.net" });
+      const before = approvals().length;
+      await approve({ key: "C", candidateId: "vault:login-forum" });
+      expect(readLoginAuto(hob.home)).toEqual([expect.objectContaining({ provider: "vault", itemId: "login-forum", host: "forum.example.net", username: "lin@example.com" })]);
+      expect(approvals().length).toBe(before);
+      expect(page.url()).toBe("http://forum.example.net/inbox");
 
-    await goto("http://forum.example.net/login");
-    expect((await inputs()).every((input) => input.value === "")).toBe(true);
-    const direct = await login({ site: "forum.example.net" });
-    expect(direct.text).toContain("已在 forum.example.net 提交登录");
-    expect(direct.text).toContain("页面已离开登录表单且未见报错");
-    expect(approvals().length).toBe(before);
-    expect(page.url()).toBe("http://forum.example.net/inbox");
-    expectNoSecrets();
-    // 后面的场景还要在论坛上出批准卡：把自动填写清掉
-    rmSync(join(hob.home, "system", "login-auto.json"));
+      await goto("http://forum.example.net/login");
+      expect((await inputs()).every((input) => input.value === "")).toBe(true);
+      const direct = await login({ site: "forum.example.net" });
+      expect(direct.text).toContain("已在 forum.example.net 提交登录");
+      expect(direct.text).toContain("页面已离开登录表单且未见报错");
+      expect(approvals().length).toBe(before);
+      expect(page.url()).toBe("http://forum.example.net/inbox");
+      expectNoSecrets();
+    } finally {
+      rmSync(join(hob.home, "system", "login-auto.json"), { force: true });
+    }
   });
 
   // 有几个标签页时取「正在看的那个」（document.hasFocus / visibilityState）在 headless Chrome 里测不了：所有标签页都报 visible、hasFocus 也不可靠，
@@ -472,7 +474,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect((await frameInputs("accounts.example.org")).every((input) => input.value === "")).toBe(true);
 
     const { approval: answered, event } = await approve({ key: "B", candidateId: "vault:login-accounts" });
-    expect(answered).toMatchObject({ status: "answered", login: { fillLogin: { state: "filled", result: "已提交登录，页面已离开登录页 · 这次允许" } } });
+    expect(answered).toMatchObject({ status: "answered", login: { flow: { phase: "needs_assistant" }, fillLogin: { state: "filled", result: "已提交登录 · 待核实页面状态" } } });
     expect(event).toContain("用户允许了在 accounts.example.org 登录，已在 accounts.example.org 提交登录");
     expect(await frameOfHost("accounts.example.org")!.locator("body").innerText()).toContain("登录成功");
     expect(sites.received.at(-1)).toMatchObject({ site: "accounts.example.org", kind: "login", usernameOk: true, passwordOk: true });
@@ -487,7 +489,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(approval).toMatchObject({ title: "在 sso.example.org 登录", login: { entry: { host: "sso.example.org", pageUrl: "http://sso.example.org/login", providers: [{ provider: "vault" }] } } });
     secrets.push(PASSWORDS.sso);
     const { approval: answered, event } = await approve({ key: "B", username: "portal@example.org", password: PASSWORDS.sso });
-    expect(answered).toMatchObject({ login: { entry: { state: "filled", result: "已提交登录，页面已离开登录页", username: "portal@example.org" } } });
+    expect(answered).toMatchObject({ login: { flow: { phase: "needs_assistant" }, entry: { state: "filled", result: "已填写并提交 · 待核实页面状态", username: "portal@example.org" } } });
     expect(event).toContain("用户在卡片上填了 sso.example.org 的账号，Hob 已存进测试密码库，已在 sso.example.org 提交登录");
     const [item] = itemByName("sso.example.org");
     expect(item.login).toMatchObject({ username: "portal@example.org", password: PASSWORDS.sso, uris: [{ uri: "https://sso.example.org" }] });
@@ -544,8 +546,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(pending().at(-1)).toMatchObject({ login: { entry: { host: "club.example.org", account: "reader-club" } } });
     secrets.push(PASSWORDS.club);
     const { approval, event } = await approve({ key: "B", username: "reader-club", password: PASSWORDS.club });
-    expect(approval.login?.entry).toMatchObject({ state: "filled", result: "已提交登录，页面已离开登录页", username: "reader-club" });
-    expect(approval.login?.flow).toMatchObject({ phase: "completed", steps: ["username", "password"] });
+    expect(approval.login?.entry).toMatchObject({ state: "filled", result: "已填写并提交 · 待核实页面状态", username: "reader-club" });
+    expect(approval.login?.flow).toMatchObject({ phase: "needs_assistant", reason: "identity_unconfirmed", steps: ["username", "password"] });
     expect(event).toContain("用户在卡片上填了 club.example.org 的账号，Hob 已存进测试密码库");
     expect(event).toContain("用户名 → 密码");
     expect(await page.locator("body").innerText()).toContain("本周共读");
@@ -696,7 +698,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       await tool.run(["goto", "http://bank.example.org/verify"]);
       expect(page.url()).toBe("http://bank.example.org/verify");
       const { approval: answered, event } = await approve({ key: "B" });
-      expect(answered).toMatchObject({ status: "answered", chosen: "B", login: { fillLogin: { state: "filled", result: "已提交验证，页面已离开验证页 · 这次允许" }, flow: { phase: "completed" } } });
+      expect(await page.locator("body").innerText()).toContain("欢迎 lin@example.com。余额");
+      expect(answered).toMatchObject({ status: "answered", chosen: "B", login: { fillLogin: { state: "filled", result: "已提交验证，页面已离开验证页 · 这次允许" }, flow: { phase: "completed", reason: "ok" } } });
       expect(event).toContain("用户允许了在 bank.example.org 登录，已在 bank.example.org 提交登录");
       const code = filledSecretsFor(hob.runtime, "hob").find((item) => /^\d{6}$/.test(item))!;
       expect(code).toMatch(/^\d{6}$/);

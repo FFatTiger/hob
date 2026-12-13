@@ -205,6 +205,21 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
       }
 
       // auth-flow.example.test
+      const proofRoute = /^\/check-(match|wrong|public|unavailable|welcome)$/.exec(url.pathname);
+      if (proofRoute) {
+        if (req.method === "GET") return send(200, html("示例工作台", `<form method="post"><input name="user" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">登录</button></form>`));
+        const body = await readFormBody(req);
+        flowHits.push({ host, path: url.pathname, method: "POST", body: { ok: String(body.user === "flow@example.test" && body.password === PASSWORDS.flow) } });
+        return send(302, "", { location: `/result-${proofRoute[1]}?code=SIMULATED_RETURN_VALUE_9912#private` });
+      }
+      if (url.pathname.startsWith("/result-")) {
+        const user = url.pathname === "/result-wrong" ? "other@example.test" : "flow@example.test";
+        const account = `<header>已登录：${user}。<a href="/logout">退出登录</a></header>`;
+        const content = url.pathname === "/result-unavailable" ? "无权访问该项目" : "我的待办：3 项";
+        if (url.pathname === "/result-public") return send(200, html("介绍", "<p>公开资讯</p>"));
+        if (url.pathname === "/result-welcome") return send(200, html("首页", `<p>欢迎，${user}。</p>`));
+        return send(200, html("工作台", `${account}<main>${content}</main>`));
+      }
       if (url.pathname === "/login-2fa" && req.method === "GET") {
         return send(200, html("示例工作台 · 登录", `<form method="post" action="/login-2fa"><label>邮箱<input type="email" name="user" autocomplete="username" required></label><label>密码<input type="password" name="password" autocomplete="current-password" required></label><button type="submit">登录</button></form>`));
       }
@@ -227,7 +242,7 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
         return send(401, html("示例工作台 · 验证器验证", `<p role="alert">验证码错误或已过期</p><form method="post" action="/otp"><label>动态口令<input type="text" name="otp" autocomplete="one-time-code"></label><button type="submit">验证</button></form>`));
       }
       if (url.pathname === "/dashboard") {
-        return send(200, html("示例工作台 · 概览", "<p>欢迎回来，flow@example.test。待办：3 项。</p>"));
+        return send(200, html("示例工作台 · 概览", "<p>欢迎回来，flow@example.test。待办：3 项。</p><a href='/logout'>退出登录</a>"));
       }
 
       // 密码 -> 短信验证码页（即使开了代填 TOTP 也绝不能把 TOTP 填进短信框）
@@ -490,6 +505,25 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     expectNoSecrets();
   }, 60_000);
 
+  it.each(["match", "wrong", "public", "unavailable", "welcome"])("提交后核实原站身份和目标内容，隔离跳转参数 %s", async (kind) => {
+    const { clearLoginScreenCache } = await import("../src/login.ts");
+    clearLoginScreenCache(hob.runtime, "hob");
+    const path = `/check-${kind}`;
+    await goto(`http://auth-flow.example.test${path}?state=SIMULATED_INITIAL_VALUE_4128#more-private`);
+    await login({ site: "auth-flow.example.test", account: "flow@example.test" });
+    const { approval, event } = await approve({ key: "B" });
+    expect(flowHits.filter(hit => hit.path === path).map(hit => hit.body.ok)).toEqual(["true"]);
+    if (kind === "match") {
+      expect(approval.login?.flow).toMatchObject({ phase: "completed", reason: "ok" });
+    } else {
+      expect(approval.login?.flow?.phase).not.toBe("completed");
+      expect(event).not.toMatch(FORBIDDEN_SUCCESS_RE);
+      if (kind === "wrong") expect(approval.login?.flow?.reason).toBe("account_mismatch");
+      if (kind === "public" || kind === "welcome") expect(approval.login?.flow?.phase).toBe("needs_assistant");
+    }
+    expect(JSON.stringify([approval, event])).not.toMatch(/SIMULATED_RETURN_VALUE_9912|SIMULATED_INITIAL_VALUE_4128|#more-private|#private|other@example\.test/);
+  }, 60_000);
+
   it("错密码 HTTP 401 拒绝：绝不宣称成功、不重复提交、且即便选了「以后都允许」也不落盘 login-auto.json", async () => {
     const { clearLoginScreenCache } = await import("../src/login.ts");
     clearLoginScreenCache(hob.runtime, "hob");
@@ -669,7 +703,8 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
       await hob.runtime.jobs.waitIdle(10_000);
       expect(hob.runtime.store.job(job.id)?.status).toBe("done");
       expect(workerWakeCount).toBe(1);
-      expect(hob.runtime.store.approval(selfCard.id)).toMatchObject({ status: "answered", login: { flow: { phase: "completed", reason: "ok" } } });
+      // Manual sign-in supplied no expected username. The original task must verify the account.
+      expect(hob.runtime.store.approval(selfCard.id)).toMatchObject({ status: "answered", login: { flow: { phase: "needs_assistant", reason: "identity_unconfirmed" } } });
 
       // 再重复点卡片「已登录」返回 409，绝不二次唤醒
       const dup = await answerApproval(hob.runtime, selfCard.id, { key: "A" });

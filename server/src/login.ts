@@ -1109,8 +1109,12 @@ function savedHostsOf(candidates: FillLoginCandidate[]): string {
   return [...new Set(candidates.flatMap((candidate) => candidate.uris.map((entry) => displayHostOf(credentialUriText(entry)) ?? credentialUriText(entry)).filter(Boolean)))].join("、");
 }
 
+export function loginSiteLabel(site: string): string {
+  return /^https?:\/\//i.test(site) ? sanitizeLoginUrl(site) : site;
+}
+
 function selfTitle(site: string): string {
-  return t("需要登录：{site}", { site });
+  return t("需要登录：{site}", { site: loginSiteLabel(site) });
 }
 
 function formatRelatedTabsNote(tabs: RelatedLoginTab[] | undefined): string {
@@ -1417,7 +1421,7 @@ export async function decideLogin(
     return {
       kind: "mismatch",
       text: appendUnavailableNote(`没有填写：当前页面是 ${siteHost}，和密码管理器里保存的网址（${savedHostsOf(candidates)}）对不上，可能是仿冒的页面。把情况告诉用户。`, query),
-      approval: { host: siteHost, pageUrl: info.url, currentHost: siteHost, candidates, ...approvalQueryMeta(candidates, query), state: "mismatch" },
+      approval: { host: siteHost, pageUrl: sanitizeLoginUrl(info.url), currentHost: siteHost, candidates, ...approvalQueryMeta(candidates, query), state: "mismatch" },
     };
   }
   if (!hasFields) {
@@ -1470,7 +1474,7 @@ export async function decideLogin(
     }
     return {
       kind: "approval",
-      approval: { host: siteHost, pageUrl: info.url, candidates: passwordCandidates, ...approvalQueryMeta(passwordCandidates, query), state: "pending", scope: { methods: passwordCandidates.some((c) => canUseForTotpLogin(c, runtime)) ? ["password", "totp"] : ["password"], autoSubmit: true } },
+      approval: { host: siteHost, pageUrl: sanitizeLoginUrl(info.url), candidates: passwordCandidates, ...approvalQueryMeta(passwordCandidates, query), state: "pending", scope: { methods: passwordCandidates.some((c) => canUseForTotpLogin(c, runtime)) ? ["password", "totp"] : ["password"], autoSubmit: true } },
       title: `在 ${siteHost} 登录`,
       detail: appendUnavailableNote(t("Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。"), query),
       ...(isolated ? { isolated: true } : {}),
@@ -1491,7 +1495,7 @@ export async function decideLogin(
   // 密码管理器里没有这个网站：有能填的框、又有能存的提供者，就请用户在卡上填一次
   const providers = entryProviders(runtime, assistantId, options.providerId);
   if (providers.length) {
-    return { kind: "entry", approval: { host: siteHost, pageUrl: info.url, ...(account ? { account } : {}), providers, state: "pending", scope: { methods: ["password"], autoSubmit: true } }, title: `在 ${siteHost} 登录`, detail: entryDetail(providers[0]!.providerName) };
+    return { kind: "entry", approval: { host: siteHost, pageUrl: sanitizeLoginUrl(info.url), ...(account ? { account } : {}), providers, state: "pending", scope: { methods: ["password"], autoSubmit: true } }, title: `在 ${siteHost} 登录`, detail: entryDetail(providers[0]!.providerName) };
   }
   return { kind: "self", title: selfTitle(site) };
 }
@@ -1574,7 +1578,7 @@ export async function prepareTotpLogin(
   const totpScope: LoginApprovalScope = { methods: hasLoginInputs ? ["password", "totp"] : ["totp"], autoSubmit: true };
   return {
     kind: "approval",
-    approval: { host: siteHost, pageUrl: info.url, candidates: ready, ...approvalQueryMeta(ready, query), state: "pending", scope: totpScope },
+    approval: { host: siteHost, pageUrl: sanitizeLoginUrl(info.url), candidates: ready, ...approvalQueryMeta(ready, query), state: "pending", scope: totpScope },
     title: t("在 {site} 填两步验证码", { site: siteHost }),
     detail: appendUnavailableNote(hasLoginInputs
       ? t("Hob 从 {providers} 取出密码和两步验证密钥，在当前登录页自动填写并提交验证，助手看不到凭据。", { providers: providerNamesOf(ready) })
@@ -1636,6 +1640,7 @@ export async function presentPasskeyLogin(
     host,
     passkeys,
     purpose: "present",
+    expectedUsername: candidate.username,
     screenId,
     readPageInfo: pageInfo,
     ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}),
@@ -1909,7 +1914,7 @@ export async function preparePasskeyLogin(
     kind: "approval",
     approval: {
       host: siteHost,
-      pageUrl: info.url,
+      pageUrl: sanitizeLoginUrl(info.url),
       candidates: ready,
       ...approvalQueryMeta(ready, query),
       state: "pending",
@@ -1969,7 +1974,7 @@ export async function preparePasskeyAdd(
     kind: "approval",
     approval: {
       host: siteHost,
-      pageUrl: info.url,
+      pageUrl: sanitizeLoginUrl(info.url),
       candidates: matched,
       ...approvalQueryMeta(matched, query),
       state: "pending",
@@ -2020,7 +2025,7 @@ export function loginCard(
       title: prepared.title,
       detail: prepared.detail,
       options,
-      login: { site, reason, ...screen, fillLogin: prepared.approval },
+      login: { site: loginSiteLabel(site), reason, ...screen, fillLogin: prepared.approval },
       endTurn: prepared.passkey
         ? register
           ? `已请用户批准在 ${prepared.approval.host} 添加通行密钥，这一轮先到这里；用户批准后 Hob 会挂上认证器并告诉你。`
@@ -2035,7 +2040,7 @@ export function loginCard(
       title: prepared.title,
       detail: prepared.detail,
       options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }],
-      login: { site, reason, ...screen, entry: prepared.approval },
+      login: { site: loginSiteLabel(site), reason, ...screen, entry: prepared.approval },
       endTurn: `密码管理器里没有 ${prepared.approval.host} 的账号，已请用户在卡片上填写，这一轮先到这里；用户填好后 Hob 会存进密码管理器、填进页面并告诉你。`,
     };
   }
@@ -2044,7 +2049,7 @@ export function loginCard(
       title: prepared.title,
       detail: prepared.detail ?? reason,
       options: [{ key: "A", label: "已登录" }],
-      login: { site, reason, ...screen },
+      login: { site: loginSiteLabel(site), reason, ...screen },
       endTurn: prepared.endTurn ?? `${prepared.why}已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。`,
     };
   }
@@ -2052,7 +2057,7 @@ export function loginCard(
     title: prepared.title,
     detail: reason,
     options: [{ key: "A", label: "已登录" }],
-    login: { site, reason, ...screen },
+    login: { site: loginSiteLabel(site), reason, ...screen },
     endTurn: `已请用户在云桌面里自己登录 ${site}${prepared.note ? `（${prepared.note}）` : ""}，这一轮先到这里；用户登录完会告诉你。`,
   };
 }

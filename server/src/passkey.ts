@@ -1,3 +1,4 @@
+import { sanitizeObservedUrl } from "./desktop-browser-observe.ts";
 import { createPrivateKey } from "node:crypto";
 import type { Browser, CDPSession, Page, Response } from "playwright-core";
 import type { CredentialUri, PasskeyCredential, Place } from "../../shared/types.ts";
@@ -141,6 +142,7 @@ export class PasskeySession {
       expectedHost: string;
       uris: CredentialUri[];
       beforeUrl: string;
+      expectedUsername?: string;
       readPageInfo?: (page: Page) => Promise<LoginPageInfoLike>;
     },
   ) {
@@ -192,7 +194,7 @@ export class PasskeySession {
 
   private async settleAssertion(
     credential: CdpCredential,
-    meta: { expectedHost: string; uris: CredentialUri[]; beforeUrl: string; readPageInfo?: (page: Page) => Promise<LoginPageInfoLike> },
+    meta: { expectedHost: string; uris: CredentialUri[]; beforeUrl: string; expectedUsername?: string; readPageInfo?: (page: Page) => Promise<LoginPageInfoLike> },
   ): Promise<void> {
     // 签名完成后立刻摘除虚拟认证器，防止后续误自动响应第二次 get()，同时短暂观察网站验签结果
     await this.removeAuthenticatorOnce();
@@ -214,6 +216,7 @@ export class PasskeySession {
       check = await observePostPasskeyAssertion({
         page: this.page,
         expectedHost: meta.expectedHost,
+        expectedUsername: meta.expectedUsername,
         uris: meta.uris,
         httpErrors: this.httpErrors,
         beforeUrl: meta.beforeUrl,
@@ -221,7 +224,7 @@ export class PasskeySession {
         readPageInfo: readInfo,
       });
     } catch {
-      check = { phase: "submitted", reason: "passkey_asserted", host: meta.expectedHost, pageUrl: meta.beforeUrl };
+      check = { phase: "submitted", reason: "passkey_asserted", host: meta.expectedHost, pageUrl: sanitizeObservedUrl(meta.beforeUrl).sanitizedUrl };
     }
     this.finish({ kind: "asserted", credential, check });
   }
@@ -255,6 +258,7 @@ export class PasskeySession {
       ownerJobId?: string;
       place?: Place;
       assertScreenUnchanged?: () => void;
+      expectedUsername?: string;
       readPageInfo?: (page: Page) => Promise<LoginPageInfoLike>;
     },
   ): Promise<PasskeySession> {
@@ -309,6 +313,7 @@ export class PasskeySession {
         expectedHost: currentHost,
         uris: options.uris,
         beforeUrl: page.url(),
+        expectedUsername: options.expectedUsername,
         ...(options.readPageInfo ? { readPageInfo: options.readPageInfo } : {}),
       });
       void mounted.done.then(() => { void mounted.dispose(); });

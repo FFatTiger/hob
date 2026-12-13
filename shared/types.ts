@@ -1395,6 +1395,8 @@ export type LoginFlowReason =
   | "passkey_disconnected"
   | "passkey_save_failed"
   | "passkey_created_instead"
+  | "identity_unconfirmed"
+  | "account_mismatch"
   | "recheck_unavailable";
 
 /** 脱敏后的单次登录流程状态（挂在 Approval.login.flow 上，供回查、恢复与追踪）。 */

@@ -587,7 +587,12 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   ) : null;
   const currentPanel = s.panelStack.at(-1);
   const wakeEligible = !mobile && s.page === "main" && Boolean(s.sel ?? s.gsel) && (!currentPanel || currentPanel.kind === "member");
+  const login = mobile ? null : panelLogin(s);
+  const userViewingDesktop = Boolean(fullscreen || s.deskTake || login);
   useEffect(() => {
+    // 接管会断开助手连接。此时自动收起会卸载桌面并交还控制权，
+    // 所以等用户退出后再用最新占用状态决定是否收起或切屏。
+    if (userViewingDesktop) return;
     const action = desktopWakeTracker.observe(
       desktop.screens,
       deskOf.watch,
@@ -603,7 +608,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     }
     if (action === "restore") setNowWide(false);
     else if (action === "expand") showNowWide();
-  }, [desktop.screens, desktop.connected, deskOf.watch.join(), deskOf.activeWatch.join(), wakeEligible, s.collapsed, s.nowWide, sessionKey]);
+  }, [desktop.screens, desktop.connected, deskOf.watch.join(), deskOf.activeWatch.join(), wakeEligible, s.collapsed, s.nowWide, sessionKey, userViewingDesktop]);
   useEffect(() => () => desktopWakeTracker.unwatch(), []);
   const previousLines = useRef<ActivityLine[]>([]);
   if (job) previousLines.current = job.activity;
@@ -732,7 +737,6 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   if (deskOnly) return <>{desk || multiScreen ? <div className="group-card sidebar-card">{deskBlock}</div> : deskBlock}{children?.(desktopRow)}</>;
 
   // 登录卡点了「去登录」：右栏展开成对应屏幕，就地接管，「完成」就是登完
-  const login = mobile ? null : panelLogin(s);
   if (focus && login) {
     const loginScreen = login.screenId ?? desktop.profiles[login.assistantId] ?? login.assistantId;
     return <div className="focus-desktop focus-login">

@@ -346,3 +346,52 @@ describe.skipIf(!CHROME)("极简云桌面「保持运行」对照版（真实浏
     }
   }, TIMEOUT);
 });
+
+describe.skipIf(!CHROME)("云桌面自动展开时接管", () => {
+  it.each(["右栏", "全屏", "无接管"])("助手断开时保留用户操作，结束后自动收起（%s）", async (mode) => {
+    const page = await newPage();
+    // 接管会断开助手的浏览器连接，此时画面仍在，只有使用者列表变空。
+    const activity = (active: boolean) => page.evaluate(async (busy) => {
+      window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: {
+        screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
+        profiles: { hob: "hob" },
+        catalog: [{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }],
+        users: busy ? { hob: [{ assistantId: "hob", place: {} }] } : {},
+        connected: true,
+      } }));
+      await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    }, active);
+    try {
+      await page.goto(`${server.url}/?mock=1&desktop=ready`, { waitUntil: "load" });
+      const mini = page.locator(".now-desk .now-screen");
+      await mini.waitFor({ timeout: 8_000 });
+      await activity(false);
+      await activity(true);
+      await page.locator(".focus-head .focus-take").waitFor({ timeout: 4_000 });
+      if (mode === "无接管") {
+        await activity(false);
+        await mini.waitFor({ timeout: 4_000 });
+        return;
+      }
+      if (mode === "全屏") {
+        await page.locator('.focus-head [aria-label="全屏查看云桌面"]').click();
+        await page.locator(".desktop-overlay .desktop-primary-btn").click();
+      } else {
+        await page.locator(".focus-head .focus-take").click();
+      }
+      const overlay = page.locator(".desktop-overlay");
+      const handBack = overlay.getByRole("button", { name: "交还", exact: true });
+      await handBack.waitFor({ timeout: 4_000 });
+      const before = await overlay.elementHandle();
+      await activity(false);
+      await activity(false);
+      expect(await before!.evaluate((el) => el.isConnected)).toBe(true);
+      expect(await handBack.isVisible()).toBe(true);
+      await handBack.click();
+      await overlay.locator(".desktop-close-btn").click();
+      await mini.waitFor({ timeout: 4_000 });
+    } finally {
+      await page.context().close();
+    }
+  }, TIMEOUT);
+});

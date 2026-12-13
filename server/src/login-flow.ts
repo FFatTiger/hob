@@ -639,43 +639,46 @@ export function verifyTargetConsistency(params: {
 
   if (!expectedBinding) return;
 
-  if (expectedBinding.targetId && live.binding.targetId && live.binding.targetId !== expectedBinding.targetId) {
+  // 只比较原授权已绑定的证据。重查时无法取得这些证据，也要停下。
+
+  if (expectedBinding.targetId !== undefined && live.binding.targetId !== expectedBinding.targetId) {
     throw new LoginTargetMismatchError("target_changed", "目标标签页已变更，无法复用旧授权，已停止操作。");
   }
   if (expectedBinding.inSubframe !== undefined && live.binding.inSubframe !== expectedBinding.inSubframe) {
     throw new LoginTargetMismatchError("target_changed", "登录区域结构已发生变化，已停止操作。");
   }
-  if (expectedBinding.pageOrigin && live.binding.pageOrigin && live.binding.pageOrigin !== expectedBinding.pageOrigin) {
+  if (expectedBinding.pageOrigin !== undefined && live.binding.pageOrigin !== expectedBinding.pageOrigin) {
     throw new LoginTargetMismatchError("origin_changed", "页面来源已发生变化，已停止自动操作。");
   }
-  if (expectedBinding.frameOrigin && live.binding.frameOrigin && live.binding.frameOrigin !== expectedBinding.frameOrigin) {
+  if (expectedBinding.frameOrigin !== undefined && live.binding.frameOrigin !== expectedBinding.frameOrigin) {
     throw new LoginTargetMismatchError("origin_changed", "登录表单来源已发生变化，已停止自动操作。");
   }
 
   if (allowForwardStep) return;
 
-  if (expectedBinding.frameId && live.binding.frameId && live.binding.frameId !== expectedBinding.frameId) {
+  if ((expectedBinding.frameId !== undefined && live.binding.frameId !== expectedBinding.frameId)
+      || (expectedBinding.frameOrdinal !== undefined && live.binding.frameOrdinal !== expectedBinding.frameOrdinal)) {
     throw new LoginTargetMismatchError("target_changed", "原登录区域已重新创建或变更，无法复用旧授权，已停止操作。");
   }
-  if (expectedBinding.pagePath && live.binding.pagePath && live.binding.pagePath !== expectedBinding.pagePath) {
+  if (expectedBinding.pagePath !== undefined && live.binding.pagePath !== expectedBinding.pagePath) {
     throw new LoginTargetMismatchError("target_changed", "页面路径已发生变化，无法复用旧授权，已停止操作。");
   }
-  if (expectedBinding.pageUrlHash && live.binding.pageUrlHash && live.binding.pageUrlHash !== expectedBinding.pageUrlHash) {
+  if (expectedBinding.pageUrlHash !== undefined && live.binding.pageUrlHash !== expectedBinding.pageUrlHash) {
     throw new LoginTargetMismatchError("target_changed", "页面地址已发生变化，无法复用旧授权，请重新确认当前页面后再登录。");
   }
-  if (expectedBinding.framePath && live.binding.framePath && live.binding.framePath !== expectedBinding.framePath) {
+  if (expectedBinding.framePath !== undefined && live.binding.framePath !== expectedBinding.framePath) {
     throw new LoginTargetMismatchError("target_changed", "登录表单地址已发生变化，无法复用旧授权，已停止操作。");
   }
-  if (expectedBinding.frameUrlHash && live.binding.frameUrlHash && live.binding.frameUrlHash !== expectedBinding.frameUrlHash) {
+  if (expectedBinding.frameUrlHash !== undefined && live.binding.frameUrlHash !== expectedBinding.frameUrlHash) {
     throw new LoginTargetMismatchError("target_changed", "登录表单地址已发生变化，无法复用旧授权，已停止操作。");
   }
-  if (expectedBinding.pageDocId && live.binding.pageDocId && live.binding.pageDocId !== expectedBinding.pageDocId) {
+  if (expectedBinding.pageDocId !== undefined && live.binding.pageDocId !== expectedBinding.pageDocId) {
     throw new LoginTargetMismatchError("target_changed", "页面已刷新或切换到新文档，无法复用旧授权，请重新确认后再登录。");
   }
-  if (expectedBinding.frameDocId && live.binding.frameDocId && live.binding.frameDocId !== expectedBinding.frameDocId) {
+  if (expectedBinding.frameDocId !== undefined && live.binding.frameDocId !== expectedBinding.frameDocId) {
     throw new LoginTargetMismatchError("target_changed", "登录表单已刷新或更换文档，无法复用旧授权，请重新确认后再登录。");
   }
-  if (expectedBinding.formSignature && live.binding.formSignature && live.binding.formSignature !== expectedBinding.formSignature) {
+  if (expectedBinding.formSignature !== undefined && live.binding.formSignature !== expectedBinding.formSignature) {
     throw new LoginTargetMismatchError("target_changed", "页面登录表单已发生变化，无法复用旧授权，请重新确认后再登录。");
   }
   if (expectedBinding.pageAccountHash && live.binding.pageAccountHash !== expectedBinding.pageAccountHash) {
@@ -1634,7 +1637,6 @@ export async function runLoginProgression(params: {
           }
 
           // 通过所有安全校验后，才首次取凭据（密码与密钥只在内存经过）
-          const fetchedNow = !fetchedSecret;
           if (!fetchedSecret) {
             fetchedSecret = await credentials();
             assertCanContinue();
@@ -1645,7 +1647,7 @@ export async function runLoginProgression(params: {
           lastUsername = username;
 
           // 取凭据等待后（TOCTOU 防护）与填表前复核：目标页签、文档、原 frame、表单与账号必须仍与核对时一致，绝不回落其它 frame
-          if (fetchedNow) {
+          if (stepBeforeSecretBinding) {
             await assertBoundPageExclusive(page, {
               targetId: boundTargetId,
               site: expectedUrl ?? host,
@@ -1714,14 +1716,17 @@ export async function runLoginProgression(params: {
             };
           }
 
-          // 填写当前步骤字段
+          // 用户可能在异步核对期间接管桌面。
+          assertCanContinue();
           if (hasUsername) await fillInputAt(page, current, current.usernameIndex!, username);
           if (hasPassword) {
+            assertCanContinue();
             await fillInputAt(page, current, current.passwordIndex!, password);
             rememberFilledSecret(runtime, screenId, password);
           }
           if (hasOtp) {
             code = (await totpCode(fetchedSecret.totp!)).code;
+            assertCanContinue();
             rememberFilledSecret(runtime, screenId, code);
             await fillInputAt(page, current, current.otpIndex!, code);
           }

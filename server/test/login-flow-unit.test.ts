@@ -553,6 +553,26 @@ describe("执行期目标一致性校验器与严禁 frame 回退主页", () => 
       allowForwardStep: false,
     })).not.toThrow();
 
+    // 已经绑定的证据在等待时丢失，也不能继续使用原授权。
+    for (const key of Object.keys(base) as Array<keyof typeof base>) {
+      const binding: Partial<typeof base> = { ...base };
+      delete binding[key];
+      expect(() => verifyTargetConsistency({
+        expectedBinding: base,
+        live: { binding },
+      }), key).toThrow(LoginTargetMismatchError);
+    }
+    // 合法的下一步可以换表单，但不能失去原页签和来源证据。
+    for (const key of ["targetId", "pageOrigin", "frameOrigin", "inSubframe"] as const) {
+      const binding: Partial<typeof base> = { ...base };
+      delete binding[key];
+      expect(() => verifyTargetConsistency({
+        expectedBinding: base,
+        live: { binding },
+        allowForwardStep: true,
+      }), key).toThrow(LoginTargetMismatchError);
+    }
+
     // 任一维度漂移：拒绝
     for (const [label, patch, expectedReason] of [
       ["换标签页", { targetId: "T-2" }, "target_changed"],

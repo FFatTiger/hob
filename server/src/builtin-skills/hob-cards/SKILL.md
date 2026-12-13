@@ -4,6 +4,7 @@ description: 在回复正文里写卡片时读：标签写法、组件属性、�
 metadata:
   title: 写卡片
   # 2026-12-13 核过：425 动作标识、服务端校验、版本冲突和超限只读；426 分类合并、链接与回话分离、停轮和未闭合只读；427 合流、428 任务终止审批竞态/屏幕删除卡与 P2A-5 代理凭据双字段脱敏表单均不改变正文内联卡片写法
+  # 登录审批单独核对页面和账号，通用卡片的字段与提交方式不变。
   checked: 2026-12-14
   sources: shared/cards.ts shared/inline-cards.ts server/src/cards.ts server/src/actions.ts
 ---

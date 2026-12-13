@@ -904,10 +904,6 @@ export function matchingCandidates(candidates: FillLoginCandidate[], pageUrl: st
   return candidates.filter((candidate) => urisMatchUrl(candidate.uris, pageUrl));
 }
 
-function approvalDetail(candidates: FillLoginCandidate[]): string {
-  return `Hob 从 ${providerNamesOf(candidates)} 取出密码，直接填进登录页，助手看不到。`;
-}
-
 function providerNamesOf(candidates: FillLoginCandidate[]): string {
   return [...new Set(candidates.map((candidate) => candidate.providerName))].join("、");
 }
@@ -1205,7 +1201,7 @@ export async function decideLogin(
       kind: "approval",
       approval: { host: siteHost, pageUrl: info.url, candidates: passwordCandidates, ...approvalQueryMeta(passwordCandidates, query), state: "pending", scope: { methods: passwordCandidates.some((c) => canUseForTotpLogin(c, runtime)) ? ["password", "totp"] : ["password"], autoSubmit: true } },
       title: `在 ${siteHost} 登录`,
-      detail: appendUnavailableNote(approvalDetail(passwordCandidates), query),
+      detail: appendUnavailableNote(t("Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。"), query),
       ...(isolated ? { isolated: true } : {}),
     };
   }

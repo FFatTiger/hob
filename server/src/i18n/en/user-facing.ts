@@ -220,6 +220,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "密码管理器里保存的网址和这个验证码页对不上，Hob 没有填验证码，请你自己填。": "The URL saved in the password manager does not match this verification page, so Hob did not fill in the code. Please enter it yourself.",
   "{names}里存了 {site} 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」打开这个开关。": "{names} holds the 2FA secret for {site}, but “Fill 2FA codes” is off, so enter the code yourself. To let Hob fill it in from now on, turn the switch on under “Plugins → {names}”.",
   "{names}里的这条登录没有存两步验证密钥，两步验证码只能你自己填。": "This login in {names} has no 2FA secret stored, so you have to enter the code yourself.",
+  "Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。": "Hob will fill in and submit the sign-in form using only the selected account. Your assistant cannot see passwords or codes.",
   "Hob 从 {providers} 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。": "Hob takes the 2FA secret from {providers}, works out the current code and fills it in. Assistants never see it.",
   "用通行密钥登录 {site}": "Sign in to {site} with a passkey",
   "在 {site} 添加通行密钥": "Add a passkey for {site}",

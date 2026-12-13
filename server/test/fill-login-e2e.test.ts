@@ -258,7 +258,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const result = await login({ site: "forum.example.net" }, "去 Example 论坛帮我看看有没有新私信");
     expect(result.text).toBe("已请用户批准在 forum.example.net 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
     const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 forum.example.net 登录", detail: "Hob 从 测试密码库 取出密码，直接填进登录页，助手看不到。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "forum.example.net", reason: "看里面的内容要先登录", fillLogin: { state: "pending", candidates: [{ provider: "vault", id: "login-forum", username: "lin@example.com", folder: "论坛账号" }, { provider: "vault", id: "login-forum-alt", username: "lin.alt@example.com", folder: "论坛账号" }, { provider: "vault", id: "login-community", username: "reader@example.net" }] } } });
+    expect(approval).toMatchObject({ title: "在 forum.example.net 登录", detail: "Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "forum.example.net", reason: "看里面的内容要先登录", fillLogin: { state: "pending", candidates: [{ provider: "vault", id: "login-forum", username: "lin@example.com", folder: "论坛账号" }, { provider: "vault", id: "login-forum-alt", username: "lin.alt@example.com", folder: "论坛账号" }, { provider: "vault", id: "login-community", username: "reader@example.net" }] } } });
     expect(JSON.stringify(approval)).not.toContain(PASSWORDS.forum);
     expect((await inputs()).every((input) => input.value === "")).toBe(true);
 

@@ -58,6 +58,7 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
         const card = page.locator(`${scroller} .qfill`).filter({ hasText: "forum.example.net" }).filter({ hasText: "Bitwarden" }).first();
         const info = card.locator(".qfill-group");
         expect(await info.innerText()).toContain("查看新私信");
+        expect(await card.locator(".qs").first().innerText()).toContain("只用所选账号");
         expect(await info.innerText()).toContain("forum.example.net");
         const choice = card.locator(".qfill-options .opt").filter({ hasText: "Bitwarden" });
         await choice.click();

@@ -821,11 +821,21 @@ export function formatProviderIssueText(report: CredentialProviderReport): strin
 }
 
 export function summarizeProviderIssues(reports: readonly CredentialProviderReport[]): string {
-  return reports
-    .filter((r) => isBlockingUnavailableStatus(r.status) || r.status === "disabled")
+  const blocking = reports.filter((r) => isBlockingUnavailableStatus(r.status));
+  const selected = blocking.length > 0 ? blocking : reports.filter((r) => r.status === "disabled");
+  return selected
     .map(formatProviderIssueText)
     .filter(Boolean)
     .join("；");
+}
+
+/** 当所有成功执行过列表查询的提供者均关闭了凭据读取工具（canSecret === false）时，返回这些提供者名称列表。 */
+export function secretDisabledQueriedProviders(query: Pick<CredentialQueryResult, "providerReports">): string[] {
+  const queried = query.providerReports.filter((r) => r.status === "ok" || r.status === "empty");
+  if (!queried.length) return [];
+  const disabled = queried.filter((r) => r.capabilities?.canSecret === false);
+  if (disabled.length !== queried.length) return [];
+  return [...new Set(disabled.map((r) => r.providerName))];
 }
 
 /** 批准卡或提示附带的简短部分失败说明（仅在存在不可用提供者时返回）。 */
@@ -894,6 +904,15 @@ export function summarizeInapplicablePasswordCandidates(
   }
   const passkeyStored = matched.filter((c) => c.hasPasskey === true);
   if (passkeyStored.length > 0) {
+    const disabledWithPasskeyOn = passkeyStored.filter((c) => c.capabilities?.canSecret === false && (runtime.plugins?.usesPasskeys?.(c.provider) ?? false));
+    if (disabledWithPasskeyOn.length === passkeyStored.length) {
+      const names = [...new Set(disabledWithPasskeyOn.map((c) => c.providerName))].join("、");
+      return {
+        kind: "self",
+        detail: t("{names} 里的凭据读取工具当前不可用，无法代填 {site} 的登录，请你自己登录。", { names, site: siteHost }) + extraSuffix,
+        why: `${names} 里 ${siteHost} 的账号没有存密码（只存了通行密钥），且凭据读取工具已关闭，无法代办通行密钥登录。请到「插件 → ${names}」启用凭据读取工具，或由用户自己登录。${extraSuffix}`,
+      };
+    }
     const names = [...new Set(passkeyStored.map((c) => c.providerName))].join("、");
     return {
       kind: "self",
@@ -914,5 +933,85 @@ export function summarizeInapplicablePasswordCandidates(
     kind: "self",
     detail: t("{names} 里 {site} 的这条登录没有存密码，无法代填密码，请你自己登录或在密码管理器补充密码。", { names: providers, site: siteHost }) + extraSuffix,
     why: `${providers} 里 ${siteHost} 的这条登录没有存密码，不能当成密码登录，请用户自己登录或在密码管理器补充密码。${extraSuffix}`,
+  };
+}
+
+/** 验证码页匹配到存有 TOTP 密钥但无法代填的条目时，准确区分「凭据读取工具已关闭」与「没开代填两步验证码」。 */
+export function summarizeInapplicableTotpCandidates(
+  stored: readonly FillLoginCandidate[],
+  runtime: HobRuntime,
+  siteHost: string,
+  query?: Pick<CredentialQueryResult, "providerReports">,
+): { detail: string; why: string } {
+  const extraNote = query ? formatUnavailableNote(query.providerReports) : undefined;
+  const extraSuffix = extraNote ? ` ${extraNote}` : "";
+  const secretDisabledWithSwitchOn = stored.filter((c) => c.capabilities?.canSecret === false && (runtime.plugins?.fillsTotp?.(c.provider) ?? false));
+  const switchOff = stored.filter((c) => c.capabilities?.canSecret !== false);
+  if (secretDisabledWithSwitchOn.length > 0 && switchOff.length === 0) {
+    const names = [...new Set(secretDisabledWithSwitchOn.map((c) => c.providerName))].join("、");
+    return {
+      detail: t("{names} 里存了 {site} 的两步验证密钥，但凭据读取工具已关闭，无法代填两步验证码，请你自己填。要 Hob 代填，到「插件 → {names}」启用凭据读取工具。", { names, site: siteHost }) + extraSuffix,
+      why: `${names} 里存了 ${siteHost} 的两步验证密钥，但凭据读取工具已关闭，无法代填两步验证码，请用户自己填。要 Hob 代填，到「插件 → ${names}」启用凭据读取工具。${extraSuffix}`,
+    };
+  }
+  if (secretDisabledWithSwitchOn.length > 0 && switchOff.length > 0) {
+    const disabledNames = [...new Set(secretDisabledWithSwitchOn.map((c) => c.providerName))].join("、");
+    const switchOffNames = [...new Set(switchOff.map((c) => c.providerName))].join("、");
+    return {
+      detail: t("{disabledNames} 里存了 {site} 的两步验证密钥但凭据读取工具已关闭，{switchOffNames} 没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，请到对应插件页启用凭据读取或打开开关。", { disabledNames, site: siteHost, switchOffNames }) + extraSuffix,
+      why: `${disabledNames} 里存了 ${siteHost} 的两步验证密钥但凭据读取工具已关闭，${switchOffNames} 没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，请到对应插件页启用凭据读取或打开「代填两步验证码」。${extraSuffix}`,
+    };
+  }
+  if (switchOff.length > 0) {
+    const names = [...new Set(switchOff.map((c) => c.providerName))].join("、");
+    return {
+      detail: t("{names}里存了 {site} 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」打开这个开关。", { names, site: siteHost }) + extraSuffix,
+      why: `${names}里存了 ${siteHost} 的两步验证密钥，但${names}没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」打开「代填两步验证码」。${extraSuffix}`,
+    };
+  }
+  const names = [...new Set(stored.map((c) => c.providerName))].join("、");
+  return {
+    detail: t("{names} 里存了 {site} 的两步验证密钥，但凭据读取工具已关闭且没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」启用凭据读取工具并打开这个开关。", { names, site: siteHost }) + extraSuffix,
+    why: `${names} 里存了 ${siteHost} 的两步验证密钥，但凭据读取工具已关闭且没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」启用凭据读取工具并打开「代填两步验证码」。${extraSuffix}`,
+  };
+}
+
+/** 通行密钥页匹配到存有通行密钥但无法出示的条目时，准确区分「凭据读取工具已关闭」与「没开使用通行密钥」。 */
+export function summarizeInapplicablePasskeyCandidates(
+  stored: readonly FillLoginCandidate[],
+  runtime: HobRuntime,
+  siteHost: string,
+  query?: Pick<CredentialQueryResult, "providerReports">,
+): { detail: string; why: string } {
+  const extraNote = query ? formatUnavailableNote(query.providerReports) : undefined;
+  const extraSuffix = extraNote ? ` ${extraNote}` : "";
+  const secretDisabledWithSwitchOn = stored.filter((c) => c.capabilities?.canSecret === false && (runtime.plugins?.usesPasskeys?.(c.provider) ?? false));
+  const switchOff = stored.filter((c) => c.capabilities?.canSecret !== false);
+  if (secretDisabledWithSwitchOn.length > 0 && switchOff.length === 0) {
+    const names = [...new Set(secretDisabledWithSwitchOn.map((c) => c.providerName))].join("、");
+    return {
+      detail: t("{names} 里存了 {site} 的通行密钥，但凭据读取工具已关闭，无法出示通行密钥，请你自己登录。要 Hob 代办，到「插件 → {names}」启用凭据读取工具。", { names, site: siteHost }) + extraSuffix,
+      why: `${names} 里存了 ${siteHost} 的通行密钥，但凭据读取工具已关闭，无法出示通行密钥，请用户自己登录。要 Hob 代办，到「插件 → ${names}」启用凭据读取工具。${extraSuffix}`,
+    };
+  }
+  if (secretDisabledWithSwitchOn.length > 0 && switchOff.length > 0) {
+    const disabledNames = [...new Set(secretDisabledWithSwitchOn.map((c) => c.providerName))].join("、");
+    const switchOffNames = [...new Set(switchOff.map((c) => c.providerName))].join("、");
+    return {
+      detail: t("{disabledNames} 里存了 {site} 的通行密钥但凭据读取工具已关闭，{switchOffNames} 没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，请到对应插件页启用凭据读取或打开开关。", { disabledNames, site: siteHost, switchOffNames }) + extraSuffix,
+      why: `${disabledNames} 里存了 ${siteHost} 的通行密钥但凭据读取工具已关闭，${switchOffNames} 没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，请到对应插件页启用凭据读取或打开「使用通行密钥」。${extraSuffix}`,
+    };
+  }
+  if (switchOff.length > 0) {
+    const names = [...new Set(switchOff.map((c) => c.providerName))].join("、");
+    return {
+      detail: t("{names}里存了 {site} 的通行密钥，但没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」打开这个开关。", { names, site: siteHost }) + extraSuffix,
+      why: `${names}里存了 ${siteHost} 的通行密钥，但${names}没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → ${names}」打开「使用通行密钥」。${extraSuffix}`,
+    };
+  }
+  const names = [...new Set(stored.map((c) => c.providerName))].join("、");
+  return {
+    detail: t("{names} 里存了 {site} 的通行密钥，但凭据读取工具已关闭且没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」启用凭据读取工具并打开这个开关。", { names, site: siteHost }) + extraSuffix,
+    why: `${names} 里存了 ${siteHost} 的通行密钥，但凭据读取工具已关闭且没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → ${names}」启用凭据读取工具并打开「使用通行密钥」。${extraSuffix}`,
   };
 }

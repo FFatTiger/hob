@@ -20,13 +20,18 @@ import {
   canUseForPasswordLogin,
   canUseForTotpLogin,
   clearLoginSuccessCache,
+  formatProviderIssueText,
   formatUnavailableNote,
   groupFillCandidates,
+  isBlockingUnavailableStatus,
   queryCredentialCandidates,
   rememberLoginSuccess,
   resolveEntryProvider,
+  secretDisabledQueriedProviders,
   selectEntryProviders,
+  summarizeInapplicablePasskeyCandidates,
   summarizeInapplicablePasswordCandidates,
+  summarizeInapplicableTotpCandidates,
   summarizeQueryFailure,
   summarizeRequestedProviderFailure,
   type CredentialQueryIntent,
@@ -1123,7 +1128,7 @@ function buildHandoffText(
   site: string,
   info: PageInfo,
   kind: LoginPageKind,
-  extra: { hasSavedPasskey?: boolean } = {},
+  extra: { hasSavedPasskey?: boolean; query?: CredentialQueryResult } = {},
 ): string {
   const safeUrl = sanitizeLoginUrl(info.url);
   const signals = info.signals;
@@ -1168,8 +1173,19 @@ function buildHandoffText(
   const passkeyNote = extra.hasSavedPasskey
     ? "密码管理器中存有该站通行密钥，如页面提供通行密钥入口，进入后可调 login（必要时传 passkey: true）。"
     : "";
+  const blockingReports = (extra.query?.providerReports ?? []).filter((r) => isBlockingUnavailableStatus(r.status));
+  const blockingText = blockingReports.map(formatProviderIssueText).filter(Boolean).join("；");
+  const secretDisabledNames = extra.query ? secretDisabledQueriedProviders(extra.query) : [];
+  const providerNote = blockingText
+    ? (kind === "passkey"
+        ? `部分凭据来源未就绪（${blockingText}），暂时无法确认其中是否存有该站通行密钥。`
+        : `部分凭据来源未就绪（${blockingText}）。`)
+    : secretDisabledNames.length > 0
+      ? `${secretDisabledNames.join("、")} 的凭据读取工具已关闭，无法读取或代填该站凭据。`
+      : "";
+  const providerSig = `${blockingReports.map((r) => `${r.provider}:${r.status}`).join(",")}|${secretDisabledNames.join(",")}`;
   const tabsSig = obs ? "" : (signals?.relatedTabs ?? []).map((tab) => `${tab.url}:${tab.state}`).join(",");
-  const sig = `${safeUrl}|${kind}|${Number(Boolean(signals?.hasLoginTrigger))}|${Number(Boolean(signals?.hasFederatedTrigger))}|${Number(Boolean(signals?.hasAltMethodTrigger))}|${Number(Boolean(signals?.hasVisibleError))}|${tabsSig}|${guardNote}`;
+  const sig = `${safeUrl}|${kind}|${Number(Boolean(signals?.hasLoginTrigger))}|${Number(Boolean(signals?.hasFederatedTrigger))}|${Number(Boolean(signals?.hasAltMethodTrigger))}|${Number(Boolean(signals?.hasVisibleError))}|${tabsSig}|${guardNote}|${providerSig}`;
   const repeatCount = recordNoFieldsRepeat(runtime, screenId, info.host || site, sig);
   const repeatNote = repeatCount >= 2
     ? "与上次检查相比页面状态未见变化：不要反复点击同一无进展入口或重复盲调 login；请换一条安全可行的入口、检查其他页签或错误提示，若确认只能由用户本人操作或需要授权，再传 self: true 调用 login 请用户介入。"
@@ -1186,6 +1202,13 @@ function buildHandoffText(
   } else if (kind === "federated_only") {
     lead = `当前页面（${safeUrl}）上没有账号密码框，仅检测到第三方账号登录入口。`;
     guidance = "请先在 login 外部检查非敏感页面内容、折叠入口或已打开的关联弹窗／页签，确认是否有账号密码／通行密钥切换入口，或在已有授权范围内进入登录表单后再调 login；若需要用户选择第三方账号、同意授权或本人验证，传 self: true 调用 login 请用户介入。";
+  } else if (kind === "passkey") {
+    lead = `当前页面（${safeUrl}）检测到通行密钥／安全密钥登录入口，未发现账号密码框。`;
+    guidance = blockingText
+      ? "请先让用户恢复或解锁未就绪的凭据来源后再调 login（必要时传 passkey: true）；也可先在 login 外部检查页面是否有账号密码等其他登录切换入口，若确认只能由用户本人操作再传 self: true 调用 login。"
+      : secretDisabledNames.length > 0
+        ? `请到「插件 → ${secretDisabledNames.join("、")}」启用凭据读取工具后再调 login（必要时传 passkey: true）；也可先在 login 外部检查页面是否有其他登录切换入口，若确认只能由用户本人操作再传 self: true 调用 login。`
+        : "请先在 login 外部检查页面是否有账号密码等其他登录切换入口或已打开的关联页签；若确认只能由用户本人使用设备或硬件安全密钥完成登录，再传 self: true 调用 login。";
   } else if (kind === "qr") {
     lead = `当前页面（${safeUrl}）显示扫码登录，同时检测到可切换其他登录方式的入口。`;
     guidance = "请先检查能否切到账号密码或通行密钥登录入口，出现表单后再调 login；若确认只能由用户本人扫码，传 self: true 调用 login 请用户在云桌面扫码。";
@@ -1209,7 +1232,7 @@ function buildHandoffText(
     lead = `当前页面（${safeUrl}）上没有账号密码框。`;
     guidance = "请先在 login 外部检查页面上的隐藏登录入口、导航菜单或已打开的关联页签／弹窗，打开真正的登录表单后再调 login；若确认只能由用户本人完成登录或授权，再传 self: true 调用 login。";
   }
-  return [lead, errorNote, guardNote, tabsNote, passkeyNote, repeatNote || guidance].filter(Boolean).join("");
+  return [lead, errorNote, guardNote, tabsNote, passkeyNote, providerNote, repeatNote || guidance].filter(Boolean).join("");
 }
 
 /** 录入卡、抓到的登录存到哪：自带密码库（id 是 vault）排第一当默认，其余照插件顺序；同一个插件只列一次。 */
@@ -1273,7 +1296,7 @@ export async function prepareLogin(
     ...(options.place ? { place: options.place } : {}),
     ...(options.assertScreenUnchanged ? { assertScreenUnchanged: options.assertScreenUnchanged } : {}),
   };
-  if (self || !runtime.plugins.hasCredentialProvider(assistantId)) {
+  if (self || (!options.providerId?.trim() && !runtime.plugins.hasCredentialProvider(assistantId))) {
     const failed = await openSiteForLogin(runtime, assistantId, site, target);
     assertScreenBelongsToAssistant(runtime, assistantId, screenId);
     options.assertScreenUnchanged?.();
@@ -1425,7 +1448,7 @@ export async function decideLogin(
     // 只有在页面明确出现通行密钥入口（或调用方未提供 pageKind 的旧轻量 PageInfo）时，才按通行密钥路径走；避免普通无框页误弹通行密钥卡
     const allowImplicitPasskey = hasSavedPasskey && (info.pageKind === "passkey" || info.signals?.hasPasskeyTrigger === true || info.pageKind === undefined);
     if (allowImplicitPasskey) return preparePasskeyLogin(runtime, assistantId, site, account, info, matched, options.place, target, query, queryBase);
-    return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, info.pageKind ?? "no_form", { hasSavedPasskey }) };
+    return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, info.pageKind ?? "no_form", { hasSavedPasskey, query }) };
   }
   if (matched.length) {
     // 明确 hasPassword === false（如仅通行密钥/仅动态口令）或无 secret 能力的条目不当成密码登录；未声明（undefined）兼容老插件
@@ -1456,6 +1479,14 @@ export async function decideLogin(
   // 区分「确认无记录」与「部分或全部凭据库未就绪/失败」：存在未就绪或失败的已启用库时不误导用户重新录入
   if (query.hasUnavailableProviders || (query.completeness === "unknown" && query.providerReports.length > 0)) {
     return { kind: "failed", text: summarizeQueryFailure(siteHost, query) };
+  }
+  const secretDisabledNames = secretDisabledQueriedProviders(query);
+  if (secretDisabledNames.length > 0) {
+    const names = secretDisabledNames.join("、");
+    return {
+      kind: "failed",
+      text: `${names} 中没有找到 ${siteHost} 的登录，且其凭据读取工具已关闭，无法读取或代填凭据。请到「插件 → ${names}」启用凭据读取工具后再试，或传 self: true 请用户自己登录。`,
+    };
   }
   // 密码管理器里没有这个网站：有能填的框、又有能存的提供者，就请用户在卡上填一次
   const providers = entryProviders(runtime, assistantId, options.providerId);
@@ -1501,6 +1532,14 @@ export async function prepareTotpLogin(
       if (query.hasUnavailableProviders || (query.completeness === "unknown" && query.providerReports.length > 0)) {
         return { kind: "failed", text: summarizeQueryFailure(siteHost, query) };
       }
+      const secretDisabledNames = secretDisabledQueriedProviders(query);
+      if (secretDisabledNames.length > 0) {
+        const names = secretDisabledNames.join("、");
+        return {
+          kind: "failed",
+          text: `${names} 中没有找到 ${siteHost} 的登录，且其凭据读取工具已关闭，无法代填两步验证码。请到「插件 → ${names}」启用凭据读取工具后再试，或传 self: true 请用户自己填。`,
+        };
+      }
       return self(t("密码管理器里没有 {site} 的登录，两步验证码只能你自己填。", { site: siteHost }), `密码管理器里没有 ${siteHost} 的登录，两步验证码只能用户自己填。`);
     }
     return self(
@@ -1512,11 +1551,8 @@ export async function prepareTotpLogin(
   if (!ready.length) {
     const stored = matched.filter((candidate) => candidate.hasTotp);
     if (stored.length) {
-      const names = providerNamesOf(stored);
-      return self(
-        appendUnavailableNote(t("{names}里存了 {site} 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」打开这个开关。", { names, site: siteHost }), query),
-        appendUnavailableNote(`${names}里存了 ${siteHost} 的两步验证密钥，但${names}没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」打开「代填两步验证码」。`, query),
-      );
+      const guidance = summarizeInapplicableTotpCandidates(stored, runtime, siteHost, query);
+      return self(guidance.detail, guidance.why);
     }
     const entries = [...new Set(matched.map((candidate) => `${candidate.providerName}里的 ${candidate.username}`))].join("、");
     return self(
@@ -1819,6 +1855,14 @@ export async function preparePasskeyLogin(
         if (query.hasUnavailableProviders || (query.completeness === "unknown" && query.providerReports.length > 0)) {
           return { kind: "failed", text: summarizeQueryFailure(siteHost, query) };
         }
+        const secretDisabledNames = secretDisabledQueriedProviders(query);
+        if (secretDisabledNames.length > 0) {
+          const names = secretDisabledNames.join("、");
+          return {
+            kind: "failed",
+            text: `${names} 中没有找到 ${siteHost} 的登录，且其凭据读取工具已关闭，无法读取或出示通行密钥。请到「插件 → ${names}」启用凭据读取工具后再试，或传 self: true 请用户自己登录。`,
+          };
+        }
         return self(t("密码管理器里没有 {site} 的登录，通行密钥登录 Hob 帮不上，请你自己登录。", { site: siteHost }), `密码管理器里没有 ${siteHost} 的登录，Hob 没有通行密钥可用，请用户自己登录。`);
       }
       return self(
@@ -1831,11 +1875,8 @@ export async function preparePasskeyLogin(
   if (!ready.length) {
     const stored = matched.filter((candidate) => candidate.hasPasskey);
     if (stored.length) {
-      const names = providerNamesOf(stored);
-      return self(
-        appendUnavailableNote(t("{names}里存了 {site} 的通行密钥，但没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」打开这个开关。", { names, site: siteHost }), query),
-        appendUnavailableNote(`${names}里存了 ${siteHost} 的通行密钥，但${names}没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → ${names}」打开「使用通行密钥」。`, query),
-      );
+      const guidance = summarizeInapplicablePasskeyCandidates(stored, runtime, siteHost, query);
+      return self(guidance.detail, guidance.why);
     }
     const entries = [...new Set(matched.map((candidate) => `${candidate.providerName}里的 ${candidate.username}`))].join("、");
     return self(

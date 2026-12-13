@@ -637,6 +637,8 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
         expect(await page.locator(`[data-desktop-screen-row="${namedScreen.id}"] button`, { hasText: "修改" }).isDisabled()).toBe(false);
         await page.locator('button[aria-label="启用云桌面"]').click();
         await page.locator(".formcard .sfoot button.hob-btn-primary", { hasText: "保存" }).first().click();
+        // 设置变更事件可能先让屏幕区显示未连接，等连接表单完成保存再检查测试结果。
+        await page.locator(".formcard .sfoot .okline", { hasText: /^已保存$/ }).waitFor();
         await page.waitForFunction(() => document.body.textContent?.includes("当前未连接云桌面"));
         expect(await page.locator(`[data-desktop-screen-row="${namedScreen.id}"] button`, { hasText: "修改" }).isDisabled()).toBe(true);
         expect(await page.locator(".okline", { hasText: "已连接 ·" }).count()).toBe(0);

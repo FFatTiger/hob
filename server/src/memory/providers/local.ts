@@ -7,6 +7,7 @@ import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, re
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "../../../../shared/i18n.ts";
+import { LOCAL_MEMORY_STREAM_MAX_BYTES, localMemoryIssueText, type LocalMemoryIssue, type LocalMemoryIssueInfo } from "../../../../shared/local-memory.ts";
 import { memoryDir } from "../../config.ts";
 import { clip, inlineText, isSymlinkPath } from "../http-utils.ts";
 import { bundledPluginEntry } from "../plugin-entry.ts";
@@ -14,7 +15,7 @@ import type { MemoryExtensionSpec, MemoryProviderAdapter, MemoryToolInfo } from 
 
 export const LOCAL_MEMORY_MAX_BYTES = 2 * 1024 * 1024;
 export const LOCAL_MEMORY_STREAM_CHUNK_BYTES = 64 * 1024;
-export const LOCAL_MEMORY_STREAM_MAX_BYTES = 64 * 1024 * 1024;
+export { LOCAL_MEMORY_STREAM_MAX_BYTES };
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 const LOCAL_MEMORY_STAMP_RE =
   /^<!-- (?:(last updated: )?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})|HANDOFF (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})) \[([^\]\r\n]+)\] -->$/;
@@ -742,7 +743,10 @@ interface ChunkedLineReadResult {
   bytesRead: number;
   sha256?: string;
   truncated?: boolean;
-  error?: string;
+}
+
+function readIssue(incompleteCode: LocalMemoryIssue) {
+  return { incompleteCode, incompleteReason: localMemoryIssueText(incompleteCode) };
 }
 
 /**
@@ -759,14 +763,13 @@ function forEachFileLineChunked(
     fd = openSync(file, fsConstants.O_RDONLY | O_NOFOLLOW);
     const st = fstatSync(fd);
     if (!st.isFile()) {
-      return { complete: false, bytesRead: 0, error: "目标不是普通文件" };
+      return { complete: false, bytesRead: 0 };
     }
     if (options.maxBytes !== undefined && st.size > options.maxBytes) {
       return {
         complete: false,
         bytesRead: 0,
         truncated: true,
-        error: `文件体积 ${st.size} 字节超出读取上限 ${options.maxBytes} 字节`,
       };
     }
     if (st.size <= 0) {
@@ -818,7 +821,6 @@ function forEachFileLineChunked(
           complete: false,
           bytesRead: totalBytes,
           truncated: true,
-          error: `文件体积超出读取上限 ${options.maxBytes} 字节`,
         };
       }
       const slice = buf.subarray(0, n);
@@ -836,12 +838,8 @@ function forEachFileLineChunked(
       bytesRead: totalBytes,
       ...(hasher ? { sha256: hasher.digest("hex") } : {}),
     };
-  } catch (error) {
-    return {
-      complete: false,
-      bytesRead: 0,
-      error: error instanceof Error ? error.message : String(error),
-    };
+  } catch {
+    return { complete: false, bytesRead: 0 };
   } finally {
     if (fd !== undefined) {
       try {
@@ -1247,7 +1245,7 @@ function splitLegacyHeadingsOrParagraphs(content: string): Array<{ section: stri
   return [...splitParagraphs(leadLines, "Imported Insights"), ...out];
 }
 
-export interface LegacyConvertedMapping {
+export interface LegacyConvertedMapping extends LocalMemoryIssueInfo {
   /**
    * 按 `${section}\0${convertedHash}` 组织的有序旧条目哈希队列：
    * 保留重复片段的多重性与顺序，确保分属不同旧笔记的相同片段一一对应各自来源旧笔记，不被折叠去重。
@@ -1257,8 +1255,6 @@ export interface LegacyConvertedMapping {
   byHash: Map<string, Set<string>>;
   /** `.legacy-import.json` 存在且解析有效。 */
   hasMarker: boolean;
-  /** 当备份文件存在但无法完整读取（如超过读取上限、读取异常或校验失败）时显式报告原因，绝不静默丢弃映射。 */
-  incompleteReason?: string;
 }
 
 function appendConvertedLinksForLegacyEntry(
@@ -1332,11 +1328,11 @@ export function readLegacyConvertedMapping(
   home: string,
   maxBytes = LOCAL_MEMORY_STREAM_MAX_BYTES,
 ): LegacyConvertedMapping {
-  const empty = (hasMarker = false, incompleteReason?: string): LegacyConvertedMapping => ({
+  const empty = (hasMarker = false, code?: LocalMemoryIssue): LegacyConvertedMapping => ({
     bySectionAndHash: new Map(),
     byHash: new Map(),
     hasMarker,
-    ...(incompleteReason ? { incompleteReason } : {}),
+    ...(code ? readIssue(code) : {}),
   });
 
   const markerPath = resolveSafeLocalMemoryFile(home, LEGACY_IMPORT_MARKER_FILE);
@@ -1365,10 +1361,7 @@ export function readLegacyConvertedMapping(
     computeSha256: Boolean(expectedSha256),
   });
   if (!pass1.complete) {
-    return empty(
-      true,
-      `旧版记忆备份 ${backupFile} 读取不完整（${pass1.error ?? "超出读取上限"}），无法安全核对升级前的迁移历史。`,
-    );
+    return empty(true, pass1.truncated ? "backup_too_large" : "backup_read_failed");
   }
   if (expectedSha256 && pass1.sha256 !== expectedSha256) {
     return empty(true);
@@ -1381,10 +1374,7 @@ export function readLegacyConvertedMapping(
   });
   const pass2 = forEachFileLineChunked(backupPath, (line) => emitter.feed(line), { maxBytes });
   if (!pass2.complete) {
-    return empty(
-      true,
-      `旧版记忆备份 ${backupFile} 读取不完整（${pass2.error ?? "读取中断"}），无法安全核对升级前的迁移历史。`,
-    );
+    return empty(true, pass2.truncated ? "backup_too_large" : "backup_read_failed");
   }
   emitter.finish();
   return { bySectionAndHash, byHash, hasMarker: true };
@@ -1401,10 +1391,9 @@ export function readLegacyConvertedHashMap(
   return readLegacyConvertedMapping(home, maxBytes).byHash;
 }
 
-export interface LocalMemoryEntriesReadResult {
+export interface LocalMemoryEntriesReadResult extends LocalMemoryIssueInfo {
   entries: ParsedLocalMemoryEntry[];
   incomplete: boolean;
-  incompleteReason?: string;
 }
 
 /**
@@ -1424,7 +1413,7 @@ export function readLocalMemoryEntriesForMigration(
     return {
       entries: [],
       incomplete: true,
-      incompleteReason: `本地 MEMORY.md 读取不完整（${pass1.error ?? "超出读取上限"}），请先精简或拆分后再导入。`,
+      ...readIssue(pass1.truncated ? "memory_too_large" : "memory_read_failed"),
     };
   }
 
@@ -1435,7 +1424,7 @@ export function readLocalMemoryEntriesForMigration(
     return {
       entries: [],
       incomplete: true,
-      incompleteReason: `本地 MEMORY.md 读取不完整（${pass2.error ?? "读取中断"}），请重试。`,
+      ...readIssue(pass2.truncated ? "memory_too_large" : "memory_read_failed"),
     };
   }
   emitter.finish();

@@ -1,5 +1,6 @@
 // Hob 前后端共用的契约。改这里 = 两边一起改。说明见 docs/architecture.md。
 import type { SearchSettings } from "./search.ts";
+import type { LocalMemoryIssueInfo } from "./local-memory.ts";
 import type { Locale } from "./i18n.ts";
 import type { CardRecord } from "./cards.ts";
 import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts";
@@ -1745,13 +1746,12 @@ export interface KiokuConnectionInfo {
 }
 
 /** 本地 pi-memory 的 MEMORY.md 摘要（供切换到 Kioku 后提示一键迁入）。 */
-export interface LocalMemorySummary {
+export interface LocalMemorySummary extends LocalMemoryIssueInfo {
   hasEntries: boolean;
   entryCount: number;
   migratedCount: number;
   remainingCount: number;
   incomplete?: boolean;
-  incompleteReason?: string;
 }
 
 /** GET /api/memory：记忆提供者 + Lore / Kioku 连接状态 + 本地记忆摘要。 */

@@ -365,6 +365,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "手动填写 API Key": "Enter API key manually",
   "读取这台电脑上已保存的 Kioku 配置，导入后无需重新填写。": "Read Kioku configuration saved on this computer and import it without entering it again.",
   "导入本地记忆": "Import local memory",
+  "导入未完成。请检查 Kioku 连接和导入记录，确认后再试。": "Import incomplete. Check the Kioku connection and import history before retrying.",
   "本地 MEMORY.md 共 {n} 条记忆，尚有 {remaining} 条未导入到 Kioku。": {
     one: "Local MEMORY.md has {n} entry ({remaining} not yet imported into Kioku).",
     other: "Local MEMORY.md has {n} entries ({remaining} not yet imported into Kioku).",
@@ -373,7 +374,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
     one: "The {n} entry from local MEMORY.md has been imported into Kioku.",
     other: "All {n} entries from local MEMORY.md have been imported into Kioku.",
   },
-  "本地 MEMORY.md 读取不完整，暂时无法导入到 Kioku。": "Local MEMORY.md could not be read completely, so it cannot be imported into Kioku yet.",
   "原本地 MEMORY.md 会永久只读保留，随时可切回本地记忆。": "Your local MEMORY.md is preserved read-only forever, and you can switch back to Local memory anytime.",
   "一键导入到 Kioku": "Import to Kioku",
   "已导入 {imported} 条，跳过 {skipped} 条，失败 {failed} 条。": "Imported {imported}, skipped {skipped}, failed {failed}.",

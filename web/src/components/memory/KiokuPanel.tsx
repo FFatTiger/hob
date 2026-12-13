@@ -138,7 +138,7 @@ export function KiokuPanel({ config, selected, busy, setBusy, onConfig, onReload
 
   useEffect(() => {
     setMigrateResult(null);
-  }, [config.kioku.baseUrl]);
+  }, [config.kioku.baseUrl, config.localMemory.incomplete]);
 
   // 组件卸载时标记卸载状态，并取消仍在等待中的设备授权流程
   useEffect(() => {

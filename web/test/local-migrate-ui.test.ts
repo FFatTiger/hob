@@ -107,3 +107,14 @@ it("提交后摘要读不完整时不展示过期成功提示或原始异常", a
   expect(await button.isDisabled()).toBe(true);
   expect(await page.locator("body").innerText()).not.toContain("Imported 1");
 });
+
+it.each([
+  ["backup_checksum_failed", /backup checksum.*Keep/, /备份校验失败.*保留/],
+  ["entry_too_large", /50000-character limit.*split/, /50000 字符.*拆分/],
+] as const)("%s 阻止导入并按界面语言提示恢复操作", async (incompleteCode, en, zh) => {
+  const summary = { hasEntries: true, entryCount: 1, migratedCount: 0, remainingCount: 1, incomplete: true, incompleteCode };
+  expect(await (await open(summary)).isDisabled()).toBe(true);
+  expect(await page.locator("body").innerText()).toMatch(en);
+  expect(await (await open(summary, "zh-CN")).isDisabled()).toBe(true);
+  expect(await page.locator("body").innerText()).toMatch(zh);
+});

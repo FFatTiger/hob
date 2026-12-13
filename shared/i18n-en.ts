@@ -19,6 +19,7 @@ export const EN: Record<string, TranslationEntry> = {
   "主题": "Theme",
   "定时任务": "Schedules",
   "设置": "Settings",
+  "有待导入的记忆超过单条 {max} 字符上限，已暂停导入。请先备份 MEMORY.md，再拆分长条目并刷新。": "Import paused. A pending entry exceeds the {max}-character limit. Back up MEMORY.md, split the long entry and refresh.",
   "MEMORY.md 超过 {limit} MiB，无法导入。请先备份，再拆分文件并刷新。": "MEMORY.md exceeds the {limit} MiB import limit. Back it up, split the file and refresh.",
   "旧版记忆备份超过 {limit} MiB，无法核对导入历史。请保留原备份，联系管理员。": "The legacy memory backup exceeds {limit} MiB, so import history cannot be verified. Keep the original backup and contact your administrator.",
   "无法完整读取 MEMORY.md。请检查文件和读取权限后刷新。": "Could not read all of MEMORY.md. Check the file and its read permissions, then refresh.",

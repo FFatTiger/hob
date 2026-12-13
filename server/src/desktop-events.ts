@@ -53,17 +53,22 @@ export class DesktopEvents {
   }
 
   emit() {
-    const maxScreens = this.runtime.desktopScreens.maxScreens();
-    const capabilities = this.runtime.desktopScreens.capabilities();
-    this.runtime.bus.emit({
-      type: "desktop-screens",
-      screens: this.screens,
-      catalog: this.runtime.desktopScreens.catalog(),
-      users: desktopScreenUsers(this.runtime),
-      connected: this.connected,
-      ...(maxScreens !== undefined ? { maxScreens } : {}),
-      ...(capabilities !== undefined ? { capabilities } : {}),
-    });
+    // 推送屏幕状态是旁路：某个助手的资料读不出来（比如 profile.json 坏了）时记日志，不连带打断调用方（关机、连接、审批事件）
+    try {
+      const maxScreens = this.runtime.desktopScreens.maxScreens();
+      const capabilities = this.runtime.desktopScreens.capabilities();
+      this.runtime.bus.emit({
+        type: "desktop-screens",
+        screens: this.screens,
+        catalog: this.runtime.desktopScreens.catalog(),
+        users: desktopScreenUsers(this.runtime),
+        connected: this.connected,
+        ...(maxScreens !== undefined ? { maxScreens } : {}),
+        ...(capabilities !== undefined ? { capabilities } : {}),
+      });
+    } catch (error) {
+      console.error(`云桌面屏幕状态推送失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   get connected() { return this.open; }

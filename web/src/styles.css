@@ -345,7 +345,7 @@ button.hob-row { cursor: pointer; }
 @media (max-width: 700px) {
   .desktop-bar { gap: var(--sp-2); padding: var(--sp-4); padding-top: max(8px, env(safe-area-inset-top)); flex-wrap: wrap; }
   .desktop-open { max-width: 85px; }
-  .desktop-note { display: none; }
+  .desktop-note:not([role="alert"]) { display: none; }
   .desktop-stage { padding: 0; }
   .desktop-frame { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
 }

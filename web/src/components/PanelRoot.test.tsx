@@ -360,3 +360,45 @@ it("单屏助手零打扰不显示切换条；多屏助手显示胶囊切换条�
   expect(multiAsleepHtml).toContain('class="now-asleep-row"');
   expect(multiAsleepHtml).toContain("云桌面 · 主屏");
 });
+
+it("右栏屏幕开启「保持运行」且无任务活跃时简洁显示保持运行；有任务活跃时优先显示活跃状态", () => {
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", keepRunning: true },
+    ],
+    screens: [
+      { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, keepRunning: true },
+    ],
+    users: {},
+    connected: true,
+  };
+  const primaryKeepHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(primaryKeepHtml).toContain('class="now-live-text">保持运行</span>');
+  expect(primaryKeepHtml).not.toContain('class="now-live-text">空闲</span>');
+
+  // 独立登录长期屏开启保持运行且无任务活跃：显示「独立登录 · 保持运行」
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+      { id: "sc-demo01", assistantId: "hob", kind: "named", name: "项目演示后台", loginIsolation: "isolated", keepRunning: true },
+    ],
+    screens: [
+      { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null },
+      { id: "sc-demo01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, keepRunning: true },
+    ],
+    users: {},
+    connected: true,
+  };
+  const isolatedKeepHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(isolatedKeepHtml).toContain('class="now-live-text">独立登录 · 保持运行</span>');
+
+  // 有活跃任务占用时优先显示「实时」而不覆盖活跃状态
+  data.desktop = {
+    ...data.desktop,
+    users: { "sc-demo01": [{ assistantId: "hob", place: {} }] },
+  };
+  const activeTaskHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(activeTaskHtml).toContain('class="now-live-text">独立登录 · 实时</span>');
+});

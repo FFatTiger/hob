@@ -699,9 +699,16 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
 
 /** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed，或 ?mock_desktop=multi。 */
 type DesktopScene = "none" | "ready" | "deployed" | "failed";
+export type DesktopMockVariant = "multi" | "keep" | "keep-legacy" | null;
+
+export function desktopMockVariant(): DesktopMockVariant {
+  const raw = new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop");
+  if (raw === "multi" || raw === "keep" || raw === "keep-legacy") return raw;
+  return null;
+}
 
 export function desktopMockMulti(): boolean {
-  return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop") === "multi";
+  return desktopMockVariant() === "multi";
 }
 
 function desktopMockLoginScreens(): boolean {
@@ -711,8 +718,17 @@ function desktopMockLoginScreens(): boolean {
 export function desktopMockScene(): DesktopScene {
   const value = new URLSearchParams(globalThis.location?.search ?? "").get("desktop");
   if (value === "ready" || value === "deployed" || value === "failed") return value;
-  if (desktopMockMulti() || desktopMockLoginScreens()) return "ready";
+  if (desktopMockVariant() !== null || desktopMockLoginScreens()) return "ready";
   return "none";
+}
+
+export function desktopMockKeepError(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop_keep_error") === "1";
+}
+
+export function desktopMockKeepDelayMs(): number {
+  const raw = Number(new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop_keep_delay") ?? "0");
+  return Number.isFinite(raw) && raw > 0 ? Math.min(5000, Math.floor(raw)) : 0;
 }
 
 const DESKTOP_HEALTH = {
@@ -725,6 +741,71 @@ const DESKTOP_HEALTH = {
 
 export function initialMockDesktopScreens(): DesktopScreensView {
   const scene = desktopMockScene();
+  const variant = desktopMockVariant();
+  const en = currentLocale() === "en";
+  if (variant === "keep") {
+    return {
+      screens: [
+        { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(2), keepRunning: false },
+        { id: "sc-demo01", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(1), isolated: true, ephemeral: false, keepRunning: true },
+        { id: "ep-task01", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(1), isolated: false, ephemeral: true, keepRunning: false },
+      ],
+      profiles: { hob: "hob", page: "page" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        {
+          id: "sc-demo01",
+          assistantId: "hob",
+          kind: "named",
+          name: en ? "Staging Console" : "项目演示后台",
+          purpose: en ? "Long-lived console screen with isolated sign-in" : "维护开源项目演示站点的独立后台账号",
+          loginIsolation: "isolated",
+          keepRunning: true,
+          createdAt: minsAgo(120),
+        },
+        {
+          id: "ep-task01",
+          assistantId: "hob",
+          kind: "ephemeral",
+          name: en ? "Docs Audit" : "文档站核查",
+          loginIsolation: "shared",
+          owner: { kind: "job", jobId: "job-multi-ephemeral", title: en ? "Audit docs site" : "核查开源文档站演示页" },
+          createdAt: minsAgo(3),
+        },
+        { id: "page", assistantId: "page", kind: "primary", loginIsolation: "shared" },
+      ],
+      users: {
+        "ep-task01": [{ assistantId: "hob", jobId: "job-multi-ephemeral", place: {} }],
+      },
+      connected: scene !== "failed",
+      maxScreens: 6,
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-keep-running"],
+    };
+  }
+  if (variant === "keep-legacy") {
+    return {
+      screens: [
+        { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(2) },
+        { id: "sc-legacy01", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(5), isolated: false, ephemeral: false },
+      ],
+      profiles: { hob: "hob" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        {
+          id: "sc-legacy01",
+          assistantId: "hob",
+          kind: "named",
+          name: en ? "Legacy Screen" : "旧版演示屏",
+          loginIsolation: "shared",
+          createdAt: minsAgo(60),
+        },
+      ],
+      users: {},
+      connected: scene !== "failed",
+      maxScreens: 6,
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
+    };
+  }
   if (desktopMockMulti() || desktopMockLoginScreens()) {
     return {
       screens: [
@@ -6572,6 +6653,37 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
       }
       return { ok: true as const, remoteDeleted: true };
+    },
+    setDesktopScreenKeepRunning: async (screenId, keepRunning) => {
+      const delay = desktopMockKeepDelayMs();
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (desktopMockKeepError()) {
+        throw new ApiError(502, "云桌面服务暂时无响应，未更改保持运行状态。");
+      }
+      if (!mockDesktopState.connected) {
+        throw new ApiError(502, "云桌面当前未连接，请稍后重试。");
+      }
+      if (!mockDesktopState.capabilities?.includes("screen-keep-running")) {
+        throw new ApiError(409, "当前云桌面镜像版本不支持屏幕保持运行，请升级 hob-desktop 镜像。");
+      }
+      const target = mockDesktopState.catalog.find((item) => item.id === screenId);
+      if (!target) throw new ApiError(404, "屏幕不存在。");
+      if (target.kind === "ephemeral") throw new ApiError(409, "临时屏幕不允许开启保持运行。");
+      mockDesktopState = {
+        ...mockDesktopState,
+        catalog: mockDesktopState.catalog.map((item) =>
+          item.id === screenId
+            ? { ...item, ...(keepRunning ? { keepRunning: true } : { keepRunning: undefined }) }
+            : item,
+        ),
+        screens: mockDesktopState.screens.map((item) =>
+          item.id === screenId ? { ...item, keepRunning } : item,
+        ),
+      };
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      return { screenId, keepRunning };
     },
     desktopScreenFiles: async (screenId, opts = {}) => {
       const exists = mockDesktopState.catalog.some((item) => item.id === screenId);

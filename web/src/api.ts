@@ -32,6 +32,7 @@ import type {
   CleanupRunResult,
   DiscoveredModels,
   Draft,
+  DesktopScreenKeepRunningResult,
   DesktopScreenUser,
   DesktopScreensView,
   DesktopView,
@@ -315,6 +316,7 @@ export interface HobApi {
   desktop(): Promise<DesktopView>;
   desktopScreens(): Promise<DesktopScreensView>;
   deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }>;
+  setDesktopScreenKeepRunning(screenId: string, keepRunning: boolean): Promise<DesktopScreenKeepRunningResult>;
   desktopScreenFiles(screenId: string, opts?: DesktopScreenFilesQuery): Promise<DesktopScreenFileList>;
   uploadDesktopScreenFile(screenId: string, file: File, opts?: DesktopScreenFileUploadOptions): Promise<DesktopScreenFileUploadResult>;
   desktopScreenFileDownloadUrl(screenId: string, relPath: string): string;
@@ -621,6 +623,11 @@ export const realApi: HobApi = {
     req<{ ok: true; remoteDeleted: boolean }>(
       `/api/desktop/screens/${encodeURIComponent(id)}${client ? `?client=${encodeURIComponent(client)}` : ""}`,
       { method: "DELETE" },
+    ),
+  setDesktopScreenKeepRunning: (screenId, keepRunning) =>
+    req<DesktopScreenKeepRunningResult>(
+      `/api/desktop/screens/${encodeURIComponent(screenId)}/keep-running`,
+      json({ screenId, keepRunning }, "PUT"),
     ),
   desktopScreenFiles: (screenId, opts = {}) => {
     const params = new URLSearchParams();

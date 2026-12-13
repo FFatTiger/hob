@@ -760,6 +760,30 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return desktopErr(c, error, 502);
     }
   });
+  app.put("/api/desktop/screens/:id/keep-running", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const body = await readJsonObject(c);
+    if (body.screenId !== undefined && body.screenId !== id) {
+      return c.json({ error: "请求体与路径中的屏幕 ID 不一致。", code: "screen_mismatch" }, 400);
+    }
+    if (typeof body.keepRunning !== "boolean") {
+      return c.json({ error: "keepRunning 须为布尔值。", code: "bad_request" }, 400);
+    }
+    try {
+      const result = await runtime.desktopScreens.setScreenKeepRunning(id, body.keepRunning, c.req.raw.signal);
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof DesktopScreenError) {
+        return c.json({ error: error.message, code: error.code }, error.status as 400);
+      }
+      if (error instanceof DesktopHttpError) {
+        const status = [400, 403, 404, 409, 429].includes(error.status) ? error.status : 502;
+        return c.json({ error: error.detail || error.message, ...(error.code ? { code: error.code } : {}) }, status as 400);
+      }
+      return desktopErr(c, error, 502);
+    }
+  });
   app.delete("/api/desktop/screens/:id", async (c) => {
     const id = c.req.param("id");
     if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);

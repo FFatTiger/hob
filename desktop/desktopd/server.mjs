@@ -58,6 +58,7 @@ const CAPABILITIES = [
   "screen-isolation",
   "screen-ephemeral",
   "screen-files",
+  "screen-keep-running",
   "screen-proxy",
   "screen-locale",
   "system-packages",
@@ -819,7 +820,11 @@ function readScreenMeta(id) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.version !== SCREEN_META_VERSION || typeof raw.isolated !== "boolean" || typeof raw.ephemeral !== "boolean") {
     throw new HttpError(500, "bad_screen_meta", `屏幕元数据格式不对：${metaFile}`);
   }
+  if (raw.keepRunning !== undefined && typeof raw.keepRunning !== "boolean") {
+    throw new HttpError(500, "bad_screen_meta", `屏幕元数据 keepRunning 字段格式不对：${metaFile}`);
+  }
   const title = raw.title === undefined || raw.title === null ? null : (typeof raw.title === "string" ? normalizeTitle(raw.title) : null);
+  const keepRunning = raw.ephemeral ? false : raw.keepRunning === true;
   let timezone = null;
   if (raw.timezone !== undefined && raw.timezone !== null) {
     if (typeof raw.timezone !== "string" || !validTimezone(raw.timezone)) {
@@ -847,7 +852,7 @@ function readScreenMeta(id) {
   }
   const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : null;
   const stoppedAt = typeof raw.stoppedAt === "string" ? raw.stoppedAt : null;
-  return { version: SCREEN_META_VERSION, isolated: raw.isolated, ephemeral: raw.ephemeral, title, timezone, lang, proxy, createdAt, stoppedAt };
+  return { version: SCREEN_META_VERSION, isolated: raw.isolated, ephemeral: raw.ephemeral, keepRunning, title, timezone, lang, proxy, createdAt, stoppedAt };
 }
 
 function readScreenMetaSafe(id) {
@@ -862,13 +867,15 @@ function readScreenMetaSafe(id) {
 function writeScreenMeta(id, meta) {
   const { metaFile } = resolveSafeMetaFile(id);
   fs.mkdirSync(SCREEN_META_DIR, { recursive: true, mode: 0o700 });
+  const ephemeral = Boolean(meta.ephemeral);
   const timezone = typeof meta.timezone === "string" && meta.timezone ? meta.timezone : null;
   const lang = typeof meta.lang === "string" && meta.lang ? meta.lang : null;
   const proxy = meta.proxy ? cloneProxyInfo(meta.proxy) : null;
   const record = {
     version: SCREEN_META_VERSION,
     isolated: Boolean(meta.isolated),
-    ephemeral: Boolean(meta.ephemeral),
+    ephemeral,
+    keepRunning: ephemeral ? false : Boolean(meta.keepRunning),
     title: normalizeTitle(meta.title),
     ...(timezone ? { timezone } : {}),
     ...(lang ? { lang } : {}),
@@ -900,6 +907,10 @@ function parseStartOptions(body) {
   if (Object.hasOwn(body, "ephemeral") && body.ephemeral !== undefined) {
     if (typeof body.ephemeral !== "boolean") throw new HttpError(400, "bad_request", "ephemeral 须为布尔值");
     opts.ephemeral = body.ephemeral;
+  }
+  if (Object.hasOwn(body, "keepRunning") && body.keepRunning !== undefined) {
+    if (typeof body.keepRunning !== "boolean") throw new HttpError(400, "bad_request", "keepRunning 须为布尔值");
+    opts.keepRunning = body.keepRunning;
   }
   if (Object.hasOwn(body, "title") && body.title !== undefined) {
     if (body.title !== null && typeof body.title !== "string") throw new HttpError(400, "bad_request", "title 须为字符串或 null");
@@ -997,8 +1008,17 @@ function prepareScreenMeta(id, opts = {}) {
 
   const isolated = existingMeta ? existingMeta.isolated : (running ? Boolean(running.isolated) : (opts.isolated ?? false));
   const ephemeral = existingMeta ? existingMeta.ephemeral : (running ? Boolean(running.ephemeral) : (opts.ephemeral ?? false));
+  if (ephemeral && opts.keepRunning === true) {
+    throw new HttpError(409, "ephemeral_keep_running_forbidden", "临时屏幕不允许开启保持运行");
+  }
+  const keepRunning = ephemeral
+    ? false
+    : opts.keepRunning !== undefined
+      ? opts.keepRunning
+      : existingMeta
+        ? Boolean(existingMeta.keepRunning)
+        : Boolean(running?.keepRunning);
   const title = opts.hasTitle ? opts.title : (existingMeta ? existingMeta.title : (running ? running.title : null));
-
   const currentTimezone = running ? running.metaTimezone : (existingMeta ? existingMeta.timezone : null);
   const currentLang = running ? running.metaLang : (existingMeta ? existingMeta.lang : null);
   const currentProxy = running ? running.proxyInfo : (existingMeta ? existingMeta.proxy : null);
@@ -1049,6 +1069,7 @@ function prepareScreenMeta(id, opts = {}) {
   const shouldPersist = Boolean(existingMeta)
     || opts.isolated !== undefined
     || opts.ephemeral !== undefined
+    || opts.keepRunning !== undefined
     || opts.hasTitle
     || timezone !== null
     || lang !== null
@@ -1057,6 +1078,7 @@ function prepareScreenMeta(id, opts = {}) {
   return {
     isolated,
     ephemeral,
+    keepRunning,
     title,
     timezone,
     lang,
@@ -1070,6 +1092,7 @@ function prepareScreenMeta(id, opts = {}) {
       return writeScreenMeta(id, {
         isolated,
         ephemeral,
+        keepRunning,
         title,
         timezone,
         lang,
@@ -1086,6 +1109,7 @@ function screenList() {
     const s = screens.get(id);
     const meta = readScreenMetaSafe(id);
     const appSummary = appManager.screenAppsSummary(id);
+    const ephemeral = !!(s?.ephemeral ?? meta?.ephemeral);
     const timezone = s ? s.metaTimezone : (meta?.timezone ?? null);
     const lang = s ? s.metaLang : (meta?.lang ?? null);
     const proxy = s ? s.proxyInfo : (meta?.proxy ?? null);
@@ -1096,7 +1120,8 @@ function screenList() {
       viewers: s?.viewers || 0,
       lastActiveAt: s?.lastActiveAt || null,
       isolated: !!(s?.isolated ?? meta?.isolated),
-      ephemeral: !!(s?.ephemeral ?? meta?.ephemeral),
+      ephemeral,
+      keepRunning: ephemeral ? false : Boolean(s?.keepRunning ?? meta?.keepRunning),
       ...(timezone ? { timezone } : {}),
       ...(lang ? { lang } : {}),
       ...(proxy ? { proxy: cloneProxyInfo(proxy) } : {}),
@@ -1176,8 +1201,11 @@ function ensureScreen(id, reqTz = null, opts = {}) {
     if (normalizedReqTz) existing.requestTimezone = normalizedReqTz;
     existing.timezone = existing.metaTimezone || existing.requestTimezone || TZ;
     const titleChanged = existing.title !== plan.title;
+    const keepChanged = Boolean(existing.keepRunning) !== Boolean(plan.keepRunning);
     existing.title = plan.title;
-    if (!existing.starting && (titleChanged || (opts.hasTitle && !existing.metaPersisted))) {
+    existing.keepRunning = plan.keepRunning;
+    if (keepChanged && existing.starting) existing.forcePersist = true;
+    if (!existing.starting && (titleChanged || keepChanged || ((opts.hasTitle || opts.keepRunning !== undefined) && !existing.metaPersisted))) {
       try {
         if (plan.persist()) existing.metaPersisted = true;
       } catch (e) {
@@ -1185,6 +1213,7 @@ function ensureScreen(id, reqTz = null, opts = {}) {
       }
     }
     touch(existing);
+    if (keepChanged) publish();
     return existing.ready;
   }
   if (screens.size >= MAX_SCREENS) return Promise.reject(new HttpError(429, "too_many_screens", "屏幕数量已达上限"));
@@ -1210,10 +1239,12 @@ function ensureScreen(id, reqTz = null, opts = {}) {
     proxyUrlDigest: plan.proxyUrlDigest,
     starting: true,
     metaPersisted: false,
+    forcePersist: false,
     hadExistingMeta: Boolean(plan.existingMeta),
     previousMeta: plan.existingMeta ? { ...plan.existingMeta, proxy: cloneProxyInfo(plan.existingMeta.proxy) } : null,
     isolated: plan.isolated,
     ephemeral: plan.ephemeral,
+    keepRunning: plan.keepRunning,
     title: plan.title,
     filesDir: screenFilesRoot(DATA_DIR, id),
     children: new Set(),
@@ -1269,10 +1300,11 @@ function ensureScreen(id, reqTz = null, opts = {}) {
       s.proxyBridgeClosed = false;
     }
 
-    if (plan.shouldPersist) {
+    if (plan.shouldPersist || s.forcePersist) {
       writeScreenMeta(id, {
         isolated: s.isolated,
         ephemeral: s.ephemeral,
+        keepRunning: s.keepRunning,
         title: s.title,
         timezone: s.metaTimezone,
         lang: s.metaLang,
@@ -1412,6 +1444,7 @@ setInterval(() => {
       && !s.viewers
       && !s.cdpClients
       && !s.activeRequests
+      && !s.keepRunning
       && appManager.managedAppsRunningCount(s.id) === 0
       && Date.now() - Date.parse(s.lastActiveAt) >= IDLE_MS
     ) {
@@ -2013,6 +2046,7 @@ const server = http.createServer(async (req, res) => {
   const execRoute = /^\/api\/screens\/([^/]+)\/exec(?:\/([^/]+)\/kill)?$/.exec(pathname);
   const filesRoute = /^\/api\/screens\/([^/]+)\/files(?:\/content)?$/.exec(pathname);
   const windowRoute = matchWindowRoute(pathname);
+  const keepRunningRoute = /^\/api\/screens\/([^/]+)\/keep-running$/.exec(pathname);
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
   const deleteRoute = /^\/api\/screens\/([^/]+)$/.exec(pathname);
   const packageDeleteRoute = /^\/api\/packages\/([^/]+)$/.exec(pathname);
@@ -2143,6 +2177,86 @@ const server = http.createServer(async (req, res) => {
       const result = await packageManager.removePackage(pkgName, { uninstall });
       return sendJson(res, 200, result);
     }
+    if (req.method === "PUT" && keepRunningRoute) {
+      if (!isMaster) throw new HttpError(401, "unauthorized", "仅限总令牌访问");
+      const id = keepRunningRoute[1];
+      if (!PROFILE_RE.test(id)) throw new HttpError(400, "bad_profile", "无效的屏幕 ID");
+      if (deletingScreens.has(id)) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+      const body = await readJson(req);
+      requestSecrets = extractRawProxySecrets(body);
+      if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.keepRunning !== "boolean") {
+        throw new HttpError(400, "bad_request", "keepRunning 须为布尔值");
+      }
+      if (Object.hasOwn(body, "proxyUrl")) {
+        throw new HttpError(400, "invalid_proxy", "PUT /keep-running 仅保存脱敏元信息，不接受 proxyUrl");
+      }
+      const options = parseStartOptions(body);
+      const prevLock = metaUpdatingScreens.get(id);
+      let releaseLock;
+      const myLock = new Promise((resolve) => { releaseLock = resolve; });
+      const chained = (prevLock ? prevLock.catch(() => {}) : Promise.resolve()).then(() => myLock);
+      metaUpdatingScreens.set(id, chained);
+      try {
+        if (prevLock) await prevLock.catch(() => {});
+        if (deletingScreens.has(id)) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+        const running = screens.get(id);
+        if (running?.stopping) throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止`);
+        const { exists: profileExists } = resolveSafeProfileDir(id);
+        const existingMeta = readScreenMeta(id);
+        if (existingMeta) {
+          if (options.isolated !== undefined && options.isolated !== existingMeta.isolated) {
+            throw new HttpError(409, "screen_isolation_mismatch", `屏幕 ${id} 的登录隔离模式已固定，不能更改`);
+          }
+          if (options.ephemeral !== undefined && options.ephemeral !== existingMeta.ephemeral) {
+            throw new HttpError(409, "screen_ephemeral_mismatch", `屏幕 ${id} 的临时属性已固定，不能更改`);
+          }
+        } else if (profileExists || running) {
+          const currentIsolated = running ? Boolean(running.isolated) : false;
+          const currentEphemeral = running ? Boolean(running.ephemeral) : false;
+          if (options.isolated !== undefined && options.isolated !== currentIsolated) {
+            throw new HttpError(409, "screen_isolation_mismatch", `屏幕 ${id} 已是共享屏幕，不能改为独立登录`);
+          }
+          if (options.ephemeral !== undefined && options.ephemeral !== currentEphemeral) {
+            throw new HttpError(409, "screen_ephemeral_mismatch", `屏幕 ${id} 的临时属性已固定，不能更改`);
+          }
+        }
+        const isolated = existingMeta ? existingMeta.isolated : (running ? Boolean(running.isolated) : (options.isolated ?? false));
+        const ephemeral = existingMeta ? existingMeta.ephemeral : (running ? Boolean(running.ephemeral) : (options.ephemeral ?? false));
+        if (ephemeral) {
+          throw new HttpError(409, "ephemeral_keep_running_forbidden", "临时屏幕不允许开启保持运行");
+        }
+        const title = options.hasTitle ? options.title : (existingMeta ? existingMeta.title : (running?.title ?? null));
+        // 保留已保存或运行中的代理、时区、语言环境；仅当磁盘与运行态均尚无环境记录时，才写入调用方提供的脱敏初始环境
+        const timezone = running ? running.metaTimezone : (existingMeta ? existingMeta.timezone : (options.hasTimezone ? options.timezone : null));
+        const lang = running ? running.metaLang : (existingMeta ? existingMeta.lang : (options.hasLang ? options.lang : null));
+        const proxy = running ? running.proxyInfo : (existingMeta ? existingMeta.proxy : (options.hasProxy ? cloneProxyInfo(options.proxy) : null));
+        if (proxy && !isolated) {
+          throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理");
+        }
+        const updated = writeScreenMeta(id, {
+          isolated,
+          ephemeral: false,
+          keepRunning: options.keepRunning,
+          title,
+          timezone,
+          lang,
+          proxy,
+          createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
+          stoppedAt: running ? null : (existingMeta?.stoppedAt ?? null),
+        });
+        if (running && !running.stopping) {
+          running.keepRunning = updated.keepRunning;
+          running.title = updated.title;
+          // 关闭保持运行时重置活跃时间，从此刻起恢复正常空闲回收，不立即杀进程
+          if (!updated.keepRunning) touch(running);
+        }
+        publish();
+        return sendJson(res, 200, { id, keepRunning: updated.keepRunning });
+      } finally {
+        releaseLock();
+        if (metaUpdatingScreens.get(id) === chained) metaUpdatingScreens.delete(id);
+      }
+    }
     if (req.method === "PATCH" && metaRoute) {
       const id = metaRoute[1];
       if (!PROFILE_RE.test(id)) throw new HttpError(400, "bad_profile", "无效的屏幕 ID");
@@ -2257,6 +2371,7 @@ const server = http.createServer(async (req, res) => {
         const updated = writeScreenMeta(id, {
           isolated,
           ephemeral,
+          keepRunning: ephemeral ? false : (existingMeta ? Boolean(existingMeta.keepRunning) : Boolean(liveAfter?.keepRunning ?? running?.keepRunning)),
           title,
           timezone: nextTimezone,
           lang: nextLang,

@@ -29,18 +29,19 @@
    - 若要离开后让软件继续运行，在主屏或长期屏点「更多」→「保持运行」。默认关闭。开启后整块屏幕免于闲置休眠，运行时占用一个屏幕名额。软件无需登记，意外退出也不会因此自动重启。关闭开关会重新计算闲置时间，不会立即停止程序。临时屏不支持这个开关。
    - 每屏文件在 `/data/files/<id>/`，下载进 `downloads/`，上传到 `inbox/`。默认单文件 100 MiB（`DESKTOP_MAX_FILE_BYTES`）、每屏 1 GiB（`DESKTOP_MAX_SCREEN_FILES_BYTES`），同名自动加序号，不接受文件夹或符号链接。剪贴板和中文粘贴上限 512 KB。
 3. **填写登录、独立登录、两步验证与通行密钥**
-   - Hob 核对域名后出批准卡；同时开着多个标签页或弹出窗口时，会按目标网站域名先匹配对应页面。有多个账号时按条目名和文件夹选，没存过就用录入卡。扫码或第三方登录点「去登录」，接管后登完点「完成」。
+   - Hob 核对域名后出批准卡；同时开着多个标签页或弹出窗口时，会按目标网站域名先匹配对应页面。有多个账号时按条目名和文件夹选，没存过就用录入卡。扫码或第三方登录点「去登录」，接管后登完点「完成」。云桌面的 Chrome 不再保存、不再代填密码，登录走 Hob 的密码库。
    - 默认共享登录的屏幕每 5 秒同步 Cookie，支持「这个网站以后都允许」。**独立登录**创建后不可改、跳过双向同步、不继承永久允许，密码/验证码/通行密钥卡均隐藏并拒收「以后都允许」，只给「不允许」「这次允许」「我自己登录」，同屏同账号同站点保留 10 分钟内短时两步复用。
    - 在「插件 → 密码管理插件」里，默认关闭「代填两步验证码」与「使用通行密钥」。开启后可代填验证码或临时挂载通行密钥（批准后仅挂 2 分钟），配合 `save_2fa_secret` 与 `add_passkey`。
 
 ## 助手能代办什么
 
-- 开启「执行命令」后，用 `playwright-cli` 接续网页；遇到浏览器原生弹窗（DOM 外），输出尾部会附带提示，并用 `desktop_browser_ui` 处理：`action="inspect"` 查看待选 FedCM、权限状态、摄像头/麦克风数量与通行密钥指引；`action="request_fedcm"` / `action="request_permission"` / `action="request_http_auth"` 先出批准卡（密码不经模型），批准后由 Hob 经 CDP `FedCm`、`Browser.setPermission`、`Fetch.continueWithAuth` 执行（`action="dismiss_fedcm"` 直接关闭）。JS 对话框用 `dialog-accept`，普通文件框用 `upload`（读 Hob 本机路径，容器文件先用 `desktop_files` 拉回）；`showOpenFilePicker()` 受 CDP 拦截限制不支持自动传文件；网站已弹出「插入安全密钥」后不能中途注认证器，需关闭或刷新再走 `login` / `add_passkey` 预挂。用 `desktop_window`、`desktop_screenshot` 和 `desktop_action` 管理窗口、裁剪截图及定向输入（非 ASCII 自动粘贴）。
-- `desktop_exec` 在当前屏跑命令（绑 `DISPLAY`，默认 `/data/home`，1–600 秒，单流 128 KiB）。`desktop_app` 托管非浏览器图形程序，支持日志、启停、退避重启；长期屏可自启，临时屏仅一次性运行。
-- `desktop_files` 支持 `list`、`push`、`pull`（需「修改文件」）、`delete`。`start_job` 的 `desktop` 可指定屏；任务可切同助手长期屏或管自有临时屏，删长期屏先发确认卡并永久清空登录态与文件。
-- 主屏沿用默认环境；建屏可设 IANA 时区、BCP 47 语言及出口代理（`desktop_screen(action="create", proxy_preset="office")` 或无认证 `proxy`，自动启独立登录，仅浏览器及遵循代理变量的程序生效）。临时屏环境固定，空闲长期屏可用 `desktop_screen(action="update")` 修改（传 `null` 恢复默认，空串忽略）。
-- 禁「执行命令」后仅留分屏、文件和登录交接；接管时桌面操作暂停。助手/任务 `bash` 脚本仅可调 `desktop_files`，定时检查与 Hob 应用无桌面工具。
-- 登录用 `login`，注册改密用 `fill_new_password`。主助手用 `show_settings` 查配置、`update_settings(area="desktop", changes={proxyPresets: [...]})` 存无凭据预设；需认证时用 `request_secret(area="desktop", field="proxy:<预设id>", reason="…")` 收账密，不经聊天或参数。
+- 开启「执行命令」后，用 `playwright-cli` 接续当前网页。用 `desktop_window`、`desktop_screenshot` 和 `desktop_action` 管理窗口、裁剪截图及定向输入，非 ASCII 文字自动粘贴。
+- 遇到浏览器原生界面（FedCM 联合登录弹窗、网页权限授权、HTTP 基本认证）用 `desktop_browser_ui` 查看或发起批准卡，批准后由 Hob 经 CDP 执行；批准卡是让用户知情、替用户点选的入口，并非技术安全边界（`playwright-cli run-code` 仍可直连 CDP）。权限授权由当前会话持有，空闲约 15 分钟或浏览器断开即失效。JS 对话框用 `dialog-accept`，普通文件框用 `upload`（容器文件先用 `desktop_files` 拉回）；`showOpenFilePicker()` 受 CDP 拦截不支持自动传文件；网站弹出安全密钥框后需关闭或刷新再走 `login` / `add_passkey` 预挂认证器。
+- `desktop_exec` 在当前屏执行命令（跟随 `DISPLAY`，默认目录 `/data/home`，默认 60 秒，可选 1–600 秒，单流 128 KiB）。`desktop_app` 托管非浏览器图形程序，可查最近 500 行日志、启停、退避重启。长期屏支持自启，临时屏只跑一次性程序（`autostart=false`、`restart="never"`）。
+- `desktop_files` 支持 `list`、`push`、`pull`、`delete`。拉回文件需「修改文件」权限。`start_job` 的 `desktop` 可指定屏幕。任务可用 `desktop_screen` 切到同助手已有长期屏，只能创建和关闭自有临时屏。删除长期屏时，助手先发确认卡。确认后，屏内的浏览器登录状态、标签页和收件箱、下载目录中的文件都会永久删除。请先下载需要的文件。
+- 主屏沿用默认环境。创建屏幕时可选 IANA 时区、BCP 47 语言及代理，如 `desktop_screen(action="create", kind="ephemeral", timezone="Asia/Tokyo", lang="ja-JP", proxy_preset="office")`。也可改用无认证地址 `proxy`。代理要求独立登录，建屏时自动启用。只有浏览器和遵循代理变量的程序会使用代理。临时屏环境固定，助手可用 `desktop_screen(action="update")` 修改空闲长期屏，某项传 `null` 就清除这一项，回到默认；传空字符串会当成没填。
+- 禁「执行命令」后仅保留分屏、文件和登录交接。接管时桌面操作暂停。助手和任务的 `bash` 脚本只能调用 `desktop_files` 这一个桌面工具。定时检查脚本和 Hob 应用均无桌面工具或浏览器环境。
+- 登录用 `login`，注册或改密用 `fill_new_password`。主助手先用 `show_settings` 查配置。部署锁定连接地址时仍可改 `desktop.proxyPresets`。用 `update_settings(area="desktop", changes={proxyPresets: [...]})` 保存完整的无凭据预设列表。需认证时用 `request_secret(area="desktop", field="proxy:<预设id>", reason="…")` 请用户在卡片里填账密，勿写进聊天、地址或工具参数。
 
 ## 常见情况
 

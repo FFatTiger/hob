@@ -6,6 +6,7 @@ import { BrandIcon } from "../brand-icons.tsx";
 import type { Brand } from "../brand-recognition.ts";
 import { SetNavHead, UpdateDot } from "./SettingsParts.tsx";
 import { Icon, type IconName } from "../icons.tsx";
+import { appUrl } from "../base-url.ts";
 import { prefersReducedMotion } from "../motion.ts";
 import { fmtWhen } from "../util.ts";
 import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installMarketApp, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openApp, openPlugins, uploadPluginZip, useApp, MOCK, type PluginPage } from "../store.ts";
@@ -50,7 +51,7 @@ export function PluginIcon({ name: _name, id, manifest, source }: { name: string
   const [failed, setFailed] = useState(false);
   const hob = hobExtension(manifest);
   const mockBrand = MOCK && typeof manifest.mockBrand === "string" ? manifest.mockBrand : "";
-  const src = MOCK && typeof manifest.mockIcon === "string" ? manifest.mockIcon : typeof hob?.icon === "string" ? `/api/plugins/${encodeURIComponent(id)}/icon${source ? `?source=${encodeURIComponent(source)}` : ""}` : "";
+  const src = MOCK && typeof manifest.mockIcon === "string" ? appUrl(manifest.mockIcon) : typeof hob?.icon === "string" ? appUrl(`api/plugins/${encodeURIComponent(id)}/icon${source ? `?source=${encodeURIComponent(source)}` : ""}`) : "";
   if (mockBrand === "github" || mockBrand === "mem" || mockBrand === "key") {
     return <div className="plugin-icon plugin-icon-brand"><Icon name={mockBrand as IconName} size={22} /></div>;
   }

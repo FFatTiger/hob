@@ -3,6 +3,7 @@ import type { DesktopScreen, DesktopScreenKeepRunningResult, DesktopScreenMeta, 
 import { desktopMockKeepDelayMs, desktopMockKeepError, desktopMockScene, initialMockDesktopScreens } from "./mock.ts";
 import { realApi as api } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
+import { appUrl } from "./base-url.ts";
 import { t } from "../../shared/i18n.ts";
 
 export interface DesktopScreensSnapshot {
@@ -185,7 +186,7 @@ export function useDesktopScreens(): DesktopScreensSnapshot {
 }
 
 export async function startDesktopScreen(id: string): Promise<void> {
-  const response = await fetch(`/api/desktop/screens/${encodeURIComponent(id)}/start`, { method: "POST" });
+  const response = await fetch(appUrl(`api/desktop/screens/${encodeURIComponent(id)}/start`), { method: "POST" });
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { error?: string };
     throw new Error(body.error ?? t("无法启动屏幕。"));

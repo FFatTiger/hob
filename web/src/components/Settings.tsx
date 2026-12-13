@@ -10,6 +10,7 @@ import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
 import { Fragment, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
+import { appUrl } from "../base-url.ts";
 import type {
   AboutInfo,
   BackgroundSettings,
@@ -1090,7 +1091,7 @@ function PluginProviderIcon({ provider, models, size = 32 }: { provider: PluginP
   if (!MOCK && !failed) {
     return (
       <span className="brand-icon" style={{ width: size, height: size }}>
-        <img alt="" src={`/api/plugins/${encodeURIComponent(provider.pluginId)}/icon`} onError={() => setFailed(true)} />
+        <img alt="" src={appUrl(`api/plugins/${encodeURIComponent(provider.pluginId)}/icon`)} onError={() => setFailed(true)} />
       </span>
     );
   }

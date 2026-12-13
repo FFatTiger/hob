@@ -18,6 +18,7 @@ import { allFaces, faceById, type Face } from "../../../shared/faces.ts";
 import { t } from "../../../shared/i18n.ts";
 import { parseSprite } from "../../../shared/sprites.ts";
 import { faceSprite } from "../../../shared/faces.ts";
+import { appUrl } from "../base-url.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -440,10 +441,10 @@ export function GenCard({ run, series, sprite, onRetry }: {
     if (message) setError(message);
   };
   const product = (attempt: AvatarGenAttempt, key: StepKey): ReactNode => {
-    if (key === "image") return attempt.image ? <img className="gen-thumb" src={attempt.image.path} alt={t("出图的原图")} width={48} height={48} /> : attempt.error ? <span className="gen-text bad">{attempt.error}</span> : null;
+    if (key === "image") return attempt.image ? <img className="gen-thumb" src={appUrl(attempt.image.path)} alt={t("出图的原图")} width={48} height={48} /> : attempt.error ? <span className="gen-text bad">{attempt.error}</span> : null;
     if (key === "normalize") {
       return attempt.result?.kind === "pixel" ? <PixelPreview result={attempt.result} size={48} />
-        : attempt.result?.kind === "image" ? <img className="gen-thumb" src={attempt.result.src} alt={t("规整后的结果")} width={48} height={48} />
+        : attempt.result?.kind === "image" ? <img className="gen-thumb" src={appUrl(attempt.result.src)} alt={t("规整后的结果")} width={48} height={48} />
         : attempt.error ? <span className="gen-text bad">{attempt.error}</span> : null;
     }
     return attempt.checks ? <Checks checks={attempt.checks} /> : null;

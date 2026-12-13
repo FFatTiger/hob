@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#ffffff" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <link rel="manifest" id="manifest" href="/manifest.webmanifest?v=4" />
+    <link rel="manifest" id="manifest" href="./manifest.webmanifest?v=4" />
     <script>
       (() => {
         let theme = "system";
@@ -36,11 +36,11 @@
         document.querySelector('meta[name="theme-color"]').content = cssVar || (narrow ? (dark ? "#151516" : "#ffffff") : dark ? "#1b1b1d" : "#f6f6f4");
         // 装到主屏后，iOS 的状态栏和启动屏取 manifest 里的 theme_color / background_color，
         // 而 manifest 只有一份、不跟系统主题走，所以按当前主题换一份深色的。
-        if (dark) document.getElementById("manifest").href = "/manifest-dark.webmanifest?v=4";
+        if (dark) document.getElementById("manifest").href = "./manifest-dark.webmanifest?v=4";
       })();
     </script>
-    <link rel="icon" href="/icons/favicon-32.png?v=3" sizes="32x32" type="image/png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180.png?v=3" />
+    <link rel="icon" href="./icons/favicon-32.png?v=3" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png?v=3" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Hob" />
     <title>Hob</title>

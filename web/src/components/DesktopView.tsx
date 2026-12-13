@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { createPortal } from "react-dom";
 import RFB from "@novnc/novnc";
 import { Icon, type IconName } from "../icons.tsx";
+import { appUrl } from "../base-url.ts";
 import { copyText } from "../clipboard.ts";
 import { droppedFiles, isFileDrag } from "../dropped-files.ts";
 import { desktopMockScene } from "../mock.ts";
@@ -37,7 +38,7 @@ type FileBanner =
   | { kind: "done"; count: number; name: string; desktopPath: string; copyValue: string }
   | { kind: "error"; message: string; uploadedCount?: number; desktopPath?: string; copyValue?: string };
 
-const MOCK_SHOT = "/mock/desktop.jpg";
+const MOCK_SHOT = "mock/desktop.jpg";
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const DRAG_IDLE_MS = 1500;
 const BANNER_DISMISS_MS = 14_000;
@@ -97,7 +98,7 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
   return (
     <>
       <div className="desktop-canvas" ref={target} />
-      {MOCK ? <img className="desktop-shot" src={MOCK_SHOT} alt="" /> : null}
+      {MOCK ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
       {phase === "ready" ? null : <div className="now-msg">{phase === "connecting" ? t("正在连接云桌面…") : t("云桌面连接已断开，正在重连…")}</div>}
     </>
   );
@@ -442,9 +443,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       } else { setPhase("ready"); if (takeOver) setControl({ taken: true, mine: true }); }
       return;
     }
-    const release = () => fetch("/api/desktop/control", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen, action: "release" }) }).catch(() => undefined);
+    const release = () => fetch(appUrl("api/desktop/control"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen, action: "release" }) }).catch(() => undefined);
     const refresh = async () => {
-      const res = await fetch(`/api/desktop/control?client=${encodeURIComponent(id)}&screen=${encodeURIComponent(screen)}`);
+      const res = await fetch(appUrl(`api/desktop/control?client=${encodeURIComponent(id)}&screen=${encodeURIComponent(screen)}`));
       if (!res.ok) throw new Error(t("无法读取接管状态。"));
       const next = (await res.json()) as Control;
       owned = next.mine;
@@ -513,7 +514,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   }, [id, screen, attempt, takeOver, vanished]);
 
   async function send(action: "take" | "release", targetScreen = screen) {
-    const res = await fetch("/api/desktop/control", {
+    const res = await fetch(appUrl("api/desktop/control"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client: id, screen: targetScreen, action }),
@@ -524,7 +525,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       mine.current = data.mine;
       setControl(data);
     } else if (action === "take" && data.mine) {
-      void fetch("/api/desktop/control", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen: targetScreen, action: "release" }) });
+      void fetch(appUrl("api/desktop/control"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen: targetScreen, action: "release" }) });
     }
   }
 
@@ -573,7 +574,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     pressed.current.clear();
     const targetScreen = currentScreen.current;
     enqueueInput(async () => {
-      const res = await fetch("/api/desktop/paste", {
+      const res = await fetch(appUrl("api/desktop/paste"), {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ client: id, screen: targetScreen, text }),
       });
@@ -1112,7 +1113,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                 event.currentTarget.value = "";
               }}
             /> : null}
-            {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={MOCK_SHOT} alt="" /> : null}
+            {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
             {vanished ? (
               <div className="desktop-msg desktop-vanished" role="status">
                 <Icon name="info" size={22} />

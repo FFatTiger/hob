@@ -1414,6 +1414,65 @@ describe("本地记忆迁入预检与记账", () => {
     return { hob, dir, ledger, select, creates, summary, migrate };
   }
 
+  it("相同 ID 的不同正文按目标各导入一次，不合并同文不同来源，恢复旧版不重复导入", async () => {
+    const { hob, dir, select, creates, summary, migrate } = await migrationFixture();
+    try {
+      const write = (text: string) => writeFileSync(join(dir, "MEMORY.md"), [
+        "## Preferences",
+        "- 星期四 <!-- m:id=mem_other;status=active -->",
+        `- ${text} <!-- m:id=mem_edited;status=active -->`,
+      ].join("\n"));
+      write("星期三");
+      expect(await (await migrate()).json()).toMatchObject({ imported: 2 });
+      creates.length = 0;
+      write("星期四");
+      const before = await summary();
+      const changed = await (await migrate()).json();
+      expect({ before, changed, creates }).toMatchObject({
+        before: { migratedCount: 1, remainingCount: 1 },
+        changed: { imported: 1, skipped: 1, failed: 0 },
+        creates: [{ dest: destA, content: "星期四" }],
+      });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 2 });
+      select(destB);
+      expect(await summary()).toMatchObject({ migratedCount: 0, remainingCount: 2 });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 2, skipped: 0 });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 2 });
+      write("星期三");
+      expect(await (await migrate()).json()).toMatchObject({ imported: 1, skipped: 1 });
+      select(destA);
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 2 });
+      expect(creates).toEqual([
+        { dest: destA, content: "星期四" },
+        { dest: destB, content: "星期四" },
+        { dest: destB, content: "星期四" },
+        { dest: destB, content: "星期三" },
+      ]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("已回填 ID 的旧条目修改后不能命中另一来源的旧哈希", async () => {
+    const { hob, dir, ledger, creates, migrate } = await migrationFixture();
+    try {
+      const items = ["原文", "另一条旧记忆"].map((content) => ({
+        baseUrl: destA, hash: createHash("sha256").update(content).digest("hex"),
+      }));
+      writeFileSync(ledger, JSON.stringify({ version: 1, items }));
+      const write = (content: string) => writeFileSync(join(dir, "MEMORY.md"),
+        `## Imported Insights\n- ${content} <!-- m:id=mem_a;source=legacy:pi-memory -->\n`);
+      write("原文");
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 1 });
+      write("另一条旧记忆");
+      expect(await (await migrate()).json()).toMatchObject({ imported: 1, skipped: 0 });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 1 });
+      expect(creates).toEqual([{ dest: destA, content: "另一条旧记忆" }]);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("待导入条目超过 50000 时整批拒绝，不截断记账，拆分后只导入缺少的完整条目", async () => {
     const { hob, dir, ledger, creates, summary, migrate } = await migrationFixture();
     try {

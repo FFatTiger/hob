@@ -142,7 +142,6 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "打开「{name}」": "Open {name}",
   "重新转交": "Retry delegation",
   "已结束": "Ended",
-  "网站：{site}": "Website: {site}",
   "Hob · 填写登录": "Hob · Fill login",
   "Hob · 通行密钥": "Hob · Passkey",
   "Hob · 注册新账号": "Hob · Register account",

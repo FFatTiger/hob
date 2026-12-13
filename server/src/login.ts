@@ -1443,7 +1443,7 @@ export async function decideLogin(
       return {
         kind: "self",
         title: selfTitle(site),
-        detail: t("当前页面需要你在手机或受信任设备上确认这次登录，完成后请点「已登录」。"),
+        detail: t("请在手机或受信任设备上确认这次登录，操作后点「完成」交还。"),
         why,
         endTurn: `${why}已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`,
       };

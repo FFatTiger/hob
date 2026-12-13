@@ -16,6 +16,7 @@ import {
   parseFetchAuthChallenge,
   probeFedCmOverRawCdp,
   stopPermissionHolds,
+  verifyFedCmDialogMatch,
 } from "../src/desktop-browser-ui.ts";
 
 describe("desktop-browser-ui CDP parsing and card mapping", () => {
@@ -103,7 +104,11 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
     expect(oneAccount.options[0].label).toContain("Alice（alice@example.test）");
     expect(oneAccount.options[1].label).toBe("取消");
     expect(oneAccount.browserUi.kind).toBe("fedcm");
+    expect(oneAccount.browserUi.fedcm?.dialogId).toBe("0");
     expect(oneAccount.browserUi.screenId).toBe("hob");
+    expect(verifyFedCmDialogMatch({ dialogId: "0", dialogType: "AccountChooser", title: "", accounts: [] }, "0")).toBeUndefined();
+    expect(verifyFedCmDialogMatch({ dialogId: "1", dialogType: "AccountChooser", title: "", accounts: [] }, "0")).toContain("弹窗已经换了");
+    expect(verifyFedCmDialogMatch(undefined, "0")).toContain("没有打开的 FedCM 弹窗");
 
     const twoAccounts = buildFedCmApprovalSpec(
       {

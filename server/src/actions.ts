@@ -1503,7 +1503,7 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
     if (fedcm.dialogType === "ConfirmIdpLogin") {
       if (option.key === "A") {
         approvedScreenId = screenId;
-        const res = await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "confirm_idp_login" }, ownerJobId);
+        const res = await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "confirm_idp_login", expectedDialogId: fedcm.dialogId }, ownerJobId);
         if (res.ok) {
           nextUi = { ...nextUi, state: "done", result: "已确认继续" };
           reply = res.summary;
@@ -1512,14 +1512,14 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           reply = `用户批准继续联合登录，但执行失败：${res.error}`;
         }
       } else {
-        await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss" }, ownerJobId);
+        await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId }, ownerJobId);
         nextUi = { ...nextUi, state: "rejected", result: "已取消" };
         reply = `用户取消了 ${browserUi.origin} 的联合登录确认。`;
       }
     } else if (fedcm.dialogType === "Error") {
       if (option.key === "A") {
         approvedScreenId = screenId;
-        const res = await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss" }, ownerJobId);
+        const res = await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId }, ownerJobId);
         nextUi = { ...nextUi, state: res.ok ? "done" : "failed", result: res.ok ? "已关闭提示" : res.error };
         reply = res.ok ? res.summary : `关闭联合登录提示失败：${res.error}`;
       } else {
@@ -1535,7 +1535,7 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           : undefined;
       if (!selectedAccount) {
         if (fedcm.accounts.length === 0 && option.key === "A") {
-          await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss" }, ownerJobId);
+          await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId }, ownerJobId);
           nextUi = { ...nextUi, state: "done", result: "已关闭弹窗" };
           reply = "已关闭 FedCM 弹窗。";
         } else if (fedcm.accounts.length === 0) {
@@ -1543,7 +1543,7 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           nextUi = { ...nextUi, state: "self", result: "由用户自行处理" };
           reply = `用户选择保持 ${browserUi.origin} 的 FedCM 弹窗打开，自行在云桌面处理。`;
         } else {
-          await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss" }, ownerJobId);
+          await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId }, ownerJobId);
           nextUi = { ...nextUi, state: "rejected", result: "已取消" };
           reply = `用户取消了 ${browserUi.origin} 的联合登录账号选择。`;
         }
@@ -1553,7 +1553,7 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           runtime,
           approval.assistantId,
           screenId,
-          { action: "select", accountId: selectedAccount.accountId, accountIndex: selectedAccount.index },
+          { action: "select", accountId: selectedAccount.accountId, accountIndex: selectedAccount.index, expectedDialogId: fedcm.dialogId },
           ownerJobId,
         );
         if (res.ok) {

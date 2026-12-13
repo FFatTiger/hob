@@ -183,6 +183,7 @@ export function buildFedCmApprovalSpec(
     pageUrl,
     reason,
     fedcm: {
+      dialogId: dialog.dialogId,
       dialogType: dialog.dialogType,
       title: dialog.title,
       ...(dialog.subtitle ? { subtitle: dialog.subtitle } : {}),
@@ -619,15 +620,23 @@ export async function inspectBrowserNativeUi(
   }
 }
 
+export function verifyFedCmDialogMatch(current: FedCmDialogInfo | undefined, expectedDialogId?: string): string | undefined {
+  if (!current) return "当前页面上已经没有打开的 FedCM 弹窗了（可能已关闭或超时）。";
+  if (expectedDialogId && current.dialogId !== expectedDialogId) {
+    return "弹窗已经换了，请重新查看当前页面。";
+  }
+  return undefined;
+}
+
 /** 在用户批准后，通过 CDP 执行 FedCM 账号选择、确认继续或关闭弹窗。 */
 export async function applyFedCmDecision(
   runtime: HobRuntime,
   assistantId: string,
   screenId: string,
   decision:
-    | { action: "select"; accountId?: string; accountIndex?: number }
-    | { action: "confirm_idp_login" }
-    | { action: "dismiss" },
+    | { action: "select"; accountId?: string; accountIndex?: number; expectedDialogId?: string }
+    | { action: "confirm_idp_login"; expectedDialogId?: string }
+    | { action: "dismiss"; expectedDialogId?: string },
   ownerJobId?: string,
 ): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
   const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, {
@@ -653,8 +662,9 @@ export async function applyFedCmDecision(
         });
         await cdp.send("FedCm.enable", { disableRejectionDelay: false });
         dialog = dialog ?? await dialogPromise;
-        if (!dialog) {
-          return { ok: false as const, error: "当前页面上已经没有打开的 FedCM 弹窗了（可能已关闭或超时）。" };
+        const mismatchError = verifyFedCmDialogMatch(dialog, decision.expectedDialogId);
+        if (mismatchError || !dialog) {
+          return { ok: false as const, error: mismatchError ?? "当前页面上已经没有打开的 FedCM 弹窗了（可能已关闭或超时）。" };
         }
 
         if (decision.action === "dismiss") {

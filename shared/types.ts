@@ -1396,6 +1396,7 @@ export interface BrowserNativeUiApproval {
   pageUrl?: string;
   reason: string;
   fedcm?: {
+    dialogId?: string;
     dialogType: "AccountChooser" | "AutoReauthn" | "ConfirmIdpLogin" | "Error";
     title: string;
     subtitle?: string;

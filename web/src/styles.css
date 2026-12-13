@@ -13626,6 +13626,12 @@ main.home { align-items: flex-start; }
   bottom: calc(100% + 4px);
   transform-origin: bottom left;
 }
+.desk-combo .tzlist.inline {
+  position: static;
+  margin-top: 4px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+  animation: none;
+}
 .desk-combo .tzlist button {
   overflow: hidden;
   text-overflow: ellipsis;

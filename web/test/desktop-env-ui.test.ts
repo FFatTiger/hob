@@ -833,4 +833,240 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
       }
     }
   }, TIMEOUT);
+
+  it("上方空间不足时（近顶 68px 滚动、390x844/900x680/844x390）预设与单屏编辑器候选列表在流内留位，保存与取消可直接点到且不误改值", async () => {
+    const scrollNearTop = async (page: Page, selector: string, offset = 68) => {
+      const target = page.locator(selector);
+      await target.evaluate((el) => el.scrollIntoView({ block: "start", behavior: "instant" }));
+      await target.evaluate((el, px) => {
+        for (let x = el.parentElement; x; x = x.parentElement) {
+          if (x.scrollHeight > x.clientHeight && ["scroll", "auto", "overlay"].includes(getComputedStyle(x).overflowY)) {
+            x.scrollBy({ top: -px, behavior: "instant" });
+            break;
+          }
+        }
+      }, offset);
+      await page.waitForTimeout(180);
+    };
+
+    const inspectContainerButtons = async (page: Page, containerSel: string, saveSel: string, cancelSel: string) => {
+      return page.evaluate(({ containerSel, saveSel, cancelSel }) => {
+        const container = document.querySelector<HTMLElement>(containerSel)!;
+        const list = container.querySelector<HTMLElement>(".tzlist");
+        const save = container.querySelector<HTMLElement>(saveSel)!;
+        const cancel = container.querySelector<HTMLElement>(cancelSel)!;
+        const lr = list?.getBoundingClientRect();
+        const sr = save.getBoundingClientRect();
+        const cr = cancel.getBoundingClientRect();
+        const sx = Math.round(sr.left + sr.width / 2);
+        const sy = Math.round(sr.top + sr.height / 2);
+        const cx = Math.round(cr.left + cr.width / 2);
+        const cy = Math.round(cr.top + cr.height / 2);
+        const hitSave = document.elementFromPoint(sx, sy);
+        const hitCancel = document.elementFromPoint(cx, cy);
+        const overlaps = (a: DOMRect | undefined, b: DOMRect) =>
+          Boolean(a && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
+        return {
+          hasList: Boolean(list),
+          optionCount: list ? list.querySelectorAll('[role="option"]').length : 0,
+          mode: list?.classList.contains("up") ? "up" : list?.classList.contains("inline") ? "inline" : "down",
+          saveInView: sr.top >= 0 && sr.bottom <= window.innerHeight,
+          cancelInView: cr.top >= 0 && cr.bottom <= window.innerHeight,
+          canSave: save.contains(hitSave),
+          canCancel: cancel.contains(hitCancel),
+          listOverlapsSave: overlaps(lr, sr),
+          listOverlapsCancel: overlaps(lr, cr),
+          savePoint: [sx, sy] as [number, number],
+          cancelPoint: [cx, cy] as [number, number],
+        };
+      }, { containerSel, saveSel, cancelSel });
+    };
+
+    // 1. 预设表单近顶 68px：覆盖 390x844（触屏真实提交）、900x680（鼠标真实提交 + 滚动动态切换 + IME）、844x390（真实触摸取消）
+    for (const { viewport, id, action } of [
+      { viewport: MOBILE, id: "near-top-mob", action: "touch-save" as const },
+      { viewport: { width: 900, height: 680 }, id: "near-top-900", action: "mouse-save" as const },
+      { viewport: { width: 844, height: 390 }, id: "near-top-844", action: "touch-cancel" as const },
+    ]) {
+      const { page, errors } = await newPage(viewport, "zh-CN", { hasTouch: true });
+      try {
+        await page.goto(`${server.url}/?mock=1&mock_desktop=env#/settings/desktop`, { waitUntil: "load" });
+        await page.locator('[data-desktop-screens-section="1"] > .disclosure > .disclosure-row').tap();
+        await page.locator('[data-desktop-proxies-section="1"] > .disclosure > .disclosure-row').tap();
+        await page.locator('[data-desktop-proxies-section="1"] button', { hasText: "新增代理预设" }).tap();
+
+        const form = page.locator('[data-desktop-proxies-section="1"] form.desk-editor');
+        await form.locator('input[aria-label="预设名称"]').fill(`近顶节点-${viewport.width}`);
+        await form.locator('input[aria-label="预设标识"]').fill(id);
+        await form.locator('input[aria-label="代理主机"]').fill(`${id}.example.test`);
+        await form.locator('input[aria-label="代理端口"]').fill("1080");
+
+        for (const label of ["预设默认语言", "预设默认时区"]) {
+          const sel = `[data-desktop-proxies-section="1"] form.desk-editor input[aria-label="${label}"]`;
+          await scrollNearTop(page, sel, 68);
+          await page.locator(sel).tap();
+          await page.waitForSelector('.desk-combo .tzlist');
+          const st = await inspectContainerButtons(
+            page,
+            '[data-desktop-proxies-section="1"] form.desk-editor',
+            'button[type="submit"]',
+            '.sfoot button:first-child',
+          );
+          expect(st.hasList, `${viewport.width}x${viewport.height} ${label}`).toBe(true);
+          expect(st.optionCount, `${viewport.width}x${viewport.height} ${label} options`).toBeGreaterThan(0);
+          expect(st.saveInView, `${viewport.width}x${viewport.height} ${label} saveInView`).toBe(true);
+          expect(st.cancelInView, `${viewport.width}x${viewport.height} ${label} cancelInView`).toBe(true);
+          expect(st.canSave, `${viewport.width}x${viewport.height} ${label} canSave`).toBe(true);
+          expect(st.canCancel, `${viewport.width}x${viewport.height} ${label} canCancel`).toBe(true);
+          expect(st.listOverlapsSave, `${viewport.width}x${viewport.height} ${label} overlapSave`).toBe(false);
+          expect(st.listOverlapsCancel, `${viewport.width}x${viewport.height} ${label} overlapCancel`).toBe(false);
+          if (label === "预设默认语言") {
+            await page.locator(sel).blur();
+          }
+        }
+
+        if (action === "touch-save") {
+          // 保持默认时区列表打开，真实触摸保存按钮中心 → 成功提交且未误选任何默认时区/语言
+          const st = await inspectContainerButtons(
+            page,
+            '[data-desktop-proxies-section="1"] form.desk-editor',
+            'button[type="submit"]',
+            '.sfoot button:first-child',
+          );
+          await page.touchscreen.tap(st.savePoint[0], st.savePoint[1]);
+          await page.waitForSelector(`[data-proxy-preset="${id}"]`);
+          const rowText = await page.locator(`[data-proxy-preset="${id}"]`).textContent();
+          expect(rowText).toContain(`${id}.example.test:1080`);
+          expect(rowText).not.toContain("zh-CN");
+          expect(rowText).not.toContain("Africa/");
+        } else if (action === "mouse-save") {
+          // 额外验证 IME 组合态不误吞 Enter/Esc，再在近顶时选语言并保持时区列表打开，真实单击保存中心提交
+          const langInput = form.locator('input[aria-label="预设默认语言"]');
+          await scrollNearTop(page, '[data-desktop-proxies-section="1"] form.desk-editor input[aria-label="预设默认语言"]', 68);
+          await langInput.click();
+          await page.waitForSelector('.desk-combo .tzlist[aria-label="预设默认语言"]');
+          await langInput.evaluate((el) => el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+          await page.keyboard.press("Escape");
+          expect(await page.locator('.desk-combo .tzlist[aria-label="预设默认语言"]').count()).toBe(1);
+          await langInput.evaluate((el) => el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+          await page.locator('.desk-combo .tzlist[aria-label="预设默认语言"] [role="option"]', { hasText: "ja-JP" }).click();
+          expect(await langInput.inputValue()).toBe("ja-JP");
+
+          // 再次聚焦时区近顶打开候选，直接真实单击「保存预设」中心：保存成功且仅含 ja-JP、未误填默认时区
+          const tzSel = '[data-desktop-proxies-section="1"] form.desk-editor input[aria-label="预设默认时区"]';
+          await scrollNearTop(page, tzSel, 68);
+          await page.locator(tzSel).click();
+          await page.waitForSelector('.desk-combo .tzlist[aria-label="预设默认时区"]');
+          const st = await inspectContainerButtons(
+            page,
+            '[data-desktop-proxies-section="1"] form.desk-editor',
+            'button[type="submit"]',
+            '.sfoot button:first-child',
+          );
+          await page.mouse.click(st.savePoint[0], st.savePoint[1]);
+          await page.waitForSelector(`[data-proxy-preset="${id}"]`);
+          const rowText = await page.locator(`[data-proxy-preset="${id}"]`).textContent();
+          expect(rowText).toContain("ja-JP");
+          expect(rowText).not.toContain("Africa/");
+        } else {
+          // 844x390 矮横屏：保持列表打开，真实触摸「取消」中心直接关闭编辑器且不创建预设
+          const st = await inspectContainerButtons(
+            page,
+            '[data-desktop-proxies-section="1"] form.desk-editor',
+            'button[type="submit"]',
+            '.sfoot button:first-child',
+          );
+          await page.touchscreen.tap(st.cancelPoint[0], st.cancelPoint[1]);
+          await page.waitForFunction(() => document.querySelectorAll('[data-desktop-proxies-section="1"] form.desk-editor').length === 0);
+          expect(await page.locator(`[data-proxy-preset="${id}"]`).count()).toBe(0);
+        }
+
+        expect(errors).toEqual([]);
+      } finally {
+        await page.context().close();
+      }
+    }
+
+    // 2. 单屏编辑器近顶 68px（390x844 触屏与 844x390 矮横屏）：不遮挡保存/取消，选项可用，真实触摸保存验证值
+    for (const viewport of [MOBILE, { width: 844, height: 390 }]) {
+      const { page, errors } = await newPage(viewport, "zh-CN", { hasTouch: true });
+      try {
+        await page.goto(`${server.url}/?mock=1&mock_desktop=env#/settings/desktop`, { waitUntil: "load" });
+        await page.locator('[data-desktop-screens-section="1"] > .disclosure > .disclosure-row').tap();
+        await page.locator('[data-desktop-screen-row="sc-jp-idle"] button', { hasText: "修改" }).tap();
+        const edSel = '[data-screen-editor="sc-jp-idle"]';
+
+        for (const label of ["屏幕语言", "屏幕时区"]) {
+          const sel = `${edSel} input[aria-label="${label}"]`;
+          await scrollNearTop(page, sel, 68);
+          await page.locator(sel).tap();
+          await page.waitForSelector(`${edSel} .desk-combo .tzlist`);
+          const st = await inspectContainerButtons(page, edSel, ".sfoot button.hob-btn-primary", ".sfoot button:first-child");
+          expect(st.canSave, `screen ${viewport.width}x${viewport.height} ${label} canSave`).toBe(true);
+          expect(st.canCancel, `screen ${viewport.width}x${viewport.height} ${label} canCancel`).toBe(true);
+          expect(st.saveInView, `screen ${viewport.width}x${viewport.height} ${label} saveInView`).toBe(true);
+          expect(st.cancelInView, `screen ${viewport.width}x${viewport.height} ${label} cancelInView`).toBe(true);
+          expect(st.listOverlapsSave).toBe(false);
+          expect(st.listOverlapsCancel).toBe(false);
+          if (label === "屏幕语言") {
+            await page.locator(`${edSel} button[aria-label="清空语言"]`).tap();
+            await scrollNearTop(page, sel, 68);
+            await page.locator(sel).tap();
+            await page.locator(`${edSel} .desk-combo .tzlist [role="option"]`, { hasText: "en-GB" }).tap();
+            expect(await page.locator(sel).inputValue()).toBe("en-GB");
+          }
+        }
+
+        // 此时屏幕时区近顶列表仍打开，直接真实触摸「保存」中心：成功保存且保留 Asia/Tokyo 与 en-GB
+        const st = await inspectContainerButtons(page, edSel, ".sfoot button.hob-btn-primary", ".sfoot button:first-child");
+        await page.touchscreen.tap(st.savePoint[0], st.savePoint[1]);
+        await page.waitForFunction(() => document.querySelectorAll('[data-screen-editor="sc-jp-idle"]').length === 0);
+        const screenRowText = await page.locator('[data-desktop-screen-row="sc-jp-idle"]').textContent();
+        expect(screenRowText).toContain("Asia/Tokyo");
+        expect(screenRowText).toContain("en-GB");
+        expect(errors).toEqual([]);
+      } finally {
+        await page.context().close();
+      }
+    }
+
+    // 3. 聚焦时由下方（up）动态滚动到顶部附近（68px）→ 实时切换为流内留位且不挡保存
+    {
+      const { page, errors } = await newPage({ width: 900, height: 680 });
+      try {
+        await page.goto(`${server.url}/?mock=1&mock_desktop=env#/settings/desktop`, { waitUntil: "load" });
+        await page.locator('[data-desktop-screens-section="1"] > .disclosure > .disclosure-row').click();
+        await page.locator('[data-desktop-proxies-section="1"] > .disclosure > .disclosure-row').click();
+        await page.locator('[data-desktop-proxies-section="1"] button', { hasText: "新增代理预设" }).click();
+        const langSel = '[data-desktop-proxies-section="1"] form.desk-editor input[aria-label="预设默认语言"]';
+        await page.locator(langSel).scrollIntoViewIfNeeded();
+        await page.locator(langSel).click();
+        await page.waitForSelector('.desk-combo .tzlist[aria-label="预设默认语言"]');
+        const beforeScroll = await inspectContainerButtons(
+          page,
+          '[data-desktop-proxies-section="1"] form.desk-editor',
+          'button[type="submit"]',
+          '.sfoot button:first-child',
+        );
+        expect(beforeScroll.mode).toBe("up");
+        expect(beforeScroll.canSave).toBe(true);
+
+        await scrollNearTop(page, langSel, 68);
+        await page.waitForTimeout(120);
+        const afterScroll = await inspectContainerButtons(
+          page,
+          '[data-desktop-proxies-section="1"] form.desk-editor',
+          'button[type="submit"]',
+          '.sfoot button:first-child',
+        );
+        expect(afterScroll.mode).toBe("inline");
+        expect(afterScroll.canSave).toBe(true);
+        expect(afterScroll.canCancel).toBe(true);
+        expect(afterScroll.listOverlapsSave).toBe(false);
+        expect(errors).toEqual([]);
+      } finally {
+        await page.context().close();
+      }
+    }
+  }, TIMEOUT);
 });

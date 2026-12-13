@@ -368,6 +368,10 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       expect(singleLogin.description).toBe(LOGIN_DESCRIPTION);
       expect(groupLogin.description).toBe(LOGIN_DESCRIPTION);
       expect(workerLogin.description).toBe(LOGIN_DESCRIPTION);
+      for (const tool of [singleLogin, groupLogin, workerLogin]) {
+        expect(tool.description).toContain("自动提交");
+        expect(tool.description).not.toContain("填好后由你点登录按钮");
+      }
       expect(singleLogin.parameters).toEqual(groupLogin.parameters);
       expect(singleLogin.parameters).toEqual(workerLogin.parameters);
       // 工具说明不包含结束本轮提示（符合 prompt-rewrite 规范）
@@ -392,6 +396,10 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       expect(expectedLine).toContain("关联页签");
       expect(expectedLine).toContain("fill_new_password");
       expect(expectedLine).toContain("让位");
+      expect(expectedLine).toContain("已提交");
+      expect(expectedLine).toContain("不重复点击");
+      expect(expectedLine).toContain("原站");
+      expect(expectedLine).not.toContain("填好后你点登录按钮");
 
       const guide = readFileSync(hobBuiltinSkillFile("hob-guide").replace("SKILL.md", "references/desktop-and-login.md"), "utf8");
       expect(guide).toContain("脱敏状态");

@@ -1105,11 +1105,11 @@ export function buildRouterDesktopScreenTool(
             return endTurn(`已有一张删除长期屏幕「${screenName}」（${meta.id}）的确认卡正在等待用户确认，请等用户选择。`);
           }
           const detail = meta.loginIsolation === "isolated"
-            ? t("将永久删除长期屏幕「{name}」（{id}，独立登录），清除其中保存的浏览器登录态与标签页，无法恢复。你确认之前不会删除。", {
+            ? t("将永久删除长期屏幕「{name}」（{id}，独立登录），清除其中保存的浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复。你确认之前不会删除。", {
                 name: screenName,
                 id: meta.id,
               })
-            : t("将永久删除长期屏幕「{name}」（{id}，共享登录），清除其中保存的浏览器登录态与标签页，无法恢复。你确认之前不会删除。", {
+            : t("将永久删除长期屏幕「{name}」（{id}，共享登录），清除其中保存的浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复。你确认之前不会删除。", {
                 name: screenName,
                 id: meta.id,
               });

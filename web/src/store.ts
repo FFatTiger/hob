@@ -1176,6 +1176,19 @@ export const importSelectedSkills = (source: import("../../shared/skills.ts").Sk
 export const deleteSkill = (id: string) => api.deleteSkill(id);
 export const rollbackGeneralSkill = (name: string) => api.rollbackGeneralSkill(name);
 export const loadDesktop = () => api.desktop();
+export const loadDesktopProxyPresets = () => api.desktopProxyPresets();
+export async function saveDesktopProxyPreset(id: string, body: import("./api.ts").SaveDesktopProxyPresetBody) {
+  const result = await api.saveDesktopProxyPreset(id, body);
+  set({ settings: await api.settings() });
+  return result;
+}
+export async function deleteDesktopProxyPreset(id: string, options?: { force?: boolean }) {
+  const result = await api.deleteDesktopProxyPreset(id, options);
+  set({ settings: await api.settings() });
+  return result;
+}
+export const updateDesktopScreen = (id: string, body: import("./api.ts").UpdateDesktopScreenBody) =>
+  api.updateDesktopScreen(id, body);
 export const loadDesktopScreenFiles = (screenId: string, opts?: import("./api.ts").DesktopScreenFilesQuery) =>
   api.desktopScreenFiles(screenId, opts);
 export const uploadDesktopScreenFile = (screenId: string, file: File, opts?: import("./api.ts").DesktopScreenFileUploadOptions) =>

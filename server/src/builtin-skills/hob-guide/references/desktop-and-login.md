@@ -23,6 +23,7 @@
    - 用 `docker compose --profile desktop up -d` 启动。填写地址、令牌并启用保存。由 `HOB_DESKTOP_URL` 和 `HOB_DESKTOP_TOKEN`（或 `HOB_DESKTOP_TOKEN_FILE`）指定的连接显示「由部署配置」。
    - 默认用户 `hob`（uid 1000）可免密 `sudo`。仅开放给本机、私网或安全反代，勿加 `--privileged` 或挂载敏感目录。设 `DESKTOP_ALLOW_SUDO=0` 可禁提权，仍可在用户目录装软件。
    - 挂载 `/data` 保留用户目录 `/data/home`、每屏配置与文件。命令可装在 `~/.local/bin`、`/data/apps/bin`。系统包由 dpkg 钩子记入 `/data/system-packages/manifest.json`。用 `hob-pkg` 归档本地 `.deb` 和软件源。用 `hob-pkg list` 查看清单，用 `hob-pkg restore` 手动补装。重建后后台尝试补装（`DESKTOP_AUTO_RESTORE_PACKAGES=0` 可关闭），未持久化的改动会丢失。
+   - **出口代理预设与屏幕区域/时区（按需展开）**：在同一页面下方可按需展开「出口代理预设」与「屏幕区域与网络」。出口代理预设仅用于独立登录屏幕，账密单独写入本机密钥库且不回显；主屏保持默认、临时屏与使用中屏幕只读展示，仅空闲长期屏可直接修改。旧镜像缺少对应能力时会隐藏不可用表单并提示升级。
 2. **多屏、文件与接管**
    - 日常用主屏（不可删）。临时屏随任务或会话结束清理。长期屏留存登录态、标签页、文件。默认最多同时运行 6 屏（`DESKTOP_MAX_SCREENS`），每个助手最多 4 长期、3 临时，全局 20 长期。满额时只尝试让一块完全空闲的屏休眠再重试一次，数据保留。有人观看或接管、有活跃任务或浏览器连接、待答登录卡或运行中的托管程序时都不能让位。
    - 每屏文件在 `/data/files/<id>/`，下载进 `downloads/`，上传到 `inbox/`。默认单文件 100 MiB（`DESKTOP_MAX_FILE_BYTES`）、每屏 1 GiB（`DESKTOP_MAX_SCREEN_FILES_BYTES`），同名自动加序号，不接受文件夹或符号链接。剪贴板和中文粘贴上限 512 KB。

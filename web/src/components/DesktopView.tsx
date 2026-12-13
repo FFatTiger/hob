@@ -1,4 +1,5 @@
 import { Select } from "./Select.tsx";
+import { formatProxyEndpoint } from "./DesktopEnvSettings.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 import { useMenu } from "./use-menu.ts";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
@@ -1361,6 +1362,32 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
           aria-label={t("更多屏幕操作")}
           onKeyDown={onMoreMenuKeyDown}
         >
+          {currentMeta.kind !== "primary" && (currentMeta.proxy || currentMeta.timezone || currentMeta.lang) ? (
+            <div className="desktop-more-env" data-desktop-more-env="1">
+              {currentMeta.proxy ? (
+                <div className="desktop-more-env-row" title={formatProxyEndpoint(currentMeta.proxy)}>
+                  <span className="desktop-more-env-k">{t("代理")}</span>
+                  <span className="desktop-more-env-v">
+                    {currentMeta.proxy.presetName
+                      ? `${currentMeta.proxy.presetName} (${formatProxyEndpoint(currentMeta.proxy)})`
+                      : formatProxyEndpoint(currentMeta.proxy)}
+                  </span>
+                </div>
+              ) : null}
+              {currentMeta.timezone ? (
+                <div className="desktop-more-env-row" title={currentMeta.timezone}>
+                  <span className="desktop-more-env-k">{t("时区")}</span>
+                  <span className="desktop-more-env-v mono">{currentMeta.timezone}</span>
+                </div>
+              ) : null}
+              {currentMeta.lang ? (
+                <div className="desktop-more-env-row" title={currentMeta.lang}>
+                  <span className="desktop-more-env-k">{t("语言")}</span>
+                  <span className="desktop-more-env-v mono">{currentMeta.lang}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <button
             type="button"
             role="menuitem"

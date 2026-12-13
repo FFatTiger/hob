@@ -337,6 +337,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "关闭提示": "Dismiss",
   "共 {size}": "{size} total",
   "仅显示最近 {count} 项": "Showing latest {count} items",
+  "代理": "Proxy",
   "拖入本机文件可直接上传至 inbox/": "Drop local files to upload to inbox/",
   "临时屏幕的文件会在任务结束后一并清理，需要保留的文件请先下载到本机。": "Files on a temporary screen are removed when the job ends. Download anything you want to keep.",
   "打开任务详情": "Open job details",

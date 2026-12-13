@@ -13352,3 +13352,392 @@ main.home { align-items: flex-start; }
     padding: var(--sp-4) var(--sp-5) var(--sp-5);
   }
 }
+
+/* 设置 → 云桌面：出口代理预设与每屏区域/时区/网络（按需展开） */
+.desk-cap-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.desk-env-card {
+  padding: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+.desk-cap-inline {
+  padding: var(--sp-6) var(--sp-7);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.desk-cap-title {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--text);
+}
+.desk-disclosure {
+  min-width: 0;
+  max-width: 100%;
+}
+.desk-disclosure > .disclosure-row {
+  width: 100%;
+  padding: var(--sp-5) var(--sp-7);
+}
+.desk-disclosure > .expand {
+  grid-template-columns: minmax(0, 1fr);
+}
+.desk-disclosure > .expand > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.desk-disclosure.open > .expand.open,
+.desk-disclosure.open > .expand.open > div {
+  overflow: visible;
+}
+.desk-env-body {
+  padding: var(--sp-5) var(--sp-7) var(--sp-7);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  border-top: 1px solid color-mix(in srgb, var(--text) var(--tint-1), transparent);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.desk-empty {
+  padding: var(--sp-4) 0;
+  font-size: var(--fs-md);
+  color: var(--text3);
+}
+.desk-feedback {
+  font-size: var(--fs-sm);
+}
+.desk-warn-note {
+  color: var(--text2);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--bg);
+}
+.desk-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+.desk-item {
+  padding: var(--sp-4) 0;
+  border-top: 1px solid color-mix(in srgb, var(--text) var(--tint-1), transparent);
+  min-width: 0;
+  max-width: 100%;
+}
+.desk-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.desk-item-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-5);
+  min-width: 0;
+  max-width: 100%;
+}
+.desk-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.desk-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  min-width: 0;
+}
+.desk-item-name {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--text);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desk-item-id {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--text3);
+}
+.desk-screen-kind,
+.desk-screen-state,
+.desk-readonly-tag {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--text3);
+  white-space: nowrap;
+}
+.desk-screen-state.busy {
+  color: var(--text2);
+}
+.desk-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-sm);
+  color: var(--text2);
+  min-width: 0;
+}
+.desk-endpoint {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desk-auth-state {
+  flex: none;
+  color: var(--text3);
+}
+.desk-auth-state.warn {
+  color: var(--danger);
+}
+.desk-meta-muted {
+  color: var(--text3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.desk-row-note {
+  margin-top: 0;
+  font-size: var(--fs-xs);
+}
+.desk-item-acts {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.desk-inline-confirm {
+  margin-top: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.desk-confirm-text {
+  font-size: var(--fs-sm);
+  color: var(--text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.desk-confirm-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+.desk-env-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.desk-editor {
+  margin-top: var(--sp-2);
+  padding: var(--sp-5);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 100%;
+}
+.desk-editor .field {
+  background: var(--field);
+}
+.desk-editor .hob-btn:not(.hob-btn-primary):not(.hob-btn-danger) {
+  background: var(--field);
+}
+.desk-screen-editor {
+  margin-top: var(--sp-4);
+}
+.desk-editor-title {
+  font-size: var(--fs-md);
+  font-weight: 500;
+  color: var(--text);
+}
+.desk-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+.desk-grid-endpoint {
+  grid-template-columns: minmax(100px, 0.9fr) minmax(0, 2fr) minmax(88px, 0.8fr);
+}
+.desk-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.desk-field > .lbl {
+  margin: 0;
+}
+.desk-field .select-trigger {
+  width: 100%;
+  background: var(--field);
+}
+.desk-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: var(--fs-md);
+  color: var(--text);
+  cursor: pointer;
+}
+.desk-check input[type="checkbox"] {
+  flex: none;
+}
+.desk-auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.desk-combo-field {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.desk-combo-field input {
+  flex: 1;
+  min-width: 0;
+}
+.desk-combo .tzlist {
+  z-index: var(--z-menu);
+}
+.desk-combo .tzlist.up {
+  top: auto;
+  bottom: calc(100% + 4px);
+  transform-origin: bottom left;
+}
+.desk-combo .tzlist button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desk-combo .tzlist button.active {
+  background: var(--field);
+}
+.desk-combo .tzlist button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .desk-combo .tzlist button {
+    min-height: 40px;
+  }
+}
+.desk-clear-btn {
+  flex: none;
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--text3);
+  background: transparent;
+}
+@media (hover: hover) {
+  .desk-clear-btn:hover {
+    background: var(--sel);
+    color: var(--text);
+  }
+}
+.desk-preset-apply {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-xs);
+}
+.desk-editor > .sfoot {
+  margin-top: var(--sp-1);
+}
+.desk-env-card .hob-btn.hob-btn-danger {
+  background: var(--danger);
+  color: #fff;
+}
+.dark .desk-env-card .hob-btn.hob-btn-danger {
+  background: color-mix(in srgb, var(--danger) 76%, #000);
+  color: #fff;
+}
+@media (hover: hover) {
+  .desk-env-card .hob-btn.hob-btn-danger:not(:disabled):hover {
+    background: color-mix(in srgb, var(--danger) 88%, #000);
+    color: #fff;
+  }
+  .dark .desk-env-card .hob-btn.hob-btn-danger:not(:disabled):hover {
+    background: color-mix(in srgb, var(--danger) 66%, #000);
+    color: #fff;
+  }
+}
+
+/* 云桌面「更多」菜单内只读屏幕环境摘要（不新增顶栏按钮或色块） */
+.amenu.desktop-more-menu {
+  max-width: min(296px, calc(100vw - 16px));
+}
+.desktop-more-env {
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  margin-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.desktop-more-env-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  min-width: 0;
+}
+.desktop-more-env-k {
+  flex: none;
+  color: var(--text3);
+}
+.desktop-more-env-v {
+  min-width: 0;
+  color: var(--text2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .desk-disclosure > .disclosure-row {
+    padding: var(--sp-5);
+  }
+  .desk-cap-inline {
+    padding: var(--sp-5);
+  }
+  .desk-env-body {
+    padding: var(--sp-4) var(--sp-5) var(--sp-5);
+  }
+  .desk-item-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-3);
+  }
+  .desk-item-acts {
+    justify-content: flex-end;
+  }
+  .desk-grid,
+  .desk-grid-endpoint {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .desk-editor {
+    padding: var(--sp-4);
+  }
+}

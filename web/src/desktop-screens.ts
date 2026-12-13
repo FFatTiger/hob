@@ -192,6 +192,32 @@ export async function startDesktopScreen(id: string): Promise<void> {
   }
 }
 
+/** 立即将服务端返回的最新屏幕元数据合入本地快照（无需等待下一次推送）。 */
+export function applyDesktopScreenMeta(updated: DesktopScreenMeta): void {
+  if (MOCK) {
+    const current = mockState ?? resolveInitialMockSnapshot();
+    const next: DesktopScreensSnapshot = {
+      ...current,
+      catalog: (current.catalog ?? []).map((item) => (item.id === updated.id ? updated : item)),
+    };
+    mockState = next;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: next }));
+    }
+    return;
+  }
+  setShared((old) => ({
+    ...old,
+    catalog: old.catalog?.map((item) => (item.id === updated.id ? updated : item)),
+  }));
+}
+
+/** 主动重新拉取一次桌面屏幕快照（用于 409/删除等冲突后核对实时状态）。 */
+export async function refreshDesktopScreensNow(): Promise<void> {
+  if (MOCK) return;
+  await refreshShared();
+}
+
 export async function deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }> {
   if (MOCK) {
     const current = mockState ?? resolveInitialMockSnapshot();

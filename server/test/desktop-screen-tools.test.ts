@@ -883,6 +883,29 @@ describe("ticket 428: Router desktop_screen tool (single chat, topic, group, con
       expect(card1).toBeDefined();
       expect(card1.options.map((o) => o.key)).toEqual(["A", "B"]);
       expect(card1.options.some((o) => o.always)).toBe(false);
+      expect(card1.detail).toContain("浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复");
+      expect(card1.detail).toContain("你确认之前不会删除");
+
+      // 英文环境下共享/独立长期屏删屏确认卡同样明确清除收件箱与下载目录文件且不可恢复
+      setLocale("en");
+      const sharedEnCreated = await screenTool.execute("c-shared-en", {
+        action: "create",
+        kind: "named",
+        name: "Docs Check",
+        isolated: false,
+        switch: false,
+      });
+      const sharedEnId = extractScreenId(resultText(sharedEnCreated), "sc-");
+      const sharedEnClose = await screenTool.execute("c-shared-en-close", { action: "close", screen_id: sharedEnId });
+      expect(sharedEnClose.isError).toBeFalsy();
+      const sharedEnCard = hob.runtime.store.pendingApprovals().find((a) => a.desktopScreenDelete?.screenId === sharedEnId)!;
+      expect(sharedEnCard).toBeDefined();
+      expect(sharedEnCard.detail).toContain("inbox and downloads");
+      expect(sharedEnCard.detail).toContain("cannot be undone");
+      expect(sharedEnCard.detail).toContain("shared sign-in");
+      hob.runtime.store.saveApproval({ ...sharedEnCard, status: "answered", answer: "B" });
+      await hob.runtime.desktopScreens.deleteScreen(sharedEnId);
+      setLocale("zh-CN");
 
       // 重复调 close 不重复刷第二张确认卡
       const dupReq = await screenTool.execute("c2-dup", { action: "close", screen_id: namedId });

@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { setLocale } from "../../shared/i18n.ts";
+import "../src/i18n/en/index.ts";
 import type { Approval, FillLoginCandidate } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
 import {
@@ -92,6 +94,7 @@ class FakeBrowser extends EventEmitter {
 describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
   afterEach(() => {
     setBrowserUiTestHooks(undefined);
+    setLocale("zh-CN");
   });
 
   it("parses FedCm.dialogShown and WWW-Authenticate headers", () => {
@@ -489,6 +492,24 @@ describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
     expect(r3.status).toBe(409);
     expect(connectorCalled).toBe(false);
     expect(expiredId).toBe(jobApproval.id);
+  });
+
+  it("translates approval card title, options, detail, and result in English locale", async () => {
+    setLocale("en");
+    const permSpec = buildPermissionApprovalSpec("https://app.example.test", ["notifications", "geolocation"], "granted", "Enable alerts");
+    expect(permSpec.title).toBe("Allow site permissions: https://app.example.test");
+    expect(permSpec.options[0].label).toContain("Allow (Notifications (notifications), Location (geolocation))");
+    expect(permSpec.options[1].label).toBe("Keep unchanged");
+    expect(permSpec.detail).toContain("This grant lasts for about");
+
+    const httpSpec = buildHttpAuthApprovalSpec({ url: "https://app.example.test/admin", origin: "https://app.example.test", scheme: "basic", realm: "Admin" }, "Open admin panel", []);
+    expect(httpSpec.title).toBe("HTTP authentication: https://app.example.test");
+    expect(httpSpec.options[0].label).toBe("I finished signing in on cloud desktop");
+    expect(httpSpec.options[1].label).toBe("Cancel");
+
+    const fedcmSpec = buildFedCmApprovalSpec({ dialogId: "d1", dialogType: "ConfirmIdpLogin", title: "Sign in", accounts: [] }, "https://app.example.test", "Continue sign-in");
+    expect(fedcmSpec.title).toBe("Confirm federated sign-in: https://app.example.test");
+    expect(fedcmSpec.options[0].label).toBe("Continue to sign-in page");
   });
 
   it("disables intrusive browser bubbles in desktop/chromium-policies.json", () => {

@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
+import { t } from "../../shared/i18n.ts";
 import type {
   ApprovalOption,
   BrowserNativeUiApproval,
@@ -21,14 +22,16 @@ export const ALLOWED_BROWSER_PERMISSIONS = [
   "clipboard-write",
 ] as const satisfies readonly BrowserPermissionName[];
 
-const PERMISSION_LABEL: Record<BrowserPermissionName, string> = {
-  notifications: "通知",
-  geolocation: "定位",
-  camera: "摄像头",
-  microphone: "麦克风",
-  "clipboard-read": "剪贴板读取",
-  "clipboard-write": "剪贴板写入",
-};
+function permissionDisplayName(name: BrowserPermissionName): string {
+  switch (name) {
+    case "notifications": return t("通知");
+    case "geolocation": return t("定位");
+    case "camera": return t("摄像头");
+    case "microphone": return t("麦克风");
+    case "clipboard-read": return t("剪贴板读取");
+    case "clipboard-write": return t("剪贴板写入");
+  }
+}
 
 export interface FedCmDialogInfo {
   dialogId: string;
@@ -112,7 +115,7 @@ function originOfUrl(raw: string): string | undefined {
 }
 
 export function formatPermissionNames(permissions: BrowserPermissionName[]): string {
-  return permissions.map((p) => `${PERMISSION_LABEL[p] ?? p}（${p}）`).join("、");
+  return permissions.map((p) => t("{label}（{name}）", { label: permissionDisplayName(p), name: p })).join(t("、"));
 }
 
 function formatFedCmAccountLabel(account: BrowserNativeUiFedCmAccount): string {
@@ -184,19 +187,25 @@ export function buildFedCmApprovalSpec(
 
   if (dialog.dialogType === "ConfirmIdpLogin") {
     return {
-      title: `确认浏览器联合登录：${origin}`,
-      detail: `${dialog.title || "浏览器弹出身份提供方登录确认框"}。原因：${reason}。批准后 Hob 将点击继续以打开身份提供方登录页；也可以随时接管云桌面自己点。`,
-      options: [{ key: "A", label: "继续打开身份提供方登录页" }, { key: "B", label: "取消" }],
+      title: t("确认浏览器联合登录：{origin}", { origin }),
+      detail: t("{heading}。原因：{reason}。批准后 Hob 将点击继续以打开身份提供方登录页；也可以随时接管云桌面自己点。", {
+        heading: dialog.title || t("浏览器弹出身份提供方登录确认框"),
+        reason,
+      }),
+      options: [{ key: "A", label: t("继续打开身份提供方登录页") }, { key: "B", label: t("取消") }],
       recommended: "A",
       browserUi,
       endTurn: "已发出联合登录确认卡，等用户批准后由 Hob 处理该浏览器弹窗。",
     };
   }
   if (dialog.dialogType === "Error") {
+    const heading = dialog.title || t("联合登录出错");
     return {
-      title: `浏览器联合登录提示：${origin}`,
-      detail: `${dialog.title || "联合登录出错"}${dialog.subtitle ? `（${dialog.subtitle}）` : ""}。原因：${reason}。`,
-      options: [{ key: "A", label: "关闭提示" }, { key: "B", label: "保持打开（我自己在云桌面查看）" }],
+      title: t("浏览器联合登录提示：{origin}", { origin }),
+      detail: dialog.subtitle
+        ? t("{heading}（{subtitle}）。原因：{reason}。", { heading, subtitle: dialog.subtitle, reason })
+        : t("{heading}。原因：{reason}。", { heading, reason }),
+      options: [{ key: "A", label: t("关闭提示") }, { key: "B", label: t("保持打开（我自己在云桌面查看）") }],
       recommended: "A",
       browserUi,
       endTurn: "已发出联合登录错误提示卡，等用户决定是否关闭。",
@@ -204,20 +213,25 @@ export function buildFedCmApprovalSpec(
   }
 
   const options: ApprovalOption[] = dialog.accounts.length === 0
-    ? [{ key: "A", label: "关闭弹窗" }, { key: "B", label: "保持打开（我自己在云桌面处理）" }]
+    ? [{ key: "A", label: t("关闭弹窗") }, { key: "B", label: t("保持打开（我自己在云桌面处理）") }]
     : dialog.accounts.length === 1
-      ? [{ key: "A", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[0])}` }, { key: "B", label: "取消" }]
+      ? [{ key: "A", label: t("使用 {account}", { account: formatFedCmAccountLabel(dialog.accounts[0]) }) }, { key: "B", label: t("取消") }]
       : [
-          { key: "A", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[0])}` },
-          { key: "B", label: `使用 ${formatFedCmAccountLabel(dialog.accounts[1])}` },
-          { key: "C", label: dialog.accounts.length > 2 ? "取消（或我在云桌面里自选其他账号）" : "取消" },
+          { key: "A", label: t("使用 {account}", { account: formatFedCmAccountLabel(dialog.accounts[0]) }) },
+          { key: "B", label: t("使用 {account}", { account: formatFedCmAccountLabel(dialog.accounts[1]) }) },
+          { key: "C", label: dialog.accounts.length > 2 ? t("取消（或我在云桌面里自选其他账号）") : t("取消") },
         ];
-  const accountSummary = dialog.accounts.length
-    ? `可选账号：${dialog.accounts.map((a, i) => `${i + 1}. ${formatFedCmAccountLabel(a)}`).join("；")}。`
-    : "";
+  const heading = dialog.title || t("浏览器弹出 FedCM 账号选择框");
+  const detail = dialog.accounts.length
+    ? t("{heading}。可选账号：{accounts}。原因：{reason}。批准后 Hob 代为选定该账号；你也可以直接接管云桌面自己点。", {
+        heading,
+        accounts: dialog.accounts.map((a, i) => `${i + 1}. ${formatFedCmAccountLabel(a)}`).join("；"),
+        reason,
+      })
+    : t("{heading}。原因：{reason}。你可以关闭弹窗，或保持打开后自己在云桌面处理。", { heading, reason });
   return {
-    title: `选择联合登录账号：${origin}`,
-    detail: `${dialog.title || "浏览器弹出 FedCM 账号选择框"}。${accountSummary}原因：${reason}。批准后 Hob 代为选定该账号；你也可以直接接管云桌面自己点。`,
+    title: t("选择联合登录账号：{origin}", { origin }),
+    detail,
     options,
     ...(dialog.accounts.length ? { recommended: "A" as const } : {}),
     browserUi,
@@ -236,13 +250,15 @@ export function buildPermissionApprovalSpec(
 ): BrowserUiApprovalSpec {
   const unique = [...new Set(permissions)];
   const label = formatPermissionNames(unique);
-  const actionText = setting === "denied" ? "拒绝" : "允许";
+  const minutes = permissionHoldMinutes();
   return {
-    title: `${actionText}网站权限：${origin}`,
-    detail: `将 ${origin} 的以下浏览器权限设为「${actionText}」：${label}。原因：${reason}。该授权由当前浏览器会话持有，空闲约 ${permissionHoldMinutes()} 分钟或浏览器断开后会失效。`,
+    title: setting === "denied" ? t("拒绝网站权限：{origin}", { origin }) : t("允许网站权限：{origin}", { origin }),
+    detail: setting === "denied"
+      ? t("将 {origin} 的以下浏览器权限设为「拒绝」：{permissions}。原因：{reason}。该授权由当前浏览器会话持有，空闲约 {minutes} 分钟或浏览器断开后会失效。", { origin, permissions: label, reason, minutes })
+      : t("将 {origin} 的以下浏览器权限设为「允许」：{permissions}。原因：{reason}。该授权由当前浏览器会话持有，空闲约 {minutes} 分钟或浏览器断开后会失效。", { origin, permissions: label, reason, minutes }),
     options: [
-      { key: "A", label: setting === "denied" ? `确认拒绝（${label}）` : `允许（${label}）` },
-      { key: "B", label: "不修改权限" },
+      { key: "A", label: setting === "denied" ? t("确认拒绝（{permissions}）", { permissions: label }) : t("允许（{permissions}）", { permissions: label }) },
+      { key: "B", label: t("不修改权限") },
     ],
     recommended: "A",
     browserUi: { kind: "permission", ...(screenId ? { screenId } : {}), origin, ...(pageUrl ? { pageUrl } : {}), reason, permission: { permissions: unique, setting }, state: "pending" },
@@ -257,7 +273,7 @@ export function buildHttpAuthApprovalSpec(
   candidates: FillLoginCandidate[],
   screenId?: string,
 ): BrowserUiApprovalSpec {
-  const realmText = challenge.realm ? `（区域：${challenge.realm}）` : "";
+  const realmText = challenge.realm ? t("（区域：{realm}）", { realm: challenge.realm }) : "";
   const browserUi: BrowserNativeUiApproval = {
     kind: "http_auth",
     ...(screenId ? { screenId } : {}),
@@ -269,27 +285,44 @@ export function buildHttpAuthApprovalSpec(
   };
   if (candidates.length === 0) {
     return {
-      title: `HTTP 认证登录：${challenge.origin}`,
-      detail: `${challenge.url} 需要 HTTP ${challenge.scheme} 认证${realmText}。原因：${reason}。当前密码库里没有匹配条目，请接管云桌面在浏览器自带认证弹窗中填写用户名和密码，完成后再点确认。`,
-      options: [{ key: "A", label: "我已在云桌面完成认证" }, { key: "B", label: "取消" }],
+      title: t("HTTP 认证登录：{origin}", { origin: challenge.origin }),
+      detail: t("{url} 需要 HTTP {scheme} 认证{realm}。原因：{reason}。当前密码库里没有匹配条目，请接管云桌面在浏览器自带认证弹窗中填写用户名和密码，完成后再点确认。", {
+        url: challenge.url,
+        scheme: challenge.scheme,
+        realm: realmText,
+        reason,
+      }),
+      options: [{ key: "A", label: t("我已在云桌面完成认证") }, { key: "B", label: t("取消") }],
       recommended: "A",
       browserUi,
       endTurn: `已发出 HTTP 认证提示卡（${challenge.origin}），等用户在云桌面完成认证后再继续。`,
     };
   }
   const options: ApprovalOption[] = candidates.length === 1
-    ? [{ key: "A", label: `使用 ${candidates[0].username || candidates[0].name} 认证` }, { key: "B", label: "取消" }]
+    ? [{ key: "A", label: t("使用 {account} 认证", { account: candidates[0].username || candidates[0].name }) }, { key: "B", label: t("取消") }]
     : [
-        { key: "A", label: `使用 ${candidates[0].username || candidates[0].name}（${candidates[0].providerName}）` },
-        { key: "B", label: `使用 ${candidates[1].username || candidates[1].name}（${candidates[1].providerName}）` },
-        { key: "C", label: "取消" },
+        { key: "A", label: t("使用 {account}（{provider}）", { account: candidates[0].username || candidates[0].name, provider: candidates[0].providerName }) },
+        { key: "B", label: t("使用 {account}（{provider}）", { account: candidates[1].username || candidates[1].name, provider: candidates[1].providerName }) },
+        { key: "C", label: t("取消") },
       ];
-  const candText = candidates.length === 1
-    ? `密码库中找到账号「${candidates[0].username || candidates[0].name}」（${candidates[0].providerName}）`
-    : "密码库中找到多个匹配账号";
+  const detail = candidates.length === 1
+    ? t("{url} 需要 HTTP {scheme} 认证{realm}。原因：{reason}。密码库中找到账号「{account}」（{provider}），批准后 Hob 直接填入浏览器认证通道，密码不经过助手。", {
+        url: challenge.url,
+        scheme: challenge.scheme,
+        realm: realmText,
+        reason,
+        account: candidates[0].username || candidates[0].name,
+        provider: candidates[0].providerName,
+      })
+    : t("{url} 需要 HTTP {scheme} 认证{realm}。原因：{reason}。密码库中找到多个匹配账号，批准后 Hob 直接填入浏览器认证通道，密码不经过助手。", {
+        url: challenge.url,
+        scheme: challenge.scheme,
+        realm: realmText,
+        reason,
+      });
   return {
-    title: `HTTP 认证登录：${challenge.origin}`,
-    detail: `${challenge.url} 需要 HTTP ${challenge.scheme} 认证${realmText}。原因：${reason}。${candText}，批准后 Hob 直接填入浏览器认证通道，密码不经过助手。`,
+    title: t("HTTP 认证登录：{origin}", { origin: challenge.origin }),
+    detail,
     options,
     recommended: "A",
     browserUi,

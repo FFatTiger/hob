@@ -818,7 +818,8 @@ export function buildRouterTools(
             status: "pending",
             source: "router",
             ...placeFields(place),
-            browserUi: spec.browserUi,
+            ...(spec.browserUi ? { browserUi: spec.browserUi } : {}),
+            ...(spec.browserHandoff ? { browserHandoff: spec.browserHandoff } : {}),
             createdAt: new Date().toISOString(),
           };
           store.saveApproval(approval);

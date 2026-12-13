@@ -3,12 +3,13 @@ import { chromium, type Browser, type CDPSession, type Page } from "playwright-c
 import { t } from "../../shared/i18n.ts";
 import type {
   ApprovalOption,
+  BrowserHandoffApproval,
   BrowserNativeUiApproval,
   BrowserNativeUiFedCmAccount,
   BrowserPermissionName,
   FillLoginCandidate,
 } from "../../shared/types.ts";
-import { pageFunction } from "./desktop-tools.ts";
+import { pageFunction, parseBrowserOpenUrl } from "./desktop-tools.ts";
 import { credentialCandidates } from "./login.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -66,25 +67,26 @@ export interface BrowserUiApprovalSpec {
   detail: string;
   options: ApprovalOption[];
   recommended?: ApprovalOption["key"];
-  browserUi: BrowserNativeUiApproval;
+  browserUi?: BrowserNativeUiApproval;
+  browserHandoff?: BrowserHandoffApproval;
   endTurn: string;
 }
 
 export const DESKTOP_BROWSER_UI_DESCRIPTION =
-  "查看或处理云桌面浏览器自己画的原生界面（DOM 之外、`playwright-cli` 碰不到的界面）：FedCM 联合登录账号选择/确认框、网页权限授权（通知/定位/摄像头/麦克风/剪贴板）、HTTP 基本认证弹窗，以及查看当前页面权限与硬件/通行密钥提示。" +
-  "action=inspect 查看当前页面是否有正在等待的 FedCM 弹窗、已触发的 HTTP 401 认证、各权限当前状态与失效提示、摄像头/麦克风设备数量与通行密钥提示；" +
-  "request_fedcm 把当前打开的 FedCM 弹窗整理成用户批准卡，等用户选账号或确认后再由 Hob 代为点选；" +
-  "dismiss_fedcm 关闭当前打开的 FedCM 弹窗；" +
-  "request_permission 出批准卡请用户允许或拒绝授予当前站点的网页权限（批准后由 Hob 通过 CDP 生效，有效期随连接与空闲计时）；" +
-  "request_http_auth 仅为当前已经触发 401 的页面出批准卡（不会导走用户正在看的页面），有密码库条目则批准后由 Hob 代填，无条目时请用户在云桌面亲手填并核实页面已离开 401。" +
-  "说明：这类批准卡是让用户知情并替用户点选的入口，并非技术安全边界（拥有云桌面命令权限时 `playwright-cli run-code` 仍可直接访问 CDP）。" +
-  "网站自带的 JS 对话框和普通文件框仍用 playwright-cli 的 dialog-accept / upload；各原生界面的边界与做法见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。";
+  "查看或处理云桌面浏览器原生界面（FedCM 联合登录、网页权限、HTTP 基本认证），或在需要用户亲手操作浏览器（过验证码、选账号、点允许、确认付款页等）时发出「在浏览器打开」交接卡。" +
+  "action=handoff 发出「在浏览器打开」交接卡，用 task 写一句话说明要用户做什么，可带 url 和 screen，用户在云桌面点「完成」后交回继续；" +
+  "inspect 查看当前页面是否有 FedCM 弹窗、已触发的 HTTP 401 认证、权限状态与失效提示、摄像头/麦克风设备数量与通行密钥提示；" +
+  "request_fedcm / dismiss_fedcm / request_permission / request_http_auth 分别用于发起批准卡或关闭 FedCM 弹窗（批准卡是让用户知情并替用户点选的入口，并非技术安全边界，`playwright-cli run-code` 仍可直接访问 CDP；无密码库匹配条目的 HTTP 401 会直接出交接卡请用户在云桌面亲手填并核实已离开 401）。" +
+  "网站 JS 对话框和普通文件框仍用 playwright-cli 的 dialog-accept / upload；各原生界面与交接细节见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。";
 
 export const DESKTOP_BROWSER_UI_PARAMS = Type.Object({
   action: Type.Union(
-    (["inspect", "request_fedcm", "dismiss_fedcm", "request_permission", "request_http_auth"] as const).map((v) => Type.Literal(v)),
-    { description: "操作：inspect / request_fedcm / dismiss_fedcm / request_permission / request_http_auth。" },
+    (["inspect", "handoff", "request_fedcm", "dismiss_fedcm", "request_permission", "request_http_auth"] as const).map((v) => Type.Literal(v)),
+    { description: "操作：inspect / handoff / request_fedcm / dismiss_fedcm / request_permission / request_http_auth。" },
   ),
+  task: Type.Optional(Type.String({ description: "action=handoff 必填：一句话写清要用户在浏览器里做什么（如「拖动滑块完成验证」「确认付款信息后点提交」）。" })),
+  url: Type.Optional(Type.String({ description: "action=handoff 可选：点「在浏览器打开」时要在目标屏幕打开的 http(s) 网址。" })),
+  screen: Type.Optional(Type.String({ description: "action=handoff 可选：目标屏幕 id，不填则用当前屏幕。" })),
   reason: Type.Optional(Type.String({ description: "为什么要执行此身份或权限操作（request_* 必填，一句话，显示在批准卡上）。" })),
   permissions: Type.Optional(
     Type.Array(
@@ -239,6 +241,34 @@ export function buildFedCmApprovalSpec(
   };
 }
 
+/** 构造通用「在浏览器打开」交接卡规格。 */
+export function buildBrowserHandoffSpec(
+  task: string,
+  options?: {
+    url?: string;
+    screenId?: string;
+    verifyHttpAuthUrl?: string;
+    browserUi?: BrowserNativeUiApproval;
+  },
+): BrowserUiApprovalSpec {
+  const cleanTask = task.trim();
+  const browserHandoff: BrowserHandoffApproval = {
+    task: cleanTask,
+    ...(options?.url ? { url: options.url } : {}),
+    ...(options?.screenId ? { screenId: options.screenId } : {}),
+    ...(options?.verifyHttpAuthUrl ? { verifyHttpAuthUrl: options.verifyHttpAuthUrl } : {}),
+  };
+  return {
+    title: t("在浏览器打开"),
+    detail: cleanTask,
+    options: [{ key: "A", label: t("已完成") }],
+    recommended: "A",
+    ...(options?.browserUi ? { browserUi: options.browserUi } : {}),
+    browserHandoff,
+    endTurn: `已发出「在浏览器打开」交接卡（${cleanTask}），等用户在云桌面完成并点「完成」后再继续。`,
+  };
+}
+
 /** 把网页权限授权请求映射成 Hob 审批卡规格。 */
 export function buildPermissionApprovalSpec(
   origin: string,
@@ -259,6 +289,7 @@ export function buildPermissionApprovalSpec(
     options: [
       { key: "A", label: setting === "denied" ? t("确认拒绝（{permissions}）", { permissions: label }) : t("允许（{permissions}）", { permissions: label }) },
       { key: "B", label: t("不修改权限") },
+      { key: "C", label: t("我自己在云桌面处理") },
     ],
     recommended: "A",
     browserUi: { kind: "permission", ...(screenId ? { screenId } : {}), origin, ...(pageUrl ? { pageUrl } : {}), reason, permission: { permissions: unique, setting }, state: "pending" },
@@ -284,19 +315,15 @@ export function buildHttpAuthApprovalSpec(
     state: "pending",
   };
   if (candidates.length === 0) {
-    return {
-      title: t("HTTP 认证登录：{origin}", { origin: challenge.origin }),
-      detail: t("{url} 需要 HTTP {scheme} 认证{realm}。原因：{reason}。当前密码库里没有匹配条目，请接管云桌面在浏览器自带认证弹窗中填写用户名和密码，完成后再点确认。", {
-        url: challenge.url,
-        scheme: challenge.scheme,
-        realm: realmText,
-        reason,
-      }),
-      options: [{ key: "A", label: t("我已在云桌面完成认证") }, { key: "B", label: t("取消") }],
-      recommended: "A",
-      browserUi,
-      endTurn: `已发出 HTTP 认证提示卡（${challenge.origin}），等用户在云桌面完成认证后再继续。`,
-    };
+    const task = challenge.realm
+      ? t("在 {origin}（{realm}）填写 HTTP 认证用户名和密码", { origin: challenge.origin, realm: challenge.realm })
+      : t("在 {origin} 填写 HTTP 认证用户名和密码", { origin: challenge.origin });
+    return buildBrowserHandoffSpec(task, {
+      url: challenge.url,
+      screenId,
+      verifyHttpAuthUrl: challenge.url,
+      browserUi: { ...browserUi, state: "self" },
+    });
   }
   const options: ApprovalOption[] = candidates.length === 1
     ? [{ key: "A", label: t("使用 {account} 认证", { account: candidates[0].username || candidates[0].name }) }, { key: "B", label: t("取消") }]
@@ -810,9 +837,33 @@ export async function prepareDesktopBrowserUi(
   assistantId: string,
   screenId: string,
   params: Record<string, unknown>,
+  options?: { ownerJobId?: string },
 ): Promise<BrowserUiPrepareResult> {
   const action = typeof params.action === "string" ? params.action : "";
   const reason = typeof params.reason === "string" ? params.reason.trim() : "";
+
+  if (action === "handoff") {
+    const task = (typeof params.task === "string" ? params.task.trim() : "") || reason;
+    if (!task) return { kind: "failed", text: "请用 task 一句话写清要用户在浏览器里做什么。" };
+    let targetUrl: string | undefined;
+    if (params.url !== undefined && params.url !== null && params.url !== "") {
+      targetUrl = parseBrowserOpenUrl(params.url);
+      if (!targetUrl) return { kind: "failed", text: "url 必须是有效的 http:// 或 https:// 网址。" };
+    }
+    let targetScreenId = screenId;
+    if (typeof params.screen === "string" && params.screen.trim()) {
+      const requested = params.screen.trim();
+      const meta = runtime.desktopScreens?.resolve(requested);
+      if (!meta || meta.assistantId !== assistantId) {
+        return { kind: "failed", text: `找不到属于当前助手的屏幕：${requested}` };
+      }
+      if (options?.ownerJobId && meta.kind === "ephemeral" && meta.owner?.kind === "job" && meta.owner.jobId !== options.ownerJobId) {
+        return { kind: "failed", text: `当前任务无权使用其他任务的临时屏幕：${requested}` };
+      }
+      targetScreenId = meta.id;
+    }
+    return { kind: "approval", spec: buildBrowserHandoffSpec(task, { url: targetUrl, screenId: targetScreenId }) };
+  }
 
   if (action === "inspect") return { kind: "message", text: formatBrowserNativeUiState(await inspectBrowserNativeUi(runtime, assistantId, screenId)) };
   if (action === "dismiss_fedcm") {

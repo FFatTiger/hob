@@ -359,7 +359,7 @@ export function registerDesktopBrowserUiTool(
       try {
         const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
         const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
-        const prepared = await prepareDesktopBrowserUi(runtime, assistantId, screenId, params ?? {});
+        const prepared = await prepareDesktopBrowserUi(runtime, assistantId, screenId, params ?? {}, { ownerJobId });
         if (prepared.kind === "message") return ok(prepared.text);
         if (prepared.kind === "failed") {
           return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
@@ -371,7 +371,8 @@ export function registerDesktopBrowserUiTool(
           detail: spec.detail,
           options: spec.options,
           ...(spec.recommended ? { recommended: spec.recommended } : {}),
-          browserUi: spec.browserUi,
+          ...(spec.browserUi ? { browserUi: spec.browserUi } : {}),
+          ...(spec.browserHandoff ? { browserHandoff: spec.browserHandoff } : {}),
         }, signal));
       } catch (error) {
         return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };

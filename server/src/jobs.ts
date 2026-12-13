@@ -1865,7 +1865,7 @@ export class JobManager {
   /** Worker 的 ask_user：只交给助手（用户只和助手打交道，不推送、不给用户出卡），把任务标成待确认，阻塞到助手或用户答复。 */
   async askQuestion(
     jobId: string,
-    input: { title: string; detail?: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; ruleText?: string; login?: Approval["login"]; browserUi?: Approval["browserUi"] },
+    input: { title: string; detail?: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; ruleText?: string; login?: Approval["login"]; browserUi?: Approval["browserUi"]; browserHandoff?: Approval["browserHandoff"] },
     signal?: AbortSignal,
   ): Promise<string> {
     const job = this.store.job(jobId);
@@ -1888,6 +1888,7 @@ export class JobManager {
       ...(input.ruleText ? { ruleText: input.ruleText } : {}),
       ...(input.login ? { login: input.login } : {}),
       ...(input.browserUi ? { browserUi: input.browserUi } : {}),
+      ...(input.browserHandoff ? { browserHandoff: input.browserHandoff } : {}),
       createdAt: new Date().toISOString(),
     };
     this.store.saveApproval(approval);

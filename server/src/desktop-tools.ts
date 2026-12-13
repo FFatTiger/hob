@@ -208,8 +208,8 @@ export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopS
   };
   for (const [screen, entries] of jobConnections.get(runtime) ?? []) for (const entry of entries.values()) add(screen, entry.user);
   for (const approval of runtime.store.approvals()) {
-    if (approval.status !== "pending" || !approval.login) continue;
-    const screen = approval.login.screenId ?? desktopProfile(approval.assistantId);
+    if (approval.status !== "pending" || (!approval.login && !approval.browserHandoff)) continue;
+    const screen = approval.browserHandoff?.screenId ?? approval.login?.screenId ?? desktopProfile(approval.assistantId);
     add(screen, { assistantId: approval.assistantId, ...(approval.jobId ? { jobId: approval.jobId } : {}), place: placeOf(approval) });
   }
   return users;
@@ -1594,17 +1594,69 @@ export async function currentPage(pages: Page[], site?: string): Promise<Page | 
   return pick(states);
 }
 
-/** 在云桌面里打开（或提到最前）指定屏幕的浏览器，供用户接管并手动登录。 */
-export async function openDesktopBrowserScreen(runtime: HobRuntime, screenId: string): Promise<void> {
-  await runtime.desktopScreens.ensureScreenReady(screenId, "browser");
-  await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/browser/focus`, { method: "POST" });
+/** 校验交给云桌面浏览器打开的网址，只放行 http:// 与 https://。 */
+export function parseBrowserOpenUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-/** 在云桌面里打开（或提到最前）指定屏幕或助手主屏的浏览器，供用户接管并手动登录。 */
-export async function openDesktopBrowser(runtime: HobRuntime, screenOrAssistantId: string): Promise<void> {
+/** 在云桌面里打开（或提到最前）指定屏幕的浏览器；若附带 url，打开或聚焦该网址供用户接管操作。 */
+export async function openDesktopBrowserScreen(runtime: HobRuntime, screenId: string, url?: string): Promise<void> {
+  await runtime.desktopScreens.ensureScreenReady(screenId, "browser");
+  await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/browser/focus`, { method: "POST" });
+  const targetUrl = parseBrowserOpenUrl(url);
+  if (!targetUrl) return;
+  const connection = runtime.desktop.connection();
+  const endpoint = new URL(`/cdp/${screenId}`, connection.url);
+  endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+  const browser = await chromium.connectOverCDP(endpoint.toString(), {
+    headers: { Authorization: `Bearer ${connection.token}` },
+  });
+  try {
+    for (const ctx of browser.contexts()) ctx.on("dialog", () => {});
+    const pages = browser.contexts().flatMap((ctx) => ctx.pages()).filter((p) => !p.isClosed());
+    const exact = pages.find((p) => p.url() === targetUrl);
+    if (exact) {
+      await exact.bringToFront().catch(() => {});
+      return;
+    }
+    const blank = pages.find((p) => {
+      const u = p.url();
+      return !u || u === "about:blank" || u.startsWith("chrome://newtab");
+    });
+    if (blank) {
+      const cdp = await blank.context().newCDPSession(blank);
+      try {
+        await cdp.send("Page.navigate", { url: targetUrl });
+        await cdp.send("Page.bringToFront").catch(() => {});
+      } finally {
+        await cdp.detach().catch(() => {});
+      }
+      return;
+    }
+    const browserCdp = await browser.newBrowserCDPSession();
+    try {
+      await browserCdp.send("Target.createTarget", { url: targetUrl });
+    } finally {
+      await browserCdp.detach().catch(() => {});
+    }
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+/** 在云桌面里打开（或提到最前）指定屏幕或助手主屏的浏览器，供用户接管操作。 */
+export async function openDesktopBrowser(runtime: HobRuntime, screenOrAssistantId: string, url?: string): Promise<void> {
   const screenId = runtime.desktopScreens.resolve(screenOrAssistantId)?.id
     ?? runtime.desktopScreens.primaryScreenId(screenOrAssistantId);
-  await openDesktopBrowserScreen(runtime, screenId);
+  await openDesktopBrowserScreen(runtime, screenId, url);
 }
 
 export async function availableDesktopTools(

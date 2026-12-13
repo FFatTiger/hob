@@ -968,7 +968,7 @@ async function settleLoginAnswer(runtime: HobRuntime, approval: Approval, answer
 }
 
 function approvalScreenId(approval: Approval): string {
-  return approval.login?.screenId ?? approval.browserUi?.screenId ?? desktopProfile(approval.assistantId);
+  return approval.browserHandoff?.screenId ?? approval.login?.screenId ?? approval.browserUi?.screenId ?? desktopProfile(approval.assistantId);
 }
 
 function checkApprovalScreen(runtime: HobRuntime, approval: Approval): { screenId: string } | { error: ActionResult } {
@@ -1005,7 +1005,7 @@ function checkApprovalScreen(runtime: HobRuntime, approval: Approval): { screenI
 
 /** 审批执行通过后，在唤醒 Router 继续下一步浏览器动作前将对应会话绑定（及已打开会话）精确对齐到原屏幕。 */
 async function syncRouterScreenForLoginApproval(runtime: HobRuntime, approval: Approval, screenId: string): Promise<void> {
-  if (approval.source !== "router" || (!approval.login && !approval.browserUi)) return;
+  if (approval.source !== "router" || (!approval.login && !approval.browserUi && !approval.browserHandoff)) return;
   const meta = runtime.desktopScreens.resolve(screenId);
   if (!meta || meta.assistantId !== approval.assistantId) return;
   const place = placeOf(approval);
@@ -1482,6 +1482,79 @@ async function answerDesktopScreenDeleteApproval(
   return { status: 200, body: { approval: answered } };
 }
 
+/** 浏览器原生界面批准卡选「我自己处理」：原地换成「在浏览器打开」交接卡，继续挂起等用户在云桌面点「完成」，不先回模型。 */
+function switchBrowserUiToHandoff(
+  runtime: HobRuntime,
+  approval: Approval,
+  screenId: string,
+  task: string,
+  url?: string,
+): ActionResult {
+  const switched: Approval = {
+    ...approval,
+    title: t("在浏览器打开"),
+    detail: task,
+    options: [{ key: "A", label: t("已完成") }],
+    recommended: "A",
+    browserUi: { ...approval.browserUi!, state: "self" },
+    browserHandoff: {
+      task,
+      ...(url ? { url } : {}),
+      screenId,
+    },
+  };
+  runtime.store.saveApproval(switched);
+  if (switched.groupId) runtime.groups.publish(switched.groupId);
+  runtime.bus.emit({ type: "approval", approval: switched });
+  return { status: 200, body: { approval: switched } };
+}
+
+/** 通用「在浏览器打开」交接卡的答复：用户在云桌面顶栏点「完成」后核实状态（若需）并唤醒助手继续。 */
+async function answerBrowserHandoffApproval(runtime: HobRuntime, approval: Approval, input: AnswerApprovalBody): Promise<ActionResult> {
+  const handoff = approval.browserHandoff;
+  if (!handoff) return { status: 400, body: { error: t("浏览器交接卡数据不完整") } };
+  const option = input.key ? approval.options.find((item) => item.key === input.key) : undefined;
+  if (!option) return { status: 400, body: { error: t("没有这个选项") } };
+  if (option.key !== "A") return { status: 400, body: { error: t("这张卡在等你在云桌面完成操作") } };
+
+  const earlyCancelled = cancelIfJobStopped(runtime, approval);
+  if (earlyCancelled) return earlyCancelled;
+
+  const checked = checkApprovalScreen(runtime, approval);
+  if ("error" in checked) return checked.error;
+  const screenId = checked.screenId;
+
+  let nextUi = approval.browserUi ? { ...approval.browserUi } : undefined;
+  let reply: string;
+
+  if (handoff.verifyHttpAuthUrl) {
+    const verified = await handleHttpAuthOnCurrentPage(runtime, screenId, handoff.verifyHttpAuthUrl);
+    if (verified.ok) {
+      if (nextUi) nextUi = { ...nextUi, state: "self", result: t("已在云桌面通过认证") };
+      reply = `已核实 ${verified.url} 已离开 401（HTTP ${verified.status}），用户在云桌面完成了「${handoff.task}」，请继续查看页面。`;
+    } else {
+      if (nextUi) nextUi = { ...nextUi, state: "failed", result: verified.error };
+      reply = `用户在云桌面点击了完成（「${handoff.task}」），但核实页面尚未通过 HTTP 认证：${verified.error}`;
+    }
+  } else {
+    if (nextUi) nextUi = { ...nextUi, state: "self", result: t("已在云桌面处理") };
+    reply = `用户已在云桌面浏览器完成：${handoff.task}。请检查当前页面状态并继续。`;
+  }
+
+  const finalCancelled = cancelIfJobStopped(runtime, approval);
+  if (finalCancelled) return finalCancelled;
+  await syncRouterScreenForLoginApproval(runtime, approval, screenId);
+  const answered: Approval = {
+    ...approval,
+    status: "answered",
+    chosen: option.key,
+    ...(nextUi ? { browserUi: nextUi } : {}),
+    answeredAt: new Date().toISOString(),
+  };
+  await settleLoginAnswer(runtime, approval, answered, reply);
+  return { status: 200, body: { approval: answered } };
+}
+
 /** 浏览器原生界面批准卡（FedCM / 网页权限 / HTTP 基本认证）的答复与执行。密码不进审批记录或模型消息。 */
 async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, input: AnswerApprovalBody): Promise<ActionResult> {
   const browserUi = approval.browserUi;
@@ -1526,8 +1599,12 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
         nextUi = { ...nextUi, state: res.ok ? "done" : "failed", result: res.ok ? t("已关闭提示") : res.error };
         reply = res.ok ? res.summary : `关闭联合登录提示失败：${res.error}`;
       } else {
-        nextUi = { ...nextUi, state: "self", result: t("由用户自行查看") };
-        reply = "用户选择保持联合登录提示打开，自行在云桌面查看。";
+        return switchBrowserUiToHandoff(
+          runtime,
+          approval,
+          screenId,
+          t("在 {origin} 查看浏览器联合登录提示", { origin: browserUi.origin }),
+        );
       }
     } else {
       const selectedAccount = option.key === "A"
@@ -1541,8 +1618,12 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
           nextUi = { ...nextUi, state: "done", result: t("已关闭弹窗") };
           reply = "已关闭 FedCM 弹窗。";
         } else if (fedcm.accounts.length === 0) {
-          nextUi = { ...nextUi, state: "self", result: t("由用户自行处理") };
-          reply = `用户选择保持 ${browserUi.origin} 的 FedCM 弹窗打开，自行在云桌面处理。`;
+          return switchBrowserUiToHandoff(
+            runtime,
+            approval,
+            screenId,
+            t("在 {origin} 处理浏览器联合登录弹窗", { origin: browserUi.origin }),
+          );
         } else {
           await applyFedCmDecision(runtime, approval.assistantId, screenId, { action: "dismiss", expectedDialogId: fedcm.dialogId });
           nextUi = { ...nextUi, state: "rejected", result: t("已取消") };
@@ -1573,6 +1654,17 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
   } else if (browserUi.kind === "permission" && browserUi.permission) {
     const perm = browserUi.permission;
     const label = formatPermissionNames(perm.permissions);
+    if (option.key === "C") {
+      const checked = checkApprovalScreen(runtime, approval);
+      if ("error" in checked) return checked.error;
+      return switchBrowserUiToHandoff(
+        runtime,
+        approval,
+        checked.screenId,
+        t("在 {origin} 处理浏览器权限（{permissions}）", { origin: browserUi.origin, permissions: label }),
+        browserUi.pageUrl,
+      );
+    }
     if (option.key !== "A") {
       nextUi = { ...nextUi, state: "rejected", result: t("未修改权限") };
       reply = `用户没有批准修改 ${browserUi.origin} 的网页权限（${label}）。`;
@@ -1708,6 +1800,7 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
     if (approval.app) return await runtime.apps.answerAccess(approval, input.key);
     if (approval.appRelease) return await answerAppReleaseApproval(runtime, approval, input.key);
     if (approval.desktopScreenDelete) return await answerDesktopScreenDeleteApproval(runtime, approval, input);
+    if (approval.browserHandoff) return await answerBrowserHandoffApproval(runtime, approval, input);
     if (approval.browserUi) return await answerBrowserUiApproval(runtime, approval, input);
     if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
     if (approval.login?.fillNewPassword) return await answerFillNewPasswordApproval(runtime, approval, input);

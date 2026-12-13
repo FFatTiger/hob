@@ -171,6 +171,16 @@ describe("复制", () => {
     expect(setSelectionRange).toHaveBeenCalledWith(3, 6, "backward");
   });
 
+  it("弹窗重新聚焦引发页面滚动时回到原位置", async () => {
+    const dom = stubDom({ blocked: "refocus" });
+    const view = { scrollX: 5, scrollY: 340, scrollTo: vi.fn() };
+    Object.assign(dom.doc, { defaultView: view });
+    dom.activeFocus.mockImplementation(() => { view.scrollY = 1525; });
+    vi.stubGlobal("navigator", {});
+    expect(await copyText(RAW)).toBe(false);
+    expect(view.scrollTo).toHaveBeenCalledWith({ left: 5, top: 340, behavior: "instant" });
+  });
+
   it("恢复文档中反向选取的起点和终点", async () => {
     const dom = stubDom({ hasSavedSelection: true });
     const node = {};

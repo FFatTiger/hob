@@ -2,7 +2,19 @@ import type { Frame, Page } from "playwright-core";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginApprovalScope, LoginAuthorizedMethod, LoginAutoEntry, LoginEntryApproval, PasskeyCredential, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { desktopProfile, DesktopToolSession, openDesktopBrowserScreen, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
+import {
+  clearScreenBrowserAuthTrackers,
+  desktopProfile,
+  DesktopToolSession,
+  observeScreenBrowserAuth,
+  openDesktopBrowserScreen,
+  pageFunction,
+  parseObservedSiteTarget,
+  rememberFilledSecret,
+  resolveLoginPage,
+  sanitizeUrlPathname,
+  type BrowserAuthObservation,
+} from "./desktop-tools.ts";
 import { readLoginAuto, saveLoginAuto, savedLoginScope, restrictLoginScope } from "./login-auto.ts";
 import {
   canUseForPasskeyLogin,
@@ -141,6 +153,8 @@ export interface LoginPageSignals {
   otpChannel?: OtpChannel;
   readyState?: "loading" | "interactive" | "complete";
   relatedTabs?: RelatedLoginTab[];
+  /** 来自服务端只读 CDP/窗口关联的脱敏观察结果（不含账号 ID/姓名/邮箱/Cookie/查询参数/路径令牌）。 */
+  browserObservation?: BrowserAuthObservation;
 }
 
 /**
@@ -192,7 +206,7 @@ export function assertScreenBelongsToAssistant(runtime: HobRuntime, assistantId:
   }
 }
 
-/** 删屏或归档助手时清掉该屏幕的短时登录复用、无框缓存与上次成功来源提示，避免内存残留。 */
+/** 删屏或归档助手时清掉该屏幕的短时登录复用、无框缓存、观察流转缓存与上次成功来源提示，避免内存残留。 */
 export function clearLoginScreenCache(runtime: HobRuntime, screenId: string): void {
   const prefix = `${screenId}:`;
   for (const store of [recentAllowed.get(runtime), noFieldsState.get(runtime)]) {
@@ -201,6 +215,7 @@ export function clearLoginScreenCache(runtime: HobRuntime, screenId: string): vo
       if (key.startsWith(prefix)) store.delete(key);
     }
   }
+  clearScreenBrowserAuthTrackers(runtime, screenId);
   clearLoginSuccessCache(runtime, screenId);
 }
 
@@ -266,11 +281,7 @@ function approvedCandidates(runtime: HobRuntime, screenId: string, candidates: F
   });
 }
 
-const SENSITIVE_PATH_MARKER_RE = /^(?:token|tokens|ticket|tickets|magic|magic-link|otp|verify-token|reset-token|session|sessions|auth-code|code|callback-token|invite|invitation|secret|key)$/i;
-const JWT_SEGMENT_RE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/;
-const OPAQUE_TOKEN_SEGMENT_RE = /^(?:[a-f0-9]{24,}|(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9._~+-]{24,})$/i;
-
-/** 脱敏登录地址：去掉 userinfo、查询参数、hash 片段和疑似令牌路径段，避免把 OAuth code/token/state/魔术链接送给模型。 */
+/** 脱敏登录地址：去掉 userinfo、查询参数、hash 片段以及路径中的令牌段与身份标识段，避免把 OAuth code/token/state/魔术链接或账号标识送给模型。 */
 export function sanitizeLoginUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed === "about:blank") return "about:blank";
@@ -286,16 +297,7 @@ export function sanitizeLoginUrl(rawUrl: string): string {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return `${parsed.protocol}[已省略]`;
   }
-  const segments = parsed.pathname.split("/");
-  const safeSegments = segments.map((segment, index) => {
-    if (!segment) return segment;
-    const prev = index > 0 ? segments[index - 1] ?? "" : "";
-    if (JWT_SEGMENT_RE.test(segment) || OPAQUE_TOKEN_SEGMENT_RE.test(segment) || SENSITIVE_PATH_MARKER_RE.test(prev)) {
-      return "[已省略]";
-    }
-    return segment;
-  });
-  return `${parsed.origin}${safeSegments.join("/")}`;
+  return `${parsed.origin}${sanitizeUrlPathname(parsed.pathname)}`;
 }
 
 /** 记录同一屏幕在无可用登录表单状态下的连续观察次数（仅提示助手避免无进展循环，绝不自动切换为 self 卡）。 */
@@ -847,12 +849,179 @@ export async function pageInfo(page: Page): Promise<PageInfo> {
   };
 }
 
+function assertDesktopNotTaken(runtime: HobRuntime, screenId: string): void {
+  if (runtime.desktopControl?.state("", screenId).taken) {
+    throw new Error("用户正在操作云桌面，等用户操作完再试；着急的话，用 ask_user 问一声。");
+  }
+}
+
+function buildObservationOnlyPageInfo(obs: BrowserAuthObservation): PageInfo {
+  const rawUrl = obs.originTarget?.sanitizedUrl ?? "about:blank";
+  const parsed = parseUrl(rawUrl);
+  const host = parsed && /^https?:$/.test(parsed.protocol) ? parsed.hostname.toLowerCase().replace(/\.$/, "") || "" : "";
+  const port = parsed && host ? portOfUrl(parsed) : "";
+  const pageKind: LoginPageKind = !host ? "blank" : "no_form";
+  return {
+    url: rawUrl,
+    pageUrl: rawUrl,
+    host,
+    port,
+    frameUrl: rawUrl,
+    frameOrdinal: 0,
+    inputs: [],
+    pageKind,
+    signals: { browserObservation: obs },
+  };
+}
+
+/** 在无法走 raw-CDP（如纯 Playwright 上下文测试）时，仍用真实页面列表与 opener 拦截同域多页或多弹窗歧义。 */
+async function detectPlaywrightPageAmbiguity(
+  page: Page,
+  site: string | undefined,
+  screenId: string,
+): Promise<BrowserAuthObservation | undefined> {
+  const context = typeof page.context === "function" ? page.context() : undefined;
+  const rawPages = typeof context?.pages === "function" ? context.pages() : [];
+  const openPages = rawPages.filter((candidate) => !(typeof candidate.isClosed === "function" && candidate.isClosed()));
+  if (openPages.length <= 1) return undefined;
+
+  const resolved = await resolveLoginPage(openPages, { site, rejectAmbiguous: true, followCorrelatedPopup: true });
+  const now = Date.now();
+  if (resolved.status === "ambiguous") {
+    const reason = resolved.reason === "multiple_correlated_popups"
+      ? "multiple_correlated_popups" as const
+      : "multiple_origin_targets" as const;
+    const summaryText = reason === "multiple_correlated_popups"
+      ? `检测到多窗口/多标签歧义（原站同时关联了 ${resolved.candidateCount} 个弹窗）。已停止猜测与填写，也未扩大授权，请先明确目标标签或关闭多余窗口，避免跨窗口预授权、误点或误填。`
+      : `检测到多窗口/多标签歧义（存在 ${resolved.candidateCount} 个候选原站页面且缺少唯一关联证明）。已停止猜测与填写，也未扩大授权，请先明确目标标签或关闭多余窗口，避免跨窗口预授权、误点或误填。`;
+    return {
+      screenId,
+      observedAt: now,
+      phase: "ambiguous",
+      fedcmProbe: { status: "not_requested" },
+      ambiguity: { reason, candidateCount: resolved.candidateCount, distinctWindowCount: 1 },
+      uncorrelatedTargetCount: Math.max(0, openPages.length - resolved.candidateCount),
+      totalTargetCount: openPages.length,
+      summaryText,
+    };
+  }
+  if (resolved.status === "none" && !parseObservedSiteTarget(site)) {
+    return {
+      screenId,
+      observedAt: now,
+      phase: "ambiguous",
+      fedcmProbe: { status: "not_requested" },
+      ambiguity: { reason: "multiple_unclear_pages", candidateCount: openPages.length, distinctWindowCount: 1 },
+      uncorrelatedTargetCount: openPages.length,
+      totalTargetCount: openPages.length,
+      summaryText: `检测到多窗口/多标签歧义（存在 ${openPages.length} 个不明目的的页面且缺少唯一关联证明）。已停止猜测与填写，也未扩大授权，请先明确目标标签或关闭多余窗口，避免跨窗口预授权、误点或误填。`,
+    };
+  }
+  return undefined;
+}
+
 export async function inspectCurrentPage(runtime: HobRuntime, assistantId: string, target: LoginDesktopTarget = {}, site?: string): Promise<PageInfo> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
   assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+  target.assertScreenUnchanged?.();
+  assertDesktopNotTaken(runtime, screenId);
+
+  const trackerKey = `login:${assistantId}:${screenId}`;
+  const desktop = runtime.desktop?.view?.();
+  const desktopReady = Boolean(desktop?.enabled && desktop.url && desktop.tokenConfigured);
+
+  let obs: BrowserAuthObservation | undefined;
+  if (desktopReady) {
+    const initial = await observeScreenBrowserAuth(runtime, assistantId, screenId, {
+      originSite: site,
+      ownerJobId: target.ownerJobId,
+      probeFedCm: false,
+      trackerKey,
+    });
+    target.assertScreenUnchanged?.();
+    assertDesktopNotTaken(runtime, screenId);
+    if (initial.totalTargetCount > 0) {
+      // 多页面且无任何页面能证实与目标站点关联（多个不明目的页或纯站点名下有多个独立标签）：不猜测，直接按多页歧义停止
+      if (initial.phase === "idle" && initial.totalTargetCount > 1) {
+        obs = {
+          ...initial,
+          phase: "ambiguous",
+          ambiguity: {
+            reason: "multiple_unclear_pages",
+            candidateCount: initial.totalTargetCount,
+            distinctWindowCount: 1,
+          },
+          summaryText: `检测到多窗口/多标签歧义（存在 ${initial.totalTargetCount} 个不明目的的页面且缺少唯一关联证明）。已停止猜测与填写，也未扩大授权，请先明确目标标签或关闭多余窗口，避免跨窗口预授权、误点或误填。`,
+        };
+      } else {
+        obs = initial;
+      }
+    }
+  }
+
+  // 明确存在多页歧义、关联弹窗进行中（空白/加载/停滞/外部弹窗）或刚回跳到原站待核实：
+  // 直接返回只读脱敏观察结果，无需附加 Playwright、不猜测标签、不扫描敏感页内容、不填凭据。
+  if (obs && (
+    obs.phase === "ambiguous"
+    || obs.phase === "popup_blank_loading"
+    || obs.phase === "popup_blank_stalled"
+    || obs.phase === "popup_active"
+    || (obs.phase === "returned_to_origin" && obs.returnConfirmation?.signal !== "same_target_returned")
+  )) {
+    return buildObservationOnlyPageInfo(obs);
+  }
+
   const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, desktopSessionOptions(screenId, target.ownerJobId));
-  try { return await session.withCurrentPage(pageInfo, site); }
-  finally { await session.dispose(); }
+  try {
+    const info = await session.withCurrentPage(async (page) => {
+      target.assertScreenUnchanged?.();
+      assertDesktopNotTaken(runtime, screenId);
+      if (!obs) {
+        const pwAmbiguity = await detectPlaywrightPageAmbiguity(page, site, screenId);
+        if (pwAmbiguity) return buildObservationOnlyPageInfo(pwAmbiguity);
+      }
+      return await pageInfo(page);
+    }, site);
+
+    target.assertScreenUnchanged?.();
+    assertDesktopNotTaken(runtime, screenId);
+
+    // 按需探测原生 FedCM：仅在无直接可填表单且当前尚未发现弹窗/歧义/回跳时触发，普通密码页零额外等待
+    const hasDirectForm = info.usernameIndex !== undefined || info.passwordIndex !== undefined || info.otpIndex !== undefined;
+    // 普通纯密码/验证码表单页（无第三方登录入口）不保留跨页“同标签外部跳转”追踪，避免同标签后续切去其他站点时误判为 OAuth 跳转
+    if (hasDirectForm && !info.signals?.hasFederatedTrigger && obs?.phase === "on_origin") {
+      clearScreenBrowserAuthTrackers(runtime, screenId);
+    }
+    if (
+      desktopReady
+      && obs
+      && !hasDirectForm
+      && obs.phase === "on_origin"
+      && obs.fedcmProbe.status === "not_requested"
+    ) {
+      const fedcmObs = await observeScreenBrowserAuth(runtime, assistantId, screenId, {
+        originSite: site,
+        ...(obs.originTarget ? { originTargetId: obs.originTarget.targetId } : {}),
+        ownerJobId: target.ownerJobId,
+        probeFedCm: true,
+        trackerKey,
+      });
+      target.assertScreenUnchanged?.();
+      assertDesktopNotTaken(runtime, screenId);
+      if (fedcmObs.totalTargetCount > 0) obs = fedcmObs;
+    }
+
+    if (!obs) return info;
+    return {
+      ...info,
+      signals: {
+        ...(info.signals ?? {}),
+        browserObservation: obs,
+      },
+    };
+  } finally {
+    await session.dispose();
+  }
 }
 
 const inspect = inspectCurrentPage;
@@ -925,7 +1094,7 @@ function formatRelatedTabsNote(tabs: RelatedLoginTab[] | undefined): string {
   return `同浏览器中另开有其他标签页／弹窗：${parts.join("；")}。`;
 }
 
-/** 页面未识别到可直接填写的登录表单时，向当前助手返回脱敏、可操作的进度说明（不自动转 self 卡）。 */
+/** 页面未识别到可直接填写的登录表单，或存在需助手先处理的跨窗口/原生弹窗/回跳/歧义状态时，向当前助手返回脱敏、最少必要信息的进度说明（不自动转 self 卡）。 */
 function buildHandoffText(
   runtime: HobRuntime,
   screenId: string,
@@ -936,13 +1105,49 @@ function buildHandoffText(
 ): string {
   const safeUrl = sanitizeLoginUrl(info.url);
   const signals = info.signals;
-  const tabsNote = formatRelatedTabsNote(signals?.relatedTabs);
+  const obs = signals?.browserObservation;
+
+  // 有服务端只读浏览器观察结论且处于跨窗口/空白弹窗/原生 FedCM/回跳/多页歧义阶段：
+  // 只返回已证实关联的最少必要脱敏状态，不泄露无关标签页 URL，不猜测、不填、不误报登录成功。
+  if (obs && (
+    obs.phase === "ambiguous"
+    || obs.phase === "popup_blank_loading"
+    || obs.phase === "popup_blank_stalled"
+    || obs.phase === "popup_active"
+    || obs.phase === "fedcm_dialog"
+    || obs.phase === "returned_to_origin"
+    || obs.phase === "redirecting_same_tab"
+  )) {
+    const obsSig = [
+      obs.phase,
+      obs.originTarget?.sanitizedUrl ?? safeUrl,
+      obs.correlatedPopup?.sanitizedUrl ?? "",
+      obs.fedcm?.dialogType ?? "",
+      obs.fedcm?.accountCount ?? "",
+      obs.returnConfirmation?.signal ?? "",
+      obs.ambiguity?.reason ?? "",
+    ].join("|");
+    const repeatCount = obs.phase === "returned_to_origin"
+      ? 1
+      : recordNoFieldsRepeat(runtime, screenId, info.host || site, `obs:${obsSig}`);
+    const repeatNote = repeatCount >= 2
+      ? "与上次检查相比状态未见变化：不要反复点击同一入口或盲调 login；若确认需要用户本人操作、选号或授权，再传 self: true 调用 login 请用户介入。"
+      : "";
+    return [obs.summaryText, repeatNote].filter(Boolean).join("");
+  }
+
+  // 当已由服务端真实窗口观察确认原页状态时，不把未证实关联的其他标签页 URL 泄露给助手；
+  // 仅在无服务端观察（如纯页面单元测试）时保留既有 relatedTabs 提示。
+  const tabsNote = obs ? "" : formatRelatedTabsNote(signals?.relatedTabs);
+  const guardNote = obs?.fedcmProbe.status === "skipped" && obs.fedcmProbe.reason === "multi_window_popup_guard"
+    ? "检测到另有独立浏览器窗口，已跳过原生 FedCM 探测以避免多窗口异常，请勿跨窗口猜测。"
+    : "";
   const errorNote = signals?.hasVisibleError ? "页面上检测到错误或失败提示。" : "";
   const passkeyNote = extra.hasSavedPasskey
     ? "密码管理器中存有该站通行密钥，如页面提供通行密钥入口，进入后可调 login（必要时传 passkey: true）。"
     : "";
-  const tabsSig = (signals?.relatedTabs ?? []).map((tab) => `${tab.url}:${tab.state}`).join(",");
-  const sig = `${safeUrl}|${kind}|${Number(Boolean(signals?.hasLoginTrigger))}|${Number(Boolean(signals?.hasFederatedTrigger))}|${Number(Boolean(signals?.hasAltMethodTrigger))}|${Number(Boolean(signals?.hasVisibleError))}|${tabsSig}`;
+  const tabsSig = obs ? "" : (signals?.relatedTabs ?? []).map((tab) => `${tab.url}:${tab.state}`).join(",");
+  const sig = `${safeUrl}|${kind}|${Number(Boolean(signals?.hasLoginTrigger))}|${Number(Boolean(signals?.hasFederatedTrigger))}|${Number(Boolean(signals?.hasAltMethodTrigger))}|${Number(Boolean(signals?.hasVisibleError))}|${tabsSig}|${guardNote}`;
   const repeatCount = recordNoFieldsRepeat(runtime, screenId, info.host || site, sig);
   const repeatNote = repeatCount >= 2
     ? "与上次检查相比页面状态未见变化：不要反复点击同一无进展入口或重复盲调 login；请换一条安全可行的入口、检查其他页签或错误提示，若确认只能由用户本人操作或需要授权，再传 self: true 调用 login 请用户介入。"
@@ -982,7 +1187,7 @@ function buildHandoffText(
     lead = `当前页面（${safeUrl}）上没有账号密码框。`;
     guidance = "请先在 login 外部检查页面上的隐藏登录入口、导航菜单或已打开的关联页签／弹窗，打开真正的登录表单后再调 login；若确认只能由用户本人完成登录或授权，再传 self: true 调用 login。";
   }
-  return [lead, errorNote, tabsNote, passkeyNote, repeatNote || guidance].filter(Boolean).join("");
+  return [lead, errorNote, guardNote, tabsNote, passkeyNote, repeatNote || guidance].filter(Boolean).join("");
 }
 
 /** 录入卡、抓到的登录存到哪：自带密码库（id 是 vault）排第一当默认，其余照插件顺序；同一个插件只列一次。 */
@@ -1052,6 +1257,7 @@ export async function prepareLogin(
     options.assertScreenUnchanged?.();
     return { kind: "self", title: selfTitle(site), note: failed ? `但没能在云桌面里打开它：${failed}。把这个情况告诉用户` : "页面已在云桌面的浏览器里打开" };
   }
+  assertDesktopNotTaken(runtime, screenId);
   return decideLogin(runtime, assistantId, site, account, await inspect(runtime, assistantId, target, site), { ...options, screenId });
 }
 
@@ -1083,6 +1289,26 @@ export async function decideLogin(
     ...(options.tabKey ? { tabKey: options.tabKey } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   };
+  // 服务端只读浏览器观察优先拦截：多窗口/同域多页/不明目的多页歧义、已证实关联弹窗、原生 FedCM 对话框、原站回跳待核实与无表单同页跳转，
+  // 绝不猜测窗口、不误填、不扩大授权，也不误报登录成功。
+  const obs = info.signals?.browserObservation;
+  if (obs) {
+    const hasDirectForm = info.usernameIndex !== undefined || info.passwordIndex !== undefined || info.otpIndex !== undefined;
+    const isPopupReturn = obs.phase === "returned_to_origin" && obs.returnConfirmation?.signal !== "same_target_returned";
+    const isSameTabReturnWithoutForm = obs.phase === "returned_to_origin" && obs.returnConfirmation?.signal === "same_target_returned" && !hasDirectForm;
+    if (
+      obs.phase === "ambiguous"
+      || obs.phase === "popup_blank_loading"
+      || obs.phase === "popup_blank_stalled"
+      || obs.phase === "popup_active"
+      || obs.phase === "fedcm_dialog"
+      || isPopupReturn
+      || isSameTabReturnWithoutForm
+      || (obs.phase === "redirecting_same_tab" && !hasDirectForm)
+    ) {
+      return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, info.pageKind ?? "no_form") };
+    }
+  }
   // 助手明说这个页面要用通行密钥 / 安全密钥：空白页先返回脱敏状态，其余按通行密钥走
   if (options.passkey) {
     if (!info.host || info.pageKind === "blank") return { kind: "message", text: buildHandoffText(runtime, screenId, site, info, "blank") };

@@ -22,6 +22,52 @@ import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
+import {
+  BrowserAuthTracker,
+  DEFAULT_BLANK_POPUP_STALL_MS,
+  DEFAULT_FEDCM_WAIT_MS,
+  DEFAULT_RAW_CDP_TIMEOUT_MS,
+  detectSafePlaywrightNativeHints,
+  evaluateBrowserAuthObservation,
+  formatBrowserAuthHint,
+  formatBrowserAuthObservation,
+  isIgnoredBrowserTargetUrl,
+  isOpenerDescendant,
+  matchObservedUrlToSite,
+  parseObservedSiteTarget,
+  parseSanitizedFedCmDialogShown,
+  probeBrowserTargetsOverRawCdp,
+  resolveLoginPage,
+  sanitizeObservedUrl,
+  sanitizeRawTargets,
+  sanitizeUrlPathname,
+  selectBoundTargetsForFedCm,
+  shouldProbeBrowserAuthFromPlaywrightOutput,
+  type BrowserAuthAmbiguity,
+  type BrowserAuthAmbiguityReason,
+  type BrowserAuthObservation,
+  type BrowserAuthPhase,
+  type BrowserAuthReturnConfirmation,
+  type BrowserAuthReturnSignal,
+  type CorrelatedPopupInfo,
+  type CorrelationProofKind,
+  type EvaluateObservationOptions,
+  type FedCmDialogType,
+  type FedCmLoginState,
+  type FedCmProbeStatus,
+  type ObservedBrowserTarget,
+  type OriginBindingKind,
+  type PageTargetIdentity,
+  type PlaywrightProbeTrigger,
+  type RawCdpPageTarget,
+  type RawCdpProbeConfig,
+  type RawCdpProbeResult,
+  type ResolveLoginPageOptions,
+  type ResolveLoginPageResult,
+  type SanitizedFedCmDialog,
+  type SanitizedUrlInfo,
+  type SiteTarget,
+} from "./desktop-browser-observe.ts";
 import { hostsMatch, parseUrl, portOfUrl } from "./uri-match.ts";
 import {
   deleteScreenFile,
@@ -275,13 +321,133 @@ export function redactDesktopOutput(runtime: HobRuntime, screenIds: string | str
   return redactSecrets(output, secrets);
 }
 
-/** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据。 */
+const screenAuthTrackers = new WeakMap<HobRuntime, Map<string, BrowserAuthTracker>>();
+
+function getOrCreateScreenAuthTracker(runtime: HobRuntime, screenId: string, trackerKey: string): BrowserAuthTracker {
+  let byKey = screenAuthTrackers.get(runtime);
+  if (!byKey) screenAuthTrackers.set(runtime, byKey = new Map());
+  const fullKey = `${screenId}\0${trackerKey}`;
+  let tracker = byKey.get(fullKey);
+  if (!tracker) byKey.set(fullKey, tracker = new BrowserAuthTracker());
+  return tracker;
+}
+
+/** 清理指定屏幕在运行时缓存的只读浏览器观察流转状态。 */
+export function clearScreenBrowserAuthTrackers(runtime: HobRuntime, screenId: string): void {
+  const trackers = screenAuthTrackers.get(runtime);
+  if (!trackers) return;
+  const normalized = desktopProfile(screenId);
+  for (const key of [...trackers.keys()]) {
+    if (key.startsWith(`${screenId}\0`) || key.startsWith(`${normalized}\0`)) {
+      trackers.get(key)?.clear();
+      trackers.delete(key);
+    }
+  }
+}
+
+/** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据与浏览器观察流转缓存。 */
 export function clearFilledSecrets(runtime: HobRuntime, screenId: string): void {
   const byScreen = filledSecrets.get(runtime);
-  if (!byScreen) return;
-  byScreen.delete(screenId);
   const normalized = desktopProfile(screenId);
-  if (normalized !== screenId) byScreen.delete(normalized);
+  if (byScreen) {
+    byScreen.delete(screenId);
+    if (normalized !== screenId) byScreen.delete(normalized);
+  }
+  clearScreenBrowserAuthTrackers(runtime, screenId);
+}
+
+export interface ObserveBrowserAuthOptions {
+  originSite?: string;
+  originTargetId?: string;
+  /** 是否按需启用原生 FedCM 探测；默认 false（不触发额外等待，避免非必要 CDP attach）。 */
+  probeFedCm?: boolean;
+  timeoutMs?: number;
+  fedcmWaitMs?: number;
+  blankStallMs?: number;
+  /** 可选自定义追踪器；不传时在会话内默认复用会话自带追踪器。 */
+  tracker?: BrowserAuthTracker;
+  /** 仅 observeScreenBrowserAuth 使用：按 screenId + trackerKey 复用内存态只读流转追踪器。 */
+  trackerKey?: string;
+  ownerJobId?: string;
+  signal?: AbortSignal;
+  now?: number;
+}
+
+export interface OpenCorrelatedPageOptions {
+  site?: string;
+  originSite?: string;
+  originPage?: Page;
+  followCorrelatedPopup?: boolean;
+  rejectAmbiguous?: boolean;
+}
+
+export type OpenCorrelatedPageResult =
+  | {
+      status: "matched";
+      page: Page;
+      browser: Browser;
+      matchKind: "origin_exact" | "origin_base" | "origin_frame" | "correlated_popup" | "single_page" | "focused_fallback";
+      correlationProof?: CorrelationProofKind;
+      close: () => Promise<void>;
+    }
+  | {
+      status: "ambiguous";
+      reason: "multiple_origin_pages" | "multiple_site_matches" | "multiple_correlated_popups";
+      candidateCount: number;
+    }
+  | {
+      status: "none";
+      reason: "no_pages" | "no_matching_page";
+    };
+
+async function observeRawScreenTargets(
+  runtime: HobRuntime,
+  screenId: string,
+  options: {
+    originSite?: string;
+    originTargetId?: string;
+    preferTrackedOriginOnRedirect?: boolean;
+    probeFedCm?: boolean;
+    timeoutMs?: number;
+    fedcmWaitMs?: number;
+    blankStallMs?: number;
+    tracker?: BrowserAuthTracker;
+    signal?: AbortSignal;
+    now?: number;
+    beforeProbe?: () => void;
+    afterProbe?: () => void;
+  } = {},
+): Promise<BrowserAuthObservation> {
+  const connection = runtime.desktop.connection();
+  const endpoint = new URL(`/cdp/${encodeURIComponent(screenId)}`, connection.url);
+  endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+  const probed = await probeBrowserTargetsOverRawCdp({
+    endpoint: endpoint.toString(),
+    headers: { Authorization: `Bearer ${connection.token}` },
+    timeoutMs: options.timeoutMs ?? DEFAULT_RAW_CDP_TIMEOUT_MS,
+    probeFedCm: options.probeFedCm ?? false,
+    fedcmWaitMs: options.fedcmWaitMs ?? DEFAULT_FEDCM_WAIT_MS,
+    selectFedCmTargetIds: (targets) =>
+      selectBoundTargetsForFedCm(targets, {
+        originSite: options.originSite,
+        originTargetId: options.originTargetId,
+        tracker: options.tracker,
+      }),
+    signal: options.signal,
+    beforeProbe: options.beforeProbe,
+    afterProbe: options.afterProbe,
+  });
+  return evaluateBrowserAuthObservation(probed.targets, {
+    screenId,
+    originSite: options.originSite,
+    originTargetId: options.originTargetId,
+    preferTrackedOriginOnRedirect: options.preferTrackedOriginOnRedirect,
+    fedcm: probed.fedcm,
+    fedcmProbe: probed.fedcmProbe,
+    tracker: options.tracker,
+    now: options.now,
+    blankStallMs: options.blankStallMs ?? DEFAULT_BLANK_POPUP_STALL_MS,
+  });
 }
 
 /**
@@ -308,6 +474,7 @@ class BrowserRelay {
     private readonly getGeneration: () => number,
     private readonly check: (screen?: string) => void,
     private readonly claim: Claim,
+    private readonly authTracker?: BrowserAuthTracker,
   ) {
     this.server = createServer((request, response) => { void this.status(request, response); });
     this.server.on("upgrade", (request, socket, head) => { void this.upgrade(request, socket, head); });
@@ -373,7 +540,42 @@ class BrowserRelay {
         const texts = body && typeof body === "object" && !Array.isArray(body) && Array.isArray((body as { texts?: unknown }).texts)
           ? (body as { texts: unknown[] }).texts
           : [];
-        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: texts.map((text) => typeof text === "string" ? redactSecrets(text, secrets) : text) }));
+        const redacted = texts.map((text) => typeof text === "string" ? redactSecrets(text, secrets) : text);
+        if (typeof redacted[0] === "string" && redacted[0].length > 0) {
+          const extraHints = detectSafePlaywrightNativeHints(redacted[0]);
+          const trigger = shouldProbeBrowserAuthFromPlaywrightOutput(redacted[0], this.authTracker);
+          let hint: string | undefined;
+          if (trigger.probeTargets && this.sockets.size > 0) {
+            const verifyRelay = () => {
+              if (this.closed) throw new Error("浏览器转发会话已结束。");
+              if (this.getScreen() !== screen || this.getGeneration() !== generation) throw new Error(SCREEN_SWITCHED);
+              this.check(screen);
+            };
+            const activePinnedOrigin = this.authTracker?.hasActiveTransition()
+              ? this.authTracker.pinnedOriginId()
+              : undefined;
+            const obs = await observeRawScreenTargets(this.runtime, screen, {
+              ...(activePinnedOrigin
+                ? { originTargetId: activePinnedOrigin }
+                : { originSite: trigger.hintSite, preferTrackedOriginOnRedirect: true }),
+              probeFedCm: trigger.probeFedCm,
+              tracker: this.authTracker,
+              timeoutMs: 350,
+              fedcmWaitMs: 70,
+              beforeProbe: verifyRelay,
+              afterProbe: verifyRelay,
+            }).catch(() => undefined);
+            verifyRelay();
+            if (obs) hint = formatBrowserAuthHint(obs, extraHints, this.authTracker);
+          }
+          if (!hint && extraHints.length) {
+            hint = `\n[Hob 浏览器状态观察]\n${extraHints.map((line) => `- ${line}`).join("\n")}\n`;
+          }
+          if (hint) {
+            redacted[0] = `${redacted[0]}${redactDesktopOutput(this.runtime, screen, hint)}`;
+          }
+        }
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: redacted }));
         return;
       }
       response.writeHead(200).end("ok");
@@ -525,6 +727,7 @@ export class DesktopToolSession {
   private readonly _ownerJobId?: string;
   private readonly allowExec: boolean | (() => boolean);
   private readonly trackedCacheDirs = new Set<string>();
+  private readonly authTracker = new BrowserAuthTracker();
 
   constructor(
     private readonly runtime: HobRuntime,
@@ -650,6 +853,7 @@ export class DesktopToolSession {
       () => this.generation,
       (screen) => this.check(screen),
       (screen) => this.claim(screen),
+      this.authTracker,
     );
     await this.relay.start();
     return this.cliEnvironment();
@@ -671,6 +875,7 @@ export class DesktopToolSession {
     const prevCacheDir = this.cacheDir;
     this.currentScreenId = meta.id;
     this.generation += 1;
+    this.authTracker.clear();
     this.trackedCacheDirs.add(this.cacheDir);
     if (this.relay) this.lastCliEnv = this.cliEnvironment();
     this.relay?.closeConnections(SCREEN_SWITCHED);
@@ -693,6 +898,48 @@ export class DesktopToolSession {
     }
   }
 
+  /** 清理本会话内的只读跨窗口观察流转状态。 */
+  resetBrowserAuthObservation(): void {
+    this.authTracker.clear();
+  }
+
+  /**
+   * 只读观察当前绑定屏幕上的浏览器标签、真实 opener 关联弹窗、延迟空白页、回跳状态与按需原生 FedCM 状态。
+   * 不创建空白标签页、不触发 setInterceptFileChooserDialog、不读取敏感数据、不做任何授权或点击动作。
+   */
+  async observeBrowserAuth(options: ObserveBrowserAuthOptions = {}): Promise<BrowserAuthObservation> {
+    if (this.disposed) throw new Error("任务已结束。");
+    const screen = this.currentScreenId;
+    const generation = this.generation;
+    const verify = () => {
+      if (this.disposed) throw new Error("任务已结束。");
+      if (this.currentScreenId !== screen || this.generation !== generation) throw new Error(SCREEN_SWITCHED);
+      const screens = this.runtime.desktopScreens;
+      if (screens) {
+        const meta = screens.resolve(screen);
+        if (!meta || meta.assistantId !== this.assistantId) {
+          throw new Error("目标云桌面屏幕不存在或不属于当前助手。");
+        }
+      }
+      this.check(screen);
+      options.signal?.throwIfAborted();
+    };
+    verify();
+    return await observeRawScreenTargets(this.runtime, screen, {
+      originSite: options.originSite,
+      originTargetId: options.originTargetId,
+      probeFedCm: options.probeFedCm ?? false,
+      timeoutMs: options.timeoutMs,
+      fedcmWaitMs: options.fedcmWaitMs,
+      blankStallMs: options.blankStallMs,
+      tracker: options.tracker ?? this.authTracker,
+      signal: options.signal,
+      now: options.now,
+      beforeProbe: verify,
+      afterProbe: verify,
+    });
+  }
+
   async withCurrentPage<T>(run: (page: Page) => Promise<T>, site?: string): Promise<T> {
     const handle = await this.openCurrentPage(site);
     try { return await run(handle.page); } finally { await handle.close(); }
@@ -713,6 +960,7 @@ export class DesktopToolSession {
       () => this.generation,
       (screen) => this.check(screen),
       (screen) => this.claim(screen),
+      this.authTracker,
     );
     const relay = await this.relay.start();
     const browser = await chromium.connectOverCDP(relay.endpoint, { headers: { Authorization: `Bearer ${relay.token}` } });
@@ -726,6 +974,54 @@ export class DesktopToolSession {
       return {
         page,
         browser,
+        close: async () => {
+          if (closed) return;
+          closed = true;
+          await browser.close().catch(() => {});
+        },
+      };
+    } catch (error) {
+      await browser.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  /**
+   * 基于真实 opener 与站点证明打开目标页面：多候选歧义或无匹配时立即关闭连接并明确返回 ambiguous/none，
+   * 不猜测窗口、不新建空白页，避免跨窗口预授权（如 Passkey 挂载错窗口或误填凭据）。
+   */
+  async openCorrelatedPage(options: OpenCorrelatedPageOptions = {}): Promise<OpenCorrelatedPageResult> {
+    if (this.disposed) throw new Error("任务已结束。");
+    this.check();
+    this.relay ??= new BrowserRelay(
+      this.runtime,
+      () => this.currentScreenId,
+      () => this.generation,
+      (screen) => this.check(screen),
+      (screen) => this.claim(screen),
+      this.authTracker,
+    );
+    const relay = await this.relay.start();
+    const browser = await chromium.connectOverCDP(relay.endpoint, { headers: { Authorization: `Bearer ${relay.token}` } });
+    try {
+      this.check();
+      const pages = browser.contexts().flatMap((context) => context.pages());
+      const resolved = await resolveLoginPage(pages, {
+        ...options,
+        inspectVisibility: inspectPageVisibility,
+        inspectTargetIdentity: inspectPageTargetIdentity,
+      });
+      if (resolved.status !== "matched") {
+        await browser.close().catch(() => {});
+        return resolved;
+      }
+      let closed = false;
+      return {
+        status: "matched",
+        page: resolved.page,
+        browser,
+        matchKind: resolved.matchKind,
+        ...(resolved.correlationProof ? { correlationProof: resolved.correlationProof } : {}),
         close: async () => {
           if (closed) return;
           closed = true;
@@ -1485,6 +1781,7 @@ export class DesktopToolSession {
       try { this.lastCliEnv = this.cliEnvironment(); } catch { /* relay 未启动 */ }
     }
     this.disposed = true;
+    this.authTracker.clear();
     await Promise.allSettled([...this.active]);
     await this.relay?.dispose();
     this.relay = undefined;
@@ -1529,6 +1826,109 @@ function urlMatchesSite(url: string, target: { host: string; port?: string }): 0
   if (hostsMatch(host, target.host) || hostsMatch(target.host, host)) return 1;
   return 0;
 }
+
+async function inspectPageVisibility(page: Page): Promise<{ focus: boolean; visible: boolean }> {
+  return await Promise.race([
+    page.evaluate(pageFunction(() => ({ focus: document.hasFocus(), visible: document.visibilityState === "visible" }))).catch(() => ({ focus: false, visible: false })),
+    new Promise<{ focus: false; visible: false }>((resolve) => setTimeout(() => resolve({ focus: false, visible: false }), 2_000)),
+  ]);
+}
+
+async function inspectPageTargetIdentity(page: Page): Promise<PageTargetIdentity | undefined> {
+  if (typeof page.context !== "function") return undefined;
+  let cdp: Awaited<ReturnType<ReturnType<Page["context"]>["newCDPSession"]>> | undefined;
+  try {
+    cdp = await page.context().newCDPSession(page);
+    const res = await cdp.send("Target.getTargetInfo") as { targetInfo?: { targetId?: unknown; openerId?: unknown } };
+    const targetId = typeof res?.targetInfo?.targetId === "string" && res.targetInfo.targetId ? res.targetInfo.targetId : undefined;
+    if (!targetId) return undefined;
+    const openerId = typeof res?.targetInfo?.openerId === "string" && res.targetInfo.openerId ? res.targetInfo.openerId : undefined;
+    return { targetId, ...(openerId ? { openerId } : {}) };
+  } catch {
+    return undefined;
+  } finally {
+    await cdp?.detach().catch(() => {});
+  }
+}
+
+/**
+ * 服务端 login 等调用方使用的只读屏幕浏览器观察入口（与 inspectCurrentPage 同构）。
+ * 严格校验屏幕归属、用户接管与同屏任务锁；支持按 trackerKey 跨次追踪原站 -> 弹窗/跳转 -> 回跳。
+ */
+export async function observeScreenBrowserAuth(
+  runtime: HobRuntime,
+  assistantId: string,
+  screenId?: string,
+  options: ObserveBrowserAuthOptions = {},
+): Promise<BrowserAuthObservation> {
+  const resolvedScreenId = screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId) ?? desktopProfile(assistantId);
+  const screens = runtime.desktopScreens;
+  if (screens) {
+    const meta = screens.resolve(resolvedScreenId);
+    if (!meta || meta.assistantId !== assistantId) {
+      throw new Error("目标云桌面屏幕不存在或不属于当前助手。");
+    }
+  }
+  const tracker = options.tracker ?? (
+    options.trackerKey ? getOrCreateScreenAuthTracker(runtime, resolvedScreenId, options.trackerKey) : undefined
+  );
+  const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, {
+    screenId: resolvedScreenId,
+    ...(options.ownerJobId ? { ownerJobId: options.ownerJobId } : {}),
+  });
+  try {
+    return await session.observeBrowserAuth({ ...options, ...(tracker ? { tracker } : {}) });
+  } finally {
+    await session.dispose();
+  }
+}
+
+export {
+  BrowserAuthTracker,
+  DEFAULT_BLANK_POPUP_STALL_MS,
+  DEFAULT_FEDCM_WAIT_MS,
+  DEFAULT_RAW_CDP_TIMEOUT_MS,
+  detectSafePlaywrightNativeHints,
+  evaluateBrowserAuthObservation,
+  formatBrowserAuthHint,
+  formatBrowserAuthObservation,
+  isIgnoredBrowserTargetUrl,
+  isOpenerDescendant,
+  matchObservedUrlToSite,
+  parseObservedSiteTarget,
+  parseSanitizedFedCmDialogShown,
+  probeBrowserTargetsOverRawCdp,
+  resolveLoginPage,
+  sanitizeObservedUrl,
+  sanitizeRawTargets,
+  sanitizeUrlPathname,
+  selectBoundTargetsForFedCm,
+  shouldProbeBrowserAuthFromPlaywrightOutput,
+  type BrowserAuthAmbiguity,
+  type BrowserAuthAmbiguityReason,
+  type BrowserAuthObservation,
+  type BrowserAuthPhase,
+  type BrowserAuthReturnConfirmation,
+  type BrowserAuthReturnSignal,
+  type CorrelatedPopupInfo,
+  type CorrelationProofKind,
+  type EvaluateObservationOptions,
+  type FedCmDialogType,
+  type FedCmLoginState,
+  type FedCmProbeStatus,
+  type ObservedBrowserTarget,
+  type OriginBindingKind,
+  type PageTargetIdentity,
+  type PlaywrightProbeTrigger,
+  type RawCdpPageTarget,
+  type RawCdpProbeConfig,
+  type RawCdpProbeResult,
+  type ResolveLoginPageOptions,
+  type ResolveLoginPageResult,
+  type SanitizedFedCmDialog,
+  type SanitizedUrlInfo,
+  type SiteTarget,
+};
 
 /**
  * 用户正在看的那个标签页。Playwright 列出的页面顺序和 Chrome 的 Target.getTargets 顺序都不可靠，不能用位置当「当前页面」。

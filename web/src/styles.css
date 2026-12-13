@@ -2321,6 +2321,12 @@ svg.i {
   grid-row: 2;
 }
 .mmsgs .qfill-label { width: 64px; }
+/* 窄屏登录卡给悬浮导航让出空间，保留原有按钮和账号行的触控面积。 */
+@media (max-width: 360px) {
+  .mmsgs .qfill:has(.qfill-options) .qfill-group { margin-top: var(--sp-3); gap: 0; }
+  .mmsgs .qfill:has(.qfill-options) .qfill-row { padding: var(--sp-1) var(--sp-2); gap: var(--sp-3); }
+  .mmsgs .qfill:has(.qfill-options) .qfill-label { width: 4em; }
+}
 /* 录入卡的用户名、密码、存到：照行组里的行，输入框不另加边框 */
 .qfill-form { display: flex; flex-direction: column; gap: var(--sp-4); }
 .qfill-inputwrap { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); }

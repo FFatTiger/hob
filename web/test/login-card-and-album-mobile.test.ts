@@ -51,6 +51,24 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
     await server?.close();
   });
 
+  it("窄屏审批卡居中后，手动登录按钮可以直接点中", async () => {
+    const { context, page, scroller } = await openScene("login-cards", { width: 320, height: 667 }, true);
+    try {
+      const card = page.locator(`${scroller} .qfill`).filter({ hasText: "forum.example.net" }).first();
+      await card.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await card.locator(".qfill-options .opt").last().tap();
+      await card.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const self = card.locator(".qacts .qfill-self");
+      expect(await self.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })).toBe(true);
+      await self.tap({ trial: true, timeout: 2500 });
+    } finally { await context.close(); }
+  }, TIMEOUT);
+
   it("允许登录前就能核对用途、真实网站和账号来源", async () => {
     for (const size of [NARROW_PHONE, DESKTOP]) {
       const { context, page, scroller } = await openScene("login-cards", size);

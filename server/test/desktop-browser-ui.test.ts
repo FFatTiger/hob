@@ -506,6 +506,60 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
     expect(routed.at(-1)).not.toContain("取消");
   });
 
+  it("aborts before any CDP side effect when the owning job has already stopped", async () => {
+    let desktopTouched = false;
+    let expiredId: string | undefined;
+    const jobApproval: Approval = {
+      id: "q-job-stopped",
+      assistantId: "hob",
+      title: "允许网站权限：http://localhost:18432",
+      detail: "请求通知权限",
+      options: [{ key: "A", label: "允许" }, { key: "B", label: "不修改权限" }],
+      status: "pending",
+      source: "job",
+      jobId: "job-1",
+      browserUi: {
+        kind: "permission",
+        screenId: "hob",
+        origin: "http://localhost:18432",
+        reason: "测试通知",
+        permission: { permissions: ["notifications"], setting: "granted" },
+        state: "pending",
+      },
+      createdAt: new Date().toISOString(),
+    };
+    const fakeRuntime = {
+      store: {
+        approval: (id: string) => (id === jobApproval.id ? jobApproval : undefined),
+        saveApproval: () => {},
+        delegations: () => [],
+      },
+      bus: { emit: () => {} },
+      desktop: {
+        connection: () => { desktopTouched = true; throw new Error("should not call desktop"); },
+      },
+      desktopScreens: {
+        resolve: () => ({ id: "hob", assistantId: "hob", kind: "primary" }),
+        ensureScreenReady: async () => { desktopTouched = true; throw new Error("should not touch screen"); },
+      },
+      router: { sessionDesktop: () => undefined, answerEvent: async () => {} },
+      jobs: {
+        // 模拟进入 answerApproval 锁后、副作用前任务被停止
+        isStoppingOrEnded: (() => {
+          let calls = 0;
+          return () => (++calls >= 3);
+        })(),
+        beginApprovalAnswer: () => () => {},
+        expireApproval: (id: string) => { expiredId = id; },
+      },
+    } as any;
+
+    const res = await answerApproval(fakeRuntime, jobApproval.id, { key: "A" });
+    expect(res.status).toBe(409);
+    expect(desktopTouched).toBe(false);
+    expect(expiredId).toBe(jobApproval.id);
+  });
+
   it("disables intrusive browser bubbles in desktop/chromium-policies.json", () => {
     const policyPath = resolve(import.meta.dirname, "../../desktop/chromium-policies.json");
     const policy = JSON.parse(readFileSync(policyPath, "utf8")) as Record<string, unknown>;

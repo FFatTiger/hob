@@ -1485,6 +1485,10 @@ async function answerBrowserUiApproval(runtime: HobRuntime, approval: Approval, 
   const option = input.key ? approval.options.find((item) => item.key === input.key) : undefined;
   if (!option) return { status: 400, body: { error: "没有这个选项" } };
 
+  // 在触发任何浏览器 CDP 副作用之前先核对关联任务是否已终止
+  const earlyCancelled = cancelIfJobStopped(runtime, approval);
+  if (earlyCancelled) return earlyCancelled;
+
   const ownerJobId = approval.source === "job" ? approval.jobId : undefined;
   let nextUi = { ...browserUi };
   let reply: string;

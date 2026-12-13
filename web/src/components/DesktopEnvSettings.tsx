@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type {
   DesktopProxyPresetView,
@@ -106,6 +106,359 @@ function formatApiFailure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+interface ComboOption {
+  value: string;
+  label: string;
+}
+
+function findScrollBounds(node: HTMLElement | null): { top: number; bottom: number } {
+  let top = 0;
+  let bottom = window.innerHeight;
+  let cur = node?.parentElement ?? null;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const oy = getComputedStyle(cur).overflowY;
+    if (oy === "auto" || oy === "scroll" || oy === "overlay") {
+      const rect = cur.getBoundingClientRect();
+      top = Math.max(top, rect.top);
+      bottom = Math.min(bottom, rect.bottom);
+      break;
+    }
+    cur = cur.parentElement;
+  }
+  return { top, bottom };
+}
+
+function OptionalComboInput({
+  value,
+  onChange,
+  disabled,
+  placeholder,
+  ariaLabel,
+  clearLabel,
+  options,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  disabled?: boolean;
+  placeholder: string;
+  ariaLabel: string;
+  clearLabel: string;
+  options: ComboOption[];
+}) {
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [placement, setPlacement] = useState<"up" | "down">("up");
+  const [maxHeight, setMaxHeight] = useState(220);
+  const listId = useId();
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const pointerInListRef = useRef(false);
+  const lastPointerTypeRef = useRef<string>("mouse");
+  const pointerResetTimerRef = useRef<number | undefined>(undefined);
+  const suppressNextFocusOpenRef = useRef(false);
+
+  const visible = open && !disabled && options.length > 0;
+
+  useEffect(() => {
+    return () => {
+      if (pointerResetTimerRef.current !== undefined) {
+        window.clearTimeout(pointerResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+      setActiveIndex(-1);
+    }
+  }, [disabled, open]);
+
+  useEffect(() => {
+    setActiveIndex((cur) => (cur >= options.length ? -1 : cur));
+  }, [options.length]);
+
+  // 默认优先向上弹出，避免遮挡表单底部的取消/保存按钮；仅顶部可视空间不足时向下翻转
+  useLayoutEffect(() => {
+    if (!visible || !wrapRef.current) return;
+    const measure = () => {
+      if (!wrapRef.current) return;
+      const rect = wrapRef.current.getBoundingClientRect();
+      const bounds = findScrollBounds(wrapRef.current);
+      const spaceAbove = Math.max(0, rect.top - bounds.top - 10);
+      const spaceBelow = Math.max(0, bounds.bottom - rect.bottom - 10);
+      const goUp = spaceAbove >= 120 || spaceAbove >= spaceBelow;
+      setPlacement(goUp ? "up" : "down");
+      const avail = goUp ? spaceAbove : spaceBelow;
+      setMaxHeight(Math.min(220, Math.max(88, Math.floor(avail))));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [visible, options.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target || !wrapRef.current?.contains(target)) {
+        pointerInListRef.current = false;
+        setOpen(false);
+        setActiveIndex(-1);
+      }
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as Node | null;
+      const insideInput = Boolean(target && inputRef.current?.contains(target));
+      const insideList = Boolean(target && listRef.current?.contains(target));
+      if (!insideInput && !insideList) {
+        pointerInListRef.current = false;
+        setOpen(false);
+        setActiveIndex(-1);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!visible || activeIndex < 0) return;
+    const optionEl = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[activeIndex];
+    optionEl?.scrollIntoView?.({ block: "nearest" });
+  }, [visible, activeIndex]);
+
+  const closeList = () => {
+    pointerInListRef.current = false;
+    if (pointerResetTimerRef.current !== undefined) {
+      window.clearTimeout(pointerResetTimerRef.current);
+      pointerResetTimerRef.current = undefined;
+    }
+    setOpen(false);
+    setActiveIndex(-1);
+  };
+
+  const focusInputSilently = () => {
+    const el = inputRef.current;
+    if (!el || document.activeElement === el) return;
+    suppressNextFocusOpenRef.current = true;
+    el.focus({ preventScroll: true });
+    window.requestAnimationFrame(() => {
+      suppressNextFocusOpenRef.current = false;
+    });
+  };
+
+  const selectOption = (nextValue: string, returnFocus: boolean) => {
+    onChange(nextValue);
+    closeList();
+    if (returnFocus) {
+      focusInputSilently();
+    }
+  };
+
+  const schedulePointerReset = () => {
+    if (pointerResetTimerRef.current !== undefined) {
+      window.clearTimeout(pointerResetTimerRef.current);
+    }
+    pointerResetTimerRef.current = window.setTimeout(() => {
+      pointerInListRef.current = false;
+      pointerResetTimerRef.current = undefined;
+    }, 300);
+  };
+
+  const handleContainerBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    if (pointerInListRef.current) return;
+    const next = event.relatedTarget as Node | null;
+    const staysInInput = Boolean(next && inputRef.current?.contains(next));
+    const staysInList = Boolean(next && listRef.current?.contains(next));
+    if (!staysInInput && !staysInList) {
+      closeList();
+    }
+  };
+
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    lastPointerTypeRef.current = "keyboard";
+    if (event.key === "ArrowDown") {
+      if (options.length === 0) return;
+      event.preventDefault();
+      if (!open) {
+        setOpen(true);
+        setActiveIndex(0);
+      } else {
+        setActiveIndex((cur) => (cur + 1) % options.length);
+      }
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      if (options.length === 0) return;
+      event.preventDefault();
+      if (!open) {
+        setOpen(true);
+        setActiveIndex(options.length - 1);
+      } else {
+        setActiveIndex((cur) => (cur <= 0 ? options.length - 1 : cur - 1));
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      if (open) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeList();
+      }
+      return;
+    }
+    if (event.key === "Tab") {
+      if (open) closeList();
+      return;
+    }
+    if (event.key === "Enter" && visible) {
+      event.preventDefault();
+      event.stopPropagation();
+      const trimmedLower = value.trim().toLowerCase();
+      const picked = activeIndex >= 0 && options[activeIndex]
+        ? options[activeIndex]!
+        : options.find((item) => item.value.toLowerCase() === trimmedLower)
+          ?? (options.length === 1 ? options[0]! : null);
+      if (picked) {
+        selectOption(picked.value, true);
+      } else {
+        closeList();
+      }
+    }
+  };
+
+  const handleOptionKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number, item: ComboOption) => {
+    lastPointerTypeRef.current = "keyboard";
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      selectOption(item.value, true);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeList();
+      focusInputSilently();
+      return;
+    }
+    if (event.key === "Tab") {
+      closeList();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      const next = (index + delta + options.length) % options.length;
+      setActiveIndex(next);
+      listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]?.focus({ preventScroll: true });
+    }
+  };
+
+  const normalizedValue = value.trim().toLowerCase();
+
+  return (
+    <div className="tz desk-combo" ref={wrapRef} onBlur={handleContainerBlur}>
+      <div className="field desk-combo-field">
+        <input
+          ref={inputRef}
+          value={value}
+          disabled={disabled}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={visible}
+          aria-controls={visible ? listId : undefined}
+          aria-activedescendant={visible && activeIndex >= 0 ? `${listId}-opt-${activeIndex}` : undefined}
+          aria-label={ariaLabel}
+          placeholder={placeholder}
+          onFocus={() => {
+            if (suppressNextFocusOpenRef.current) {
+              suppressNextFocusOpenRef.current = false;
+              return;
+            }
+            setOpen(true);
+          }}
+          onClick={() => {
+            if (!disabled && !open) setOpen(true);
+          }}
+          onChange={(event) => {
+            onChange(event.target.value);
+            setActiveIndex(-1);
+            setOpen(true);
+          }}
+          onKeyDown={handleInputKeyDown}
+        />
+        {value && !disabled ? (
+          <button
+            type="button"
+            className="desk-clear-btn"
+            aria-label={clearLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              onChange("");
+              closeList();
+              focusInputSilently();
+            }}
+          >
+            {t("清空")}
+          </button>
+        ) : null}
+      </div>
+      {visible ? (
+        <div
+          id={listId}
+          ref={listRef}
+          tabIndex={-1}
+          className={`tzlist${placement === "up" ? " up" : ""}`}
+          style={{ maxHeight }}
+          role="listbox"
+          aria-label={ariaLabel}
+          onPointerDown={(event) => {
+            pointerInListRef.current = true;
+            lastPointerTypeRef.current = event.pointerType || "mouse";
+            if (pointerResetTimerRef.current !== undefined) {
+              window.clearTimeout(pointerResetTimerRef.current);
+              pointerResetTimerRef.current = undefined;
+            }
+          }}
+          onPointerUp={schedulePointerReset}
+          onPointerCancel={schedulePointerReset}
+        >
+          {options.map((item, index) => {
+            const isSelected = item.value.toLowerCase() === normalizedValue;
+            const isActive = index === activeIndex;
+            const cls = [isSelected ? "sel" : "", isActive ? "active" : ""].filter(Boolean).join(" ");
+            return (
+              <button
+                key={item.value}
+                id={`${listId}-opt-${index}`}
+                type="button"
+                role="option"
+                tabIndex={-1}
+                aria-selected={isSelected}
+                className={cls || undefined}
+                onMouseEnter={() => setActiveIndex(index)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  selectOption(item.value, lastPointerTypeRef.current !== "touch");
+                }}
+                onKeyDown={(event) => handleOptionKeyDown(event, index, item)}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function OptionalTimezoneInput({
   value,
   onChange,
@@ -120,71 +473,21 @@ function OptionalTimezoneInput({
   ariaLabel: string;
 }) {
   const all = useMemo(() => supportedTimezones(), []);
-  const [open, setOpen] = useState(false);
-  const wrap = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (event: MouseEvent) => {
-      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
-
   const q = value.trim().toLowerCase();
-  const matches = useMemo(
-    () => all.filter((zone) => !q || zone.toLowerCase().includes(q)).slice(0, 36),
+  const options = useMemo(
+    () => all.filter((zone) => !q || zone.toLowerCase().includes(q)).slice(0, 36).map((zone) => ({ value: zone, label: zone })),
     [all, q],
   );
-
   return (
-    <div className="tz desk-combo" ref={wrap}>
-      <div className="field desk-combo-field">
-        <input
-          value={value}
-          disabled={disabled}
-          aria-label={ariaLabel}
-          placeholder={placeholder}
-          onFocus={() => setOpen(true)}
-          onChange={(event) => {
-            onChange(event.target.value);
-            setOpen(true);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") setOpen(false);
-          }}
-        />
-        {value && !disabled ? (
-          <button
-            type="button"
-            className="desk-clear-btn"
-            aria-label={t("清空时区")}
-            onClick={() => { onChange(""); setOpen(false); }}
-          >
-            {t("清空")}
-          </button>
-        ) : null}
-      </div>
-      {open && !disabled && matches.length > 0 ? (
-        <div className="tzlist" role="listbox" aria-label={ariaLabel}>
-          {matches.map((zone) => (
-            <button
-              key={zone}
-              type="button"
-              className={zone === value.trim() ? "sel" : ""}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onChange(zone);
-                setOpen(false);
-              }}
-            >
-              {zone}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
+    <OptionalComboInput
+      value={value}
+      onChange={onChange}
+      disabled={disabled}
+      placeholder={placeholder}
+      ariaLabel={ariaLabel}
+      clearLabel={t("清空时区")}
+      options={options}
+    />
   );
 }
 
@@ -201,70 +504,20 @@ function OptionalLangInput({
   placeholder: string;
   ariaLabel: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const wrap = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (event: MouseEvent) => {
-      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
-
   const q = value.trim().toLowerCase();
-  const matches = commonLangs().filter(
+  const options = commonLangs().filter(
     (item) => !q || item.value.toLowerCase().includes(q) || item.label.toLowerCase().includes(q),
   );
-
   return (
-    <div className="tz desk-combo" ref={wrap}>
-      <div className="field desk-combo-field">
-        <input
-          value={value}
-          disabled={disabled}
-          aria-label={ariaLabel}
-          placeholder={placeholder}
-          onFocus={() => setOpen(true)}
-          onChange={(event) => {
-            onChange(event.target.value);
-            setOpen(true);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") setOpen(false);
-          }}
-        />
-        {value && !disabled ? (
-          <button
-            type="button"
-            className="desk-clear-btn"
-            aria-label={t("清空语言")}
-            onClick={() => { onChange(""); setOpen(false); }}
-          >
-            {t("清空")}
-          </button>
-        ) : null}
-      </div>
-      {open && !disabled && matches.length > 0 ? (
-        <div className="tzlist" role="listbox" aria-label={ariaLabel}>
-          {matches.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              className={item.value.toLowerCase() === value.trim().toLowerCase() ? "sel" : ""}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onChange(item.value);
-                setOpen(false);
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
+    <OptionalComboInput
+      value={value}
+      onChange={onChange}
+      disabled={disabled}
+      placeholder={placeholder}
+      ariaLabel={ariaLabel}
+      clearLabel={t("清空语言")}
+      options={options}
+    />
   );
 }
 
@@ -395,10 +648,13 @@ export function DesktopEnvSettings({
   // 卸载时主动清空任何内存中的表单凭据草稿
   useEffect(() => () => { setPresetDraft(null); }, []);
 
-  // 能力探测：优先使用实时已连接 desktopd 快照，其次使用刚点击「测试连接」的结果
-  const effectiveCaps = desktop.connected && desktop.capabilities !== undefined
-    ? desktop.capabilities
-    : testCapabilities;
+  // 能力探测：云桌面未启用时忽略残留的测试能力；已启用时优先实时已连接快照，其次最近一次「测试连接」结果
+  const effectiveTestCaps = view?.enabled ? testCapabilities : undefined;
+  const effectiveCaps = view?.enabled === false
+    ? undefined
+    : desktop.connected && desktop.capabilities !== undefined
+      ? desktop.capabilities
+      : effectiveTestCaps;
   const proxyCap: CapState = effectiveCaps === undefined
     ? "unknown"
     : effectiveCaps.includes("screen-proxy") ? "supported" : "unsupported";
@@ -410,7 +666,14 @@ export function DesktopEnvSettings({
     : MULTI_SCREEN_CAPS.every((cap) => effectiveCaps.includes(cap)) ? "supported" : "unsupported";
 
   const bothUnsupported = proxyCap === "unsupported" && localeCap === "unsupported";
-  const showDisconnected = desktop.connected === false && testCapabilities === undefined;
+  const showDisconnected = view?.enabled === false || (desktop.connected === false && effectiveTestCaps === undefined);
+
+  useEffect(() => {
+    if (showDisconnected) {
+      setScreenDraft(null);
+      setScreenError(null);
+    }
+  }, [showDisconnected]);
 
   const assistantNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -474,7 +737,8 @@ export function DesktopEnvSettings({
       setPresetError(hostErr);
       return;
     }
-    const portNum = Number(presetDraft.port.trim());
+    const portStr = presetDraft.port.trim();
+    const portNum = /^\d+$/.test(portStr) ? Number(portStr) : Number.NaN;
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
       setPresetError(t("端口须为 1–65535 的整数。"));
       return;
@@ -826,7 +1090,7 @@ export function DesktopEnvSettings({
                 )}
 
                 {presetDraft ? (
-                  <form className="desk-editor" onSubmit={(event) => void submitPreset(event)}>
+                  <form className="desk-editor" noValidate onSubmit={(event) => void submitPreset(event)}>
                     <div className="desk-editor-title">
                       {presetDraft.mode === "create"
                         ? t("新增出口代理预设")
@@ -909,9 +1173,10 @@ export function DesktopEnvSettings({
                         <div className="lbl">{t("端口")}</div>
                         <div className="field">
                           <input
-                            type="number"
-                            min={1}
-                            max={65535}
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="off"
+                            spellCheck={false}
                             value={presetDraft.port}
                             disabled={presetBusy}
                             aria-label={t("代理端口")}

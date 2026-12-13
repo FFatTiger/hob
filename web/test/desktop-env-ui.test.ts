@@ -16,6 +16,7 @@ import { findChromeExecutable, launchTestBrowser, startTestVite, type TestViteSe
 
 const CHROME = findChromeExecutable();
 const DESKTOP = { width: 1440, height: 900 };
+const NARROW_DESKTOP = { width: 900, height: 900 };
 const MOBILE = { width: 390, height: 844 };
 const TIMEOUT = 90_000;
 
@@ -33,8 +34,12 @@ afterAll(async () => {
   await server?.close();
 });
 
-async function newPage(viewport = DESKTOP, locale = "zh-CN"): Promise<{ page: Page; errors: string[] }> {
-  const context = await browser.newContext({ viewport, locale });
+async function newPage(
+  viewport = DESKTOP,
+  locale = "zh-CN",
+  options: { hasTouch?: boolean } = {},
+): Promise<{ page: Page; errors: string[] }> {
+  const context = await browser.newContext({ viewport, locale, ...(options.hasTouch ? { hasTouch: true } : {}) });
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
   const errors: string[] = [];
@@ -598,6 +603,16 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
         await page.waitForFunction(() => document.querySelectorAll('[data-proxy-preset="jp-osaka"]').length === 0);
         expect(readSecrets(hob.home)[proxyPresetSecretKey("jp-osaka")]).toBeUndefined();
 
+        // 6.5 测试连接后关闭「启用」并保存：不刷新页面也不应残留 testCapabilities，屏幕区立刻转为未连接只读
+        await page.locator("button", { hasText: "测试连接" }).click();
+        await page.waitForFunction(() => document.body.textContent?.includes("已连接 ·"));
+        expect(await page.locator(`[data-desktop-screen-row="${namedScreen.id}"] button`, { hasText: "修改" }).isDisabled()).toBe(false);
+        await page.locator('button[aria-label="启用云桌面"]').click();
+        await page.locator(".formcard .sfoot button.hob-btn-primary", { hasText: "保存" }).first().click();
+        await page.waitForFunction(() => document.body.textContent?.includes("当前未连接云桌面"));
+        expect(await page.locator(`[data-desktop-screen-row="${namedScreen.id}"] button`, { hasText: "修改" }).isDisabled()).toBe(true);
+        expect(await page.locator(".okline", { hasText: "已连接 ·" }).count()).toBe(0);
+
         // 7. 清空浏览器登录 Cookie 后再尝试提交预设 → UI 展示 401 登录失效提示
         await page.context().clearCookies();
         await page.locator('[data-desktop-proxies-section="1"] button', { hasText: "新增代理预设" }).click();
@@ -616,6 +631,206 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       hob.close();
       await fakeDesktopd.close();
+    }
+  }, TIMEOUT);
+
+  it("OptionalTimezoneInput 与 OptionalLangInput 不遮挡保存、Tab/失焦收起、鼠标/触屏/键盘 Enter 可选、Esc 取消保留手填且端口校验表单内一致提示", async () => {
+    // 1. 窄桌面 900x900：端口表单内错误态 + 浮层防遮挡 + Tab 失焦 + 鼠标/键盘选值 + Esc/手填/清空 + 屏幕编辑器同步复核
+    {
+      const { page, errors } = await newPage(NARROW_DESKTOP);
+      try {
+        await page.goto(`${server.url}/?mock=1&mock_desktop=env#/settings/desktop`, { waitUntil: "load" });
+        await page.waitForSelector('[data-desktop-proxies-section="1"]');
+        await page.locator('[data-desktop-proxies-section="1"] > .disclosure > .disclosure-row').click();
+        await page.locator('[data-desktop-proxies-section="1"] button', { hasText: "新增代理预设" }).click();
+
+        const form = page.locator('[data-desktop-proxies-section="1"] form.desk-editor');
+        await form.locator('input[aria-label="预设名称"]').fill("回归测试预设");
+        await form.locator('input[aria-label="预设标识"]').fill("qa-combo");
+        await form.locator('input[aria-label="代理主机"]').fill("combo-gw.example.test");
+
+        // 端口范围错误统一走表单内 [role="alert"]，不走浏览器原生气泡拦截
+        for (const badPort of ["0", "70000", "80.5", "abc"]) {
+          await form.locator('input[aria-label="代理端口"]').fill(badPort);
+          await form.locator('button[type="submit"]').click();
+          const alertText = await form.locator('[role="alert"]').textContent();
+          expect(alertText, `port=${badPort}`).toContain("端口须为 1–65535 的整数");
+          expect(await page.locator('[data-proxy-preset="qa-combo"]').count()).toBe(0);
+        }
+        await form.locator('input[aria-label="代理端口"]').fill("1080");
+
+        const tzInput = form.locator('input[aria-label="预设默认时区"]');
+        const langInput = form.locator('input[aria-label="预设默认语言"]');
+        const cancelBtn = form.locator("button", { hasText: "取消" });
+        const submitBtn = form.locator('button[type="submit"]');
+
+        // 依次输入时区和语言：上一浮层自动关闭，当前浮层向上展开不遮挡取消与保存预设按钮
+        await tzInput.click();
+        await tzInput.fill("Asia/Tokyo");
+        await page.waitForSelector('.desk-combo .tzlist[aria-label="预设默认时区"]');
+        await langInput.click();
+        await langInput.fill("ja-JP");
+        await page.waitForSelector('.desk-combo .tzlist[aria-label="预设默认语言"]');
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(1);
+
+        const overlapCheck = await page.evaluate(() => {
+          const list = document.querySelector<HTMLElement>('.desk-combo .tzlist[aria-label="预设默认语言"]')!;
+          const input = document.querySelector<HTMLElement>('input[aria-label="预设默认语言"]')!;
+          const submit = document.querySelector<HTMLElement>('[data-desktop-proxies-section="1"] form.desk-editor button[type="submit"]')!;
+          const cancel = document.querySelector<HTMLElement>('[data-desktop-proxies-section="1"] form.desk-editor .sfoot button:first-child')!;
+          const listRect = list.getBoundingClientRect();
+          const inputRect = input.getBoundingClientRect();
+          const submitRect = submit.getBoundingClientRect();
+          const cancelRect = cancel.getBoundingClientRect();
+          const hitSubmit = document.elementFromPoint(submitRect.left + submitRect.width / 2, submitRect.top + submitRect.height / 2);
+          const hitCancel = document.elementFromPoint(cancelRect.left + cancelRect.width / 2, cancelRect.top + cancelRect.height / 2);
+          return {
+            opensUpward: listRect.bottom <= inputRect.top + 1,
+            submitDirectHit: submit.contains(hitSubmit),
+            cancelDirectHit: cancel.contains(hitCancel),
+          };
+        });
+        expect(overlapCheck.opensUpward).toBe(true);
+        expect(overlapCheck.submitDirectHit).toBe(true);
+        expect(overlapCheck.cancelDirectHit).toBe(true);
+
+        // 按 Tab 离开后浮层立刻收起
+        await page.keyboard.press("Tab");
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+
+        // 清空按钮可清空且不误触表单提交
+        await form.locator('button[aria-label="清空时区"]').click();
+        expect(await tzInput.inputValue()).toBe("");
+        expect(await form.count()).toBe(1);
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+
+        // 键盘 ArrowDown + Enter 在输入框内选值并收起，不误触表单提交
+        await tzInput.click();
+        await tzInput.fill("Singapore");
+        await page.waitForSelector('.desk-combo .tzlist[aria-label="预设默认时区"] [role="option"]');
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("Enter");
+        expect(await tzInput.inputValue()).toBe("Asia/Singapore");
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+        expect(await form.count()).toBe(1);
+
+        // 键盘焦点直接移入选项按钮后按 Enter：准确选中并收起，焦点回输入框且不重开浮层、不误触表单
+        await form.locator('button[aria-label="清空语言"]').click();
+        await langInput.click();
+        const deOpt = page.locator('.desk-combo .tzlist[aria-label="预设默认语言"] [role="option"]', { hasText: "de-DE" });
+        await deOpt.waitFor({ state: "visible" });
+        await deOpt.focus();
+        await page.keyboard.press("Enter");
+        expect(await langInput.inputValue()).toBe("de-DE");
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+        expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("预设默认语言");
+        expect(await form.count()).toBe(1);
+
+        // 鼠标点击选项选中并收起，不误触表单
+        await form.locator('button[aria-label="清空语言"]').click();
+        await langInput.click();
+        await page.locator('.desk-combo .tzlist[aria-label="预设默认语言"] [role="option"]', { hasText: "fr-FR" }).click();
+        expect(await langInput.inputValue()).toBe("fr-FR");
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+        expect(await form.count()).toBe(1);
+
+        // Esc 取消收起浮层并保留手填自定义值，随后正常提交保存
+        await langInput.click();
+        await langInput.fill("en");
+        await page.waitForSelector('.desk-combo .tzlist[aria-label="预设默认语言"]');
+        await page.keyboard.press("Escape");
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+        expect(await langInput.inputValue()).toBe("en");
+        await langInput.fill("en-AU");
+        await submitBtn.click();
+        await page.waitForSelector('[data-proxy-preset="qa-combo"]');
+        const savedText = await page.locator('[data-proxy-preset="qa-combo"]').textContent();
+        expect(savedText).toContain("Asia/Singapore");
+        expect(savedText).toContain("en-AU");
+
+        // 屏幕编辑器内时区/语言同样不遮挡保存且支持点击、Tab 与 Esc
+        await page.locator('[data-desktop-screens-section="1"] > .disclosure > .disclosure-row').click();
+        await page.locator('[data-desktop-screen-row="sc-jp-idle"] button', { hasText: "修改" }).click();
+        const screenEd = page.locator('[data-screen-editor="sc-jp-idle"]');
+        const sLang = screenEd.locator('input[aria-label="屏幕语言"]');
+        await sLang.scrollIntoViewIfNeeded();
+        await sLang.click();
+        await page.waitForSelector('.desk-combo .tzlist[aria-label="屏幕语言"]');
+        const screenSaveHit = await page.evaluate(() => {
+          const btn = document.querySelector<HTMLElement>('[data-screen-editor="sc-jp-idle"] .sfoot button.hob-btn-primary')!;
+          const r = btn.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return btn.contains(hit);
+        });
+        expect(screenSaveHit).toBe(true);
+        await screenEd.locator('button[aria-label="清空语言"]').click();
+        await sLang.click();
+        await page.locator('.desk-combo .tzlist[aria-label="屏幕语言"] [role="option"]', { hasText: "ko-KR" }).click();
+        expect(await sLang.inputValue()).toBe("ko-KR");
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+        expect(await cancelBtn.count()).toBe(0);
+        expect(errors).toEqual([]);
+      } finally {
+        await page.context().close();
+      }
+    }
+
+    // 2. 手机 390x844 触屏（hasTouch + tap）：点选时区/语言选项生效、不遮挡且可直接 tap 提交保存
+    {
+      const { page, errors } = await newPage(MOBILE, "zh-CN", { hasTouch: true });
+      try {
+        await page.goto(`${server.url}/?mock=1&mock_desktop=env#/settings/desktop`, { waitUntil: "load" });
+        await page.waitForSelector('[data-desktop-proxies-section="1"]');
+        await page.locator('[data-desktop-proxies-section="1"] > .disclosure > .disclosure-row').tap();
+        await page.locator('[data-desktop-proxies-section="1"] button', { hasText: "新增代理预设" }).tap();
+
+        const form = page.locator('[data-desktop-proxies-section="1"] form.desk-editor');
+        await form.locator('input[aria-label="预设名称"]').fill("触屏节点");
+        await form.locator('input[aria-label="预设标识"]').fill("touch-jp");
+        await form.locator('input[aria-label="代理主机"]').fill("touch-gw.example.test");
+        await form.locator('input[aria-label="代理端口"]').fill("1080");
+
+        const tzInput = form.locator('input[aria-label="预设默认时区"]');
+        await tzInput.scrollIntoViewIfNeeded();
+        await tzInput.tap();
+        await tzInput.fill("Tokyo");
+        const tokyoOpt = page.locator('.desk-combo .tzlist[aria-label="预设默认时区"] [role="option"]', { hasText: "Asia/Tokyo" });
+        await tokyoOpt.waitFor({ state: "visible" });
+        await tokyoOpt.tap();
+        expect(await tzInput.inputValue()).toBe("Asia/Tokyo");
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+        expect(await form.count()).toBe(1);
+
+        const langInput = form.locator('input[aria-label="预设默认语言"]');
+        await langInput.scrollIntoViewIfNeeded();
+        await langInput.tap();
+        const jaOpt = page.locator('.desk-combo .tzlist[aria-label="预设默认语言"] [role="option"]', { hasText: "ja-JP" });
+        await jaOpt.waitFor({ state: "visible" });
+
+        // 浮层打开状态下，下方保存预设按钮依然可直接触碰不被遮挡
+        const submitBtn = form.locator('button[type="submit"]');
+        await submitBtn.scrollIntoViewIfNeeded();
+        const touchSubmitClear = await page.evaluate(() => {
+          const btn = document.querySelector<HTMLElement>('[data-desktop-proxies-section="1"] form.desk-editor button[type="submit"]')!;
+          const r = btn.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return btn.contains(hit);
+        });
+        expect(touchSubmitClear).toBe(true);
+
+        await jaOpt.tap();
+        expect(await langInput.inputValue()).toBe("ja-JP");
+        expect(await page.locator(".desk-combo .tzlist").count()).toBe(0);
+        expect(await form.count()).toBe(1);
+
+        await submitBtn.tap();
+        await page.waitForSelector('[data-proxy-preset="touch-jp"]');
+        const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+        expect(mobileOverflow).toBe(false);
+        expect(errors).toEqual([]);
+      } finally {
+        await page.context().close();
+      }
     }
   }, TIMEOUT);
 });

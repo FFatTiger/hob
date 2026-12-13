@@ -499,6 +499,9 @@ function DesktopSection() {
         setView(v);
         setUrl(v.url);
         setEnabled(v.enabled);
+        if (!v.enabled) {
+          setTestCapabilities(undefined);
+        }
       })
       .catch((e: Error) => setMessage({ ok: false, text: t("无法读取云桌面配置：{error}", { error: e.message }) }));
   }, [s.settingsTick]);
@@ -513,8 +516,13 @@ function DesktopSection() {
     setMessage(null);
     try {
       const v = await saveDesktop({ revision: view.revision, url, enabled, ...(token ? { token } : {}) });
+      const connChanged = v.enabled !== view.enabled || v.url !== view.url || Boolean(token);
       setView(v);
       setToken("");
+      if (connChanged || !v.enabled) {
+        setTestCapabilities(undefined);
+        setTest(null);
+      }
       setMessage({ ok: true, text: t("已保存") });
     } catch (e) {
       setMessage({ ok: false, text: e instanceof Error ? e.message : String(e) });
@@ -529,6 +537,7 @@ function DesktopSection() {
     try {
       const result = await testDesktop();
       if (!result.ok) {
+        setTestCapabilities(undefined);
         setTest({ ok: false, text: result.error });
         return;
       }
@@ -543,6 +552,7 @@ function DesktopSection() {
         : t("不支持多屏幕（请升级云桌面镜像）");
       setTest({ ok: true, text: t("已连接 · {width}×{height} · 浏览器：{profiles} · {multi}", { width: result.health.display.width, height: result.health.display.height, profiles: profiles || t("无"), multi }) });
     } catch (e) {
+      setTestCapabilities(undefined);
       setTest({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
@@ -608,7 +618,7 @@ function DesktopSection() {
       )}
       <DesktopEnvSettings
         view={view}
-        testCapabilities={testCapabilities}
+        testCapabilities={view?.enabled ? testCapabilities : undefined}
         onViewRevision={(nextRevision, nextPresets) =>
           setView((cur) => (cur ? { ...cur, revision: nextRevision, proxyPresets: nextPresets } : cur))
         }

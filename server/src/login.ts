@@ -1,9 +1,9 @@
 import type { Frame, Page } from "playwright-core";
 import { t } from "../../shared/i18n.ts";
-import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginAutoEntry, LoginEntryApproval, PasskeyCredential, Place } from "../../shared/types.ts";
+import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginApprovalScope, LoginAuthorizedMethod, LoginAutoEntry, LoginEntryApproval, PasskeyCredential, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { desktopProfile, DesktopToolSession, openDesktopBrowserScreen, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
-import { readLoginAuto, saveLoginAuto } from "./login-auto.ts";
+import { readLoginAuto, saveLoginAuto, savedLoginScope, restrictLoginScope } from "./login-auto.ts";
 import {
   canUseForPasskeyLogin,
   canUseForPasswordLogin,
@@ -169,7 +169,7 @@ export const MAX_LOGIN_NOTES = 2000;
 
 const RECENT_MS = 10 * 60 * 1000;
 /** 10 分钟内批准过（或两步登录填过用户名）的屏幕 + 提供者条目 + 匹配作用域 → 到期时间 */
-const recentAllowed = new WeakMap<HobRuntime, Map<string, number>>();
+const recentAllowed = new WeakMap<HobRuntime, Map<string, { until: number; grant: LoginApprovalScope }>>();
 /** 记录同屏幕最近一次未识别到登录表单的脱敏状态，仅用于提示助手“页面状态未见变化、勿循环盲点”，绝不自动转为 self 卡。 */
 const noFieldsState = new WeakMap<HobRuntime, Map<string, { sig: string; count: number; until: number }>>();
 
@@ -213,32 +213,57 @@ function candidateKey(candidate: Pick<FillLoginCandidate, "provider" | "id">): s
 }
 
 function recentKey(screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id">, scope: string, username = ""): string {
-  return `${screenId}:${candidateKey(candidate)}:${username.trim().toLowerCase()}:${scope}`;
+  return `${screenId}:${JSON.stringify([candidate.provider, candidate.id, username, scope])}`;
 }
 
 function autoFor(home: string, candidate: FillLoginCandidate, scope: string): LoginAutoEntry | undefined {
   return readLoginAuto(home).find((entry) => entry.provider === candidate.provider && entry.itemId === candidate.id && entry.host === scope && entry.username === candidate.username);
 }
 
-function markRecent(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id">, scope: string, username = ""): void {
+function markRecent(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id">, scope: string, username = "", grant: LoginApprovalScope = { methods: ["password"], autoSubmit: false }): void {
   let entries = recentAllowed.get(runtime);
   if (!entries) recentAllowed.set(runtime, entries = new Map());
-  entries.set(recentKey(screenId, candidate, scope, username), Date.now() + RECENT_MS);
+  entries.set(recentKey(screenId, candidate, scope, username), { until: Date.now() + RECENT_MS, grant });
 }
 
 /** 通行密钥的批准卡答了「这次允许」或「以后都允许」以后记下来：和填密码一样，10 分钟内、「以后都允许」的网站不再问（独立屏不写跨屏以后都允许）。 */
 export function rememberPasskeyApproval(runtime: HobRuntime, candidate: FillLoginCandidate, scope: string, always: boolean, screenId: string): void {
   const isolated = isIsolatedScreen(runtime, screenId);
-  if (always && !isolated) saveLoginAuto(runtime.home, { provider: candidate.provider, itemId: candidate.id, host: scope, username: candidate.username });
-  markRecent(runtime, screenId, candidate, scope, candidate.username);
+  const grant: LoginApprovalScope = { methods: ["passkey"], autoSubmit: false };
+  if (always && !isolated) rememberAutoLogin(runtime, candidate, scope, grant);
+  markRecent(runtime, screenId, candidate, scope, candidate.username, grant);
+}
+
+function recentGrant(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id" | "username">, scope: string): LoginApprovalScope | undefined {
+  const entries = recentAllowed.get(runtime);
+  const key = recentKey(screenId, candidate, scope, candidate.username);
+  const entry = entries?.get(key);
+  if (entry && entry.until > Date.now()) return entry.grant;
+  entries?.delete(key);
+  return undefined;
 }
 
 function recentFor(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id" | "username">, scope: string): boolean {
-  const entries = recentAllowed.get(runtime);
-  const key = recentKey(screenId, candidate, scope, candidate.username);
-  const until = entries?.get(key) ?? 0;
-  if (until < Date.now()) entries?.delete(key);
-  return until >= Date.now();
+  return !!recentGrant(runtime, screenId, candidate, scope);
+}
+
+/** 只复用同一条目的一次完整批准。近期单次批准优先，不能拼接永久授权补齐缺少的方式。 */
+function approvedCandidates(runtime: HobRuntime, screenId: string, candidates: FillLoginCandidate[], info: PageInfo, method: LoginAuthorizedMethod) {
+  const isolated = isIsolatedScreen(runtime, screenId);
+  return candidates.flatMap((candidate) => {
+    const hit = matchCandidateUris(candidate.uris, info.url);
+    if (!hit) return [];
+    let scope = recentGrant(runtime, screenId, candidate, hit.scope);
+    if (!scope && !isolated) {
+      const prior = autoFor(runtime.home, candidate, hit.scope);
+      if (prior) scope = savedLoginScope(prior, method);
+    }
+    if (!scope) return [];
+    const grant = restrictLoginScope(scope, candidate);
+    if (!grant.methods.includes(method)) return [];
+    if (method === "totp" && (info.usernameIndex !== undefined || info.passwordIndex !== undefined) && !grant.methods.includes("password")) return [];
+    return [{ candidate, grant }];
+  });
 }
 
 const SENSITIVE_PATH_MARKER_RE = /^(?:token|tokens|ticket|tickets|magic|magic-link|otp|verify-token|reset-token|session|sessions|auth-code|code|callback-token|invite|invitation|secret|key)$/i;
@@ -1166,22 +1191,19 @@ export async function decideLogin(
       if (guidance.kind === "message") return guidance;
       return { kind: "self", title: selfTitle(site), detail: guidance.detail, why: guidance.why };
     }
-    const allowAuto = !isolated;
-    const auto = passwordCandidates.filter((candidate) => {
-      const hit = matchCandidateUris(candidate.uris, info.url);
-      return hit !== null && ((allowAuto && Boolean(autoFor(runtime.home, candidate, hit.scope))) || recentFor(runtime, screenId, candidate, hit.scope));
-    });
+    const auto = approvedCandidates(runtime, screenId, passwordCandidates, info, "password");
     if (auto.length === 1) {
+      const approved = auto[0]!;
       try {
         target.assertScreenUnchanged?.();
-        const filled = await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, target);
-        rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: auto[0]!, tabKey: options.tabKey });
+        const filled = await fillCandidate(runtime, assistantId, approved.candidate, siteHost, info.url, target);
+        rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: approved.candidate, tabKey: options.tabKey });
         return { kind: "message", text: filled.text };
       } catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
     }
     return {
       kind: "approval",
-      approval: { host: siteHost, pageUrl: info.url, candidates: passwordCandidates, ...approvalQueryMeta(passwordCandidates, query), state: "pending" },
+      approval: { host: siteHost, pageUrl: info.url, candidates: passwordCandidates, ...approvalQueryMeta(passwordCandidates, query), state: "pending", scope: { methods: passwordCandidates.some((c) => canUseForTotpLogin(c, runtime)) ? ["password", "totp"] : ["password"], autoSubmit: true } },
       title: `在 ${siteHost} 登录`,
       detail: appendUnavailableNote(approvalDetail(passwordCandidates), query),
       ...(isolated ? { isolated: true } : {}),
@@ -1194,7 +1216,7 @@ export async function decideLogin(
   // 密码管理器里没有这个网站：有能填的框、又有能存的提供者，就请用户在卡上填一次
   const providers = entryProviders(runtime, assistantId, options.providerId);
   if (providers.length) {
-    return { kind: "entry", approval: { host: siteHost, pageUrl: info.url, ...(account ? { account } : {}), providers, state: "pending" }, title: `在 ${siteHost} 登录`, detail: entryDetail(providers[0]!.providerName) };
+    return { kind: "entry", approval: { host: siteHost, pageUrl: info.url, ...(account ? { account } : {}), providers, state: "pending", scope: { methods: ["password"], autoSubmit: true } }, title: `在 ${siteHost} 登录`, detail: entryDetail(providers[0]!.providerName) };
   }
   return { kind: "self", title: selfTitle(site) };
 }
@@ -1258,22 +1280,19 @@ export async function prepareTotpLogin(
       appendUnavailableNote(`密码管理器里 ${siteHost} 的登录（${entries}）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。`, query),
     );
   }
-  const allowAuto = !isolated;
-  const auto = ready.filter((candidate) => {
-    const hit = matchCandidateUris(candidate.uris, info.url);
-    return hit !== null && ((allowAuto && Boolean(autoFor(runtime.home, candidate, hit.scope))) || recentFor(runtime, screenId, candidate, hit.scope));
-  });
+  const auto = approvedCandidates(runtime, screenId, ready, info, "totp");
   if (auto.length === 1) {
+    const approved = auto[0]!;
     try {
       resolvedTarget.assertScreenUnchanged?.();
-      const filled = await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, resolvedTarget);
-      rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: auto[0]!, tabKey: queryOptions.tabKey });
+      const filled = await fillCandidate(runtime, assistantId, approved.candidate, siteHost, info.url, resolvedTarget);
+      rememberLoginSuccess(runtime, { assistantId, screenId, scope: filled.scope, candidate: approved.candidate, tabKey: queryOptions.tabKey });
       return { kind: "message", text: filled.text };
     } catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
   }
   return {
     kind: "approval",
-    approval: { host: siteHost, pageUrl: info.url, candidates: ready, ...approvalQueryMeta(ready, query), state: "pending" },
+    approval: { host: siteHost, pageUrl: info.url, candidates: ready, ...approvalQueryMeta(ready, query), state: "pending", scope: { methods: info.usernameIndex !== undefined || info.passwordIndex !== undefined ? ["password", "totp"] : ["totp"], autoSubmit: true } },
     title: t("在 {site} 填两步验证码", { site: siteHost }),
     detail: appendUnavailableNote(t("Hob 从 {providers} 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。", { providers: providerNamesOf(ready) }), query),
     totp: true,
@@ -1502,15 +1521,12 @@ export async function preparePasskeyLogin(
       appendUnavailableNote(`密码管理器里 ${siteHost} 的登录（${entries}）没有存通行密钥，Hob 没有钥匙可用，请用户自己登录；在网站上添加通行密钥时让助手用 add_passkey 办，新钥匙存进密码管理器以后 Hob 才能代办。`, query),
     );
   }
-  const allowAuto = !isolated;
-  const auto = ready.filter((candidate) => {
-    const hit = matchCandidateUris(candidate.uris, info.url);
-    return hit !== null && ((allowAuto && Boolean(autoFor(runtime.home, candidate, hit.scope))) || recentFor(runtime, screenId, candidate, hit.scope));
-  });
+  const auto = approvedCandidates(runtime, screenId, ready, info, "passkey");
   if (auto.length === 1) {
+    const approved = auto[0]!;
     try {
       resolvedTarget.assertScreenUnchanged?.();
-      const candidate = auto[0]!;
+      const candidate = approved.candidate;
       const presented = await presentPasskeyLogin(runtime, assistantId, candidate, siteHost, info.url, `auto:${screenId}:${candidateKey(candidate)}:${siteHost}`, (outcome) => autoPasskeyOutcome(runtime, assistantId, candidate, siteHost, place, outcome), resolvedTarget);
       rememberLoginSuccess(runtime, { assistantId, screenId, scope: presented.scope, candidate, tabKey: queryOptions.tabKey });
       return { kind: "message", text: passkeyAutoText(candidate.username, siteHost) };
@@ -1524,6 +1540,7 @@ export async function preparePasskeyLogin(
       candidates: ready,
       ...approvalQueryMeta(ready, query),
       state: "pending",
+      scope: { methods: ["passkey"], autoSubmit: false },
       passkey: { rpIds: [...new Set(ready.flatMap((candidate) => candidate.rpIds ?? []))] },
     },
     title: t("用通行密钥登录 {site}", { site: siteHost }),
@@ -1819,8 +1836,8 @@ export async function fillCandidate(
 }
 
 export function candidateId(candidate: FillLoginCandidate): string { return candidateKey(candidate); }
-export function rememberAutoLogin(runtime: HobRuntime, candidate: FillLoginCandidate, scope: string): LoginAutoEntry {
-  return saveLoginAuto(runtime.home, { provider: candidate.provider, itemId: candidate.id, host: scope, username: candidate.username });
+export function rememberAutoLogin(runtime: HobRuntime, candidate: FillLoginCandidate, scope: string, grant?: LoginApprovalScope): LoginAutoEntry {
+  return saveLoginAuto(runtime.home, { provider: candidate.provider, itemId: candidate.id, host: scope, username: candidate.username, ...(grant ? { scope: grant } : {}) });
 }
 
 /** 在指定凭据插件里按当前网址匹配规则查找同网站、同用户名的已有条目（限定单库、带独立超时与故障隔离）。 */

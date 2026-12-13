@@ -150,7 +150,7 @@ describe("通行密钥页：存了通行密钥、插件开了「使用通行密�
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
     try {
       const runtime = makeRuntime(hob, { usesPasskeys: true, secret: { username: "lin@example.com", password: "", passkeys: [{ credentialId: "a2V5", rpId: "passkey.example.org", userHandle: "", keyValue: PKCS8, counter: 3, discoverable: true }] } });
-      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "key", name: "Example 钥匙站", username: "lin@example.com", uris: ["https://passkey.example.org/"] }, "passkey.example.org");
+      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "key", name: "Example 钥匙站", username: "lin@example.com", uris: ["https://passkey.example.org/"] }, "passkey.example.org", { methods: ["passkey"], autoSubmit: false });
       const prepared = await prepareLogin(runtime, "hob", "passkey.example.org");
       expect(prepared.kind === "failed" ? prepared.text : prepared.kind).toBe("message");
       if (prepared.kind !== "message") throw new Error("unreachable");
@@ -546,7 +546,7 @@ describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
     try {
       const runtime = makeRuntime(hob, { fillsTotp: true });
-      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "bank", name: "Example 银行", username: "lin@example.com", uris: ["https://bank.example.org/"] }, "bank.example.org");
+      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "bank", name: "Example 银行", username: "lin@example.com", uris: ["https://bank.example.org/"] }, "bank.example.org", { methods: ["totp"], autoSubmit: false });
       const prepared = await prepareLogin(runtime, "hob", "bank.example.org");
       expect(prepared.kind).toBe("message");
       if (prepared.kind !== "message") throw new Error("unreachable");

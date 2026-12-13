@@ -435,7 +435,17 @@ export interface PasskeyCredential {
 
 export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
 
+export type LoginAuthorizedMethod = "password" | "totp" | "passkey";
+
+export interface LoginApprovalScope {
+  methods: LoginAuthorizedMethod[];
+  /** 仅允许在已核对的目标登录页上推进明确的登录步骤。 */
+  autoSubmit?: boolean;
+}
+
 export interface LoginAutoEntry {
+  /** 旧记录不含提交许可。 */
+  scope?: LoginApprovalScope;
   provider: string;
   itemId: string;
   host: string;
@@ -1341,6 +1351,7 @@ export interface FillNewPasswordApproval {
   result?: string;
 }
 export interface FillLoginApproval {
+  scope?: LoginApprovalScope;
   host: string;
   pageUrl?: string;
   currentHost?: string;
@@ -1364,6 +1375,7 @@ export interface LoginEntryProvider {
 }
 /** 登录录入卡：密码管理器里没有这个网站的账号，用户在卡上填一次，Hob 存进密码管理器再填进页面。密码不进这张记录。 */
 export interface LoginEntryApproval {
+  scope?: LoginApprovalScope;
   host: string;
   pageUrl?: string;
   account?: string; // 预填的用户名（助手给的 account）

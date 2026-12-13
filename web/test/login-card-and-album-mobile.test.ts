@@ -63,6 +63,14 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
         await choice.click();
         expect(await choice.getAttribute("aria-pressed")).toBe("true");
         expect(await card.locator(".qfill-row").filter({ hasText: "查看新私信" }).count()).toBe(1);
+        expect(await info.innerText()).toContain("密码和验证器动态口令");
+        expect(await info.innerText()).toContain("自动提交");
+        await card.locator(".qfill-options .opt").first().click();
+        expect(await info.innerText()).toContain("密码");
+        expect(await info.innerText()).not.toContain("动态口令");
+        const entry = page.locator(`${scroller} .qfill`).filter({ hasText: "wiki.example.org" }).first();
+        expect(await entry.innerText()).toContain("查看收藏");
+        expect(await entry.innerText()).toContain("自动提交");
         expect(await info.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
       } finally {
         await context.close();

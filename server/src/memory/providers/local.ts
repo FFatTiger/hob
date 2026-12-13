@@ -1353,29 +1353,37 @@ export function readLegacyConvertedMapping(
   }
 
   const backupPath = resolveSafeLocalMemoryFile(home, backupFile);
-  if (!backupPath) return empty(true);
+  if (!backupPath) {
+    // 允许已清理备份的用户沿用既有记账。存在但不是安全普通文件时不能按缺失处理。
+    try {
+      if (!lstatSync(join(dirname(markerPath), backupFile), { throwIfNoEntry: false })) return empty(true);
+    } catch {
+      // 无法确认是否存在，也不能丢弃迁移历史。
+    }
+    return empty(true, "backup_read_failed");
+  }
 
   const scanner = new DocumentStructureScanner();
   const pass1 = forEachFileLineChunked(backupPath, (line) => scanner.feed(line), {
     maxBytes,
-    computeSha256: Boolean(expectedSha256),
+    computeSha256: true,
   });
   if (!pass1.complete) {
     return empty(true, pass1.truncated ? "backup_too_large" : "backup_read_failed");
   }
-  if (expectedSha256 && pass1.sha256 !== expectedSha256) {
-    return empty(true);
-  }
+  if (pass1.sha256 !== expectedSha256) return empty(true, "backup_checksum_failed");
 
   const bySectionAndHash = new Map<string, string[]>();
   const byHash = new Map<string, Set<string>>();
   const emitter = new LegacyBaseEntryEmitter(scanner.result(), (legacy) => {
     appendConvertedLinksForLegacyEntry(legacy, bySectionAndHash, byHash);
   });
-  const pass2 = forEachFileLineChunked(backupPath, (line) => emitter.feed(line), { maxBytes });
+  // 两次独立打开文件，实际用于构建映射的内容也必须与标记一致。
+  const pass2 = forEachFileLineChunked(backupPath, (line) => emitter.feed(line), { maxBytes, computeSha256: true });
   if (!pass2.complete) {
     return empty(true, pass2.truncated ? "backup_too_large" : "backup_read_failed");
   }
+  if (pass2.sha256 !== expectedSha256) return empty(true, "backup_checksum_failed");
   emitter.finish();
   return { bySectionAndHash, byHash, hasMarker: true };
 }

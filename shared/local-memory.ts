@@ -1,7 +1,12 @@
 import { t } from "./i18n.ts";
 
 export const LOCAL_MEMORY_STREAM_MAX_BYTES = 64 * 1024 * 1024;
-export type LocalMemoryIssue = "memory_too_large" | "backup_too_large" | "memory_read_failed" | "backup_read_failed";
+export type LocalMemoryIssue =
+  | "memory_too_large"
+  | "backup_too_large"
+  | "memory_read_failed"
+  | "backup_read_failed"
+  | "backup_checksum_failed";
 
 export interface LocalMemoryIssueInfo {
   incompleteCode?: LocalMemoryIssue;
@@ -20,6 +25,8 @@ export function localMemoryIssueText(code?: LocalMemoryIssue): string {
       return t("无法完整读取 MEMORY.md。请检查文件和读取权限后刷新。");
     case "backup_read_failed":
       return t("无法完整读取旧版记忆备份。请保留原备份，检查读取权限后刷新。");
+    case "backup_checksum_failed":
+      return t("旧版记忆备份校验失败，已暂停导入。请保留现有文件，核对备份和升级记录是否匹配。");
     default:
       return t("无法核对本地记忆和导入历史。请保留原文件和备份，检查后刷新。");
   }

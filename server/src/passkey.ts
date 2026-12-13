@@ -48,17 +48,151 @@ export type CdpCredential = {
 /** 调试协议事件带来的凭据：Playwright 的类型里 rpId、userHandle 等是可选的，这里按宽松的形状收。 */
 export type ProtocolCredential = { credentialId?: string; rpId?: string; privateKey?: string; userHandle?: string; signCount?: number; isResidentCredential?: boolean; backupEligibility?: boolean; backupState?: boolean; userName?: string; userDisplayName?: string };
 
-/** 协议里的通行密钥（凭据插件 secret 返回的）→ 调试协议的凭据。 */
-export function toCdpCredential(passkey: PasskeyCredential): CdpCredential {
+const UUID_CREDENTIAL_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STD_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const URL_BASE64_RE = /^[A-Za-z0-9_-]+={0,2}$/;
+const MAX_CREDENTIAL_ID_BYTES = 1023;
+const MAX_USER_HANDLE_BYTES = 64;
+const MAX_SIGN_COUNT = 0xffffffff;
+
+function decodeBase64Any(raw: string): Buffer | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return undefined;
+  const hasStd = /[+/]/.test(trimmed);
+  const hasUrl = /[-_]/.test(trimmed);
+  if (hasStd && hasUrl) return undefined;
+  if (!(hasStd ? STD_BASE64_RE.test(trimmed) : URL_BASE64_RE.test(trimmed))) return undefined;
+  const normalized = trimmed.replace(/-/g, "+").replace(/_/g, "/");
+  const unpadded = normalized.replace(/=+$/, "");
+  if (!unpadded || unpadded.length % 4 === 1) return undefined;
+  const padLen = (4 - (unpadded.length % 4)) % 4;
+  const canonical = unpadded + "=".repeat(padLen);
+  const buf = Buffer.from(canonical, "base64");
+  if (!buf.length || buf.toString("base64") !== canonical) return undefined;
+  return buf;
+}
+
+/** 规范化依赖方域名（小写、去首尾空白与末尾点号）。 */
+export function normalizePasskeyRpId(rpId: string): string {
+  return rpId.trim().toLowerCase().replace(/\.$/, "");
+}
+
+/**
+ * 解码凭据插件返回的通行密钥 credentialId 为原始字节：
+ * - Bitwarden 原生格式：RFC 4122 UUID（先于裸 base64url 匹配，按大端十六进制还原为 16 字节，对应 guidToRawFormat）；
+ * - Bitwarden 非 UUID/导入格式：`b64.` 前缀 + standard base64 / base64url；
+ * - Hob 内置库及通用格式：裸 standard base64 或无填充 base64url。
+ */
+export function decodePasskeyCredentialId(raw: string): Buffer | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  let buf: Buffer | undefined;
+  if (trimmed.startsWith("b64.")) {
+    buf = decodeBase64Any(trimmed.slice(4));
+  } else if (UUID_CREDENTIAL_ID_RE.test(trimmed)) {
+    buf = Buffer.from(trimmed.replace(/-/g, ""), "hex");
+  } else {
+    buf = decodeBase64Any(trimmed);
+  }
+  if (!buf || buf.length < 1 || buf.length > MAX_CREDENTIAL_ID_BYTES) return undefined;
+  return buf;
+}
+
+/** 比较两个通行密钥 credentialId 是否代表同一组原始字节（兼容 UUID / b64. / base64url / standard base64 互比）。 */
+export function samePasskeyCredentialId(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const da = decodePasskeyCredentialId(a);
+  const db = decodePasskeyCredentialId(b);
+  return Boolean(da && db && da.equals(db));
+}
+
+/** 解码通行密钥 userHandle（空串或省略返回空 Buffer；支持 b64. / base64url / standard base64，最长 64 字节）。 */
+export function decodePasskeyUserHandle(raw: string | undefined): Buffer | undefined {
+  if (raw === undefined || raw === null) return Buffer.alloc(0);
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return Buffer.alloc(0);
+  const body = trimmed.startsWith("b64.") ? trimmed.slice(4) : trimmed;
+  const buf = decodeBase64Any(body);
+  if (!buf || buf.length > MAX_USER_HANDLE_BYTES) return undefined;
+  return buf;
+}
+
+/** 解码并校验 PKCS#8 ECDSA P-256 私钥，输出标准 DER 字节（兼容 base64url 无填充、standard base64、b64. 与 PEM）。 */
+export function decodePasskeyPrivateKey(raw: string): Buffer | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    let key;
+    if (trimmed.startsWith("-----BEGIN ")) {
+      key = createPrivateKey({ key: trimmed, format: "pem" });
+    } else {
+      const body = trimmed.startsWith("b64.") ? trimmed.slice(4) : trimmed;
+      const der = decodeBase64Any(body);
+      if (!der) return undefined;
+      key = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
+    }
+    // Node 把 P-256 叫 prime256v1（OpenSSL 的名字）；Chrome CDP 虚拟认证器仅支持 P-256
+    if (key.asymmetricKeyType !== "ec" || !["prime256v1", "P-256", "secp256r1"].includes(String(key.asymmetricKeyDetails?.namedCurve))) {
+      return undefined;
+    }
+    const exported = key.export({ format: "der", type: "pkcs8" });
+    return Buffer.isBuffer(exported) ? exported : Buffer.from(exported);
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizePasskeyCounter(counter: number): number | undefined {
+  if (!Number.isInteger(counter) || counter < 0 || counter > MAX_SIGN_COUNT) return undefined;
+  return counter;
+}
+
+export type PasskeyValidationIssue =
+  | "missing_rp_id"
+  | "invalid_credential_id"
+  | "invalid_private_key"
+  | "invalid_user_handle"
+  | "invalid_counter";
+
+function convertPasskeyForCdp(passkey: PasskeyCredential): { cdp: CdpCredential } | { issue: PasskeyValidationIssue } {
+  const rpId = normalizePasskeyRpId(passkey.rpId ?? "");
+  if (!rpId) return { issue: "missing_rp_id" };
+  const credId = decodePasskeyCredentialId(passkey.credentialId ?? "");
+  if (!credId) return { issue: "invalid_credential_id" };
+  const privateKeyDer = decodePasskeyPrivateKey(passkey.keyValue ?? "");
+  if (!privateKeyDer) return { issue: "invalid_private_key" };
+  const userHandle = decodePasskeyUserHandle(passkey.userHandle);
+  if (!userHandle) return { issue: "invalid_user_handle" };
+  const signCount = normalizePasskeyCounter(passkey.counter);
+  if (signCount === undefined) return { issue: "invalid_counter" };
   return {
-    credentialId: passkey.credentialId,
-    rpId: passkey.rpId,
-    privateKey: passkey.keyValue,
-    userHandle: passkey.userHandle ?? "",
-    signCount: passkey.counter,
-    isResidentCredential: passkey.discoverable !== false,
-    ...(passkey.userName ? { userName: passkey.userName } : {}),
+    cdp: {
+      credentialId: credId.toString("base64"),
+      rpId,
+      privateKey: privateKeyDer.toString("base64"),
+      userHandle: userHandle.toString("base64"),
+      signCount,
+      isResidentCredential: passkey.discoverable !== false,
+      ...(passkey.userName ? { userName: passkey.userName } : {}),
+    },
   };
+}
+
+/** 协议里的通行密钥（凭据插件 secret 返回的）→ 调试协议的凭据（全部二进制字段统一规范为 RFC 4648 standard base64）。 */
+export function toCdpCredential(passkey: PasskeyCredential): CdpCredential {
+  const res = convertPasskeyForCdp(passkey);
+  if ("cdp" in res) return res.cdp;
+  switch (res.issue) {
+    case "missing_rp_id": throw new Error("通行密钥缺少有效的依赖方域名，无法挂到浏览器。");
+    case "invalid_credential_id": throw new Error("通行密钥的凭据编号格式不受支持，无法挂到浏览器。");
+    case "invalid_private_key": throw new Error("密码管理器里这条登录的通行密钥不是能用的 P-256 私钥，挂不上。");
+    case "invalid_user_handle": throw new Error("通行密钥的用户标识格式不受支持或超过长度限制，无法挂到浏览器。");
+    case "invalid_counter": throw new Error("通行密钥的签名计数无效，无法挂到浏览器。");
+  }
 }
 
 /** 调试协议的凭据 → 协议里的通行密钥（存进密码管理器用）。 */
@@ -74,31 +208,35 @@ export function fromCdpCredential(credential: CdpCredential): PasskeyCredential 
   };
 }
 
-/** 私钥能不能用：PKCS#8 的 ECDSA P-256（调试协议只收这一种）。坏的不装，错误里不带私钥。 */
-export function usablePasskeys(passkeys: PasskeyCredential[]): { ok: PasskeyCredential[]; broken: number } {
+/** 校验通行密钥能否被 Chrome 虚拟认证器加载（P-256 PKCS#8 私钥 + 合法 credentialId / userHandle / rpId / counter）。坏的不装，错误里不带任何凭据值。 */
+export function usablePasskeys(passkeys: PasskeyCredential[]): { ok: PasskeyCredential[]; broken: number; issues: PasskeyValidationIssue[] } {
   const ok: PasskeyCredential[] = [];
+  const issues: PasskeyValidationIssue[] = [];
   let broken = 0;
   for (const passkey of passkeys) {
-    try {
-      const key = createPrivateKey({ key: Buffer.from(passkey.keyValue, "base64"), format: "der", type: "pkcs8" });
-      // Node 把 P-256 叫 prime256v1（OpenSSL 的名字）
-      if (key.asymmetricKeyType !== "ec" || !["prime256v1", "P-256", "secp256r1"].includes(String(key.asymmetricKeyDetails?.namedCurve))) throw new Error("not P-256");
-      if (!passkey.credentialId || !passkey.rpId) throw new Error("missing id");
+    const res = convertPasskeyForCdp(passkey);
+    if ("cdp" in res) {
       ok.push(passkey);
-    } catch { broken += 1; }
+    } else {
+      broken += 1;
+      issues.push(res.issue);
+    }
   }
-  return { ok, broken };
+  return { ok, broken, issues };
 }
 
 /** 这把钥匙能不能用在页面上：rpId 等于页面主机名，或者是它的上级域名（和网址匹配的基础域名规则一样，只认子域名）。 */
 export function passkeysForHost(passkeys: PasskeyCredential[], host: string): PasskeyCredential[] {
-  const page = host.toLowerCase().replace(/\.$/, "");
-  return passkeys.filter((passkey) => Boolean(passkey.rpId) && hostsMatch(page, passkey.rpId.toLowerCase().replace(/\.$/, "")));
+  const page = normalizePasskeyRpId(host);
+  return passkeys.filter((passkey) => {
+    const rpId = normalizePasskeyRpId(passkey.rpId ?? "");
+    return Boolean(rpId) && hostsMatch(page, rpId);
+  });
 }
 
 export type PasskeyOutcome =
-  /** 网站发起了验证，认证器已完成签名；credential 带着新的计数，check 为签名后的网站页面回查结论 */
-  | { kind: "asserted"; credential: CdpCredential; check?: PasskeyPostCheck }
+  /** 网站发起了验证，认证器已完成签名；credential 带着新的计数，original 为原密码库里的条目，check 为签名后的网站页面回查结论 */
+  | { kind: "asserted"; credential: CdpCredential; original?: PasskeyCredential; check?: PasskeyPostCheck }
   /** 网站注册了一把新的钥匙（挂出来等登录时也可能碰到：助手点成了「添加」）；credential 带着私钥 */
   | { kind: "created"; credential: CdpCredential }
   /** 等到超时网站什么都没发起 */
@@ -153,6 +291,7 @@ export class PasskeySession {
       beforeUrl: string;
       expectedUsername?: string;
       readPageInfo?: (page: Page) => Promise<LoginPageInfoLike>;
+      mountedOriginals: Map<string, PasskeyCredential>;
     },
   ) {
     this.done = new Promise<PasskeyOutcome>((resolve) => { this.resolveDone = resolve; });
@@ -203,7 +342,14 @@ export class PasskeySession {
 
   private async settleAssertion(
     credential: CdpCredential,
-    meta: { expectedHost: string; uris: CredentialUri[]; beforeUrl: string; expectedUsername?: string; readPageInfo?: (page: Page) => Promise<LoginPageInfoLike> },
+    meta: {
+      expectedHost: string;
+      uris: CredentialUri[];
+      beforeUrl: string;
+      expectedUsername?: string;
+      readPageInfo?: (page: Page) => Promise<LoginPageInfoLike>;
+      mountedOriginals: Map<string, PasskeyCredential>;
+    },
   ): Promise<void> {
     // 签名完成后立刻摘除虚拟认证器，防止后续误自动响应第二次 get()，同时短暂观察网站验签结果
     await this.removeAuthenticatorOnce();
@@ -235,7 +381,9 @@ export class PasskeySession {
     } catch {
       check = { phase: "submitted", reason: "passkey_asserted", host: meta.expectedHost, pageUrl: sanitizeObservedUrl(meta.beforeUrl).sanitizedUrl };
     }
-    this.finish({ kind: "asserted", credential, check });
+    const original = meta.mountedOriginals.get(credential.credentialId)
+      ?? [...meta.mountedOriginals.values()].find((item) => samePasskeyCredentialId(item.credentialId, credential.credentialId));
+    this.finish({ kind: "asserted", credential, ...(original ? { original } : {}), check });
   }
 
   private finish(outcome: PasskeyOutcome): void {
@@ -326,11 +474,14 @@ export class PasskeySession {
     };
 
     let handle: Awaited<ReturnType<DesktopToolSession["openCurrentPage"]>> | undefined;
+    let cdp: CDPSession | undefined;
+    let authenticatorId: string | undefined;
     try {
       handle = await session.openCurrentPage(options.expectedUrl ?? options.host, {
         ...(options.targetBinding?.targetId ? { targetId: options.targetBinding.targetId } : {}),
         rejectSameHostAmbiguity: true,
         sameHostOrigins,
+        ...(options.targetBinding?.inSubframe !== undefined ? { inSubframe: options.targetBinding.inSubframe } : {}),
       });
       options.assertScreenUnchanged?.();
       const page = handle.page;
@@ -366,6 +517,7 @@ export class PasskeySession {
           targetId: beforeSecretBinding?.targetId,
           site: options.expectedUrl ?? options.host,
           sameHostOrigins,
+          ...(beforeSecretBinding?.inSubframe !== undefined ? { inSubframe: beforeSecretBinding.inSubframe } : {}),
         });
         currentHost = checkHostMatches(page.url());
         if (canInspectTarget) {
@@ -390,31 +542,61 @@ export class PasskeySession {
       if (options.purpose !== "create" && hostPasskeys.length > 0 && accountFiltered.length === 0) {
         throw new LoginTargetMismatchError("account_mismatch", "凭据库中通行密钥对应的账号与本次批准的账号不一致，已停止出示。");
       }
-      const { ok, broken } = usablePasskeys(accountFiltered);
-      // Chrome 的虚拟认证器一个网站、一个用户只收一把可发现钥匙（第二把 addCredential 报错，实测）：同一 (rpId, userHandle) 只装列表里的第一把
+      const { ok, broken, issues } = usablePasskeys(accountFiltered);
+      // 规范化后按原始 credentialId 字节与可发现 (rpId, userHandle) 双重去重（Chrome 遇到重复 ID 或同用户双可发现钥匙都会报错）
+      const seenCredentialIds = new Set<string>();
       const seenResident = new Set<string>();
-      const loadable = ok.filter((passkey) => {
-        if (passkey.discoverable === false) return true;
-        const key = `${passkey.rpId.toLowerCase()}:${passkey.userHandle}`;
-        if (seenResident.has(key)) return false;
-        seenResident.add(key);
-        return true;
-      });
-      if (!loadable.length && options.purpose !== "create") throw new Error(broken ? "密码管理器里这条登录的通行密钥不是能用的 P-256 私钥，挂不上。" : `密码管理器里这条登录没有存 ${currentHost} 的通行密钥。`);
-      const cdp = await page.context().newCDPSession(page);
+      const loadable: Array<{ original: PasskeyCredential; cdp: CdpCredential }> = [];
+      for (const passkey of ok) {
+        const cdpCred = toCdpCredential(passkey);
+        if (seenCredentialIds.has(cdpCred.credentialId)) continue;
+        if (cdpCred.isResidentCredential !== false) {
+          const residentKey = `${cdpCred.rpId}:${cdpCred.userHandle}`;
+          if (seenResident.has(residentKey)) continue;
+          seenResident.add(residentKey);
+        }
+        seenCredentialIds.add(cdpCred.credentialId);
+        loadable.push({ original: passkey, cdp: cdpCred });
+      }
+      if (!loadable.length && options.purpose !== "create") {
+        if (broken) {
+          const onlyBadKey = issues.every((issue) => issue === "invalid_private_key");
+          throw new Error(
+            onlyBadKey
+              ? "密码管理器里这条登录的通行密钥不是能用的 P-256 私钥，挂不上。"
+              : "密码管理器里这条登录的通行密钥格式不受支持（凭据编号、用户标识或私钥格式异常），无法挂到浏览器。",
+          );
+        }
+        throw new Error(`密码管理器里这条登录没有存 ${currentHost} 的通行密钥。`);
+      }
+      cdp = await page.context().newCDPSession(page);
       await cdp.send("WebAuthn.enable");
-      const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-      for (const passkey of loadable) await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: toCdpCredential(passkey) });
+      const added = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+      authenticatorId = added.authenticatorId;
+      const mountedOriginals = new Map<string, PasskeyCredential>();
+      for (const item of loadable) {
+        try {
+          await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: item.cdp });
+          mountedOriginals.set(item.cdp.credentialId, item.original);
+        } catch {
+          throw new Error("浏览器虚拟认证器拒绝加载这条通行密钥（参数格式或密钥类型不受支持），已停止出示。");
+        }
+      }
       const mounted = new PasskeySession(session, handle.close, page, cdp, handle.browser, authenticatorId, passkeyWaitMs(), {
         expectedHost: currentHost,
         uris: options.uris,
         beforeUrl: page.url(),
         expectedUsername: resolvedUsername,
         ...(options.readPageInfo ? { readPageInfo: options.readPageInfo } : {}),
+        mountedOriginals,
       });
       void mounted.done.then(() => { void mounted.dispose(); });
       return mounted;
     } catch (error) {
+      if (cdp && authenticatorId) {
+        await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId }).catch(() => {});
+      }
+      if (cdp) await cdp.detach().catch(() => {});
       await handle?.close();
       await session.dispose();
       if (error instanceof Error && (error as { code?: unknown }).code === "LOGIN_TARGET_CHANGED") {

@@ -1417,6 +1417,13 @@ export interface LoginTargetBinding {
   formSignature?: string;
   pageAccountHash?: string;
   expectedKind?: "password" | "totp" | "password_totp" | "passkey" | "passkey_register";
+  /** 若目标页是由跨源原站（如内嵌 IdP 按钮的 RP 页）通过真实 opener 打开的顶层弹窗，绑定脱敏原站与 opener frame 证据，防止原站或内嵌 frame 变更/失联后复用旧授权。 */
+  openerTargetId?: string;
+  openerPageOrigin?: string;
+  openerPageDocId?: string;
+  openerFrameId?: string;
+  openerFrameOrigin?: string;
+  openerFrameDocId?: string;
 }
 
 /** 脱敏后的单次登录流程状态（挂在 Approval.login.flow 上，供回查、恢复与追踪）。 */

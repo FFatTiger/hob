@@ -10,7 +10,15 @@ import type {
   LoginFlowState,
   LoginTargetBinding,
 } from "../../shared/types.ts";
-import { assertBoundPageExclusive, DesktopToolSession, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
+import {
+  assertBoundPageExclusive,
+  DesktopToolSession,
+  hasLiveWindowOpener,
+  inspectPageFrameTreeMeta,
+  inspectPageTargetIdentity,
+  pageFunction,
+  rememberFilledSecret,
+} from "./desktop-tools.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { totpCode } from "./totp.ts";
 import { displayHostOf, hostsMatch, matchCandidateUris, parseUrl, portOfUrl } from "./uri-match.ts";
@@ -364,16 +372,45 @@ function flattenFrameTree(node: CdpFrameTreeNode | undefined, out: Array<{ id: s
   return out;
 }
 
+type OpenerBindingFields = Pick<
+  LoginTargetBinding,
+  "openerTargetId" | "openerPageOrigin" | "openerPageDocId" | "openerFrameId" | "openerFrameOrigin" | "openerFrameDocId"
+>;
+
+function extractOpenerBinding(binding: LoginTargetBinding | undefined): OpenerBindingFields | undefined {
+  if (!binding) return undefined;
+  const picked: OpenerBindingFields = {
+    ...(binding.openerTargetId !== undefined ? { openerTargetId: binding.openerTargetId } : {}),
+    ...(binding.openerPageOrigin !== undefined ? { openerPageOrigin: binding.openerPageOrigin } : {}),
+    ...(binding.openerPageDocId !== undefined ? { openerPageDocId: binding.openerPageDocId } : {}),
+    ...(binding.openerFrameId !== undefined ? { openerFrameId: binding.openerFrameId } : {}),
+    ...(binding.openerFrameOrigin !== undefined ? { openerFrameOrigin: binding.openerFrameOrigin } : {}),
+    ...(binding.openerFrameDocId !== undefined ? { openerFrameDocId: binding.openerFrameDocId } : {}),
+  };
+  return Object.keys(picked).length ? picked : undefined;
+}
+
 async function readPageAndFrameCdpMeta(
   page: Page,
   targetFrame: Frame | undefined,
   frameUrl: string,
   frameOrdinal: number,
-): Promise<{ targetId?: string; pageDocId?: string; frameId?: string; frameDocId?: string }> {
+): Promise<{
+  targetId?: string;
+  openerId?: string;
+  openerFrameId?: string;
+  browserContextId?: string;
+  pageDocId?: string;
+  frameId?: string;
+  frameDocId?: string;
+}> {
   if (typeof page.context !== "function") return {};
   const ctx = page.context();
   if (typeof ctx.newCDPSession !== "function" || typeof ctx.pages !== "function") return {};
   let targetId: string | undefined;
+  let openerId: string | undefined;
+  let openerFrameId: string | undefined;
+  let browserContextId: string | undefined;
   let pageDocId: string | undefined;
   let frameId: string | undefined;
   let frameDocId: string | undefined;
@@ -382,9 +419,20 @@ async function readPageAndFrameCdpMeta(
   let pageCdp: Awaited<ReturnType<typeof ctx.newCDPSession>> | undefined;
   try {
     pageCdp = await ctx.newCDPSession(page);
-    const tRes = await pageCdp.send("Target.getTargetInfo").catch(() => undefined) as { targetInfo?: { targetId?: unknown } } | undefined;
+    const tRes = await pageCdp.send("Target.getTargetInfo").catch(() => undefined) as {
+      targetInfo?: { targetId?: unknown; openerId?: unknown; openerFrameId?: unknown; browserContextId?: unknown };
+    } | undefined;
     if (typeof tRes?.targetInfo?.targetId === "string" && tRes.targetInfo.targetId) {
       targetId = tRes.targetInfo.targetId;
+    }
+    if (typeof tRes?.targetInfo?.openerId === "string" && tRes.targetInfo.openerId) {
+      openerId = tRes.targetInfo.openerId;
+    }
+    if (typeof tRes?.targetInfo?.openerFrameId === "string" && tRes.targetInfo.openerFrameId) {
+      openerFrameId = tRes.targetInfo.openerFrameId;
+    }
+    if (typeof tRes?.targetInfo?.browserContextId === "string" && tRes.targetInfo.browserContextId) {
+      browserContextId = tRes.targetInfo.browserContextId;
     }
     const fRes = await pageCdp.send("Page.getFrameTree").catch(() => undefined) as { frameTree?: CdpFrameTreeNode } | undefined;
     const root = fRes?.frameTree?.frame;
@@ -424,7 +472,78 @@ async function readPageAndFrameCdpMeta(
     }
   }
 
-  return { targetId, pageDocId, frameId, frameDocId };
+  return { targetId, openerId, openerFrameId, browserContextId, pageDocId, frameId, frameDocId };
+}
+
+/**
+ * 为顶层 IdP 弹窗采集可验证的跨源来源页与内嵌登录入口框架证据（纯脱敏元数据）：
+ * 仅在 opener 为跨源父页、原站内嵌同域 IdP iframe 且原 opener frame 仍存活时返回绑定；
+ * 父窗口本身同域、无 opener、noopener、来源页已关闭/导航或入口框架已变更时返回 undefined。
+ */
+async function captureVerifiedOpenerBinding(
+  page: Page,
+  pageUrl: string,
+  cdpMeta: { openerId?: string; openerFrameId?: string; browserContextId?: string },
+): Promise<OpenerBindingFields | undefined> {
+  if (!cdpMeta.openerId || !cdpMeta.openerFrameId || typeof page.context !== "function") return undefined;
+  const ctx = page.context();
+  if (typeof ctx.pages !== "function") return undefined;
+  const popupHost = parseUrl(pageUrl)?.hostname.toLowerCase().replace(/\.$/, "");
+  if (!popupHost) return undefined;
+
+  let openerPage: Page | undefined;
+  for (const candidate of ctx.pages()) {
+    if (candidate === page) continue;
+    if (typeof candidate.isClosed === "function" && candidate.isClosed()) continue;
+    const identity = await inspectPageTargetIdentity(candidate);
+    if (!identity || identity.targetId !== cdpMeta.openerId) continue;
+    if (cdpMeta.browserContextId && identity.browserContextId && identity.browserContextId !== cdpMeta.browserContextId) continue;
+    openerPage = candidate;
+    break;
+  }
+  if (!openerPage) return undefined;
+
+  const openerUrl = openerPage.url();
+  const openerHost = parseUrl(openerUrl)?.hostname.toLowerCase().replace(/\.$/, "");
+  // 父窗口本身同域：绝不绑定为跨源关联来源页
+  if (!openerHost || openerHost === popupHost) return undefined;
+
+  const openerTree = await inspectPageFrameTreeMeta(openerPage);
+  const openerPageOrigin = originAndPathOf(openerUrl).origin;
+  const openerPageDocId = openerTree.pageDocId;
+
+  const matchingChild = openerTree.childFrames.find((child) => child.frameId === cdpMeta.openerFrameId);
+  if (matchingChild) {
+    const childHost = parseUrl(matchingChild.url)?.hostname.toLowerCase().replace(/\.$/, "");
+    if (childHost !== popupHost) return undefined;
+    const childOrigin = originAndPathOf(matchingChild.url).origin;
+    return {
+      openerTargetId: cdpMeta.openerId,
+      ...(openerPageOrigin ? { openerPageOrigin } : {}),
+      ...(openerPageDocId ? { openerPageDocId } : {}),
+      openerFrameId: matchingChild.frameId,
+      ...(childOrigin ? { openerFrameOrigin: childOrigin } : {}),
+      ...(matchingChild.frameDocId ? { openerFrameDocId: matchingChild.frameDocId } : {}),
+    };
+  }
+
+  if (openerTree.mainFrameId && cdpMeta.openerFrameId === openerTree.mainFrameId) {
+    const hasEmbeddedIdpChild = openerTree.childFrames.some(
+      (child) => parseUrl(child.url)?.hostname.toLowerCase().replace(/\.$/, "") === popupHost,
+    );
+    if (!hasEmbeddedIdpChild) return undefined;
+    if (!(await hasLiveWindowOpener(page))) return undefined;
+    return {
+      openerTargetId: cdpMeta.openerId,
+      ...(openerPageOrigin ? { openerPageOrigin } : {}),
+      ...(openerPageDocId ? { openerPageDocId } : {}),
+      openerFrameId: openerTree.mainFrameId,
+      ...(openerPageOrigin ? { openerFrameOrigin: openerPageOrigin } : {}),
+      ...(openerPageDocId ? { openerFrameDocId: openerPageDocId } : {}),
+    };
+  }
+
+  return undefined;
 }
 
 /**
@@ -580,6 +699,10 @@ export async function captureTargetBinding(
     }
   }
 
+  const openerBinding = !inSubframe && hasRealFrames && cdpMeta.openerId && cdpMeta.openerFrameId
+    ? await captureVerifiedOpenerBinding(page, pageUrl, cdpMeta)
+    : undefined;
+
   const binding: LoginTargetBinding = {
     ...(cdpMeta.targetId ? { targetId: cdpMeta.targetId } : {}),
     ...(pMeta.origin ? { pageOrigin: pMeta.origin } : {}),
@@ -596,6 +719,7 @@ export async function captureTargetBinding(
     ...(formSignature ? { formSignature } : {}),
     ...(detectedAccount ? { pageAccountHash: hashOpaque(detectedAccount) } : {}),
     ...(options.expectedKind ? { expectedKind: options.expectedKind } : {}),
+    ...(openerBinding ?? {}),
   };
 
   return {
@@ -652,6 +776,24 @@ export function verifyTargetConsistency(params: {
   }
   if (expectedBinding.frameOrigin !== undefined && live.binding.frameOrigin !== expectedBinding.frameOrigin) {
     throw new LoginTargetMismatchError("origin_changed", "登录表单来源已发生变化，已停止自动操作。");
+  }
+  if (expectedBinding.openerTargetId !== undefined && live.binding.openerTargetId !== expectedBinding.openerTargetId) {
+    throw new LoginTargetMismatchError("target_changed", "原关联来源页已关闭或变更，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.openerPageOrigin !== undefined && live.binding.openerPageOrigin !== expectedBinding.openerPageOrigin) {
+    throw new LoginTargetMismatchError("target_changed", "原关联来源页来源已变更，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.openerPageDocId !== undefined && live.binding.openerPageDocId !== expectedBinding.openerPageDocId) {
+    throw new LoginTargetMismatchError("target_changed", "原关联来源页已刷新或导航，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.openerFrameId !== undefined && live.binding.openerFrameId !== expectedBinding.openerFrameId) {
+    throw new LoginTargetMismatchError("target_changed", "原关联登录入口框架已消失或变更，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.openerFrameOrigin !== undefined && live.binding.openerFrameOrigin !== expectedBinding.openerFrameOrigin) {
+    throw new LoginTargetMismatchError("target_changed", "原关联登录入口框架来源已变更，无法复用旧授权，已停止操作。");
+  }
+  if (expectedBinding.openerFrameDocId !== undefined && live.binding.openerFrameDocId !== expectedBinding.openerFrameDocId) {
+    throw new LoginTargetMismatchError("target_changed", "原关联登录入口框架已刷新或导航，无法复用旧授权，已停止操作。");
   }
 
   if (allowForwardStep) return;
@@ -1271,6 +1413,7 @@ export async function runLoginProgression(params: {
         let initialPageOrigin: string | undefined;
         let initialFrameOrigin: string | undefined;
         let initialInSubframe: boolean | undefined;
+        let initialOpenerBinding: OpenerBindingFields | undefined = extractOpenerBinding(targetBinding);
         let boundTargetId: string | undefined = targetBinding?.targetId;
 
         const probeIframePostState = async (): Promise<{ hasNegative?: string; hasInputs: boolean; isBlank: boolean; frameUrl?: string } | undefined> => {
@@ -1308,10 +1451,12 @@ export async function runLoginProgression(params: {
 
         for (let stepIndex = 0; stepIndex < maxSteps; stepIndex += 1) {
           assertCanContinue();
+          const currentInSubframe = initialInSubframe ?? targetBinding?.inSubframe;
           await assertBoundPageExclusive(page, {
             targetId: boundTargetId,
             site: expectedUrl ?? host,
             sameHostOrigins,
+            ...(currentInSubframe !== undefined ? { inSubframe: currentInSubframe } : {}),
           });
           const current = await readPageInfo(page);
           const currentSite = displayHostOf(current.url) ?? current.host;
@@ -1341,6 +1486,7 @@ export async function runLoginProgression(params: {
             initialPageOrigin = liveStep0.binding.pageOrigin ?? originAndPathOf(current.pageUrl).origin;
             initialFrameOrigin = liveStep0.binding.frameOrigin ?? originAndPathOf(current.frameUrl || current.url).origin;
             initialInSubframe = liveStep0.binding.inSubframe;
+            initialOpenerBinding = extractOpenerBinding(stepBeforeSecretBinding);
             lastScope = matched.scope;
           } else {
             // 后续步骤：先用纯代码检查当前页面（负证据、空白、来源变更、是否已离开登录页）
@@ -1458,6 +1604,7 @@ export async function runLoginProgression(params: {
                   ...(initialPageOrigin ? { pageOrigin: initialPageOrigin } : {}),
                   ...(initialFrameOrigin ? { frameOrigin: initialFrameOrigin } : {}),
                   ...(initialInSubframe !== undefined ? { inSubframe: initialInSubframe } : {}),
+                  ...(initialOpenerBinding ?? {}),
                 },
                 live: liveFollow,
                 expectedUsername: lastUsername || approvedUsername,
@@ -1488,7 +1635,7 @@ export async function runLoginProgression(params: {
               }
               throw err;
             }
-            stepBeforeSecretBinding = liveFollow.binding;
+            stepBeforeSecretBinding = { ...(initialOpenerBinding ?? {}), ...liveFollow.binding };
             lastScope = matched.scope;
           }
 
@@ -1652,6 +1799,7 @@ export async function runLoginProgression(params: {
               targetId: boundTargetId,
               site: expectedUrl ?? host,
               sameHostOrigins,
+              ...(stepBeforeSecretBinding.inSubframe !== undefined ? { inSubframe: stepBeforeSecretBinding.inSubframe } : {}),
             });
             const rechecked = await readPageInfo(page);
             const liveAfterSecret = await captureTargetBinding(page, rechecked, {
@@ -1985,6 +2133,7 @@ export async function runLoginProgression(params: {
       ...(targetBinding?.targetId ? { targetId: targetBinding.targetId } : {}),
       rejectSameHostAmbiguity: true,
       sameHostOrigins,
+      ...(targetBinding?.inSubframe !== undefined ? { inSubframe: targetBinding.inSubframe } : {}),
     });
   } catch (error) {
     if (error instanceof LoginFlowAbortError) {

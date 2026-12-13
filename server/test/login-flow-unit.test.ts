@@ -648,4 +648,75 @@ describe("执行期目标一致性校验器与严禁 frame 回退主页", () => 
     expect((err as LoginTargetMismatchError).reason).toBe("account_mismatch");
     expect((err as Error).message).not.toContain("secret-other@example.test");
   });
+
+  it("verifyTargetConsistency 在首步与连续后步都严格校验跨源关联来源页与内嵌入口框架证据", () => {
+    const popupBase = {
+      targetId: "t-popup-1",
+      pageOrigin: "https://idp.example.org",
+      pagePath: "/signin",
+      pageDocId: "doc-pop-1",
+      pageUrlHash: "hash-pop-1",
+      frameId: "f-pop-1",
+      frameOrigin: "https://idp.example.org",
+      framePath: "/signin",
+      frameOrdinal: 0,
+      inSubframe: false,
+      frameDocId: "doc-pop-1",
+      frameUrlHash: "hash-pop-1",
+      formSignature: "form-pop-1",
+      openerTargetId: "t-rp-1",
+      openerPageOrigin: "https://rp.example.test",
+      openerPageDocId: "doc-rp-1",
+      openerFrameId: "f-gsi-1",
+      openerFrameOrigin: "https://idp.example.org",
+      openerFrameDocId: "doc-gsi-1",
+    };
+
+    // 原站与内嵌 IdP iframe 未变：首步与向前步骤（弹窗内跳到 /password）均放行
+    expect(() => verifyTargetConsistency({
+      expectedBinding: popupBase,
+      live: { binding: { ...popupBase }, detectedAccount: "alice@example.test" },
+      expectedUsername: "alice@example.test",
+      allowForwardStep: false,
+    })).not.toThrow();
+    expect(() => verifyTargetConsistency({
+      expectedBinding: popupBase,
+      live: {
+        binding: { ...popupBase, pagePath: "/password", pageDocId: "doc-pop-2", pageUrlHash: "hash-pop-2", framePath: "/password", frameDocId: "doc-pop-2", frameUrlHash: "hash-pop-2", formSignature: "form-pop-2" },
+        detectedAccount: "alice@example.test",
+      },
+      expectedUsername: "alice@example.test",
+      allowForwardStep: true,
+    })).not.toThrow();
+
+    // 任一 opener 字段丢失（原页关闭/失联）或变更（原页导航、iframe 导航或替换），首步和连续后步都必须拒停
+    for (const allowForwardStep of [false, true]) {
+      for (const [label, patch] of [
+        ["原页关闭导致 openerTargetId 缺失", { openerTargetId: undefined }],
+        ["openerTargetId 变更", { openerTargetId: "t-rp-other" }],
+        ["原页 origin 变更", { openerPageOrigin: "https://evil.example.test" }],
+        ["原页刷新或导航（openerPageDocId 变更）", { openerPageDocId: "doc-rp-2" }],
+        ["内嵌入口 frame 被替换（openerFrameId 变更）", { openerFrameId: "f-gsi-2" }],
+        ["内嵌入口 frame origin 变更", { openerFrameOrigin: "https://evil-idp.example.org" }],
+        ["内嵌入口 frame 导航（openerFrameDocId 变更）", { openerFrameDocId: "doc-gsi-2" }],
+      ] as const) {
+        let caught: unknown;
+        try {
+          verifyTargetConsistency({
+            expectedBinding: popupBase,
+            live: {
+              binding: { ...popupBase, ...patch },
+              detectedAccount: "alice@example.test",
+            },
+            expectedUsername: "alice@example.test",
+            allowForwardStep,
+          });
+        } catch (e) {
+          caught = e;
+        }
+        expect(caught, `${label} (forward=${allowForwardStep})`).toBeInstanceOf(LoginTargetMismatchError);
+        expect((caught as LoginTargetMismatchError).reason, `${label} (forward=${allowForwardStep})`).toBe("target_changed");
+      }
+    }
+  });
 });

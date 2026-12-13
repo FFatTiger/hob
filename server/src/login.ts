@@ -46,7 +46,16 @@ import {
   runLoginProgression,
   type LoginExecutionAuthorization,
 } from "./login-flow.ts";
-import { PasskeySession, fromCdpCredential, passkeyWaitMs, trackPasskeySession, type PasskeyOutcome } from "./passkey.ts";
+import {
+  PasskeySession,
+  fromCdpCredential,
+  normalizePasskeyRpId,
+  passkeyWaitMs,
+  samePasskeyCredentialId,
+  trackPasskeySession,
+  type CdpCredential,
+  type PasskeyOutcome,
+} from "./passkey.ts";
 import {
   credentialUriText,
   displayHostOf,
@@ -1622,8 +1631,9 @@ export function readPasskeys(value: unknown): PasskeyCredential[] {
     if (!entry || typeof entry !== "object") return [];
     const item = entry as Record<string, unknown>;
     if (typeof item.credentialId !== "string" || !item.credentialId || typeof item.rpId !== "string" || !item.rpId || typeof item.keyValue !== "string" || !item.keyValue) return [];
-    if (typeof item.userHandle !== "string" || !Number.isInteger(item.counter) || Number(item.counter) < 0) return [];
-    return [{ credentialId: item.credentialId, rpId: item.rpId, userHandle: item.userHandle, keyValue: item.keyValue, counter: Number(item.counter), discoverable: item.discoverable !== false, ...(typeof item.userName === "string" && item.userName ? { userName: item.userName } : {}) }];
+    const userHandle = item.userHandle === undefined || item.userHandle === null ? "" : item.userHandle;
+    if (typeof userHandle !== "string" || !Number.isInteger(item.counter) || Number(item.counter) < 0) return [];
+    return [{ credentialId: item.credentialId, rpId: item.rpId, userHandle, keyValue: item.keyValue, counter: Number(item.counter), discoverable: item.discoverable !== false, ...(typeof item.userName === "string" && item.userName ? { userName: item.userName } : {}) }];
   });
 }
 
@@ -1731,22 +1741,69 @@ export async function registerPasskey(
   return `用户允许了在 ${host} 给 ${candidate.username} 添加通行密钥，Hob 已在这个页面上挂好临时的认证器（${minutes} 分钟内有效）。现在去点页面上的「添加通行密钥」按钮，网站让给密钥起名时填「Hob」；网站要先验证身份（密码或已有的通行密钥）时用 login 完成那一步。网站创建好以后 Hob 会把新钥匙存进 ${candidate.providerName} 的这条登录并摘掉认证器，没等到会告诉你。`;
 }
 
-/** 把通行密钥存回这条登录（合并：出示以后改计数，注册以后加一把）；其余字段先取回来原样带回去，密码只在这次调用的内存里经过。 */
-async function savePasskeys(runtime: HobRuntime, assistantId: string, candidate: FillLoginCandidate, passkeys: PasskeyCredential[]): Promise<void> {
+/** 把通行密钥存回这条登录（出示仅按原条目 ID 更新计数并保留原编码与字段，绝不插重复项；注册若撞上同原始字节 ID 则复用原 ID 合并）。其余字段先取回来原样带回去，密码与私钥只在这次调用的内存里经过。 */
+async function savePasskeys(
+  runtime: HobRuntime,
+  assistantId: string,
+  candidate: FillLoginCandidate,
+  update:
+    | { mode: "created"; credential: CdpCredential }
+    | { mode: "asserted"; credential: CdpCredential; original?: PasskeyCredential },
+): Promise<void> {
   const writer = runtime.plugins.credentialProviders(assistantId, "save").find((item) => item.pluginId === candidate.provider);
   const reader = runtime.plugins.credentialProviders(assistantId, "secret").find((item) => item.pluginId === candidate.provider);
   if (!writer || !reader) throw new Error(`${candidate.providerName} 的凭据工具现在不可用。`);
   const secret = await runtime.plugins.callCredential(reader, { id: candidate.id });
-  await runtime.plugins.callCredential(writer, {
-    id: candidate.id,
-    name: candidate.name,
-    uris: candidate.uris.map((entry) => credentialUriText(entry)),
-    username: typeof secret.username === "string" && secret.username ? secret.username : candidate.username,
-    password: typeof secret.password === "string" ? secret.password : "",
-    ...(candidate.folder ? { folder: candidate.folder } : {}),
-    ...(typeof secret.notes === "string" ? { notes: secret.notes } : {}),
-    passkeys,
-  });
+  const existing = readPasskeys(secret.passkeys);
+  let toSave: PasskeyCredential;
+  if (update.mode === "asserted") {
+    const targetRp = normalizePasskeyRpId(update.credential.rpId);
+    const matched = (update.original ? existing.find((entry) => entry.credentialId === update.original!.credentialId) : undefined)
+      ?? existing.find((entry) => samePasskeyCredentialId(entry.credentialId, update.credential.credentialId) && normalizePasskeyRpId(entry.rpId) === targetRp);
+    if (!matched) {
+      throw new Error("原登录条目中已找不到对应的通行密钥，未写入重复记录。");
+    }
+    toSave = {
+      ...matched,
+      counter: Math.max(matched.counter, update.credential.signCount),
+    };
+  } else {
+    const fresh = fromCdpCredential(update.credential);
+    const targetRp = normalizePasskeyRpId(fresh.rpId);
+    const duplicate = existing.find((entry) => samePasskeyCredentialId(entry.credentialId, fresh.credentialId) && normalizePasskeyRpId(entry.rpId) === targetRp);
+    toSave = duplicate
+      ? {
+          ...duplicate,
+          ...fresh,
+          credentialId: duplicate.credentialId,
+          counter: Math.max(duplicate.counter, fresh.counter),
+        }
+      : fresh;
+  }
+  const secretValues = [
+    typeof secret.password === "string" ? secret.password : "",
+    typeof secret.totp === "string" ? secret.totp : "",
+    update.credential.privateKey,
+    update.credential.credentialId,
+    update.credential.userHandle,
+    toSave.keyValue,
+    toSave.credentialId,
+    toSave.userHandle,
+  ];
+  try {
+    await runtime.plugins.callCredential(writer, {
+      id: candidate.id,
+      name: candidate.name,
+      uris: candidate.uris.map((entry) => credentialUriText(entry)),
+      username: typeof secret.username === "string" && secret.username ? secret.username : candidate.username,
+      password: typeof secret.password === "string" ? secret.password : "",
+      ...(candidate.folder ? { folder: candidate.folder } : {}),
+      ...(typeof secret.notes === "string" ? { notes: secret.notes } : {}),
+      passkeys: [toSave],
+    });
+  } catch (error) {
+    throw new Error(hideSecrets(error, secretValues));
+  }
 }
 
 /**
@@ -1762,7 +1819,6 @@ export async function settlePasskeyOutcome(
   purpose: "present" | "register" = "present",
 ): Promise<{ result: string; tell?: string; flow: LoginFlowState }> {
   const minutes = Math.max(1, Math.round(passkeyWaitMs() / 60_000));
-  const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error);
   const updatedAt = new Date().toISOString();
   if (outcome.kind === "cancelled") {
     return {
@@ -1772,7 +1828,7 @@ export async function settlePasskeyOutcome(
   }
   if (outcome.kind === "created") {
     try {
-      await savePasskeys(runtime, assistantId, candidate, [fromCdpCredential(outcome.credential)]);
+      await savePasskeys(runtime, assistantId, candidate, { mode: "created", credential: outcome.credential });
       if (purpose === "register") {
         return {
           result: `新的通行密钥已存进 ${candidate.providerName}`,
@@ -1786,7 +1842,7 @@ export async function settlePasskeyOutcome(
         flow: { phase: "needs_assistant", reason: "passkey_created_instead", host, username: candidate.username, updatedAt },
       };
     } catch (error) {
-      const reason = reasonOf(error);
+      const reason = hideSecrets(error, [outcome.credential.privateKey, outcome.credential.credentialId, outcome.credential.userHandle]);
       return {
         result: `网站创建了新的通行密钥，但没存进密码管理器：${reason}`,
         tell: `${host} 创建了一把新的通行密钥，但没存进 ${candidate.providerName}：${reason}。告诉用户在网站上删掉这把密钥，再试一次。`,
@@ -1795,14 +1851,21 @@ export async function settlePasskeyOutcome(
     }
   }
   if (outcome.kind === "asserted") {
-    const { credential, check } = outcome;
+    const { credential, original, check } = outcome;
     let counterSaved = false;
     let saveError: string | undefined;
     try {
-      await savePasskeys(runtime, assistantId, candidate, [{ credentialId: credential.credentialId, rpId: credential.rpId, userHandle: credential.userHandle ?? "", keyValue: credential.privateKey, counter: credential.signCount, discoverable: credential.isResidentCredential !== false }]);
+      await savePasskeys(runtime, assistantId, candidate, { mode: "asserted", credential, ...(original ? { original } : {}) });
       counterSaved = true;
     } catch (error) {
-      saveError = reasonOf(error);
+      saveError = hideSecrets(error, [
+        credential.privateKey,
+        credential.credentialId,
+        credential.userHandle,
+        original?.keyValue ?? "",
+        original?.credentialId ?? "",
+        original?.userHandle ?? "",
+      ]);
     }
     return buildPasskeySettlement({ candidate, host, check, counterSaved, saveError });
   }

@@ -187,6 +187,8 @@ export interface PlaywrightProbeTrigger {
 export interface PageTargetIdentity {
   targetId: string;
   openerId?: string;
+  openerFrameId?: string;
+  browserContextId?: string;
 }
 
 export interface ResolveLoginPageOptions {

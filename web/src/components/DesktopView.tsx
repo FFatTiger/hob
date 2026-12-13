@@ -995,8 +995,11 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         ) : null}
         {takenByOther ? <span className="desktop-note">{t("其他人正在接管")}</span> : !control.mine && liveUsedBy && !vanished ? <span className="desktop-note">{t("正在被「{where}」使用，接管会打断那边", { where: liveUsedBy })}</span> : null}
         {control.mine && clipboard ? <span className="desktop-clipboard">{t("云桌面复制了文字")} <button className="hob-btn" onClick={() => {
-          if (!navigator.clipboard) return setError(t("复制失败，请使用支持剪贴板的安全连接。"));
-          void navigator.clipboard.writeText(clipboard).then(() => setClipboard("")).catch(() => setError(t("复制失败，请检查浏览器的剪贴板权限。")));
+          setError("");
+          void copyText(clipboard).then((ok) => {
+            if (ok) setClipboard("");
+            else setError(t("复制失败，请检查浏览器的剪贴板权限。"));
+          });
         }}>{t("复制到本机")}</button></span> : null}
         {phase === "ready" && error && !vanished ? <span className="desktop-note bad" role="alert">{error}</span> : null}
         <span className="sp" />

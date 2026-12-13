@@ -1,5 +1,6 @@
 // 设置整页：桌面左侧分栏导航 + 右侧内容，手机先列表再进入。
 import { Select } from "./Select.tsx";
+import { DesktopEnvSettings } from "./DesktopEnvSettings.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 import { Empty } from "./Empty.tsx";
 import { EmptyState } from "./EmptyState.tsx";
@@ -487,6 +488,7 @@ function DesktopSection() {
   const [token, setToken] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testCapabilities, setTestCapabilities] = useState<string[] | undefined>(undefined);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [showDesktop, setShowDesktop] = useState(false);
@@ -532,6 +534,7 @@ function DesktopSection() {
       }
       const profiles = result.health.screens.filter((item) => item.browserRunning).map((item) => item.id).join(t("、"));
       const caps = result.health.capabilities ?? [];
+      setTestCapabilities(caps);
       const multiReady = ["screen-delete", "screen-isolation", "screen-ephemeral"].every((cap) => caps.includes(cap));
       const multi = multiReady
         ? (typeof result.health.maxScreens === "number"
@@ -603,6 +606,13 @@ function DesktopSection() {
           </Group>
         </>
       )}
+      <DesktopEnvSettings
+        view={view}
+        testCapabilities={testCapabilities}
+        onViewRevision={(nextRevision, nextPresets) =>
+          setView((cur) => (cur ? { ...cur, revision: nextRevision, proxyPresets: nextPresets } : cur))
+        }
+      />
       {showDesktop ? <Suspense fallback={null}><DesktopScreen initialScreen="hob" takeOver onClose={() => setShowDesktop(false)} /></Suspense> : null}
     </>
   );

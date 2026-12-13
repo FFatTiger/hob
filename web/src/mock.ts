@@ -18,6 +18,7 @@ import type {
   AvatarGenView,
   PixelAvatarResult,
   Delegation,
+  DesktopProxyPresetView,
   DesktopScreensView,
   DesktopView,
   Draft,
@@ -192,7 +193,7 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
@@ -279,6 +280,7 @@ export const SCENE_UI: Record<
   "ask-cards-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "login-cards": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "login-cards-screens": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "desktop-delete-card": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "plugin-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "tool-login-signed-out": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "tool-login-device": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
@@ -697,11 +699,18 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
   return { rows, assistants: USAGE_ASSISTANTS.map(({ id, name, archived }) => ({ id, name, archived })) };
 }
 
-/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed，或 ?mock_desktop=multi。 */
+/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed，或 ?mock_desktop=multi/env/legacy/locale-only/proxy-only。 */
 type DesktopScene = "none" | "ready" | "deployed" | "failed";
+type DesktopMockMode = "" | "multi" | "env" | "legacy" | "locale-only" | "proxy-only";
+
+export function desktopMockMode(): DesktopMockMode {
+  const value = new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop");
+  if (value === "multi" || value === "env" || value === "legacy" || value === "locale-only" || value === "proxy-only") return value;
+  return "";
+}
 
 export function desktopMockMulti(): boolean {
-  return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop") === "multi";
+  return desktopMockMode() === "multi";
 }
 
 function desktopMockLoginScreens(): boolean {
@@ -711,7 +720,7 @@ function desktopMockLoginScreens(): boolean {
 export function desktopMockScene(): DesktopScene {
   const value = new URLSearchParams(globalThis.location?.search ?? "").get("desktop");
   if (value === "ready" || value === "deployed" || value === "failed") return value;
-  if (desktopMockMulti() || desktopMockLoginScreens()) return "ready";
+  if (desktopMockMode() !== "" || desktopMockLoginScreens()) return "ready";
   return "none";
 }
 
@@ -723,8 +732,149 @@ const DESKTOP_HEALTH = {
   capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
 };
 
+const MOCK_ENV_PROXY_PRESETS: DesktopProxyPresetView[] = [
+  {
+    id: "jp-tokyo",
+    name: "日本东京节点",
+    protocol: "socks5",
+    host: "tokyo-gw.example.test",
+    port: 1080,
+    hasAuth: true,
+    credentialsConfigured: true,
+    defaultTimezone: "Asia/Tokyo",
+    defaultLang: "ja-JP",
+  },
+  {
+    id: "us-west-long",
+    name: "美国西部俄勒冈多区域跨境验收专用出口代理网关预设节点",
+    protocol: "http",
+    host: "oregon-edge.example.test",
+    port: 8080,
+    hasAuth: true,
+    credentialsConfigured: false,
+  },
+  {
+    id: "eu-frankfurt",
+    name: "法兰克福中转节点",
+    protocol: "https",
+    host: "fra-relay.example.test",
+    port: 8443,
+    hasAuth: false,
+    credentialsConfigured: false,
+    defaultTimezone: "Europe/Berlin",
+    defaultLang: "de-DE",
+  },
+];
+
 export function initialMockDesktopScreens(): DesktopScreensView {
   const scene = desktopMockScene();
+  const mode = desktopMockMode();
+  if (mode === "env" || mode === "legacy" || mode === "locale-only" || mode === "proxy-only") {
+    const capabilities = mode === "legacy"
+      ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files"]
+      : mode === "locale-only"
+        ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-locale"]
+        : mode === "proxy-only"
+          ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy"]
+          : ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy", "screen-locale"];
+    return {
+      screens: [
+        { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
+        { id: "sc-eu-run", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, ephemeral: false, timezone: "Europe/Berlin", lang: "de-DE", proxy: { protocol: "https", host: "fra-relay.example.test", port: 8443, hasAuth: false } },
+        { id: "sc-us-busy", running: true, browserRunning: true, viewers: 1, lastActiveAt: null, isolated: true, ephemeral: false, timezone: "America/New_York", lang: "en-US", proxy: { protocol: "socks5", host: "tokyo-gw.example.test", port: 1080, hasAuth: true } },
+        { id: "ep-check01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, ephemeral: true, timezone: "America/Los_Angeles", lang: "en-US" },
+      ],
+      profiles: { hob: "hob", page: "page" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        {
+          id: "sc-jp-idle",
+          assistantId: "hob",
+          kind: "named",
+          name: "东京站点验收台",
+          purpose: "核查日本区演示站点价格与语言展示",
+          loginIsolation: "isolated",
+          proxy: {
+            protocol: "socks5",
+            host: "tokyo-gw.example.test",
+            port: 1080,
+            hasAuth: true,
+            presetId: "jp-tokyo",
+            presetName: "日本东京节点",
+          },
+          timezone: "Asia/Tokyo",
+          lang: "ja-JP",
+          createdAt: minsAgo(180),
+        },
+        {
+          id: "sc-eu-run",
+          assistantId: "hob",
+          kind: "named",
+          name: "欧洲多语言超长名称测试验收长期独立工作台屏幕示例",
+          purpose: "德语与欧区时区页面回归核验",
+          loginIsolation: "isolated",
+          proxy: {
+            protocol: "https",
+            host: "fra-relay.example.test",
+            port: 8443,
+            hasAuth: false,
+            presetId: "eu-frankfurt",
+            presetName: "法兰克福中转节点",
+          },
+          timezone: "Europe/Berlin",
+          lang: "de-DE",
+          createdAt: minsAgo(90),
+        },
+        {
+          id: "sc-shared-idle",
+          assistantId: "hob",
+          kind: "named",
+          name: "共享登录文档校验屏",
+          loginIsolation: "shared",
+          timezone: "Asia/Singapore",
+          lang: "en-US",
+          createdAt: minsAgo(60),
+        },
+        {
+          id: "sc-us-busy",
+          assistantId: "hob",
+          kind: "named",
+          name: "美东后台巡检屏",
+          loginIsolation: "isolated",
+          proxy: {
+            protocol: "socks5",
+            host: "tokyo-gw.example.test",
+            port: 1080,
+            hasAuth: true,
+            presetId: "jp-tokyo",
+            presetName: "日本东京节点",
+          },
+          timezone: "America/New_York",
+          lang: "en-US",
+          createdAt: minsAgo(45),
+        },
+        {
+          id: "ep-check01",
+          assistantId: "hob",
+          kind: "ephemeral",
+          name: "临时比价核验任务",
+          loginIsolation: "isolated",
+          timezone: "America/Los_Angeles",
+          lang: "en-US",
+          owner: { kind: "job", jobId: "job-env-ephemeral", title: "比价页面核验" },
+          createdAt: minsAgo(5),
+        },
+        { id: "page", assistantId: "page", kind: "primary", loginIsolation: "shared" },
+      ],
+      users: {
+        "sc-us-busy": [{ assistantId: "hob", place: {} }],
+        "ep-check01": [{ assistantId: "hob", jobId: "job-env-ephemeral", place: {} }],
+      },
+      connected: scene !== "failed",
+      maxScreens: 6,
+      capabilities,
+    };
+  }
   if (desktopMockMulti() || desktopMockLoginScreens()) {
     return {
       screens: [
@@ -809,7 +959,7 @@ interface Db {
  * 演示数据按界面语言出两份。只有 README 截图用到的场景有英文版：界面英文时这些场景的数据
  * 也换成英文，免得截图里一半英文一半中文。别的场景照旧只有中文数据。
  */
-const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
+const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
 
 function englishDemo(scene: SceneId): boolean {
   return currentLocale() === "en" && ENGLISH_DEMO_SCENES.includes(scene);
@@ -2126,6 +2276,58 @@ cp now.txt "$seen"`,
       { kind: "question", id: "lcs-q2", at: minsAgo(2), approvalId: "ap-shared-pending" },
       { kind: "question", id: "lcs-q3", at: minsAgo(1), approvalId: "ap-iso-answered" },
       { kind: "question", id: "lcs-q4", at: minsAgo(0), approvalId: "ap-shared-answered" },
+    ];
+  }
+
+  if (scene === "desktop-delete-card") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) { hob.busy = false; hob.activity = undefined; }
+    approvals["ap-del-iso"] = {
+      id: "ap-del-iso",
+      assistantId: "hob",
+      title: L("删除长期屏幕「东京站点验收台」吗？", "Delete persistent screen “Tokyo QA Workbench”?"),
+      detail: L(
+        "将永久删除长期屏幕「东京站点验收台」（sc-jp-idle，独立登录），清除其中保存的浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复。你确认之前不会删除。",
+        "This will permanently delete the persistent screen “Tokyo QA Workbench” (sc-jp-idle, isolated sign-in) and clear its saved browser sign-in state, tabs, and all files in its inbox and downloads, and cannot be undone. Nothing is deleted until you confirm.",
+      ),
+      options: [
+        { key: "A", label: L("确认删除", "Delete screen") },
+        { key: "B", label: L("先不删除", "Keep it") },
+      ],
+      status: "pending",
+      source: "router",
+      desktopScreenDelete: {
+        screenId: "sc-jp-idle",
+        name: L("东京站点验收台", "Tokyo QA Workbench"),
+        loginIsolation: "isolated",
+      },
+      createdAt: minsAgo(2),
+    };
+    approvals["ap-del-shared"] = {
+      id: "ap-del-shared",
+      assistantId: "hob",
+      title: L("删除长期屏幕「共享登录文档校验屏」吗？", "Delete persistent screen “Shared Docs Check”?"),
+      detail: L(
+        "将永久删除长期屏幕「共享登录文档校验屏」（sc-shared-idle，共享登录），清除其中保存的浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复。你确认之前不会删除。",
+        "This will permanently delete the persistent screen “Shared Docs Check” (sc-shared-idle, shared sign-in) and clear its saved browser sign-in state, tabs, and all files in its inbox and downloads, and cannot be undone. Nothing is deleted until you confirm.",
+      ),
+      options: [
+        { key: "A", label: L("确认删除", "Delete screen") },
+        { key: "B", label: L("先不删除", "Keep it") },
+      ],
+      status: "pending",
+      source: "router",
+      desktopScreenDelete: {
+        screenId: "sc-shared-idle",
+        name: L("共享登录文档校验屏", "Shared Docs Check"),
+        loginIsolation: "shared",
+      },
+      createdAt: minsAgo(1),
+    };
+    items.hob = [
+      { kind: "user", id: "ddc-u1", at: minsAgo(3), text: L("把不再使用的长期屏幕删掉吧。", "Please remove the unused persistent screens.") },
+      { kind: "question", id: "ddc-q1", at: minsAgo(2), approvalId: "ap-del-iso" },
+      { kind: "question", id: "ddc-q2", at: minsAgo(1), approvalId: "ap-del-shared" },
     ];
   }
 
@@ -4404,7 +4606,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -5769,6 +5971,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   /** 模拟模式里的记忆设置：没配 Lore 时缺省本地记忆。 */
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
+  if (desktopMockMode() === "env" || desktopMockMode() === "legacy" || desktopMockMode() === "locale-only" || desktopMockMode() === "proxy-only") {
+    desktop = { ...desktop, proxyPresets: clone(MOCK_ENV_PROXY_PRESETS) };
+  } else {
+    desktop = { ...desktop, proxyPresets: desktop.proxyPresets ?? [] };
+  }
   let mockDesktopState: DesktopScreensView = clone(initialMockDesktopScreens());
   const mockDesktopFileEntry = (
     screenId: string,
@@ -6556,7 +6763,180 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     deleteSkill: async () => {},
     rollbackGeneralSkill: async (name) => ({ name, title: name, description: "回退后的技能", path: `/skills/${name}/SKILL.md`, version: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), uses: 0, enabled: true }),
     desktop: async () => clone(desktop),
+    desktopProxyPresets: async () => ({
+      revision: desktop.revision,
+      presets: clone(desktop.proxyPresets ?? []),
+    }),
+    saveDesktopProxyPreset: async (id, body) => {
+      const cleanId = id.trim();
+      if (!/^[a-z0-9-]{1,32}$/.test(cleanId)) throw new ApiError(400, "代理预设 ID 仅支持小写字母、数字和短横线（1–32 字符）。");
+      if (body.revision !== undefined && body.revision !== desktop.revision) {
+        throw new ApiError(409, "设置已被其他窗口修改，请刷新后再保存。");
+      }
+      const name = (body.name ?? "").trim();
+      if (!name || [...name].length > 40) throw new ApiError(400, "出口代理预设名称须为 1–40 字。");
+      const host = (body.host ?? "").trim();
+      if (!host || host.includes("@") || host.includes("://") || /\s/.test(host)) {
+        throw new ApiError(400, "代理主机地址无效，请不要填写完整地址或用户名密码。");
+      }
+      if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
+        throw new ApiError(400, "代理端口须为 1–65535 的整数。");
+      }
+      const existing = (desktop.proxyPresets ?? []).find((item) => item.id === cleanId);
+      const hasNewCreds = Boolean((body.username && body.username.trim()) || body.password);
+      const hasAuth = body.clearCredentials ? false : hasNewCreds ? true : (body.hasAuth ?? existing?.hasAuth ?? false);
+      const credentialsConfigured = !hasAuth
+        ? false
+        : hasNewCreds
+          ? true
+          : Boolean(existing?.credentialsConfigured);
+      const nextPreset: DesktopProxyPresetView = {
+        id: cleanId,
+        name,
+        protocol: body.protocol,
+        host,
+        port: body.port,
+        hasAuth,
+        credentialsConfigured,
+        ...(body.defaultTimezone?.trim() ? { defaultTimezone: body.defaultTimezone.trim() } : {}),
+        ...(body.defaultLang?.trim() ? { defaultLang: body.defaultLang.trim() } : {}),
+      };
+      const prevList = desktop.proxyPresets ?? [];
+      const nextList = existing
+        ? prevList.map((item) => (item.id === cleanId ? nextPreset : item))
+        : [...prevList, nextPreset];
+      desktop = { ...desktop, revision: desktop.revision + 1, proxyPresets: nextList };
+      // 同步实时预设名称到屏幕 catalog
+      mockDesktopState = {
+        ...mockDesktopState,
+        catalog: mockDesktopState.catalog.map((item) =>
+          item.proxy?.presetId === cleanId
+            ? {
+                ...item,
+                proxy: {
+                  protocol: nextPreset.protocol,
+                  host: nextPreset.host,
+                  port: nextPreset.port,
+                  hasAuth: nextPreset.hasAuth,
+                  presetId: nextPreset.id,
+                  presetName: nextPreset.name,
+                },
+              }
+            : item,
+        ),
+      };
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      const affectedRunningScreens = mockDesktopState.catalog
+        .filter((item) => item.proxy?.presetId === cleanId && mockDesktopState.screens.some((s) => s.id === item.id && s.running))
+        .map((item) => item.id);
+      return {
+        preset: clone(nextPreset),
+        proxyPresets: clone(nextList),
+        revision: desktop.revision,
+        affectedRunningScreens,
+      };
+    },
+    deleteDesktopProxyPreset: async (id, options) => {
+      const cleanId = id.trim();
+      const existing = (desktop.proxyPresets ?? []).find((item) => item.id === cleanId);
+      if (!existing) throw new ApiError(404, `出口代理预设不存在：${cleanId}。`);
+      const refs = mockDesktopState.catalog.filter((item) => item.proxy?.presetId === cleanId);
+      if (!options?.force && refs.length > 0) {
+        const names = refs.map((item) => `屏幕「${item.name ?? item.id}」（${item.id}）`).join("、");
+        throw new ApiError(
+          409,
+          `出口代理预设「${existing.name}」（${cleanId}）正在被引用（${names}），请先更换或关闭这些屏幕/任务后再删除，或传入 force=true 强制删除（强制删除后原屏幕不会降级为直连，将拒绝启动）。`,
+        );
+      }
+      const nextList = (desktop.proxyPresets ?? []).filter((item) => item.id !== cleanId);
+      desktop = { ...desktop, revision: desktop.revision + 1, proxyPresets: nextList };
+      return { ok: true as const, deleted: true as const, revision: desktop.revision, proxyPresets: clone(nextList) };
+    },
     desktopScreens: async () => clone(mockDesktopState),
+    updateDesktopScreen: async (id, body) => {
+      const target = mockDesktopState.catalog.find((item) => item.id === id);
+      if (!target) throw new ApiError(404, "屏幕不存在。", { code: "screen_not_found" });
+      if (target.kind === "primary") throw new ApiError(400, "默认主屏不能修改。", { code: "invalid_screen_kind" });
+      if (target.kind === "ephemeral") throw new ApiError(400, "临时屏幕创建后不可修改。", { code: "screen_ephemeral_immutable" });
+      const live = mockDesktopState.screens.find((s) => s.id === id);
+      const users = mockDesktopState.users?.[id] ?? [];
+      if ((live?.viewers ?? 0) > 0) {
+        throw new ApiError(409, "当前有界面正在观看该屏幕，请等待空闲后再修改代理、时区或语言。", { code: "screen_busy" });
+      }
+      if (users.length > 0) {
+        throw new ApiError(409, "屏幕当前正在使用中，请等待空闲后再修改代理、时区或语言。", { code: "screen_in_use" });
+      }
+      if ((live?.managedAppsRunning ?? 0) > 0) {
+        throw new ApiError(409, "屏幕上仍有运行中的常驻应用，请先停掉后再修改代理、时区或语言。", { code: "screen_has_managed_apps" });
+      }
+      const caps = mockDesktopState.capabilities ?? [];
+      const touchesProxy = body.proxyPresetId !== undefined || body.proxy !== undefined;
+      const touchesLocale = body.timezone !== undefined || body.lang !== undefined;
+      if (touchesProxy && !caps.includes("screen-proxy")) {
+        throw new ApiError(409, "当前云桌面镜像版本不支持每屏独立出口代理（缺少 screen-proxy 能力），请升级 hob-desktop 镜像。", { code: "desktop_upgrade_required" });
+      }
+      if (touchesLocale && !caps.includes("screen-locale")) {
+        throw new ApiError(409, "当前云桌面镜像版本不支持每屏时区或语言覆盖（缺少 screen-locale 能力），请升级 hob-desktop 镜像。", { code: "desktop_upgrade_required" });
+      }
+      let nextProxy = target.proxy;
+      if (body.proxyPresetId !== undefined) {
+        if (body.proxyPresetId === null || body.proxyPresetId === "") {
+          nextProxy = undefined;
+        } else {
+          if (target.loginIsolation !== "isolated") {
+            throw new ApiError(400, "只有独立登录屏幕才能配置出口代理。", { code: "proxy_requires_isolation" });
+          }
+          const preset = (desktop.proxyPresets ?? []).find((item) => item.id === body.proxyPresetId);
+          if (!preset) throw new ApiError(404, `未找到出口代理预设「${body.proxyPresetId}」。`, { code: "proxy_preset_not_found" });
+          if (preset.hasAuth && !preset.credentialsConfigured) {
+            throw new ApiError(409, `出口代理预设「${preset.name}」（${preset.id}）需要认证凭据，但尚未填写；请先在「设置 → 云桌面」填写凭据后再试。`, { code: "proxy_credentials_missing" });
+          }
+          nextProxy = {
+            protocol: preset.protocol,
+            host: preset.host,
+            port: preset.port,
+            hasAuth: preset.hasAuth,
+            presetId: preset.id,
+            presetName: preset.name,
+          };
+        }
+      } else if (body.proxy === null) {
+        nextProxy = undefined;
+      }
+      const nextTimezone = body.timezone !== undefined ? (body.timezone ? body.timezone.trim() : undefined) : target.timezone;
+      const nextLang = body.lang !== undefined ? (body.lang ? body.lang.trim() : undefined) : target.lang;
+      if (nextLang && !/^[A-Za-z]{2,3}(?:-[A-Za-z]{4})?(?:-[A-Za-z]{2}|[0-9]{3})?$/.test(nextLang)) {
+        throw new ApiError(400, "语言标签格式无效，请使用 BCP 47 格式（如 zh-CN、en-US、ja-JP）。", { code: "invalid_lang" });
+      }
+      const updated = {
+        ...target,
+        ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+        ...(nextProxy ? { proxy: nextProxy } : {}),
+        ...(nextTimezone ? { timezone: nextTimezone } : {}),
+        ...(nextLang ? { lang: nextLang } : {}),
+      };
+      if (!nextProxy) delete updated.proxy;
+      if (!nextTimezone) delete updated.timezone;
+      if (!nextLang) delete updated.lang;
+      mockDesktopState = {
+        ...mockDesktopState,
+        catalog: mockDesktopState.catalog.map((item) => (item.id === id ? updated : item)),
+      };
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      const envChanged = touchesProxy || touchesLocale;
+      const wasRunning = Boolean(live?.running);
+      return {
+        ok: true as const,
+        screen: clone(updated),
+        envChanged,
+        restarted: envChanged && wasRunning,
+        effectiveTiming: !envChanged ? "immediate_metadata" : wasRunning ? "immediate_restarted" : "next_start",
+      };
+    },
     deleteDesktopScreen: async (id) => {
       const target = mockDesktopState.catalog.find((item) => item.id === id);
       if (!target) throw new Error("屏幕不存在。");
@@ -6647,7 +7027,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     testDesktop: async () => {
       if (desktopMockScene() === "failed") return { ok: false, error: `无法连接 ${desktop.url}，请确认云桌面已部署并启动。` };
       if (!desktop.url) return { ok: false, error: "请先填写云桌面地址。" };
-      return { ok: true, health: clone({ ...DESKTOP_HEALTH, screens: clone(mockDesktopState.screens) }) };
+      return {
+        ok: true,
+        health: clone({
+          ...DESKTOP_HEALTH,
+          screens: clone(mockDesktopState.screens),
+          capabilities: mockDesktopState.capabilities ?? DESKTOP_HEALTH.capabilities,
+        }),
+      };
     },
     backup: async () => clone(mockBackup),
     saveBackup: async (body) => {

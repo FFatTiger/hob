@@ -32,6 +32,9 @@ import type {
   CleanupRunResult,
   DiscoveredModels,
   Draft,
+  DesktopProxyPresetView,
+  DesktopProxyProtocol,
+  DesktopScreenMeta,
   DesktopScreenUser,
   DesktopScreensView,
   DesktopView,
@@ -160,6 +163,59 @@ export interface DesktopScreenFileUploadOptions {
   dir?: string;
   conflict?: DesktopScreenFileConflict;
   signal?: AbortSignal;
+}
+export interface DesktopProxyPresetsView {
+  revision: number;
+  presets: DesktopProxyPresetView[];
+}
+export interface SaveDesktopProxyPresetBody {
+  revision?: number;
+  name: string;
+  protocol: DesktopProxyProtocol;
+  host: string;
+  port: number;
+  hasAuth?: boolean;
+  username?: string;
+  password?: string;
+  clearCredentials?: boolean;
+  defaultTimezone?: string;
+  defaultLang?: string;
+}
+export interface SaveDesktopProxyPresetResult {
+  preset: DesktopProxyPresetView;
+  proxyPresets: DesktopProxyPresetView[];
+  revision: number;
+  affectedRunningScreens: string[];
+}
+export interface DeleteDesktopProxyPresetResult {
+  ok: true;
+  deleted: true;
+  revision: number;
+  proxyPresets: DesktopProxyPresetView[];
+}
+export interface UpdateDesktopScreenBody {
+  name?: string;
+  purpose?: string | null;
+  proxyPresetId?: string | null;
+  proxy?: null | {
+    protocol: DesktopProxyProtocol;
+    host: string;
+    port: number;
+    hasAuth?: boolean;
+    username?: string;
+    password?: string;
+    clearCredentials?: boolean;
+  };
+  timezone?: string | null;
+  lang?: string | null;
+}
+export interface UpdateDesktopScreenResult {
+  ok: true;
+  screen: DesktopScreenMeta;
+  envChanged: boolean;
+  restarted: boolean;
+  effectiveTiming: "immediate_metadata" | "next_start" | "immediate_restarted";
+  restartError?: string;
 }
 
 function itemsQueryUrl(base: string, q?: ItemsQuery): string {
@@ -313,7 +369,11 @@ export interface HobApi {
   deleteSkill(id: string): Promise<void>;
   rollbackGeneralSkill(name: string): Promise<AssistantSkill>;
   desktop(): Promise<DesktopView>;
+  desktopProxyPresets(): Promise<DesktopProxyPresetsView>;
+  saveDesktopProxyPreset(id: string, body: SaveDesktopProxyPresetBody): Promise<SaveDesktopProxyPresetResult>;
+  deleteDesktopProxyPreset(id: string, options?: { force?: boolean }): Promise<DeleteDesktopProxyPresetResult>;
   desktopScreens(): Promise<DesktopScreensView>;
+  updateDesktopScreen(id: string, body: UpdateDesktopScreenBody): Promise<UpdateDesktopScreenResult>;
   deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }>;
   desktopScreenFiles(screenId: string, opts?: DesktopScreenFilesQuery): Promise<DesktopScreenFileList>;
   uploadDesktopScreenFile(screenId: string, file: File, opts?: DesktopScreenFileUploadOptions): Promise<DesktopScreenFileUploadResult>;
@@ -616,7 +676,17 @@ export const realApi: HobApi = {
   deleteSkill: (id) => req<void>(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
   rollbackGeneralSkill: (name) => req<AssistantSkill>(`/api/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
   desktop: () => req<DesktopView>("/api/desktop"),
+  desktopProxyPresets: () => req<DesktopProxyPresetsView>("/api/desktop/proxies"),
+  saveDesktopProxyPreset: (id, body) =>
+    req<SaveDesktopProxyPresetResult>(`/api/desktop/proxies/${encodeURIComponent(id)}`, json(body, "PUT")),
+  deleteDesktopProxyPreset: (id, options) =>
+    req<DeleteDesktopProxyPresetResult>(
+      `/api/desktop/proxies/${encodeURIComponent(id)}${options?.force ? "?force=1" : ""}`,
+      { method: "DELETE" },
+    ),
   desktopScreens: () => req<DesktopScreensView>("/api/desktop/screens"),
+  updateDesktopScreen: (id, body) =>
+    req<UpdateDesktopScreenResult>(`/api/desktop/screens/${encodeURIComponent(id)}`, json(body, "PATCH")),
   deleteDesktopScreen: (id, client) =>
     req<{ ok: true; remoteDeleted: boolean }>(
       `/api/desktop/screens/${encodeURIComponent(id)}${client ? `?client=${encodeURIComponent(client)}` : ""}`,

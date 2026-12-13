@@ -362,6 +362,8 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "手动填写 API Key": "Enter API key manually",
   "读取这台电脑上已保存的 Kioku 配置，导入后无需重新填写。": "Read Kioku configuration saved on this computer and import it without entering it again.",
   "导入本地记忆": "Import local memory",
+  "Kioku 连接已变更。以下为原连接的导入进度。请刷新页面，核对服务地址和账号后再导入。": "The Kioku connection changed. These counts are for the original connection. Refresh and confirm the server address and account before importing again.",
+  "已导入 {imported} 条，跳过 {skipped} 条，失败 {failed} 条，未尝试 {pending} 条。": "Imported {imported}, skipped {skipped}, failed {failed}, not attempted {pending}.",
   "导入未完成。请检查 Kioku 连接和导入记录，确认后再试。": "Import incomplete. Check the Kioku connection and import history before retrying.",
   "本地 MEMORY.md 共 {n} 条记忆，尚有 {remaining} 条未导入到 Kioku。": {
     one: "Local MEMORY.md has {n} entry ({remaining} not yet imported into Kioku).",

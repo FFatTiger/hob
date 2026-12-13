@@ -246,6 +246,7 @@ export function KiokuPanel({ config, selected, busy, setBusy, onConfig, onReload
 
   const handleMigrated = (result: LocalMemoryMigrateResult) => {
     setMigrateResult(result);
+    if (result.stopReason === "configuration_changed") return;
     onConfig(
       (prev) => ({ ...prev, localMemory: result.localMemory }),
       { keepDraft: true },

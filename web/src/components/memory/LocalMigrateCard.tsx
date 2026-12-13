@@ -31,7 +31,8 @@ export function LocalMigrateCard({
   const readOnly = canWrite === false;
   const incomplete = localMemory.incomplete === true || rejection?.blocked;
   const result = incomplete || migrating || rejection ? null : previousResult;
-  const disabled = migrating || busy || readOnly || incomplete || localMemory.remainingCount <= 0;
+  const stopped = result?.stopReason === "configuration_changed";
+  const disabled = migrating || busy || readOnly || incomplete || stopped || localMemory.remainingCount <= 0;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -62,7 +63,7 @@ export function LocalMigrateCard({
       <div className="lbl">{t("导入本地记忆")}</div>
       <div className="formcard">
         <div className="sline">
-          {incomplete
+          {stopped ? t("Kioku 连接已变更。以下为原连接的导入进度。请刷新页面，核对服务地址和账号后再导入。") : incomplete
             ? rejection?.error ?? localMemoryIssueText(localMemory.incompleteCode)
             : localMemory.remainingCount > 0
               ? t("本地 MEMORY.md 共 {n} 条记忆，尚有 {remaining} 条未导入到 Kioku。", {
@@ -78,7 +79,13 @@ export function LocalMigrateCard({
           <button type="button" className="hob-btn" disabled={disabled} onClick={() => void runMigrate()}>
             {migrating ? t("正在导入…") : t("一键导入到 Kioku")}
           </button>
-          {result ? (
+          {stopped ? (
+            <span className="badline" role="alert">
+              {t("已导入 {imported} 条，跳过 {skipped} 条，失败 {failed} 条，未尝试 {pending} 条。", {
+                imported: result.imported, skipped: result.skipped, failed: result.failed, pending: result.unattempted ?? 0,
+              })}
+            </span>
+          ) : result ? (
             <span className={result.failed > 0 ? "badline" : "okline"} role="status">
               {t("已导入 {imported} 条，跳过 {skipped} 条，失败 {failed} 条。", {
                 imported: result.imported,

@@ -120,3 +120,20 @@ it.each([
   expect(await (await open(summary, "zh-CN")).isDisabled()).toBe(true);
   expect(await page.locator("body").innerText()).toMatch(zh);
 });
+
+it.each(["en", "zh-CN"])("%s：切换连接后只展示原批次进度，刷新前禁用再次导入", async (lang) => {
+  const pending = { hasEntries: true, entryCount: 2, migratedCount: 0, remainingCount: 2 };
+  const button = await open(pending, lang);
+  await page.route("**/api/memory/kioku/migrate-local", (route) => route.fulfill({ json: {
+    total: 2, imported: 1, skipped: 0, failed: 0, errors: [], stopReason: "configuration_changed", unattempted: 1,
+    localMemory: { ...pending, migratedCount: 1, remainingCount: 1 },
+  } }), { times: 1 });
+  await button.click();
+  await page.getByText(/Imported 1|已导入 1/).waitFor({ timeout: 5000 });
+  expect(await button.isDisabled()).toBe(true);
+  const text = await page.locator("body").innerText();
+  expect(text).toMatch(lang === "en" ? /connection changed.*[Rr]efresh/ : /连接已变更.*刷新/);
+  expect(text).toContain(lang === "en" ? "not attempted 1" : "未尝试 1");
+  expect(text).not.toMatch(/have been imported|已全部导入|尚有 1 条/);
+  expect(await (await open(pending, lang)).isEnabled()).toBe(true);
+});

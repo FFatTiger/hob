@@ -14,8 +14,8 @@ import type {
   MemoryTurnContext,
 } from "../types.ts";
 import {
-  inspectLocalMemory,
   kiokuConnection,
+  kiokuMemoryConfig,
   KiokuService,
   localKiokuConfigDir,
   readDeploymentKiokuEnv,
@@ -119,11 +119,7 @@ export class KiokuMemoryAdapter implements MemoryProviderAdapter {
   }
 
   configContribution(home: string) {
-    const kioku = kiokuConnection(home, this.env);
-    return {
-      kioku,
-      localMemory: inspectLocalMemory(home, kioku.baseUrl),
-    };
+    return kiokuMemoryConfig(home, this.env);
   }
 
   notConfiguredError(): string {

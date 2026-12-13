@@ -191,7 +191,7 @@ export async function saveTotpFromPage(
       rememberFilledSecret(runtime, screenId, code);
       await fillInputAt(page, after, after.otpIndex, code);
       return `${saved}，并把当前的验证码填进了页面上的验证码框。接下来点确认按钮；网站说验证码不对就告诉用户，并让用户核对密码管理器里这条登录的两步验证密钥。`;
-    });
+    }, site);
   } catch (error) {
     throw new Error(hideSecrets(error, secrets));
   } finally { await session.dispose(); }

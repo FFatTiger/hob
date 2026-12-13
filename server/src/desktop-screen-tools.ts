@@ -667,7 +667,7 @@ function formatScreenList(
   return [`云桌面屏幕列表（共 ${screens.length} 块）：`, ...lines, ...footer].join("\n");
 }
 
-const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
+export const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
   action: Type.Union([
     Type.Literal("list"),
     Type.Literal("create"),
@@ -995,7 +995,7 @@ export function buildRouterDesktopScreenTool(
               }
             }
             if (!hasAny) {
-              return fail("update 操作至少要提供一个要修改的字段（name、purpose、proxy_preset、proxy、timezone 或 lang）。");
+              return fail("update 操作至少要提供一个要修改的字段（name、purpose、proxy_preset、proxy、timezone 或 lang）。要清除某一项、改回默认，就给这一项传 null；传空字符串会被当成没填。");
             }
 
             const result = await runtime.desktopScreens.updateScreen(meta.id, patch, { signal });

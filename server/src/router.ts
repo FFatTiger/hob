@@ -53,7 +53,7 @@ import { cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, formatCardI
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
-import { modelCallFailureText } from "./text.ts";
+import { modelCallFailureText, overflowCompactionFailureText } from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { createStreamRedactor, redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { openHandedOverTopics, reactionsList, type AssistantState } from "./store.ts";
@@ -297,6 +297,8 @@ interface RouterState {
   turnError?: string;
   /** 这一轮出错时用的模型显示名 */
   turnErrorModel?: string;
+  /** 这一轮触发上下文溢出自动整理，但整理也失败了：收尾时给出明确处理建议而不是提示重发 */
+  overflowCompactionError?: string;
   /** 这一轮最后一条可见回复，用于完成通知正文 */
   turnLastText?: string;
   /** 这一轮最后一段以 NO_REPLY 收尾：助手决定不出声，没有新内容给用户看，不推「做完了」 */
@@ -1692,6 +1694,7 @@ export class RouterManager {
       if (event.type === "agent_start") {
         state.turnLastText = undefined;
         state.turnFailure = undefined;
+        state.overflowCompactionError = undefined;
         state.turnReacted = undefined;
         state.turnSilent = undefined;
         state.turnDispatched = false;
@@ -1714,7 +1717,9 @@ export class RouterManager {
       if (state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
       if (!event.aborted && event.errorMessage) {
         if (event.reason !== "manual") console.error(`会话整理失败（${event.reason}）：${state.key} ${event.errorMessage}`);
+        if (event.reason === "overflow") state.overflowCompactionError = event.errorMessage;
       } else if (!event.aborted) {
+        state.overflowCompactionError = undefined;
         void this.scheduleMemoryCompactionRefresh(state);
       }
     }
@@ -2004,6 +2009,7 @@ export class RouterManager {
     state.stalled = false;
     state.turnError = undefined;
     state.turnErrorModel = undefined;
+    state.overflowCompactionError = undefined;
     if (state.running === 1 && !state.session?.isStreaming) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
     this.progress(state);
   }
@@ -3167,10 +3173,12 @@ export class RouterManager {
   private async reportTurnFailure(state: RouterState): Promise<void> {
     const error = state.turnError;
     const modelName = state.turnErrorModel;
+    const overflowError = state.overflowCompactionError;
     state.turnError = undefined;
     state.turnErrorModel = undefined;
+    state.overflowCompactionError = undefined;
     if (!error || state.stalled) return;
-    const text = modelCallFailureText(error, modelName, true);
+    const text = overflowError ? overflowCompactionFailureText(overflowError) : modelCallFailureText(error, modelName, true);
     await this.note(state, "info", text);
     // 单聊里这一行是卡片，不进模型上下文：另记一句，下一轮它知道上一轮没有回出去。群里那行本来就在时间线上
     if (!state.place.groupId) await this.remember(state.assistantId, text, state.place).catch(() => undefined);

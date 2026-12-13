@@ -1,7 +1,11 @@
 import { t } from "./i18n.ts";
 
 export const LOCAL_MEMORY_STREAM_MAX_BYTES = 64 * 1024 * 1024;
+/** 与 Kioku 迁入原有上限一致，按 UTF-16 码元计数。 */
+export const KIOKU_IMPORT_MAX_CHARS = 50_000;
+
 export type LocalMemoryIssue =
+  | "entry_too_large"
   | "memory_too_large"
   | "backup_too_large"
   | "memory_read_failed"
@@ -17,6 +21,8 @@ export interface LocalMemoryIssueInfo {
 export function localMemoryIssueText(code?: LocalMemoryIssue): string {
   const limit = LOCAL_MEMORY_STREAM_MAX_BYTES / (1024 * 1024);
   switch (code) {
+    case "entry_too_large":
+      return t("有待导入的记忆超过单条 {max} 字符上限，已暂停导入。请先备份 MEMORY.md，再拆分长条目并刷新。", { max: KIOKU_IMPORT_MAX_CHARS });
     case "memory_too_large":
       return t("MEMORY.md 超过 {limit} MiB，无法导入。请先备份，再拆分文件并刷新。", { limit });
     case "backup_too_large":

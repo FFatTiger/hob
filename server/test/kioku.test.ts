@@ -1414,6 +1414,38 @@ describe("本地记忆迁入预检与记账", () => {
     return { hob, dir, ledger, select, creates, summary, migrate };
   }
 
+  it("待导入条目超过 50000 时整批拒绝，不截断记账，拆分后只导入缺少的完整条目", async () => {
+    const { hob, dir, ledger, creates, summary, migrate } = await migrationFixture();
+    try {
+      const file = join(dir, "MEMORY.md");
+      const previous = "## Insight\n- 已迁入 <!-- m:id=mem_prev;status=active -->\n";
+      writeFileSync(file, previous);
+      expect(await (await migrate()).json()).toMatchObject({ imported: 1 });
+      const originalLedger = readFileSync(ledger, "utf8");
+      creates.length = 0;
+      const shortFirst = `${previous}- 前置短条目 <!-- m:id=mem_short;status=active -->\n`;
+      const atLimit = "x".repeat(49_998) + "🌿";
+      const tail = "y".repeat(2_000) + "末尾凭证";
+      for (const oversize of [atLimit + tail, atLimit + "z"]) {
+        writeFileSync(file, `${shortFirst}- ${oversize} <!-- m:id=mem_long;status=active -->\n`);
+        const before = await summary();
+        const res = await migrate();
+        expect({ status: res.status, creates: creates.length, sizes: creates.map((c) => c.content.length) })
+          .toEqual({ status: 400, creates: 0, sizes: [] });
+        expect(before).toMatchObject({ incomplete: true, incompleteCode: "entry_too_large", migratedCount: 1, remainingCount: 2 });
+        expect(await res.text()).toMatch(/50000.*拆分/);
+        expect(readFileSync(ledger, "utf8")).toEqual(originalLedger);
+      }
+      writeFileSync(file, `${shortFirst}- ${atLimit} <!-- m:id=mem_long -->\n- ${tail} <!-- m:id=mem_tail -->\n`);
+      expect(await (await migrate()).json()).toMatchObject({ imported: 3, skipped: 1, failed: 0 });
+      expect(creates.map((c) => c.content)).toEqual(["前置短条目", atLimit, tail]);
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 4 });
+      expect(creates).toHaveLength(3);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("旧版备份存在但不可安全读取时禁止导入，不显示路径或备份内容", async () => {
     const { hob, dir, creates, summary, migrate } = await migrationFixture();
     try {

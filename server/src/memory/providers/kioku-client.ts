@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, join } from "node:path";
-import { localMemoryIssueText, type LocalMemoryIssue } from "../../../../shared/local-memory.ts";
+import { KIOKU_IMPORT_MAX_CHARS, localMemoryIssueText, type LocalMemoryIssue } from "../../../../shared/local-memory.ts";
 import type { Locale } from "../../../../shared/i18n.ts";
 import type {
   KiokuConnectionInfo,
@@ -374,6 +374,10 @@ function buildLocalMemoryMigrationPlan(
     }
   }
 
+  // 先完成历史匹配，再整批预检。不能只提交正文前缀，却按全文哈希记账。
+  if (items.some(({ matched, entry }) => !matched && entry.content.length > KIOKU_IMPORT_MAX_CHARS)) {
+    return { items, incomplete: true, incompleteCode: "entry_too_large" };
+  }
   return { items, incomplete: false };
 }
 
@@ -419,30 +423,21 @@ export function inspectLocalMemory(
 ): LocalMemorySummary {
   const migrated = readMigratedLocalFile(home);
   const plan = buildLocalMemoryMigrationPlan(home, migrated.items, baseUrl, options.maxBytes);
-  if (plan.incomplete) {
-    return {
-      hasEntries: true,
-      entryCount: 0,
-      migratedCount: 0,
-      remainingCount: 0,
-      incomplete: true,
-      incompleteCode: plan.incompleteCode,
-      incompleteReason: localMemoryIssueText(plan.incompleteCode),
-    };
-  }
-  if (!plan.items.length) {
-    return { hasEntries: false, entryCount: 0, migratedCount: 0, remainingCount: 0 };
-  }
   let migratedCount = 0;
   for (const item of plan.items) {
     if (item.matched) migratedCount += 1;
   }
   const remainingCount = Math.max(0, plan.items.length - migratedCount);
   return {
-    hasEntries: plan.items.length > 0,
+    hasEntries: plan.incomplete || plan.items.length > 0,
     entryCount: plan.items.length,
     migratedCount,
     remainingCount,
+    ...(plan.incomplete ? {
+      incomplete: true,
+      incompleteCode: plan.incompleteCode,
+      incompleteReason: localMemoryIssueText(plan.incompleteCode),
+    } : {}),
   };
 }
 
@@ -2187,7 +2182,7 @@ export class KiokuService {
       try {
         const res = await this.callMcpTool("kioku_create", {
           title: clip(entry.title, 80),
-          content: clip(entry.content, 50_000),
+          content: entry.content,
           change_summary: entry.stamp ? `从 Hob 本地记忆导入 (${entry.stamp})` : "从 Hob 本地记忆导入",
         });
         if (res.isError) {

@@ -18,6 +18,8 @@ function copyViaExecCommand(text: string): boolean {
   if (!text || typeof document === "undefined" || typeof document.createElement !== "function" || typeof document.execCommand !== "function") {
     return false;
   }
+  const view = document.defaultView;
+  const scroll = view && { left: view.scrollX, top: view.scrollY };
   const active = document.activeElement ?? null;
   const container = findFallbackContainer(active);
   if (!container) return false;
@@ -97,6 +99,10 @@ function copyViaExecCommand(text: string): boolean {
       } catch {
         // 忽略不可聚焦的原元素
       }
+    }
+    // 弹窗可能自行 focus()，导致 preventScroll 失效。
+    if (view && scroll && (view.scrollX !== scroll.left || view.scrollY !== scroll.top)) {
+      view.scrollTo({ ...scroll, behavior: "instant" });
     }
   }
 }

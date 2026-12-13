@@ -176,13 +176,11 @@ function formatAssistantSwitchableScreensHint(
  * 解析并校验 start_job 工具的 desktop 参数（仅做形状与组合校验；归属与镜像能力由 validateStartJobDesktopConfig 校验）。
  */
 export function parseStartJobDesktopOption(raw: unknown): { config?: StartJobDesktopInput } | { error: string } {
-  if (raw === undefined || raw === null) return { config: undefined };
-  if (typeof raw !== "object" || Array.isArray(raw)) {
+  if (raw === undefined) return { config: undefined };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { error: "desktop 必须是对象，可包含 mode、screen_id、isolated、proxy_preset、proxy、timezone、lang。" };
   }
-  // 有的模型把每个可选字段都填上空值（""、null）：空值等于没填，不当成传了一个非法值
-  const obj = Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== null && !(typeof value === "string" && !value.trim())));
-  if (!Object.keys(obj).length) return { config: undefined };
+  const obj = raw as Record<string, unknown>;
   if (hasForbiddenProxyCredentialKey(obj)) {
     return { error: INLINE_PROXY_CREDENTIALS_ERROR };
   }

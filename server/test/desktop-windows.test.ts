@@ -538,9 +538,6 @@ describe("Hob 云桌面非浏览器 GUI 窗口工具（P2B-4）", () => {
       for (const res of [
         await winTool.execute("w1", { action: "list" }),
         await winTool.execute("w2", { action: "focus", window_id: "0x01c00004" }),
-        await shotTool.execute("s1", { window_id: "0x01c00004" }),
-        await shotTool.execute("s2", { region: { x: 0, y: 0, w: 100, h: 100 } }),
-        await shotTool.execute("s3", { max_width: 640 }),
         await actionTool.execute("a1", { window_id: "0x01c00004", coord_space: "window", actions: [{ type: "click", x: 10, y: 10 }] }),
         await actionTool.execute("a2", { actions: [{ type: "paste", text: "你好" }] }),
         await actionTool.execute("a3", { coord_scale: 0.5, actions: [{ type: "click", x: 10, y: 10 }] }),
@@ -549,14 +546,30 @@ describe("Hob 云桌面非浏览器 GUI 窗口工具（P2B-4）", () => {
         expect(res.content[0].text).toContain("升级");
         expect(res.content[0].text).toContain("windows");
       }
+      // 截图带 window_id / region / max_width 时明确告诉模型下次不要带这些参数，传 {} 即可整屏截
+      for (const res of [
+        await shotTool.execute("s1", { window_id: "0x01c00004" }),
+        await shotTool.execute("s2", { region: { x: 0, y: 0, w: 100, h: 100 } }),
+        await shotTool.execute("s3", { max_width: 640 }),
+      ]) {
+        expect(res.isError).toBe(true);
+        expect(res.content[0].text).toContain("升级");
+        expect(res.content[0].text).toContain("windows");
+        expect(res.content[0].text).toContain("不要带 window_id、region、max_width");
+      }
       expect(desktopd.requests.some((r) => r.pathname.includes("/windows"))).toBe(false);
       expect(desktopd.requests.some((r) => r.pathname.includes("/screenshot"))).toBe(false);
       expect(desktopd.requests.some((r) => r.pathname.includes("/input"))).toBe(false);
 
-      // 旧镜像原有无参整屏截图与屏幕绝对坐标动作仍然正常可用
+      // 旧镜像原有无参整屏截图（或仅带无意义的 focus: false）与屏幕绝对坐标动作仍然正常可用
       const legacyShot = await shotTool.execute("s-old", {});
       expect(legacyShot.isError).not.toBe(true);
       expect(legacyShot.content.some((c: any) => c.type === "image")).toBe(true);
+
+      const legacyShotFocusOnly = await shotTool.execute("s-old-focus", { focus: false });
+      expect(legacyShotFocusOnly.isError).not.toBe(true);
+      expect(legacyShotFocusOnly.content.some((c: any) => c.type === "image")).toBe(true);
+      expect(desktopd.requests.filter((r) => r.pathname === "/api/screens/hob/screenshot").at(-1)?.search).toBe("");
 
       const legacyAct = await actionTool.execute("a-old", { actions: [{ type: "click", x: 20, y: 30 }] });
       expect(legacyAct.isError).not.toBe(true);

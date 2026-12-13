@@ -195,7 +195,7 @@ export class PasskeySession {
     );
     let handle: Awaited<ReturnType<DesktopToolSession["openCurrentPage"]>> | undefined;
     try {
-      handle = await session.openCurrentPage();
+      handle = await session.openCurrentPage(options.expectedUrl ?? options.host);
       options.assertScreenUnchanged?.();
       const page = handle.page;
       const currentUrl = page.url();

@@ -71,7 +71,8 @@ export const DESKTOP_BROWSER_UI_DESCRIPTION =
   "request_fedcm 把当前打开的 FedCM 弹窗整理成用户批准卡，等用户选账号或确认后再由 Hob 代为点选；" +
   "dismiss_fedcm 关闭当前打开的 FedCM 弹窗；" +
   "request_permission 出批准卡请用户允许或拒绝授予当前站点的网页权限（批准后由 Hob 通过 CDP 生效）；" +
-  "request_http_auth 探测目标网址的 HTTP 认证弹窗信息并出批准卡，用户批准或提供凭据后由 Hob 直接完成浏览器认证（密码不经过你）。" +
+  "request_http_auth 为当前已触发 401 的页面出批准卡，匹配密码库条目或请用户在云桌面完成认证。" +
+  "说明：这类批准卡是让用户知情并替用户点选的入口，并非技术安全边界（拥有云桌面命令权限时 `playwright-cli run-code` 仍可直接访问 CDP）。" +
   "网站自带的 JS 对话框和普通文件框仍用 playwright-cli 的 dialog-accept / upload；各原生界面的边界与做法见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。";
 
 export const DESKTOP_BROWSER_UI_PARAMS = Type.Object({
@@ -368,7 +369,7 @@ export function detectPlaywrightOutputNativeUiHints(stdout: string, fedcm?: FedC
       ? `；可选账号：${fedcm.accounts.map((a, i) => `${i}: ${formatFedCmAccountLabel(a)}`).join("，")}`
       : "";
     hints.push(
-      `检测到浏览器正在显示原生 FedCM 弹窗（类型=${fedcm.dialogType}，标题=「${fedcm.title || "联合登录"}」${accountText}）。DOM 快照看不到该弹窗，请调用 desktop_browser_ui(action="request_fedcm", reason="...") 发批准卡让用户确认选择，或用 action="dismiss_fedcm" 关闭（不要绕过用户确认直接用 run-code 选号）。`,
+      `检测到浏览器正在显示原生 FedCM 弹窗（类型=${fedcm.dialogType}，标题=「${fedcm.title || "联合登录"}」${accountText}）。DOM 快照看不到该弹窗，可调用 desktop_browser_ui(action="request_fedcm", reason="...") 让用户确认并代为点选，或用 action="dismiss_fedcm" 关闭。`,
     );
   }
 

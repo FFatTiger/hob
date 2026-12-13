@@ -195,6 +195,7 @@ describe("desktop-browser-ui CDP parsing and card mapping", () => {
     expect(fedcmHint).toContain("[Hob 浏览器原生界面提示]");
     expect(fedcmHint).toContain("request_fedcm");
     expect(fedcmHint).toContain("Alice（alice@example.test）");
+    expect(fedcmHint).not.toContain("不要绕过用户确认");
 
     const authHint = detectPlaywrightOutputNativeUiHints("Error: net::ERR_INVALID_AUTH_CREDENTIALS at http://localhost:18432/basic-auth");
     expect(authHint).toContain("request_http_auth");

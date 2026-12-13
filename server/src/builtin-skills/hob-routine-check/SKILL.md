@@ -4,7 +4,7 @@ description: 给定时任务写检查脚本（create_routine、update_routine �
 metadata:
   title: 写检查脚本
   # 2026-12-13 核过：routines.ts 仅基于 buildRouterTools 过滤 scriptToolList，检查脚本不含任何云桌面工具或浏览器环境，不为定时检查开云桌面权限
-  checked: 2026-12-13
+  checked: 2026-12-14
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

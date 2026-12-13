@@ -37,8 +37,6 @@ const chromePath = process.env.HOB_TEST_CHROME ?? [
 ].find((path) => existsSync(path));
 const HOSTS = ["forum.example.net", "login.example.net", "shop.example.com", "books.example.com", "forum-example.net.verify-login.io", "wiki.example.org", "mail.example.org", "club.example.org", "notes.example.org", "cloud.example.org", "chat.example.org", "bank.example.org", "portal.example.net", "accounts.example.org", "sso.example.org", "journal.example.org", "registry.example.org", "passkey.example.org"];
 const PASSWORDS = { forum: "forum-secret-7QhV", community: "reader-secret-7QhV", book: "book-secret-7QhV", alt: "alt-secret-7QhV", bank: "BankCard#257", entry: "EntryCard#257", club: "ClubCard#257", mail: "MailCard#257", shop: "ShopEntry#257", accounts: "AccountsCard#257", sso: "SsoCard#257", journal: "JournalCard#257", journalNew: "JournalCard#258", twoStep: "TwoStep#257", captureRetry: "CaptureRetry#257", registry: "Registry#257", passkey: "KeySite#257" };
-const NO_FIELDS = (url: string) => `当前页面（${url}）上没有账号密码框。先打开登录表单再调 login；这个网站只能用扫码、第三方账号这类方式登录的话，再调一次 login，Hob 会请用户自己登录。`;
-const SELF = (site: string) => `已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`;
 const OPENED = (site: string) => `已请用户在云桌面里自己登录 ${site}（页面已在云桌面的浏览器里打开），这一轮先到这里；用户登录完会告诉你。`;
 
 function freePort(): Promise<number> {
@@ -1003,13 +1001,16 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await approve({ key: "A" });
   });
 
-  it("只有第三方登录按钮的页面：第一次回「没有登录框」，第二次出自己登录卡；不去点第三方按钮", async () => {
+  it("只有第三方登录按钮的页面：两次都返回脱敏状态交给当前助手，不十分钟自动 self，也不去点第三方按钮；显式 self 才请用户自己登录", async () => {
     await goto("http://chat.example.org/login");
     const first = await login({ site: "chat.example.org" }, "帮我看看聊天里有没有新消息");
-    expect(first.text).toBe(NO_FIELDS("http://chat.example.org/login"));
+    expect(first.text).toContain("当前页面（http://chat.example.org/login）上没有账号密码框，仅检测到第三方账号登录入口");
     expect(pending()).toHaveLength(0);
     const second = await login({ site: "chat.example.org" });
-    expect(second.text).toBe(SELF("chat.example.org"));
+    expect(second.text).toContain("页面状态未见变化");
+    expect(pending()).toHaveLength(0);
+    const explicitSelf = await login({ site: "chat.example.org", self: true });
+    expect(explicitSelf.text).toBe(OPENED("chat.example.org"));
     expect(pending()).toHaveLength(1);
     expect(pending().at(-1)).toMatchObject({ title: "需要登录：chat.example.org", options: [{ key: "A", label: "已登录" }] });
     await approve({ key: "A" });
@@ -1017,13 +1018,18 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(page.url()).toBe("http://chat.example.org/login");
   });
 
-  it("存了账号但页面上没有登录框（只有搜索框）：先回「没有登录框」，10 分钟内再来就出自己登录卡", async () => {
+  it("存了账号但页面上只有搜索框：两次都返回脱敏非登录状态（去查询参数），不十分钟自动 self；显式 self 才出自己登录卡", async () => {
     await goto("http://forum.example.net/about?search=1");
     const first = await login({ site: "forum.example.net" });
-    expect(first.text).toBe(NO_FIELDS("http://forum.example.net/about?search=1"));
+    expect(first.text).toContain("当前页面（http://forum.example.net/about）");
+    expect(first.text).not.toContain("?search=1");
+    expect(first.text).toContain("非登录业务表单");
     expect(pending()).toHaveLength(0);
     const second = await login({ site: "forum.example.net" });
-    expect(second.text).toBe(SELF("forum.example.net"));
+    expect(second.text).toContain("页面状态未见变化");
+    expect(pending()).toHaveLength(0);
+    const explicitSelf = await login({ site: "forum.example.net", self: true });
+    expect(explicitSelf.text).toBe(OPENED("forum.example.net"));
     expect(pending().at(-1)).toMatchObject({ title: "需要登录：forum.example.net", options: [{ key: "A", label: "已登录" }] });
     await approve({ key: "A" });
   });

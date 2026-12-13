@@ -828,6 +828,8 @@ function forEachFileLineChunked(
       pushDecoded(decoder.write(slice));
     }
 
+    // EOF 提前到达或读取期间文件增长，不能把这次扫描当作完整快照。
+    if (totalBytes !== st.size) return { complete: false, bytesRead: totalBytes };
     pushDecoded(decoder.end());
     if (pending.length > 0) {
       onLine(pending);
@@ -1415,8 +1417,10 @@ export function readLocalMemoryEntriesForMigration(
   const file = resolveSafeLocalMemoryFile(home, "MEMORY.md");
   if (!file) return { entries: [], incomplete: false };
 
+  // 两遍分别打开文件，只有字节一致时才能用首遍扫描的结构解释第二遍的条目。
+  const options = { maxBytes, computeSha256: true };
   const scanner = new DocumentStructureScanner();
-  const pass1 = forEachFileLineChunked(file, (line) => scanner.feed(line), { maxBytes });
+  const pass1 = forEachFileLineChunked(file, (line) => scanner.feed(line), options);
   if (!pass1.complete) {
     return {
       entries: [],
@@ -1427,8 +1431,8 @@ export function readLocalMemoryEntriesForMigration(
 
   const entries: ParsedLocalMemoryEntry[] = [];
   const emitter = new LocalMemoryEntryEmitter(scanner.result(), (entry) => entries.push(entry));
-  const pass2 = forEachFileLineChunked(file, (line) => emitter.feed(line), { maxBytes });
-  if (!pass2.complete) {
+  const pass2 = forEachFileLineChunked(file, (line) => emitter.feed(line), options);
+  if (!pass2.complete || pass2.sha256 !== pass1.sha256) {
     return {
       entries: [],
       incomplete: true,

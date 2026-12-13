@@ -10,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1413,6 +1414,52 @@ describe("本地记忆迁入预检与记账", () => {
     const migrate = () => app.request("/api/memory/kioku/migrate-local", { method: "POST", headers: { cookie } });
     return { hob, dir, ledger, select, creates, summary, migrate };
   }
+
+  it.each(["两遍间等长改写", "首遍短读", "第二遍短读"])("MEMORY.md %s 时导入前中止，稳定重试只迁入有效条目", async (scenario) => {
+    const { hob, dir, ledger, creates, summary, migrate } = await migrationFixture();
+    const file = join(dir, "MEMORY.md");
+    const current = [
+      "## Imported Insights",
+      "- 有效条目 <!-- m:id=mem_1;c=2026-10-01;status=active -->",
+      "- 已作废条目 <!-- m:id=mem_2;c=2026-10-01;status=superseded -->",
+    ].join("\n");
+    const stamp = "<!-- 2026-10-01 01:02:03 [test] -->\n";
+    const legacy = stamp.padEnd(Buffer.byteLength(current), "x");
+    const fs = await import("node:fs");
+    const original = fs.default.fstatSync;
+    // 只在合成文件上模拟两遍间格式转换，或 fstat 后文件缩短至同一份有效正文。
+    async function duringChange<T>(action: () => Promise<T>) {
+      const swap = scenario === "两遍间等长改写";
+      const pass = scenario === "首遍短读" ? 1 : 2;
+      writeFileSync(file, swap ? legacy : current);
+      const { ino, dev } = statSync(file);
+      let reads = 0;
+      fs.default.fstatSync = ((fd, options) => {
+        const st = original(fd, options);
+        if (st.ino === ino && st.dev === dev && ++reads === pass) {
+          if (swap) writeFileSync(file, current);
+          else st.size += 1;
+        }
+        return st;
+      }) as typeof original;
+      syncBuiltinESMExports();
+      try { return await action(); }
+      finally { fs.default.fstatSync = original; syncBuiltinESMExports(); }
+    }
+    try {
+      const before = await duringChange(summary);
+      const res = await duringChange(migrate);
+      expect({ before, status: res.status, creates }).toMatchObject({
+        before: { incomplete: true, incompleteCode: "memory_read_failed" }, status: 400, creates: [],
+      });
+      expect(existsSync(ledger)).toBe(false);
+      expect(await (await migrate()).json()).toMatchObject({ imported: 1, failed: 0 });
+      expect(await (await migrate()).json()).toMatchObject({ imported: 0, skipped: 1 });
+      expect(creates).toEqual([{ dest: destA, content: "有效条目" }]);
+    } finally {
+      hob.close();
+    }
+  });
 
   it("相同 ID 的不同正文按目标各导入一次，不合并同文不同来源，恢复旧版不重复导入", async () => {
     const { hob, dir, select, creates, summary, migrate } = await migrationFixture();

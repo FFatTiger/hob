@@ -1822,6 +1822,9 @@ export type KiokuDevicePollResult =
 
 /** POST /api/memory/kioku/migrate-local：将本地 MEMORY.md 幂等迁入 Kioku 的结果。 */
 export interface LocalMemoryMigrateResult {
+  /** 变更时进度和 localMemory 仍属于原目标，刷新配置后才能发起下一批。 */
+  stopReason?: "configuration_changed";
+  unattempted?: number;
   total: number;
   imported: number;
   skipped: number;

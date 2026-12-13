@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -1414,6 +1414,152 @@ describe("本地记忆迁入预检与记账", () => {
     const migrate = () => app.request("/api/memory/kioku/migrate-local", { method: "POST", headers: { cookie } });
     return { hob, dir, ledger, select, creates, summary, migrate };
   }
+
+  it.each(["换地址", "同址换凭据", "撤销配置", "变为只读", "最后一条响应时切换"])("迁入中途%s，按实际接收方记账并停止后续写入", async (scenario) => {
+    const keys = [randomUUID(), randomUUID()];
+    const env: NodeJS.ProcessEnv = { HOB_KIOKU_URL: destA, HOB_KIOKU_API_KEY: keys[0] };
+    const sent: string[] = [];
+    let writable = true;
+    let change = true;
+    const last = scenario === "最后一条响应时切换";
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      if (url.endsWith("/v1/health")) return Response.json({ status: "ok", api: 3 });
+      if (url.endsWith("/v1/whoami")) return Response.json(makeWhoAmI({ canWrite: writable }));
+      const rpc = JSON.parse(String(init.body));
+      const account = keys.findIndex((key) => new Headers(init.headers).get("authorization") === `Bearer ${key}`);
+      sent.push(`${new URL(url).origin}/${account}/${rpc.params.arguments.content}`);
+      if (change && sent.length === (last ? 2 : 1)) {
+        change = false;
+        if (scenario === "变为只读") {
+          writable = false;
+          await service.probe({});
+        } else if (scenario === "撤销配置") {
+          delete env.HOB_KIOKU_API_KEY;
+        } else {
+          env.HOB_KIOKU_URL = scenario === "同址换凭据" ? destA : destB;
+          env.HOB_KIOKU_API_KEY = keys[1];
+        }
+      }
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [] } });
+    };
+    const hob = makeHob({}, { memory: "kioku", env, fetchImpl: fetchImpl as typeof fetch });
+    const service = (hob.runtime.memory.get("kioku") as KiokuMemoryAdapter).service!;
+    try {
+      const dir = join(hob.home, "system", "memory");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "MEMORY.md"), "## Notes\n- 条目一 <!-- m:id=mem_s1 -->\n- 条目二 <!-- m:id=mem_s2 -->\n");
+      const { app, cookie } = await signedIn(hob);
+      const migrate = async () => {
+        const res = await app.request("/api/memory/kioku/migrate-local", { method: "POST", headers: { cookie } });
+        expect(res.status).toBe(200);
+        return await res.json() as LocalMemoryMigrateResult;
+      };
+      const first = await migrate();
+      expect(sent).toEqual(last ? [`${destA}/0/条目一`, `${destA}/0/条目二`] : [`${destA}/0/条目一`]);
+      expect(first).toMatchObject({
+        total: 2, imported: last ? 2 : 1, skipped: 0, failed: 0, unattempted: last ? 0 : 1,
+        stopReason: "configuration_changed", localMemory: { migratedCount: last ? 2 : 1, remainingCount: last ? 0 : 1 },
+      });
+      const ledger = readFileSync(join(hob.home, "system", "kioku", "migrated-local.json"), "utf8");
+      expect(JSON.parse(ledger).items.map((i: { baseUrl: string }) => i.baseUrl)).toEqual(last ? [destA, destA] : [destA]);
+      for (const key of keys) {
+        expect((ledger + JSON.stringify(first)).includes(key)).toBe(false);
+        expect(ledger.includes(createHash("sha256").update(key).digest("hex"))).toBe(false);
+      }
+      if (env.HOB_KIOKU_API_KEY === keys[1]) {
+        const config = await (await app.request("/api/memory", { headers: { cookie } })).json() as MemoryConfig;
+        expect(config.localMemory.remainingCount).toBe(2);
+        expect(await migrate()).toMatchObject({ imported: 2, skipped: 0 });
+        expect(await migrate()).toMatchObject({ imported: 0, skipped: 2 });
+        expect(sent.slice(-2)).toEqual([`${env.HOB_KIOKU_URL}/1/条目一`, `${env.HOB_KIOKU_URL}/1/条目二`]);
+      }
+      env.HOB_KIOKU_URL = destA;
+      env.HOB_KIOKU_API_KEY = keys[0];
+      if (!writable) { writable = true; await service.probe({}); }
+      sent.length = 0;
+      expect(await migrate()).toMatchObject({ imported: last ? 0 : 1, skipped: last ? 2 : 1 });
+      expect(await migrate()).toMatchObject({ imported: 0, skipped: 2 });
+      expect(sent).toEqual(last ? [] : [`${destA}/0/条目二`]);
+    } finally { hob.close(); }
+  });
+
+  it("发送前校验和 MCP 实际调用使用同一连接快照", async () => {
+    const home = tempDir();
+    const dir = join(home, "system", "memory");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "MEMORY.md"), "## Notes\n- 条目一 <!-- m:id=mem_s1 -->\n- 条目二 <!-- m:id=mem_s2 -->\n");
+    const keys = [randomUUID(), randomUUID()];
+    let reads = 0;
+    const env = {
+      HOB_KIOKU_URL: destA,
+      get HOB_KIOKU_API_KEY() {
+        // 第一次取批次快照，第二次校验第一条。校验返回后再解析配置就会串到 B。
+        if (++reads === 2) this.HOB_KIOKU_URL = destB;
+        return reads <= 2 ? keys[0] : keys[1];
+      },
+    };
+    const sent: string[] = [];
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      const account = keys.findIndex((key) => new Headers(init.headers).get("authorization") === `Bearer ${key}`);
+      sent.push(`${new URL(url).origin}/${account}`);
+      return Response.json({ jsonrpc: "2.0", id: JSON.parse(String(init.body)).id, result: { content: [] } });
+    };
+    const service = new KiokuService({ home, env, fetchImpl: fetchImpl as typeof fetch });
+    expect(await service.importLocalMemoryToKioku()).toMatchObject({ imported: 1, unattempted: 1, stopReason: "configuration_changed" });
+    expect(sent).toEqual([`${destA}/0`]);
+  });
+
+  it("单飞中的旧账、写入失败和配置变化分别计数，恢复后只重试未成功的条目", async () => {
+    const home = tempDir();
+    const env = { HOB_KIOKU_URL: destA, HOB_KIOKU_API_KEY: randomUUID() };
+    const dir = join(home, "system", "memory");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(home, "system", "kioku"), { recursive: true });
+    writeFileSync(join(dir, "MEMORY.md"), ["一", "二", "三", "四"].map((s) => `- ${s} <!-- m:id=mem_${s} -->`).join("\n"));
+    const hash = createHash("sha256").update("四").digest("hex");
+    writeFileSync(join(home, "system", "kioku", "migrated-local.json"), JSON.stringify({
+      version: 1, items: [{ hash, baseUrl: destA, entryKey: "id:mem_四" }],
+    }));
+    const sent: string[] = [];
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      const rpc = JSON.parse(String(init.body));
+      sent.push(rpc.params.arguments.content);
+      if (sent.length === 2) env.HOB_KIOKU_URL = destB;
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { isError: sent.length === 1, content: [] } });
+    };
+    const service = new KiokuService({ home, env, fetchImpl: fetchImpl as typeof fetch });
+    const [a, b] = await Promise.all([service.importLocalMemoryToKioku(), service.importLocalMemoryToKioku()]);
+    expect(a).toEqual(b);
+    expect(a).toMatchObject({ total: 4, imported: 1, skipped: 1, failed: 1, unattempted: 1, stopReason: "configuration_changed" });
+    expect(sent).toEqual(["一", "二"]);
+    env.HOB_KIOKU_URL = destA;
+    expect(await service.importLocalMemoryToKioku()).toMatchObject({ imported: 2, skipped: 2, failed: 0 });
+    expect(sent).toEqual(["一", "二", "一", "三"]);
+  });
+
+  it("同址已确认账号 ID 时，换密钥复用本账号记录，另一同名账号独立计数", async () => {
+    const home = tempDir();
+    const dir = join(home, "system", "memory");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "MEMORY.md"), "一条记忆");
+    const env = { HOB_KIOKU_URL: destA, HOB_KIOKU_API_KEY: randomUUID() };
+    let accountId = "first";
+    let creates = 0;
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      if (url.endsWith("/v1/health")) return Response.json({ status: "ok", api: 3 });
+      if (url.endsWith("/v1/whoami")) return Response.json({ ...makeWhoAmI(), accountId });
+      creates += 1;
+      return Response.json({ jsonrpc: "2.0", id: JSON.parse(String(init.body)).id, result: { content: [] } });
+    };
+    const service = new KiokuService({ home, env, fetchImpl: fetchImpl as typeof fetch });
+    for (const [id, imported] of [["first", 1], ["first", 0], ["second", 1], ["first", 0]] as const) {
+      accountId = id;
+      env.HOB_KIOKU_API_KEY = randomUUID();
+      expect((await service.probe({})).ok).toBe(true);
+      expect(await service.importLocalMemoryToKioku()).toMatchObject({ imported });
+    }
+    expect(creates).toBe(2);
+  });
 
   it.each(["两遍间等长改写", "首遍短读", "第二遍短读"])("MEMORY.md %s 时导入前中止，稳定重试只迁入有效条目", async (scenario) => {
     const { hob, dir, ledger, creates, summary, migrate } = await migrationFixture();

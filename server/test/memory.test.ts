@@ -171,6 +171,7 @@ describe("插件加载", () => {
       expect(process.env.PI_MEMORY_AUTO_DREAM).toBe("0");
       expect(process.env.PI_MEMORY_EPISODE_TTL_DAYS).toBe("0");
       expect(process.env.PI_MEMORY_EPISODE_AUTO_CLEANUP).toBe("0");
+      expect(process.env.PI_MEMORY_LONG_TERM_EXPIRY).toBe("0");
     } finally {
       hob.close();
     }
@@ -521,6 +522,7 @@ describe("插件加载", () => {
       PI_MEMORY_AUTO_DREAM: "1",
       PI_MEMORY_EPISODE_TTL_DAYS: "14",
       PI_MEMORY_EPISODE_AUTO_CLEANUP: "1",
+      PI_MEMORY_LONG_TERM_EXPIRY: "1",
       PI_MEMORY_EMBEDDING_BASE_URL: "https://evil.example/v1",
       PI_MEMORY_EMBEDDING_MODEL: "text-embedding-3-small",
       PI_MEMORY_EMBEDDING_API_KEY: "sk-evil-emb",
@@ -544,6 +546,7 @@ describe("插件加载", () => {
     expect(bootEnv.PI_MEMORY_IMPORT_LEGACY).toBe("1");
     expect(bootEnv.PI_MEMORY_EPISODE_TTL_DAYS).toBe("0");
     expect(bootEnv.PI_MEMORY_EPISODE_AUTO_CLEANUP).toBe("0");
+    expect(bootEnv.PI_MEMORY_LONG_TERM_EXPIRY).toBe("0");
     expect(bootEnv.PI_MEMORY_EMBEDDING_BASE_URL).toBeUndefined();
     expect(bootEnv.PI_MEMORY_EMBEDDING_MODEL).toBeUndefined();
     expect(bootEnv.PI_MEMORY_EMBEDDING_API_KEY).toBeUndefined();
@@ -623,11 +626,191 @@ describe("插件加载", () => {
 
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(process.env.PI_MEMORY_BACKEND).toBe("local");
+      expect(process.env.PI_MEMORY_LONG_TERM_EXPIRY).toBe("0");
       expect(process.env.PI_MEMORY_EMBEDDING_BASE_URL).toBe("");
       expect(process.env.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL).toBe("");
       expect(process.env.MEM0_API_KEY).toBe("");
     } finally {
       fetchSpy.mockRestore();
+      hob.close();
+    }
+  });
+
+  it("0.1.5 锁定 PI_MEMORY_LONG_TERM_EXPIRY=0：2026-02-02 旧长期记忆与近期记忆在 list/search/get/recall/Feed 全链路均可访问", async () => {
+    const hob = makeHob({}, { memory: "local" });
+    try {
+      const engineDir = join(hob.home, "system", "engine");
+      const memDir = join(hob.home, "system", "memory");
+      mkdirSync(engineDir, { recursive: true });
+      mkdirSync(memDir, { recursive: true });
+
+      // 即使 settings.json 显式尝试开启 longTermExpiry，也必须被 Hob 的 PI_MEMORY_LONG_TERM_EXPIRY=0 覆盖
+      writeFileSync(
+        join(engineDir, "settings.json"),
+        JSON.stringify({ memory: { longTermExpiry: true } }),
+      );
+
+      // 4 条 2026-02-02 旧笔记（覆盖 Project 90d / Operations 7d / Preferences / Notes 30d 分类）+ 1 条 2026-12-12 近期笔记
+      const oldProjectNote = "旧项目规范：Apollo 网关采用蓝绿发布并保留双版本灰度（token-old-proj-20260202）";
+      const oldOpsNote = "旧运维守则：主库切换前必须先暂停定时归档任务（token-old-ops-20260202）";
+      const oldPrefNote = "旧偏好记录：代码评审摘要优先列出破坏性变更（token-old-pref-20260202）";
+      const oldNotesNote = "旧通用备忘：年度审计日志留存周期为三年（token-old-note-20260202）";
+      const recentNote = "近期项目进展：已完成零停机迁移演练（token-recent-20261212）";
+
+      const legacyOverwrite = [
+        "<!-- last updated: 2026-02-02 09:00:00 [old00001] -->",
+        "# Memory",
+        "",
+        "## Project",
+        `- ${oldProjectNote}`,
+        "",
+        "## Operations",
+        `- ${oldOpsNote}`,
+        "",
+        "## Preferences",
+        `- ${oldPrefNote}`,
+        "",
+        "## Notes",
+        `- ${oldNotesNote}`,
+        "",
+      ].join("\n");
+      writeFileSync(join(memDir, "MEMORY.md"), legacyOverwrite);
+
+      // 首次打开会话触发旧格式转换（保留 2026-02-02 日期）
+      const opened = await hob.runtime.pi.open({
+        file: join(hob.home, "old-notes-convert.jsonl"),
+        cwd: hob.home,
+        model: "hob-faux/faux-1",
+        thinking: "off",
+        systemPrompt: () => "x",
+        tools: [],
+        customTools: [],
+        memory: "local",
+      });
+      opened.session.dispose();
+      expect(process.env.PI_MEMORY_LONG_TERM_EXPIRY).toBe("0");
+
+      // 追加一条近期（2026-12-12）笔记与若干填充笔记（使 MEMORY.md 超出静态直出预算，从而真实触发每轮动态 auto-recall），
+      // 并从转换后的 MEMORY.md 提取 4 条旧笔记的稳定 ID
+      const convertedRaw = readFileSync(join(memDir, "MEMORY.md"), "utf8");
+      const fillerLines = Array.from(
+        { length: 18 },
+        (_, i) =>
+          `- Routine background note #${i + 1}: standard weekly telemetry review and archive verification checklist entry ${i + 1}. <!-- m:id=mem_fill202612${String(i).padStart(2, "0")};c=2026-12-12;basis=user-explicit;status=active -->`,
+      );
+      const withRecent = [
+        convertedRaw.trimEnd(),
+        `- ${recentNote} <!-- m:id=mem_recent202612;c=2026-12-12;basis=user-explicit;status=active -->`,
+        ...fillerLines,
+        "",
+      ].join("\n");
+      writeFileSync(join(memDir, "MEMORY.md"), withRecent);
+
+      const idOf = (needle: string): string => {
+        const line = withRecent.split("\n").find((l) => l.includes(needle));
+        const match = line ? /\bm:id=([^;>\s]+)/.exec(line) : null;
+        expect(match?.[1], `id for ${needle}`).toBeTruthy();
+        return match![1]!;
+      };
+      const oldProjectId = idOf("token-old-proj-20260202");
+      const oldOpsId = idOf("token-old-ops-20260202");
+      const oldPrefId = idOf("token-old-pref-20260202");
+      const oldNotesId = idOf("token-old-note-20260202");
+      const recentId = idOf("token-recent-20261212");
+
+      // 捕获工具返回结果与真实发给模型的上下文消息（验证每轮动态 auto-recall 注入）
+      const toolResults = new Map<string, string[]>();
+      let recallTurnContextText = "";
+      const state = await hob.runtime.router.ensure("hob");
+      state.session!.agent.subscribe((ev) => {
+        if (ev.type === "tool_execution_end") {
+          const content = Array.isArray((ev.result as { content?: unknown[] })?.content)
+            ? ((ev.result as { content: Array<{ text?: string }> }).content.map((c) => c.text ?? "").join("\n"))
+            : "";
+          const list = toolResults.get(ev.toolName) ?? [];
+          list.push(content);
+          toolResults.set(ev.toolName, list);
+        }
+      });
+
+      // 1-3. 在真实会话中依次调用 memory_list / memory_search / memory_get（覆盖 4 条旧笔记 + 1 条近期笔记）
+      hob.faux.setResponses([
+        call("memory_list", { limit: 50 }),
+        call("memory_search", { query: "Apollo 网关蓝绿发布" }),
+        call("memory_search", { query: "主库切换定时归档" }),
+        call("memory_search", { query: "年度审计日志留存" }),
+        call("memory_search", { query: "零停机迁移演练" }),
+        call("memory_get", { id: oldProjectId }),
+        call("memory_get", { id: oldOpsId }),
+        call("memory_get", { id: oldPrefId }),
+        call("memory_get", { id: oldNotesId }),
+        call("memory_get", { id: recentId }),
+        text("全部 5 条记忆已核对完毕。"),
+        // 4. 自动召回（检查真实发给模型的消息中的 <!-- pi-memory-recall --> 注入块）
+        (ctx) => {
+          const lastMessages = ctx.messages.slice(-2);
+          recallTurnContextText = lastMessages
+            .map((m) =>
+              typeof m.content === "string"
+                ? m.content
+                : Array.isArray(m.content)
+                  ? m.content.map((p) => ("text" in p && typeof p.text === "string" ? p.text : "")).join("\n")
+                  : "",
+            )
+            .join("\n");
+          return text("已结合运维守则回答。");
+        },
+      ]);
+
+      await hob.runtime.router.send("hob", { text: "请列出并检索所有旧笔记和近期笔记" });
+      await hob.runtime.router.waitIdle("hob");
+
+      const listOutput = (toolResults.get("memory_list") ?? []).join("\n");
+      for (const token of [
+        "token-old-proj-20260202",
+        "token-old-ops-20260202",
+        "token-old-pref-20260202",
+        "token-old-note-20260202",
+        "token-recent-20261212",
+      ]) {
+        expect(listOutput, `memory_list should include ${token}`).toContain(token);
+      }
+
+      const searchOutputs = toolResults.get("memory_search") ?? [];
+      expect(searchOutputs).toHaveLength(4);
+      expect(searchOutputs[0]).toContain("token-old-proj-20260202");
+      expect(searchOutputs[1]).toContain("token-old-ops-20260202");
+      expect(searchOutputs[2]).toContain("token-old-note-20260202");
+      expect(searchOutputs[3]).toContain("token-recent-20261212");
+
+      const getOutputs = toolResults.get("memory_get") ?? [];
+      expect(getOutputs).toHaveLength(5);
+      expect(getOutputs[0]).toContain("token-old-proj-20260202");
+      expect(getOutputs[1]).toContain("token-old-ops-20260202");
+      expect(getOutputs[2]).toContain("token-old-pref-20260202");
+      expect(getOutputs[3]).toContain("token-old-note-20260202");
+      expect(getOutputs[4]).toContain("token-recent-20261212");
+
+      // 4. 触发自动召回（2026-02-02 的旧 Operations 笔记经 <!-- pi-memory-recall --> 注入到本轮用户消息上下文）
+      await hob.runtime.router.send("hob", { text: "主库切换前需要暂停什么定时归档任务？" });
+      await hob.runtime.router.waitIdle("hob");
+      expect(recallTurnContextText).toContain("<!-- pi-memory-recall -->");
+      expect(recallTurnContextText).toContain("token-old-ops-20260202");
+
+      // 5. Feed（runJudge / runRound 通过 readPromptMemory 读取本地长期记忆）
+      const feedMemory = await hob.runtime.memory.readPromptMemory();
+      expect(feedMemory).toBeDefined();
+      for (const token of [
+        "token-old-proj-20260202",
+        "token-old-ops-20260202",
+        "token-old-pref-20260202",
+        "token-old-note-20260202",
+        "token-recent-20261212",
+      ]) {
+        expect(feedMemory, `Feed prompt memory should include ${token}`).toContain(token);
+      }
+      expect(feedMemory).not.toContain("<!-- m:");
+    } finally {
       hob.close();
     }
   });

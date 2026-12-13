@@ -240,7 +240,9 @@ export function KiokuPanel({ config, selected, busy, setBusy, onConfig, onReload
     };
   }, [deviceFlow?.id, deviceFlow?.status, deviceFlow?.pollTick, deviceFlow?.interval, deviceFlow?.expiresAt]);
 
-  const showMigrate = config.kioku.configured && (config.localMemory.remainingCount > 0 || migrateResult !== null);
+  const showMigrate =
+    config.kioku.configured &&
+    (config.localMemory.remainingCount > 0 || config.localMemory.incomplete === true || migrateResult !== null);
 
   const handleMigrated = (result: LocalMemoryMigrateResult) => {
     setMigrateResult(result);

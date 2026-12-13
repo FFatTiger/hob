@@ -27,7 +27,8 @@ export function LocalMigrateCard({
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const readOnly = canWrite === false;
-  const disabled = migrating || busy || readOnly || localMemory.remainingCount <= 0;
+  const incomplete = localMemory.incomplete === true;
+  const disabled = migrating || busy || readOnly || incomplete || localMemory.remainingCount <= 0;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -58,14 +59,16 @@ export function LocalMigrateCard({
       <div className="lbl">{t("导入本地记忆")}</div>
       <div className="formcard">
         <div className="sline">
-          {localMemory.remainingCount > 0
-            ? t("本地 MEMORY.md 共 {n} 条记忆，尚有 {remaining} 条未导入到 Kioku。", {
-                n: localMemory.entryCount,
-                remaining: localMemory.remainingCount,
-              })
-            : t("本地 MEMORY.md 共 {n} 条记忆，已全部导入到 Kioku。", {
-                n: localMemory.entryCount,
-              })}
+          {incomplete
+            ? localMemory.incompleteReason || t("本地 MEMORY.md 读取不完整，暂时无法导入到 Kioku。")
+            : localMemory.remainingCount > 0
+              ? t("本地 MEMORY.md 共 {n} 条记忆，尚有 {remaining} 条未导入到 Kioku。", {
+                  n: localMemory.entryCount,
+                  remaining: localMemory.remainingCount,
+                })
+              : t("本地 MEMORY.md 共 {n} 条记忆，已全部导入到 Kioku。", {
+                  n: localMemory.entryCount,
+                })}
         </div>
         <div className="note">{t("原本地 MEMORY.md 会永久只读保留，随时可切回本地记忆。")}</div>
         <div className="ctl">

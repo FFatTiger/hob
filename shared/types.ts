@@ -1695,6 +1695,8 @@ export interface LocalMemorySummary {
   entryCount: number;
   migratedCount: number;
   remainingCount: number;
+  incomplete?: boolean;
+  incompleteReason?: string;
 }
 
 /** GET /api/memory：记忆提供者 + Lore / Kioku 连接状态 + 本地记忆摘要。 */

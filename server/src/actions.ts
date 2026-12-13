@@ -5,21 +5,27 @@ import { faceById } from "../../shared/faces.ts";
 import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
-import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
+import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
+import { cardIsQuickChoice } from "../../shared/inline-cards.ts";
 import { newId, slugify } from "./ids.ts";
-import { placeOf } from "./place.ts";
+import { placeOf, sessionKey } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
-import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
-import { candidateId, fillCandidate, fillLoginPage, hideSecrets, MAX_LOGIN_NOTES, rememberAutoLogin, savedUriFor, siteNameOf } from "./login.ts";
+import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, validateCard, type PluginCardSettlement } from "./cards.ts";
+import { desktopProfile } from "./desktop-tools.ts";
+import { DesktopScreenError } from "./desktop-screens.ts";
+import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
+import { disposePasskeySessionByKey, type PasskeyOutcome } from "./passkey.ts";
+import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
 import { answerAppReleaseApproval } from "./app-publish.ts";
 import { setTopicRule } from "./topic-config.ts";
+import { redactDesktopProxySecrets } from "./desktop-proxy.ts";
 import { saveSecretField } from "./settings-areas.ts";
 
 export interface ActionResult {
@@ -47,6 +53,17 @@ function isValidTime(value: string): boolean {
   const hour = Number(match[1]);
   const minute = Number(match[2]);
   return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+
+function isValidDateTime(value: string): boolean {
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!match) return false;
+  if (!isValidDate(match[1]!) || !isValidTime(match[2]!)) return false;
+  if (match[3] !== undefined) {
+    const sec = Number(match[3]);
+    if (sec < 0 || sec > 59) return false;
+  }
+  return true;
 }
 
 /** 一张卡问了几个问题时的答案：每个问题都要有，缺一个就不收。 */
@@ -160,14 +177,78 @@ function cardValue(value: unknown): string {
   return String(value);
 }
 
+const CUSTOM_OPTION_VALUE = "__custom__";
+
+function cardDefaultValues(card: CardRecord): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const element of cardElements(card)) {
+    const raw = element as unknown as Record<string, unknown>;
+    if (typeof raw.name !== "string" || !raw.name) continue;
+    if (element.tag === "input" && raw.default_value !== undefined) values[raw.name] = raw.default_value;
+    else if (element.tag === "select_static" && raw.initial_option !== undefined) values[raw.name] = raw.initial_option;
+    else if (element.tag === "multi_select_static" && Array.isArray(raw.initial_options)) values[raw.name] = [...raw.initial_options];
+    else if (["date_picker", "picker_time", "picker_datetime"].includes(element.tag)) {
+      const init = raw.initial_date ?? raw.initial_time ?? raw.initial_datetime;
+      if (init !== undefined) values[raw.name] = init;
+    } else if (element.tag === "checker" && raw.checked !== undefined) values[raw.name] = raw.checked;
+  }
+  return values;
+}
+
+function dynamicCodeFence(text: string): string {
+  let maxRun = 2;
+  for (const match of text.matchAll(/`+/g)) {
+    if (match[0].length > maxRun) maxRun = match[0].length;
+  }
+  return "`".repeat(maxRun + 1);
+}
+
+/** 格式化可能包含多行的字段值：单行直接返回，多行用自适应长度的代码围栏独立成块，避免与说明文字混在一起。 */
+export function formatBoundedCardValue(value: string, indent = "  "): { multiline: boolean; text: string } {
+  const normalized = value.replace(/\r\n?/g, "\n");
+  if (!normalized.includes("\n")) return { multiline: false, text: normalized };
+  const fence = dynamicCodeFence(normalized);
+  const body = normalized.split("\n").map((line) => `${indent}${line}`).join("\n");
+  return { multiline: true, text: `\n${indent}${fence}text\n${body}\n${indent}${fence}` };
+}
+
+/** 单选切回预设项后，清除遗留的 __custom 旧文字，避免进入草稿同步、结果快照或回执。 */
+function pruneStaleCustomValues(card: CardRecord, values: Record<string, unknown>, editedAt?: Record<string, string>): boolean {
+  let removed = false;
+  for (const element of cardElements(card)) {
+    if (element.tag !== "select_static" || !element.allow_custom || typeof element.name !== "string" || !element.name) continue;
+    const customKey = `${element.name}__custom`;
+    if (values[element.name] !== CUSTOM_OPTION_VALUE) {
+      if (Object.prototype.hasOwnProperty.call(values, customKey)) {
+        delete values[customKey];
+        removed = true;
+      }
+      if (editedAt && Object.prototype.hasOwnProperty.call(editedAt, customKey)) {
+        delete editedAt[customKey];
+      }
+    }
+  }
+  return removed;
+}
+
 function cardFormFields(card: CardRecord, values: Record<string, unknown>): string[] {
   return cardElements(card)
     .filter((element) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag))
     .flatMap((element) => {
       const raw = element as unknown as { name?: unknown; label?: unknown; text?: unknown };
       if (typeof raw.name !== "string" || !raw.name) return [];
-      const label = cardText(raw.label) || cardText(raw.text) || raw.name;
-      return [`- ${label}：${cardValue(values[raw.name])}`];
+      const label = (cardText(raw.label) || cardText(raw.text) || raw.name).replace(/[\r\n]+/g, " ");
+      const val = values[raw.name];
+      let rendered: string;
+      if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
+        rendered = cardValue(values[`${raw.name}__custom`]);
+      } else if (["select_static", "multi_select_static", "overflow"].includes(element.tag) && val !== undefined && val !== null && val !== "") {
+        rendered = cardOption(card, raw.name, val);
+      } else {
+        rendered = cardValue(val);
+      }
+      const bounded = formatBoundedCardValue(rendered, "  ");
+      return [bounded.multiline ? `- ${label}：${bounded.text}` : `- ${label}：${bounded.text}`];
     });
 }
 
@@ -228,11 +309,15 @@ function pluginCard(value: unknown): { card?: CardRecord["card"]; unsupported?: 
   return { card, unsupported: validation.value.unsupportedCount };
 }
 
+function nextCardVersion(record: CardRecord): number {
+  return (record.version ?? 0) + 1;
+}
+
 /** 把一张还开着的插件卡结算掉：锁成 done，写上结果或作废原因，推给界面。已经不是 open 的（用户刚答过）不动。 */
 export function settlePluginCard(runtime: HobRuntime, cardId: string, settlement: PluginCardSettlement): CardRecord | undefined {
   const current = runtime.store.card(cardId);
   if (!current || current.status !== "open") return undefined;
-  let next: CardRecord = { ...current, status: "done", updatedAt: new Date().toISOString() };
+  let next: CardRecord = { ...current, status: "done", version: nextCardVersion(current), updatedAt: new Date().toISOString() };
   if ("result" in settlement) {
     delete next.feedback;
     next.result = settlement.result;
@@ -259,6 +344,38 @@ export function retirePluginCards(runtime: HobRuntime, pluginId: string, reason?
 }
 
 const pluginCardCalls = new WeakMap<HobRuntime, Set<string>>();
+/** 记录每张卡最近若干次 PATCH 版本对应的 clientId，用于区分本页在途保存与其他设备的改动。 */
+const cardPatchClients = new WeakMap<HobRuntime, Map<string, Array<{ version: number; clientId?: string }>>>();
+
+function recordCardPatchClient(runtime: HobRuntime, cardId: string, version: number, clientId?: string): void {
+  let byCard = cardPatchClients.get(runtime);
+  if (!byCard) {
+    byCard = new Map();
+    cardPatchClients.set(runtime, byCard);
+  }
+  const list = byCard.get(cardId) ?? [];
+  list.push({ version, ...(clientId ? { clientId } : {}) });
+  if (list.length > 20) list.splice(0, list.length - 20);
+  byCard.set(cardId, list);
+}
+
+function versionsOnlyFromSameClient(runtime: HobRuntime, cardId: string, fromVersion: number, toVersion: number, clientId?: string): boolean {
+  if (!clientId || fromVersion >= toVersion) return false;
+  const list = cardPatchClients.get(runtime)?.get(cardId);
+  if (!list?.length) return false;
+  for (let ver = fromVersion + 1; ver <= toVersion; ver += 1) {
+    const entry = list.find((item) => item.version === ver);
+    if (!entry || entry.clientId !== clientId) return false;
+  }
+  return true;
+}
+
+function publicCardRecord(record: CardRecord): CardRecord {
+  if (!record.pendingDelivery) return record;
+  const copy = { ...record };
+  delete copy.pendingDelivery;
+  return copy;
+}
 
 async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: CardActionRequest): Promise<ActionResult> {
   const plugin = record.plugin;
@@ -270,7 +387,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
       return { status: 409, body: { error, card: settlePluginCard(runtime, record.id, { unavailable: error }) } };
     }
     if (!outcome.ok) {
-      const next: CardRecord = { ...record, feedback: { errors: outcome.errors }, updatedAt: new Date().toISOString() };
+      const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: outcome.errors }, updatedAt: new Date().toISOString() };
       runtime.store.saveCard(next);
       runtime.bus.emit({ type: "card", card: next });
       return { status: 200, body: { card: next } };
@@ -283,7 +400,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   const service = runtime.plugins.states(pluginId).find((item) => item.name === plugin.service);
   const unavailable = t("{plugin} 现在用不了", { plugin: plugin.pluginName });
   if (!installed?.enabled || !service || !["connected", "idle", "connecting"].includes(service.status)) {
-    const next = { ...record, feedback: { unavailable }, updatedAt: new Date().toISOString() };
+    const next = { ...record, version: nextCardVersion(record), feedback: { unavailable }, updatedAt: new Date().toISOString() };
     runtime.store.saveCard(next);
     runtime.bus.emit({ type: "card", card: next });
     return { status: 409, body: { error: unavailable, card: next } };
@@ -292,7 +409,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   pluginCardCalls.set(runtime, calls);
   if (record.processing || calls.has(record.id)) return { status: 409, body: { error: t("这张卡正在处理中") } };
   calls.add(record.id);
-  const processing: CardRecord = { ...record, processing: true, updatedAt: new Date().toISOString() };
+  const processing: CardRecord = { ...record, version: nextCardVersion(record), processing: true, updatedAt: new Date().toISOString() };
   runtime.store.saveCard(processing);
   runtime.bus.emit({ type: "card", card: processing });
   const action = { ...(input.action as Record<string, unknown>), ...(input.form_value ? { form_value: input.form_value } : {}) } as Record<string, unknown>;
@@ -322,7 +439,8 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     const nextPlugin = nextCard.config && recordObject(nextCard.config) && typeof nextCard.config.callback_tool === "string"
       ? { ...plugin, callbackTool: nextCard.config.callback_tool }
       : plugin;
-    const next: CardRecord = { ...record, card: nextCard, plugin: nextPlugin, updatedAt: new Date().toISOString() };
+    const latest = runtime.store.card(record.id) ?? processing;
+    const next: CardRecord = { ...record, card: nextCard, plugin: nextPlugin, version: nextCardVersion(latest), updatedAt: new Date().toISOString() };
     if (Object.keys(feedback).length) next.feedback = feedback;
     else delete next.feedback;
     runtime.store.saveCard(next);
@@ -332,7 +450,8 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     return { status: 200, body: { card: next } };
   } catch (error) {
     const message = redact(error instanceof Error ? error.message : String(error));
-    const next: CardRecord = { ...record, feedback: { toast: { type: "error", content: message } }, updatedAt: new Date().toISOString() };
+    const latest = runtime.store.card(record.id) ?? processing;
+    const next: CardRecord = { ...record, version: nextCardVersion(latest), feedback: { toast: { type: "error", content: message } }, updatedAt: new Date().toISOString() };
     runtime.store.saveCard(next);
     runtime.bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -341,7 +460,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     calls.delete(record.id);
     const current = runtime.store.card(record.id);
     if (current?.processing) {
-      const cleared = { ...current };
+      const cleared: CardRecord = { ...current, version: nextCardVersion(current), updatedAt: new Date().toISOString() };
       delete cleared.processing;
       runtime.store.saveCard(cleared);
       runtime.bus.emit({ type: "card", card: cleared });
@@ -349,51 +468,381 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   }
 }
 
-/** 用户操作助手发的卡片：锁卡、保存结果，并以事件消息回到原来的助手。 */
+export function cardFieldLabel(card: CardRecord, name: string): string {
+  if (name.endsWith("__custom")) {
+    const base = name.slice(0, -8);
+    const label = cardField(card, base)?.label ?? base;
+    return `${label}（自定义）`;
+  }
+  return cardField(card, name)?.label ?? name;
+}
+
+export function formatCardFieldValue(card: CardRecord, name: string, value: unknown): string {
+  const element = cardField(card, name)?.element;
+  if (element && ["select_static", "multi_select_static", "overflow"].includes(element.tag)) {
+    return cardOption(card, name, value);
+  }
+  return cardValue(value);
+}
+
+function isFieldValueEmpty(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+function validateCardFieldValue(card: CardRecord, name: string, value: unknown, options: { strict?: boolean } = {}): string | undefined {
+  const strict = Boolean(options.strict);
+  if (name.endsWith("__custom")) {
+    const baseName = name.slice(0, -8);
+    const base = cardField(card, baseName)?.element;
+    if (!base || base.tag !== "select_static" || !base.allow_custom) return `卡片字段「${name}」不存在`;
+    if (typeof value !== "string") return `卡片字段「${name}」的值无效`;
+    return undefined;
+  }
+  const element = cardField(card, name)?.element;
+  if (!element) return `卡片字段「${name}」不存在`;
+  switch (element.tag) {
+    case "checker":
+      if (typeof value !== "boolean") return `卡片字段「${name}」需要布尔值`;
+      return undefined;
+    case "multi_select_static": {
+      if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return `卡片字段「${name}」需要字符串数组`;
+      const allowed = new Set(element.options.map((opt) => opt.value));
+      for (const item of value) {
+        if (!allowed.has(item)) return `卡片字段「${name}」包含无效选项：${item}`;
+      }
+      if (strict && element.required && value.length === 0) return `卡片字段「${name}」是必填项`;
+      return undefined;
+    }
+    case "select_static":
+    case "overflow": {
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") {
+        if (strict && element.tag === "select_static" && element.required) return `卡片字段「${name}」是必填项`;
+        return undefined;
+      }
+      if (value === CUSTOM_OPTION_VALUE) {
+        if (element.tag === "select_static" && element.allow_custom) return undefined;
+        return `卡片字段「${name}」不支持自定义选项`;
+      }
+      if (!element.options.some((opt) => opt.value === value)) {
+        return `卡片字段「${name}」没有这个选项：${value}`;
+      }
+      return undefined;
+    }
+    case "date_picker":
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidDate(value)) return `卡片字段「${name}」需要有效日期（YYYY-MM-DD）`;
+      return undefined;
+    case "picker_time":
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidTime(value)) return `卡片字段「${name}」需要有效时间（HH:MM）`;
+      return undefined;
+    case "picker_datetime":
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidDateTime(value)) return `卡片字段「${name}」需要有效日期时间`;
+      return undefined;
+    case "input":
+      if (element.input_type === "number") {
+        if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+        let num: number;
+        if (typeof value === "number") num = value;
+        else if (typeof value === "string" && value.trim() !== "") num = Number(value);
+        else return `卡片字段「${name}」需要数字`;
+        if (!Number.isFinite(num)) return `卡片字段「${name}」需要数字`;
+        if (element.min !== undefined && num < element.min) return `卡片字段「${name}」不能小于 ${element.min}`;
+        if (element.max !== undefined && num > element.max) return `卡片字段「${name}」不能大于 ${element.max}`;
+        return undefined;
+      }
+      if (typeof value !== "string") return `卡片字段「${name}」的值无效`;
+      if (value.trim() === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (element.max_length !== undefined && [...value].length > element.max_length) {
+        return `卡片字段「${name}」最多 ${element.max_length} 个字`;
+      }
+      if (strict && element.min_length !== undefined && [...value].length < element.min_length) {
+        return `卡片字段「${name}」至少 ${element.min_length} 个字`;
+      }
+      return undefined;
+    default:
+      return `卡片字段「${name}」不支持修改`;
+  }
+}
+
+function validateCardSubmitRequired(record: CardRecord, combined: Record<string, unknown>): string | undefined {
+  for (const element of cardElements(record)) {
+    const raw = element as unknown as { name?: unknown; required?: boolean };
+    if (typeof raw.name !== "string" || !raw.name) continue;
+    const name = raw.name;
+    const val = combined[name];
+    if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
+      if (raw.required && isFieldValueEmpty(combined[`${name}__custom`])) {
+        return `卡片字段「${name}」需要填写自定义内容`;
+      }
+    }
+    if (val === undefined) {
+      if (raw.required) return `卡片字段「${name}」是必填项`;
+      continue;
+    }
+    const err = validateCardFieldValue(record, name, val, { strict: true });
+    if (err) return err;
+  }
+  return undefined;
+}
+
+function jsonByteLength(value: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+function checkFieldByteLimit(name: string, value: unknown): string | undefined {
+  if (jsonByteLength(value) > MAX_CARD_FIELD_BYTES) {
+    return `卡片字段「${name}」内容不能超过 ${MAX_CARD_FIELD_BYTES} 字节`;
+  }
+  return undefined;
+}
+
+/** 保存助手卡片的字段值：只存值并同步给其他设备，不叫醒模型。 */
+export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardValuesRequest): ActionResult {
+  const { store, bus } = runtime;
+  const record = store.card(cardId);
+  if (!record) return { status: 404, body: { error: "卡片不存在" } };
+  if (record.owner.type !== "assistant" || record.secret) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
+  if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
+  if (!input || !recordObject(input.values)) return { status: 400, body: { error: "卡片字段值无效" } };
+  if (jsonByteLength(input) > MAX_CARD_VALUES_BODY_BYTES) {
+    return { status: 413, body: { error: `卡片存值请求不能超过 ${MAX_CARD_VALUES_BODY_BYTES} 字节` } };
+  }
+
+  const entries = Object.entries(input.values);
+  for (const [name, value] of entries) {
+    const sizeErr = checkFieldByteLimit(name, value);
+    if (sizeErr) return { status: 413, body: { error: sizeErr } };
+    const error = validateCardFieldValue(record, name, value);
+    if (error) return { status: 400, body: { error } };
+  }
+
+  const now = new Date().toISOString();
+  const defaults = cardDefaultValues(record);
+  const prevValues = record.values ?? {};
+  const nextValues: Record<string, unknown> = { ...prevValues };
+  const nextEditedAt: Record<string, string> = { ...(record.valuesEditedAt ?? {}) };
+  let changed = false;
+  for (const [name, value] of entries) {
+    const effectivePrev = Object.prototype.hasOwnProperty.call(prevValues, name) ? prevValues[name] : defaults[name];
+    if (JSON.stringify(effectivePrev) !== JSON.stringify(value)) {
+      nextValues[name] = value;
+      nextEditedAt[name] = now;
+      changed = true;
+    }
+  }
+  if (pruneStaleCustomValues(record, nextValues, nextEditedAt)) changed = true;
+  if (!changed) return { status: 200, body: { card: record } };
+
+  const updated: CardRecord = {
+    ...record,
+    version: nextCardVersion(record),
+    values: nextValues,
+    valuesUpdatedAt: now,
+    valuesEditedAt: nextEditedAt,
+    updatedAt: now,
+  };
+  if (jsonByteLength(updated) > MAX_CARD_RECORD_BYTES) {
+    return { status: 413, body: { error: `卡片记录总大小不能超过 ${MAX_CARD_RECORD_BYTES} 字节` } };
+  }
+  store.saveCard(updated);
+  recordCardPatchClient(runtime, cardId, updated.version!, typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined);
+  bus.emit({ type: "card", card: updated });
+  return { status: 200, body: { card: updated } };
+}
+
+/** 解析一次助手卡点击对应的动作描述：优先按 action_id 精确命中，旧请求按动作名、element_id 或唯一按钮文字匹配。 */
+function resolveCardAction(record: CardRecord, input: CardActionRequest): CardActionDescriptor | undefined {
+  const actions = record.actions ?? describeCardActions(record.card);
+  const action = input.action;
+  const requestedId = typeof input.action_id === "string" && input.action_id.trim()
+    ? input.action_id.trim()
+    : typeof action.action_id === "string" && action.action_id.trim()
+      ? action.action_id.trim()
+      : undefined;
+  if (requestedId) return actions.find((item) => item.id === requestedId);
+
+  const tag = typeof action.tag === "string" ? action.tag : "";
+  if (tag === "button") {
+    const buttons = actions.filter((item) => item.kind === "button");
+    if (!buttons.length) return undefined;
+    const actionName = typeof action.action === "string" && action.action.trim() ? action.action.trim() : undefined;
+    const elementId = typeof action.element_id === "string" && action.element_id.trim() ? action.element_id.trim() : undefined;
+    const buttonText = typeof input.button_text === "string" && input.button_text.trim()
+      ? input.button_text.trim()
+      : typeof action.text === "string" && action.text.trim()
+        ? action.text.trim()
+        : undefined;
+    let matches = buttons;
+    if (elementId) matches = matches.filter((item) => item.elementId === elementId);
+    if (actionName) matches = matches.filter((item) => item.actionName === actionName);
+    if (buttonText) matches = matches.filter((item) => item.label === buttonText);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  if (tag === "select_static") {
+    const name = typeof action.name === "string" ? action.name : undefined;
+    const rawValue = action.option ?? action.value;
+    if (typeof rawValue !== "string") return undefined;
+    return actions.find((item) => item.kind === "choice" && (!name || item.fieldName === name) && item.optionValue === rawValue);
+  }
+  return undefined;
+}
+
+/** 按钮回执首句：写清卡片标题、条目标题、按钮文字和动作名。 */
+function buttonReceiptPrefix(title: string, buttonText: string, descriptor?: CardActionDescriptor): string {
+  const itemPart = descriptor?.itemTitle ? `的条目「${descriptor.itemTitle}」` : "";
+  const actionPart = descriptor?.actionName ? `（动作：${descriptor.actionName}）` : "";
+  return `用户在卡片「${title}」${itemPart}上点了「${buttonText}」${actionPart}`;
+}
+
+/** 用户操作助手发的卡片：按按钮（或快捷提问点选项）时锁卡、带上整张卡的值，并以事件消息回到原来的助手。 */
 export async function answerCard(runtime: HobRuntime, cardId: string, input: CardActionRequest): Promise<ActionResult> {
   const { store, bus, router } = runtime;
   const record = store.card(cardId);
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
-  if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
-  if (!input || typeof input.action !== "object" || Array.isArray(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
+  if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作", card: publicCardRecord(record) } };
+  if (!input || !recordObject(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
+  if (jsonByteLength(input) > MAX_CARD_ACTION_BODY_BYTES) {
+    return { status: 413, body: { error: `卡片操作请求不能超过 ${MAX_CARD_ACTION_BODY_BYTES} 字节` } };
+  }
+  if (input.form_value !== undefined && !recordObject(input.form_value)) return { status: 400, body: { error: "卡片字段值无效" } };
+  if (input.action_id !== undefined && typeof input.action_id !== "string") return { status: 400, body: { error: "卡片动作标识无效" } };
+  if (input.version !== undefined && (typeof input.version !== "number" || !Number.isInteger(input.version) || input.version < 0)) {
+    return { status: 400, body: { error: "卡片版本号无效" } };
+  }
   if (record.owner.type === "plugin") return answerPluginCard(runtime, record, input);
   if (record.owner.type !== "assistant") return { status: 400, body: { error: "卡片主人无效" } };
   if (record.secret) return answerSecretCard(runtime, record, input);
+  if (input.version !== undefined) {
+    const currentVersion = record.version ?? 0;
+    const clientId = typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined;
+    if (input.version !== currentVersion && !versionsOnlyFromSameClient(runtime, cardId, input.version, currentVersion, clientId)) {
+      return {
+        status: 409,
+        body: {
+          error: "卡片已被其他地方修改，请确认最新内容后再提交",
+          code: "version_conflict",
+          card: publicCardRecord(record),
+        },
+      };
+    }
+  }
   const action = input.action;
   const tag = typeof action.tag === "string" ? action.tag : "";
   const name = typeof action.name === "string" ? action.name : undefined;
   const title = cardTitle(record.card) || "未命名卡片";
-  const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : undefined;
+  const fields = input.form_value;
+  const descriptor = resolveCardAction(record, input);
+  if (!descriptor) return { status: 400, body: { error: "卡片操作无效或不存在" } };
+  if (descriptor.kind === "button" && tag && tag !== "button") return { status: 400, body: { error: "卡片操作类型无效" } };
+  if (descriptor.kind === "choice") {
+    if (tag && tag !== "select_static") return { status: 400, body: { error: "卡片操作类型无效" } };
+    if (name && descriptor.fieldName && name !== descriptor.fieldName) return { status: 400, body: { error: "卡片操作的字段不存在" } };
+    const givenOpt = action.option ?? action.value;
+    if (givenOpt !== undefined && givenOpt !== descriptor.optionValue) return { status: 400, body: { error: "卡片操作的选项不匹配" } };
+  }
+  if (fields) {
+    for (const [fieldName, fieldVal] of Object.entries(fields)) {
+      const sizeErr = checkFieldByteLimit(fieldName, fieldVal);
+      if (sizeErr) return { status: 413, body: { error: sizeErr } };
+      const err = validateCardFieldValue(record, fieldName, fieldVal, { strict: false });
+      if (err) return { status: 400, body: { error: err } };
+    }
+  }
+  const now = new Date().toISOString();
   let text: string;
   let result: CardActionResult;
-  if (tag === "button" && fields) {
-    const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || name || "提交";
-    const lines = cardFormFields(record, fields);
-    text = `用户在卡片「${title}」上点了「${buttonText}」，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
-    result = { action, ...(input.button_text ? { buttonText: input.button_text } : { buttonText }), fields };
-  } else if (tag === "button") {
-    const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || name || "按钮";
-    text = `用户在卡片「${title}」上点了「${buttonText}」。`;
-    result = { action, buttonText };
-  } else if (["select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow", "input"].includes(tag)) {
-    const field = cardField(record, name);
+  let mergedValues: Record<string, unknown> | undefined = record.values;
+  if (descriptor.kind === "button") {
+    const buttonText = descriptor.label || "提交";
+    const defaults = cardDefaultValues(record);
+    // 带 version 且提供完整快照时，完全以客户端屏幕上这一版为准，不偷偷把服务端未同步的旧值补进回执
+    const combined = input.version !== undefined && fields !== undefined
+      ? { ...fields }
+      : { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
+    pruneStaleCustomValues(record, combined);
+    if (descriptor.submit) {
+      const submitError = validateCardSubmitRequired(record, combined);
+      if (submitError) return { status: 400, body: { error: submitError } };
+    }
+    const hasFields = Object.keys(combined).length > 0 || cardElements(record).some((el) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag));
+    const prefix = buttonReceiptPrefix(title, buttonText, descriptor);
+    const resultMeta = {
+      ...(record.actions ? { actionId: descriptor.id } : {}),
+      buttonText,
+      ...(descriptor.itemTitle ? { itemTitle: descriptor.itemTitle } : {}),
+      ...(descriptor.actionName ? { actionName: descriptor.actionName } : {}),
+    };
+    if (hasFields) {
+      mergedValues = combined;
+      const lines = cardFormFields(record, combined);
+      text = `${prefix}，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
+      result = { action, ...resultMeta, fields: combined, values: combined };
+    } else {
+      text = `${prefix}。`;
+      result = { action, ...resultMeta };
+    }
+  } else if (descriptor.kind === "choice" && cardIsQuickChoice(record.card)) {
+    const fieldName = descriptor.fieldName ?? name;
+    const field = cardField(record, fieldName);
     if (!field) return { status: 400, body: { error: "卡片操作的字段不存在" } };
-    const rawValue = action.option ?? action.options ?? action.value ?? action.checked;
-    const selected = ["select_static", "multi_select_static", "overflow"].includes(tag) ? cardOption(record, name, rawValue) : cardValue(rawValue);
+    const rawValue = descriptor.optionValue!;
+    const isCustom = rawValue === CUSTOM_OPTION_VALUE;
+    const customRaw = isCustom && fieldName
+      ? (fields && Object.prototype.hasOwnProperty.call(fields, `${fieldName}__custom`) ? fields[`${fieldName}__custom`] : record.values?.[`${fieldName}__custom`])
+      : undefined;
+    const customText = typeof customRaw === "string" ? customRaw.trim() : "";
+    if (isCustom && !customText) return { status: 400, body: { error: "请填写自定义内容" } };
+    const selected = isCustom ? customText : cardOption(record, fieldName, rawValue);
     text = `用户在卡片「${title}」的「${field.label}」里选了「${selected}」。`;
-    result = { action, fields: name ? { [name]: rawValue } : undefined };
+    const nextVals: Record<string, unknown> = { ...(record.values ?? {}) };
+    if (fieldName) {
+      nextVals[fieldName] = rawValue;
+      if (isCustom) nextVals[`${fieldName}__custom`] = customText;
+      else delete nextVals[`${fieldName}__custom`];
+    }
+    mergedValues = fieldName ? nextVals : record.values;
+    result = {
+      action,
+      ...(record.actions ? { actionId: descriptor.id } : {}),
+      fields: fieldName ? { [fieldName]: selected } : undefined,
+      values: fieldName ? (isCustom ? { [fieldName]: CUSTOM_OPTION_VALUE, [`${fieldName}__custom`]: customText } : { [fieldName]: rawValue }) : undefined,
+    };
   } else {
     return { status: 400, body: { error: "卡片操作类型无效" } };
   }
-  const answered: CardRecord = { ...record, status: "done", result, updatedAt: new Date().toISOString() };
-  store.saveCard(answered);
-  bus.emit({ type: "card", card: answered });
-  try {
-    await router.answerEvent(record.owner.assistantId, text, placeOf(record));
-  } catch {
-    return { status: 503, body: { error: "卡片操作已保存，但没有送回助手" } };
+  const pendingDelivery = { id: newId("cev-"), text, createdAt: now };
+  const answered: CardRecord = {
+    ...record,
+    version: nextCardVersion(record),
+    status: "done",
+    ...(mergedValues ? { values: mergedValues } : {}),
+    valuesSeenAt: now,
+    result,
+    pendingDelivery,
+    updatedAt: now,
+  };
+  if (jsonByteLength(publicCardRecord(answered)) > MAX_CARD_RECORD_BYTES) {
+    return { status: 413, body: { error: `卡片记录总大小不能超过 ${MAX_CARD_RECORD_BYTES} 字节` } };
   }
-  return { status: 200, body: { card: answered } };
+  store.saveCard(answered);
+  const publicAnswered = { ...answered };
+  delete publicAnswered.pendingDelivery;
+  bus.emit({ type: "card", card: publicAnswered });
+  await router.deliverCardAnswer(answered.id);
+  return { status: 200, body: { card: publicAnswered } };
 }
 
 /** 密钥填写卡（request_secret）：只写服务端凭据，值和原输入绝不进卡片记录或对话。 */
@@ -404,29 +853,57 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   const kind = typeof action.kind === "string" ? action.kind : "";
   if (kind === "cancel") {
     const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || t("取消");
+    const now = new Date().toISOString();
     const answered: CardRecord = {
       ...record,
+      version: nextCardVersion(record),
       status: "done",
       result: { action, buttonText },
-      updatedAt: new Date().toISOString(),
+      pendingDelivery: { id: newId("cev-"), text: `用户取消了填写「${secretSpec.label}」。`, createdAt: now },
+      updatedAt: now,
     };
     store.saveCard(answered);
-    bus.emit({ type: "card", card: answered });
-    try {
-      await router.answerEvent(record.owner.assistantId, `用户取消了填写「${secretSpec.label}」。`, placeOf(record));
-    } catch {
-      return { status: 503, body: { error: "卡片操作已保存，但没有送回助手" } };
-    }
-    return { status: 200, body: { card: answered } };
+    const publicAnswered = { ...answered };
+    delete publicAnswered.pendingDelivery;
+    bus.emit({ type: "card", card: publicAnswered });
+    await router.deliverCardAnswer(answered.id);
+    return { status: 200, body: { card: publicAnswered } };
   }
 
   const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : {};
-  const rawValue = typeof fields.secret === "string" ? fields.secret : "";
-  if (!rawValue.trim()) {
-    const next: CardRecord = { ...record, feedback: { errors: { secret: t("这是必填项") } }, updatedAt: new Date().toISOString() };
-    store.saveCard(next);
-    bus.emit({ type: "card", card: next });
-    return { status: 200, body: { card: next } };
+  const isDesktopProxyCreds = secretSpec.area === "desktop" && secretSpec.field.startsWith("proxy:");
+  let payloadToSave: string;
+  let redactInputs: Array<string | { username?: string; password?: string }> = [];
+  const maskedFields: Record<string, string> = isDesktopProxyCreds
+    ? { username: "••••••", password: "••••••" }
+    : { secret: "••••••" };
+
+  if (isDesktopProxyCreds) {
+    const username = typeof fields.username === "string" ? fields.username : "";
+    const password = typeof fields.password === "string" ? fields.password : "";
+    if (!username.trim() && !password) {
+      const next: CardRecord = {
+        ...record,
+        version: nextCardVersion(record),
+        feedback: { errors: { username: t("请填写用户名或密码"), password: t("请填写用户名或密码") } },
+        updatedAt: new Date().toISOString(),
+      };
+      store.saveCard(next);
+      bus.emit({ type: "card", card: next });
+      return { status: 200, body: { card: next } };
+    }
+    payloadToSave = JSON.stringify({ username: username.trim(), password });
+    redactInputs = [{ username: username.trim(), password }, username, password];
+  } else {
+    const rawValue = typeof fields.secret === "string" ? fields.secret : "";
+    if (!rawValue.trim()) {
+      const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: { secret: t("这是必填项") } }, updatedAt: new Date().toISOString() };
+      store.saveCard(next);
+      bus.emit({ type: "card", card: next });
+      return { status: 200, body: { card: next } };
+    }
+    payloadToSave = rawValue;
+    redactInputs = [rawValue.trim(), rawValue];
   }
 
   let outcome: { label: string; testResult?: string };
@@ -435,11 +912,15 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
       { runtime, home: runtime.home, releaseSessions: () => router.releaseSessions() },
       secretSpec.area,
       secretSpec.field,
-      rawValue,
+      payloadToSave,
     );
   } catch (error) {
-    const message = (error instanceof Error ? error.message : String(error)).split(rawValue.trim()).join("[已隐藏]");
-    const next: CardRecord = { ...record, feedback: { errors: { secret: message } }, updatedAt: new Date().toISOString() };
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const message = redactDesktopProxySecrets(rawMsg, redactInputs);
+    const feedbackErrors: Record<string, string> = isDesktopProxyCreds
+      ? { username: message, password: message }
+      : { secret: message };
+    const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: feedbackErrors }, updatedAt: new Date().toISOString() };
     store.saveCard(next);
     bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -448,23 +929,24 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || t("保存");
   const cleanRecord = { ...record };
   delete cleanRecord.feedback;
-  const answered: CardRecord = {
-    ...cleanRecord,
-    status: "done",
-    result: { action, buttonText, fields: { secret: "••••••" }, values: { secret: "••••••" } },
-    updatedAt: new Date().toISOString(),
-  };
-  store.saveCard(answered);
-  bus.emit({ type: "card", card: answered });
+  const now = new Date().toISOString();
   const reply = outcome.testResult
     ? `用户已填写并保存「${outcome.label}」。${outcome.testResult}`
     : `用户已填写并保存「${outcome.label}」。`;
-  try {
-    await router.answerEvent(record.owner.assistantId, reply, placeOf(record));
-  } catch {
-    return { status: 503, body: { error: t("密钥已保存，但没有送回助手") } };
-  }
-  return { status: 200, body: { card: answered } };
+  const answered: CardRecord = {
+    ...cleanRecord,
+    version: nextCardVersion(record),
+    status: "done",
+    result: { action, buttonText, fields: maskedFields, values: maskedFields },
+    pendingDelivery: { id: newId("cev-"), text: reply, createdAt: now },
+    updatedAt: now,
+  };
+  store.saveCard(answered);
+  const publicAnswered = { ...answered };
+  delete publicAnswered.pendingDelivery;
+  bus.emit({ type: "card", card: publicAnswered });
+  await router.deliverCardAnswer(answered.id);
+  return { status: 200, body: { card: publicAnswered } };
 }
 
 /** 登录卡的答案记下以后：推给界面；任务里问的叫醒任务，其余回到助手（转交回合回到目标助手，群里回到群会话）。 */
@@ -479,15 +961,111 @@ async function settleLoginAnswer(runtime: HobRuntime, approval: Approval, answer
   else await routeAnswer(runtime, approval, reply, delegationId);
 }
 
+function approvalScreenId(approval: Approval): string {
+  return approval.login?.screenId ?? desktopProfile(approval.assistantId);
+}
+
+function checkApprovalScreen(runtime: HobRuntime, approval: Approval): { screenId: string } | { error: ActionResult } {
+  const screenId = approvalScreenId(approval);
+  const meta = runtime.desktopScreens.resolve(screenId);
+  const goneError = (): { error: ActionResult } => ({
+    error: { status: 409, body: { error: t("这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。") } },
+  });
+  if (!meta || meta.assistantId !== approval.assistantId) {
+    return goneError();
+  }
+  if (approval.source === "router") {
+    if (approval.groupId) {
+      const group = runtime.store.group(approval.groupId);
+      if (!group || !group.members.includes(approval.assistantId)) return goneError();
+    } else if (approval.topicId) {
+      if (!runtime.store.assistantTopic(approval.assistantId, approval.topicId)) return goneError();
+    }
+  }
+  if (meta.kind === "ephemeral" && meta.owner) {
+    if (approval.source === "router") {
+      const expectedKey = sessionKey(approval.assistantId, placeOf(approval));
+      if (meta.owner.kind !== "session" || meta.owner.sessionKey !== expectedKey) {
+        return goneError();
+      }
+    } else if (approval.source === "job") {
+      if (meta.owner.kind !== "job" || (approval.jobId && meta.owner.jobId !== approval.jobId)) {
+        return goneError();
+      }
+    }
+  }
+  return { screenId };
+}
+
+/** 审批执行通过后，在唤醒 Router 继续下一步浏览器动作前将对应会话绑定（及已打开会话）精确对齐到原屏幕。 */
+async function syncRouterScreenForLoginApproval(runtime: HobRuntime, approval: Approval, screenId: string): Promise<void> {
+  if (approval.source !== "router" || !approval.login) return;
+  const meta = runtime.desktopScreens.resolve(screenId);
+  if (!meta || meta.assistantId !== approval.assistantId) return;
+  const place = placeOf(approval);
+  const sKey = sessionKey(approval.assistantId, place);
+  if (meta.kind === "ephemeral" && meta.owner && (meta.owner.kind !== "session" || meta.owner.sessionKey !== sKey)) {
+    return;
+  }
+  runtime.desktopScreens.setSessionScreen(sKey, meta.id);
+  const liveDesktop = runtime.router.sessionDesktop(approval.assistantId, place);
+  if (liveDesktop && !liveDesktop.isDisposed && liveDesktop.screenId !== meta.id) {
+    await liveDesktop.switchScreen(meta.id);
+  }
+}
+
+/** 在异步审批执行前后核对审批与关联任务是否已终止，避免 stop/cancel 与在途审批竞态。 */
+function cancelIfJobStopped(runtime: HobRuntime, approval: Approval): ActionResult | undefined {
+  const latest = runtime.store.approval(approval.id);
+  const jobEnded = Boolean(approval.source === "job" && approval.jobId && runtime.jobs?.isStoppingOrEnded?.(approval.jobId));
+  if (!latest || latest.status !== "pending" || jobEnded) {
+    if (latest?.status === "pending") runtime.jobs?.expireApproval?.(approval.id);
+    return {
+      status: 409,
+      body: { error: jobEnded ? t("关联任务已结束，这个审批已失效") : t("这个审批已失效") },
+    };
+  }
+  return undefined;
+}
+
+function approvalDesktopTarget(runtime: HobRuntime, approval: Approval, screenId: string): LoginDesktopTarget {
+  return {
+    screenId,
+    ...(approval.source === "job" && approval.jobId ? { ownerJobId: approval.jobId } : {}),
+    place: placeOf(approval),
+    assertScreenUnchanged: () => {
+      const checked = checkApprovalScreen(runtime, approval);
+      if ("error" in checked) {
+        const errBody = checked.error.body as { error?: unknown } | undefined;
+        const message = typeof errBody?.error === "string"
+          ? errBody.error
+          : t("这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。");
+        throw new Error(message);
+      }
+      if (approval.source === "job" && approval.jobId && runtime.jobs?.isStoppingOrEnded?.(approval.jobId)) {
+        throw new Error(t("关联任务已结束，这个审批已失效"));
+      }
+      const latest = runtime.store.approval(approval.id);
+      if (!latest || latest.status !== "pending") {
+        throw new Error(t("这个审批已失效"));
+      }
+    },
+  };
+}
+
 /** 用户在卡上点「我自己登录」：同一张卡换成自己登录卡的样子，还挂着等用户登完，不回模型。 */
 function switchLoginToSelf(runtime: HobRuntime, approval: Approval): ActionResult {
   const { store, bus } = runtime;
   const login = approval.login!;
   if (!login.fillLogin && !login.entry) return { status: 400, body: { error: "这张卡没有「我自己登录」" } };
+  if (login.fillLogin?.passkey?.register) return { status: 400, body: { error: "添加通行密钥的卡没有「我自己登录」" } };
+  const checked = checkApprovalScreen(runtime, approval);
+  if ("error" in checked) return checked.error;
   const switched: Approval = {
     ...approval,
     login: {
       ...login,
+      screenId: checked.screenId,
       ...(login.fillLogin ? { fillLogin: { ...login.fillLogin, state: "self" } } : {}),
       ...(login.entry ? { entry: { ...login.entry, state: "self" } } : {}),
     },
@@ -500,43 +1078,130 @@ function switchLoginToSelf(runtime: HobRuntime, approval: Approval): ActionResul
 
 /** 填登录批准卡的答案：凭据只在这次 CDP 操作里取用，不进入审批记录。 */
 async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, input: AnswerApprovalBody): Promise<ActionResult> {
-  const { store } = runtime;
   const fill = approval.login?.fillLogin;
   if (!fill) return { status: 400, body: { error: "登录批准卡数据不完整" } };
   const option = input.key ? approval.options.find((item) => item.key === input.key) : undefined;
-  if (!option) return { status: 400, body: { error: "没有这个选项" } };
   // 换成自己登录卡以后，用户点的是「已登录」（选项 A）
   if (fill.state === "self") {
+    if (!option) return { status: 400, body: { error: "没有这个选项" } };
     if (option.key !== "A") return { status: 400, body: { error: "这张卡在等用户自己登录" } };
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    const cancelled = cancelIfJobStopped(runtime, approval);
+    if (cancelled) return cancelled;
+    await syncRouterScreenForLoginApproval(runtime, approval, checked.screenId);
     const answered: Approval = { ...approval, status: "answered", chosen: option.key, answeredAt: new Date().toISOString() };
     await settleLoginAnswer(runtime, approval, answered, `用户已在「${approval.login!.site}」完成登录。`);
     return { status: 200, body: { approval: answered } };
   }
-  const selectedId = input.candidateId || fill.chosenId || (fill.candidates.length === 1 ? candidateId(fill.candidates[0]!) : undefined);
+  const wantsAlways = input.key === "C" || Boolean(option?.always);
+  if (wantsAlways) {
+    if (fill.passkey?.register) {
+      return { status: 400, body: { error: t("添加通行密钥不支持「这个网站以后都允许」，请改选「允许」或「不允许」。") } };
+    }
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    if (isIsolatedScreen(runtime, checked.screenId)) {
+      return { status: 400, body: { error: t("独立登录屏幕不支持「这个网站以后都允许」，请改选「这次允许」或「不允许」。") } };
+    }
+  }
+  if (!option) return { status: 400, body: { error: "没有这个选项" } };
+  const uniqueIds = new Set(fill.candidates.map(candidateId));
+  const selectedId = input.candidateId || fill.chosenId || (uniqueIds.size === 1 ? candidateId(fill.candidates[0]!) : undefined);
   const candidate = selectedId ? fill.candidates.find((item) => candidateId(item) === selectedId) : undefined;
   if (option.key !== "A" && !candidate) return { status: 400, body: { error: "请选择要填写的账号" } };
   let reply: string;
   let nextFill = { ...fill, ...(selectedId ? { chosenId: selectedId } : {}) };
+  let approvedScreenId: string | undefined;
   if (option.key === "A") {
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
-    reply = `用户没有允许在 ${fill.host} 填写登录。`;
+    reply = `用户没有允许在 ${fill.host} ${fill.passkey?.register ? "添加通行密钥" : fill.passkey ? "用通行密钥登录" : "填写登录"}。`;
   } else {
-    try {
-      const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl);
-      nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : option.key === "C" ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
-      if (option.key === "C") rememberAutoLogin(runtime, candidate!, result.scope);
-      reply = result.kind === "username"
-        ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
-        : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      nextFill = { ...nextFill, state: "failed", result: `没有填写：${reason}` };
-      reply = `用户允许了在 ${fill.host} 登录，但没有填上：${reason}`;
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    const { screenId } = checked;
+    approvedScreenId = screenId;
+    const target = approvalDesktopTarget(runtime, approval, screenId);
+    const allowAlways = option.key === "C" || Boolean(option.always);
+    if (fill.passkey?.register) {
+      // 添加通行密钥：挂上空的认证器，马上告诉模型去点「添加」；网站创建好或超时以后再收尾（存钥匙、改卡、告诉模型）
+      try {
+        const text = await registerPasskey(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome, "register"), target);
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) {
+          await disposePasskeySessionByKey(runtime, approval.id);
+          return cancelled;
+        }
+        nextFill = { ...nextFill, state: "filled", result: "认证器已挂上 · 等网站创建通行密钥" };
+        reply = text;
+      } catch (error) {
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) return cancelled;
+        const reason = error instanceof Error ? error.message : String(error);
+        nextFill = { ...nextFill, state: "failed", result: `没有挂上：${reason}` };
+        reply = `用户允许了在 ${fill.host} 添加通行密钥，但没有挂上认证器：${reason}`;
+      }
+    } else if (fill.passkey) {
+      // 用通行密钥登录：把这条登录的通行密钥挂到云桌面的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉模型）
+      try {
+        const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome), target);
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) {
+          await disposePasskeySessionByKey(runtime, approval.id);
+          return cancelled;
+        }
+        rememberPasskeyApproval(runtime, candidate!, scope, allowAlways, screenId);
+        nextFill = { ...nextFill, state: "filled", result: "通行密钥已挂上 · 等网站验证" };
+        reply = text;
+      } catch (error) {
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) return cancelled;
+        const reason = error instanceof Error ? error.message : String(error);
+        nextFill = { ...nextFill, state: "failed", result: `没有出示：${reason}` };
+        reply = `用户允许了用通行密钥登录 ${fill.host}，但没有出示：${reason}`;
+      }
+    } else {
+      try {
+        const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, target);
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) return cancelled;
+        nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : result.kind === "totp" ? `验证码已填好 · ${allowAlways ? "以后都允许" : "这次允许"}` : allowAlways ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
+        if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope);
+        reply = result.kind === "username"
+          ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
+          : result.kind === "totp"
+            ? `用户允许了在 ${fill.host} 填两步验证码，Hob 已填好，接下来点验证按钮。`
+            : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
+      } catch (error) {
+        const cancelled = cancelIfJobStopped(runtime, approval);
+        if (cancelled) return cancelled;
+        const reason = error instanceof Error ? error.message : String(error);
+        nextFill = { ...nextFill, state: "failed", result: `没有填写：${reason}` };
+        reply = `用户允许了在 ${fill.host} 登录，但没有填上：${reason}`;
+      }
     }
   }
+  const finalCancelled = cancelIfJobStopped(runtime, approval);
+  if (finalCancelled) return finalCancelled;
+  if (approvedScreenId) await syncRouterScreenForLoginApproval(runtime, approval, approvedScreenId);
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, fillLogin: nextFill }, answeredAt: new Date().toISOString() };
   await settleLoginAnswer(runtime, approval, answered, reply);
   return { status: 200, body: { approval: answered } };
+}
+
+/** 通行密钥挂出去以后网站回应了或者超时：结果写在卡上（卡已经答完，只改那一行文字），要让模型知道的事再送一句回助手（出示顺利时不送，注册成功要送）。 */
+async function settlePasskeyApproval(runtime: HobRuntime, approval: Approval, candidate: FillLoginCandidate, host: string, outcome: PasskeyOutcome, purpose: "present" | "register" = "present"): Promise<void> {
+  const { result, tell } = await settlePasskeyOutcome(runtime, approval.assistantId, candidate, host, outcome, purpose);
+  const current = runtime.store.approval(approval.id);
+  const fill = current?.login?.fillLogin;
+  if (current && current.status === "answered" && fill) {
+    const next: Approval = { ...current, login: { ...current.login!, fillLogin: { ...fill, result } } };
+    runtime.store.saveApproval(next);
+    if (next.groupId) runtime.groups.publish(next.groupId);
+    runtime.bus.emit({ type: "approval", approval: next });
+  }
+  // 任务里问的卡：任务拿到批准那句以后就接着跑了，后面的事没有通道告诉它，只写在卡上
+  if (tell && approval.source !== "job") await routeAnswer(runtime, approval, tell);
 }
 
 /** 录入卡的「保存并登录」：密码只在这一次请求、提供者的 save 和 CDP 填写之间经过，不进审批记录、事件、日志和回给模型的文字。 */
@@ -549,12 +1214,18 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
   const site = approval.login!.site;
   if (entry.state === "self") {
     if (option.key !== "A") return { status: 400, body: { error: "这张卡在等用户自己登录" } };
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    const cancelled = cancelIfJobStopped(runtime, approval);
+    if (cancelled) return cancelled;
+    await syncRouterScreenForLoginApproval(runtime, approval, checked.screenId);
     const answered: Approval = { ...approval, status: "answered", chosen: option.key, answeredAt: new Date().toISOString() };
     await settleLoginAnswer(runtime, approval, answered, `用户已在「${site}」完成登录。`);
     return { status: 200, body: { approval: answered } };
   }
   let reply: string;
   let next: LoginEntryApproval;
+  let approvedScreenId: string | undefined;
   if (option.key === "A") {
     const withoutError = { ...entry };
     delete withoutError.error;
@@ -566,6 +1237,10 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     const notes = typeof input.notes === "string" ? input.notes.trim() : "";
     if (!username || !password) return { status: 400, body: { error: "用户名和密码都要填。" } };
     if (notes.length > MAX_LOGIN_NOTES) return { status: 400, body: { error: t("备注最多 {n} 字", { n: MAX_LOGIN_NOTES }) } };
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    approvedScreenId = checked.screenId;
+    const target = approvalDesktopTarget(runtime, approval, checked.screenId);
     const chosen = entry.providers.find((item) => item.provider === (input.provider ?? entry.providers[0]?.provider));
     const provider = chosen && runtime.plugins.credentialProviders(approval.assistantId, "save").find((item) => item.pluginId === chosen.provider);
     if (!chosen || !provider) {
@@ -577,14 +1252,22 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       return { status: 400, body: { error: message } };
     }
     // 存进密码管理器的名称用助手写的网站名（去掉「」这类引号）；网址带非标准端口时保留协议和端口
-    const name = siteNameOf(site, entry.host);
-    const uris = [savedUriFor(entry.host, entry.pageUrl)];
+    const baseName = siteNameOf(site, entry.host);
+    const baseUri = savedUriFor(entry.host, entry.pageUrl);
+    const existing = await findMatchingCredential(runtime, approval.assistantId, provider.pluginId, entry.pageUrl, entry.host, username).catch(() => undefined);
+    const cancelledBeforeSave = cancelIfJobStopped(runtime, approval);
+    if (cancelledBeforeSave) return cancelledBeforeSave;
+    const name = existing?.name || baseName;
+    const savedUris = existing?.uris.length ? existing.uris.map(credentialUriText) : [baseUri];
+    const candidateUris = existing?.uris.length ? existing.uris : [baseUri];
     let savedId: string;
     try {
-      const saved = await runtime.plugins.callCredential(provider, { name, uris, username, password, ...(notes ? { notes } : {}) });
-      savedId = typeof saved.id === "string" ? saved.id : "";
+      const saved = await runtime.plugins.callCredential(provider, { ...(existing ? { id: existing.id } : {}), name, uris: savedUris, username, password, ...(notes ? { notes } : {}) });
+      savedId = typeof saved.id === "string" ? saved.id : existing?.id ?? "";
       if (!savedId) throw new Error("密码管理器没有返回已保存条目的 id。");
     } catch (error) {
+      const cancelledOnSaveErr = cancelIfJobStopped(runtime, approval);
+      if (cancelledOnSaveErr) return cancelledOnSaveErr;
       // 没存上：卡上写原因，表单保持可填，不回模型；密码先脱敏再存给界面
       const message = `${provider.providerName} 没有保存：${hideSecrets(error, [password])}`;
       const failed: Approval = { ...approval, login: { ...approval.login!, entry: { ...entry, error: message } } };
@@ -593,9 +1276,13 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       runtime.bus.emit({ type: "approval", approval: failed });
       return { status: 400, body: { error: message } };
     }
-    const candidate = { provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris };
+    const cancelledBeforeFill = cancelIfJobStopped(runtime, approval);
+    if (cancelledBeforeFill) return cancelledBeforeFill;
+    const candidate = { provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris: candidateUris };
     try {
-      const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl);
+      const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl, target);
+      const cancelledAfterFill = cancelIfJobStopped(runtime, approval);
+      if (cancelledAfterFill) return cancelledAfterFill;
       const withoutError = { ...entry };
       delete withoutError.error;
       next = { ...withoutError, provider: provider.pluginId, username, twoStep: result.kind === "username", state: "filled", result: result.kind === "username" ? "已填好用户名" : "已填好" };
@@ -603,11 +1290,16 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
         ? `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，并填好用户名 ${username}，点下一步后再调一次 login 填密码。`
         : `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，并填好 ${username} 的账号和密码，接下来点登录按钮。`;
     } catch (error) {
+      const cancelledOnFillErr = cancelIfJobStopped(runtime, approval);
+      if (cancelledOnFillErr) return cancelledOnFillErr;
       const reason = hideSecrets(error, [password]);
       next = { ...entry, provider: provider.pluginId, username, state: "failed", result: reason };
       reply = `用户在卡片上填了 ${entry.host} 的账号，Hob 已存进${provider.providerName}，但没有填上：${reason}`;
     }
   }
+  const finalCancelled = cancelIfJobStopped(runtime, approval);
+  if (finalCancelled) return finalCancelled;
+  if (approvedScreenId) await syncRouterScreenForLoginApproval(runtime, approval, approvedScreenId);
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, entry: next }, answeredAt: new Date().toISOString() };
   await settleLoginAnswer(runtime, approval, answered, reply);
   return { status: 200, body: { approval: answered } };
@@ -628,15 +1320,24 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
   const mode = newPasswordModeText(fill.mode);
   const characters = passwordCharactersText(fill.characters);
   const folderText = storedFolder || "未分类";
+  let approvedScreenId: string | undefined;
   if (option.key === "A") {
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
     reply = `用户没有允许在 ${fill.host} ${mode}。`;
   } else {
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    approvedScreenId = checked.screenId;
+    const target = approvalDesktopTarget(runtime, approval, checked.screenId);
     try {
-      await generateSaveAndFill(runtime, approval.assistantId, fill, folder);
+      await generateSaveAndFill(runtime, approval.assistantId, fill, folder, target);
+      const cancelled = cancelIfJobStopped(runtime, approval);
+      if (cancelled) return cancelled;
       nextFill = { ...nextFill, state: "filled", ...(fill.mode === "register" && folder ? { folder } : {}), result: `已填写，已存进 ${fill.providerName}「${folderText}」` };
       reply = `用户允许了在 ${fill.host} ${mode}，Hob 已生成 ${fill.length} 位新密码（${characters}），存进 ${fill.providerName}「${folderText}」的「${fill.name}」，并填好了密码框。接下来提交表单；网站不接受这个密码的话，照页面提示的要求再调一次 fill_new_password，会更新同一条，不会多存。`;
     } catch (error) {
+      const cancelled = cancelIfJobStopped(runtime, approval);
+      if (cancelled) return cancelled;
       const reason = error instanceof NewPasswordError && error.saved
         ? `新密码已经存进 ${error.providerName}「${error.itemName}」；${error.message}`
         : error instanceof Error ? error.message : String(error);
@@ -644,6 +1345,9 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
       reply = `用户允许了在 ${fill.host} ${mode}，但没有完成：${reason}`;
     }
   }
+  const finalCancelled = cancelIfJobStopped(runtime, approval);
+  if (finalCancelled) return finalCancelled;
+  if (approvedScreenId) await syncRouterScreenForLoginApproval(runtime, approval, approvedScreenId);
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, fillNewPassword: nextFill }, answeredAt: new Date().toISOString() };
   store.saveApproval(answered);
   if (answered.groupId) runtime.groups.publish(answered.groupId);
@@ -655,113 +1359,265 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
   return { status: 200, body: { approval: answered } };
 }
 
-/** 答复审批卡：记答案、写 always 规则、叫醒阻塞的 Worker 或把答案推回 Router。 */
-export async function answerApproval(runtime: HobRuntime, approvalId: string, input: AnswerApprovalBody): Promise<ActionResult> {
-  const { store, bus, router, jobs } = runtime;
-  const approval = store.approval(approvalId);
-  if (!approval) return { status: 404, body: { error: "审批不存在" } };
-  if (approval.status !== "pending") return { status: 409, body: { error: "这个审批已答复" } };
-  if (approval.app) return runtime.apps.answerAccess(approval, input.key);
-  if (approval.appRelease) return answerAppReleaseApproval(runtime, approval, input.key);
-  if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
-  if (approval.login?.fillNewPassword) return answerFillNewPasswordApproval(runtime, approval, input);
-  if (approval.login?.fillLogin) return answerFillLoginApproval(runtime, approval, input);
-  if (approval.login?.entry) return answerLoginEntryApproval(runtime, approval, input);
-  const questions = approval.questions?.length ? approval.questions : undefined;
-  // 多问题卡：每个问题都要答（选了选项或自己写了一句都算），补充说明可有可无
-  let answers: ApprovalAnswer[] = [];
-  let note = "";
-  if (questions) {
-    const read = readAnswers(questions, input);
-    if ("error" in read) return { status: 400, body: { error: read.error } };
-    answers = read.answers;
-    note = typeof input.text === "string" ? input.text.trim() : "";
-    if (note.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `补充说明最多 ${MAX_ANSWER_TEXT} 字` } };
+/** 答复长期云桌面屏幕删除确认卡：仅选 A 执行删除（仍复检归属与占用），选 B 保留。 */
+async function answerDesktopScreenDeleteApproval(
+  runtime: HobRuntime,
+  approval: Approval,
+  input: AnswerApprovalBody,
+): Promise<ActionResult> {
+  const { store, bus } = runtime;
+  const spec = approval.desktopScreenDelete;
+  if (!spec) return { status: 400, body: { error: "屏幕删除确认卡数据不完整" } };
+  if (input.key !== "A" && input.key !== "B") {
+    return { status: 400, body: { error: "没有这个选项" } };
+  }
+  const latest = store.approval(approval.id);
+  if (!latest || latest.status !== "pending") {
+    return { status: 409, body: { error: latest?.status === "expired" ? t("这个审批已失效") : "这个审批已答复" } };
+  }
+  const delegation = approval.source === "job"
+    ? undefined
+    : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
+  const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
+
+  if (input.key === "B") {
+    const answered: Approval = {
+      ...latest,
+      status: "answered",
+      chosen: "B",
+      answeredAt: new Date().toISOString(),
+    };
+    store.saveApproval(answered);
+    if (answered.groupId) runtime.groups.publish(answered.groupId);
+    bus.emit({ type: "approval", approval: answered });
+    await routeAnswer(
+      runtime,
+      approval,
+      `用户取消了删除长期屏幕「${spec.name}」（${spec.screenId}），该屏幕已保留。`,
+      delegationId,
+    );
+    return { status: 200, body: { approval: answered } };
   }
 
-  const option = questions ? undefined : input.key ? approval.options.find((item) => item.key === input.key) : undefined;
-  if (!questions && input.key && !option) return { status: 400, body: { error: "没有这个选项" } };
-  // 没选选项就是想自己写：空白和字数都有上限，不合格的不收
-  const text = typeof input.text === "string" ? input.text.trim() : "";
-  if (!questions && !option) {
-    if (!text) return { status: 400, body: { error: "其他想法不能为空" } };
-    if (text.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `其他想法最多 ${MAX_ANSWER_TEXT} 字` } };
+  const meta = runtime.desktopScreens.resolve(spec.screenId);
+  if (!meta) {
+    const answered: Approval = {
+      ...latest,
+      status: "answered",
+      chosen: "A",
+      answeredAt: new Date().toISOString(),
+    };
+    store.saveApproval(answered);
+    if (answered.groupId) runtime.groups.publish(answered.groupId);
+    bus.emit({ type: "approval", approval: answered });
+    await routeAnswer(
+      runtime,
+      approval,
+      `用户确认了删除长期屏幕「${spec.name}」（${spec.screenId}），该屏幕此前已删除。`,
+      delegationId,
+    );
+    return { status: 200, body: { approval: answered } };
+  }
+  if (meta.assistantId !== approval.assistantId || meta.kind !== "named") {
+    return { status: 409, body: { error: t("目标屏幕归属或类型不匹配，无法删除。") } };
+  }
+
+  const requestingDesktop = runtime.router.sessionDesktop(approval.assistantId, placeOf(approval));
+  try {
+    await runtime.desktopScreens.assertDeletable(meta.id, { ignoreSession: requestingDesktop });
+  } catch (error) {
+    if (error instanceof DesktopScreenError) {
+      return { status: error.status, body: { error: error.message } };
+    }
+    return { status: 502, body: { error: error instanceof Error ? error.message : String(error) } };
+  }
+
+  const primaryId = runtime.desktopScreens.primaryScreenId(approval.assistantId);
+  const switchedSelf = requestingDesktop?.screenId === meta.id;
+  if (switchedSelf) {
+    await requestingDesktop.switchScreen(primaryId);
+  }
+  try {
+    await runtime.desktopScreens.deleteScreen(meta.id);
+  } catch (error) {
+    if (switchedSelf && !requestingDesktop.isDisposed && runtime.desktopScreens.resolve(meta.id)) {
+      await requestingDesktop.switchScreen(meta.id).catch(() => undefined);
+    }
+    if (error instanceof DesktopScreenError) {
+      return { status: error.status, body: { error: error.message } };
+    }
+    return { status: 502, body: { error: error instanceof Error ? error.message : String(error) } };
+  }
+
+  // 同屏幕若还有其他待答删除确认卡，一并标记失效避免重复卡片滞留
+  for (const pending of store.pendingApprovals()) {
+    if (pending.id === approval.id || pending.status !== "pending") continue;
+    if (pending.desktopScreenDelete?.screenId !== meta.id) continue;
+    const expired: Approval = { ...pending, status: "expired" };
+    store.saveApproval(expired);
+    bus.emit({ type: "approval", approval: expired });
   }
 
   const answered: Approval = {
-    ...approval,
+    ...latest,
     status: "answered",
-    ...(questions
-      ? { answers, ...(note ? { answerText: note } : {}) }
-      : option
-        ? { chosen: option.key }
-        : { answerText: text }),
+    chosen: "A",
     answeredAt: new Date().toISOString(),
   };
   store.saveApproval(answered);
-  // 话题里的提问卡答了：左栏和话题卡上的「等你」跟着变
   if (answered.groupId) runtime.groups.publish(answered.groupId);
-  // 转交里 Router 问的：答案回到目标助手接着办，办完才算转交结束（任务里的提问由任务自己接着跑）
-  const delegation = approval.source === "job" ? undefined : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
-  const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
   bus.emit({ type: "approval", approval: answered });
-
-  if (option?.always) {
-    const assistant = store.assistant(approval.assistantId);
-    const remember = approval.ruleText?.trim() || option.label;
-    const ruleText = allowAlwaysRuleText(remember);
-    const matchesExisting = (text: string) => matchesRememberRule(text, remember);
-    const group = approval.groupId ? store.group(approval.groupId) : undefined;
-    const assistantTopic = !group && approval.topicId
-      ? store.assistantTopic(approval.assistantId, approval.topicId)
-      : undefined;
-    if (group?.parentId) {
-      const existing = store.groupRules(group.id).find((rule) => matchesExisting(rule.text));
-      setTopicRule(store.groupTopicConfigHost(group.id), {
-        ...(existing ? { id: existing.id } : {}),
-        text: ruleText,
-      });
-    } else if (assistantTopic) {
-      const existing = store.topicRules(approval.assistantId, assistantTopic.id).find((rule) => matchesExisting(rule.text));
-      setTopicRule(store.assistantTopicConfigHost(approval.assistantId, assistantTopic.id), {
-        ...(existing ? { id: existing.id } : {}),
-        text: ruleText,
-      });
-    } else {
-      const rules = group ? store.groupParentRules(group.id) : store.rules(approval.assistantId);
-      const existing = rules.find((rule) => matchesExisting(rule.text));
-      if (existing) {
-        existing.text = ruleText;
-        existing.changedAt = new Date().toISOString();
-      } else {
-        rules.push({ id: newId("r-"), text: ruleText, changedAt: new Date().toISOString() });
-      }
-      if (group) store.saveGroupRules(group.id, rules);
-      else store.saveRules(approval.assistantId, rules);
-    }
-    await router.addItem(approval.assistantId, {
-      kind: "note",
-      icon: "rule",
-      text: t("已记入{owner}的规则 · {rule}", {
-        owner: group ? (group.parentId ? t("这个话题") : "本群") : assistantTopic ? t("这个话题") : (assistant?.name ?? approval.assistantId),
-        rule: ruleText,
-      }),
-    }, placeOf(approval));
-    bus.emit({ type: "profile", assistantId: approval.assistantId });
-  }
-
-  // 回给模型：自己写的那句要说明是用户写的、没选给出的选项；多问题卡一行一个问题
-  const reply = approval.login && option?.key === "A"
-    ? `用户已在「${approval.login.site}」完成登录。`
-    : questions
-      ? answersText(approval, questions, answers, note)
-      : option
-        ? `用户选择了 ${option.key}：${option.label}`
-        : `用户没有选给出的选项，而是回复：${text}`;
-  if (approval.source === "job" && approval.jobId) jobs.resolveAsk(answered, option ? `用户选择了：${option.label}` : reply);
-  else await routeAnswer(runtime, approval, reply, delegationId);
-
+  await routeAnswer(
+    runtime,
+    approval,
+    `用户确认删除了长期屏幕「${meta.name ?? spec.name}」（${meta.id}），已删除并清除其浏览器数据。${switchedSelf ? `当前会话已切回主屏（${primaryId}）。` : ""}`,
+    delegationId,
+  );
   return { status: 200, body: { approval: answered } };
+}
+
+/** 答复审批卡：记答案、写 always 规则、叫醒阻塞的 Worker 或把答案推回 Router。 */
+export async function answerApproval(runtime: HobRuntime, approvalId: string, input: AnswerApprovalBody): Promise<ActionResult> {
+  const { store, bus, router, jobs } = runtime;
+  const initial = store.approval(approvalId);
+  if (!initial) return { status: 404, body: { error: "审批不存在" } };
+  if (initial.status !== "pending") {
+    return { status: 409, body: { error: initial.status === "expired" ? t("这个审批已失效") : "这个审批已答复" } };
+  }
+  const ownerJobId = initial.source === "job" ? initial.jobId : undefined;
+  if (ownerJobId && jobs?.isStoppingOrEnded?.(ownerJobId)) {
+    jobs.expireApproval(initial.id);
+    return { status: 409, body: { error: t("关联任务已结束，这个审批已失效") } };
+  }
+  const releaseAnswer = jobs?.beginApprovalAnswer?.(initial.id, ownerJobId);
+  if (releaseAnswer === null) {
+    return { status: 409, body: { error: t("这个审批正在处理中") } };
+  }
+  try {
+    const approval = store.approval(approvalId);
+    if (!approval) return { status: 404, body: { error: "审批不存在" } };
+    if (approval.status !== "pending") {
+      return { status: 409, body: { error: approval.status === "expired" ? t("这个审批已失效") : "这个审批已答复" } };
+    }
+    if (ownerJobId && jobs?.isStoppingOrEnded?.(ownerJobId)) {
+      jobs.expireApproval(approval.id);
+      return { status: 409, body: { error: t("关联任务已结束，这个审批已失效") } };
+    }
+    if (approval.app) return await runtime.apps.answerAccess(approval, input.key);
+    if (approval.appRelease) return await answerAppReleaseApproval(runtime, approval, input.key);
+    if (approval.desktopScreenDelete) return await answerDesktopScreenDeleteApproval(runtime, approval, input);
+    if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
+    if (approval.login?.fillNewPassword) return await answerFillNewPasswordApproval(runtime, approval, input);
+    if (approval.login?.fillLogin) return await answerFillLoginApproval(runtime, approval, input);
+    if (approval.login?.entry) return await answerLoginEntryApproval(runtime, approval, input);
+    const questions = approval.questions?.length ? approval.questions : undefined;
+    // 多问题卡：每个问题都要答（选了选项或自己写了一句都算），补充说明可有可无
+    let answers: ApprovalAnswer[] = [];
+    let note = "";
+    if (questions) {
+      const read = readAnswers(questions, input);
+      if ("error" in read) return { status: 400, body: { error: read.error } };
+      answers = read.answers;
+      note = typeof input.text === "string" ? input.text.trim() : "";
+      if (note.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `补充说明最多 ${MAX_ANSWER_TEXT} 字` } };
+    }
+
+    const option = questions ? undefined : input.key ? approval.options.find((item) => item.key === input.key) : undefined;
+    if (!questions && input.key && !option) return { status: 400, body: { error: "没有这个选项" } };
+    // 没选选项就是想自己写：空白和字数都有上限，不合格的不收
+    const text = typeof input.text === "string" ? input.text.trim() : "";
+    if (!questions && !option) {
+      if (!text) return { status: 400, body: { error: "其他想法不能为空" } };
+      if (text.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `其他想法最多 ${MAX_ANSWER_TEXT} 字` } };
+    }
+    let selfLoginScreenId: string | undefined;
+    if (approval.login) {
+      const checked = checkApprovalScreen(runtime, approval);
+      if ("error" in checked) return checked.error;
+      selfLoginScreenId = checked.screenId;
+    }
+
+    const answered: Approval = {
+      ...approval,
+      status: "answered",
+      ...(questions
+        ? { answers, ...(note ? { answerText: note } : {}) }
+        : option
+          ? { chosen: option.key }
+          : { answerText: text }),
+      answeredAt: new Date().toISOString(),
+    };
+    store.saveApproval(answered);
+    // 话题里的提问卡答了：左栏和话题卡上的「等你」跟着变
+    if (answered.groupId) runtime.groups.publish(answered.groupId);
+    // 转交里 Router 问的：答案回到目标助手接着办，办完才算转交结束（任务里的提问由任务自己接着跑）
+    const delegation = approval.source === "job" ? undefined : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
+    const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
+    bus.emit({ type: "approval", approval: answered });
+
+    if (option?.always) {
+      const assistant = store.assistant(approval.assistantId);
+      const remember = approval.ruleText?.trim() || option.label;
+      const ruleText = allowAlwaysRuleText(remember);
+      const matchesExisting = (text: string) => matchesRememberRule(text, remember);
+      const group = approval.groupId ? store.group(approval.groupId) : undefined;
+      const assistantTopic = !group && approval.topicId
+        ? store.assistantTopic(approval.assistantId, approval.topicId)
+        : undefined;
+      if (group?.parentId) {
+        const existing = store.groupRules(group.id).find((rule) => matchesExisting(rule.text));
+        setTopicRule(store.groupTopicConfigHost(group.id), {
+          ...(existing ? { id: existing.id } : {}),
+          text: ruleText,
+        });
+      } else if (assistantTopic) {
+        const existing = store.topicRules(approval.assistantId, assistantTopic.id).find((rule) => matchesExisting(rule.text));
+        setTopicRule(store.assistantTopicConfigHost(approval.assistantId, assistantTopic.id), {
+          ...(existing ? { id: existing.id } : {}),
+          text: ruleText,
+        });
+      } else {
+        const rules = group ? store.groupParentRules(group.id) : store.rules(approval.assistantId);
+        const existing = rules.find((rule) => matchesExisting(rule.text));
+        if (existing) {
+          existing.text = ruleText;
+          existing.changedAt = new Date().toISOString();
+        } else {
+          rules.push({ id: newId("r-"), text: ruleText, changedAt: new Date().toISOString() });
+        }
+        if (group) store.saveGroupRules(group.id, rules);
+        else store.saveRules(approval.assistantId, rules);
+      }
+      await router.addItem(approval.assistantId, {
+        kind: "note",
+        icon: "rule",
+        text: t("已记入{owner}的规则 · {rule}", {
+          owner: group ? (group.parentId ? t("这个话题") : "本群") : assistantTopic ? t("这个话题") : (assistant?.name ?? approval.assistantId),
+          rule: ruleText,
+        }),
+      }, placeOf(approval));
+      bus.emit({ type: "profile", assistantId: approval.assistantId });
+    }
+
+    if (selfLoginScreenId && option?.key === "A") {
+      await syncRouterScreenForLoginApproval(runtime, approval, selfLoginScreenId);
+    }
+
+    // 回给模型：自己写的那句要说明是用户写的、没选给出的选项；多问题卡一行一个问题
+    const reply = approval.login && option?.key === "A"
+      ? `用户已在「${approval.login.site}」完成登录。`
+      : questions
+        ? answersText(approval, questions, answers, note)
+        : option
+          ? `用户选择了 ${option.key}：${option.label}`
+          : `用户没有选给出的选项，而是回复：${text}`;
+    if (approval.source === "job" && approval.jobId) jobs.resolveAsk(answered, option ? `用户选择了：${option.label}` : reply);
+    else await routeAnswer(runtime, approval, reply, delegationId);
+
+    return { status: 200, body: { approval: answered } };
+  } finally {
+    releaseAnswer?.();
+  }
 }
 
 /** 改助手资料时能带的字段：没给就是不改。 */
@@ -1078,6 +1934,7 @@ export async function archiveAssistant(runtime: HobRuntime, id: string): Promise
   // 先停表并从列表里拿掉（归档后这条定时就不再属于还在的助手了）
   for (const routine of routines) runtime.routines.remove(routine.id);
   store.archiveAssistant(id, `${id}-${new Date().toISOString().replace(/[:.]/g, "-")}`, routines);
+  await runtime.desktopScreens.cleanupAssistant(id);
   bus.emit({ type: "assistant_removed", id });
   return { status: 200, body: { ok: true } };
 }

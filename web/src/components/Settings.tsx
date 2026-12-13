@@ -1,5 +1,7 @@
 // 设置整页：桌面左侧分栏导航 + 右侧内容，手机先列表再进入。
 import { Select } from "./Select.tsx";
+import { DesktopEnvSettings } from "./DesktopEnvSettings.tsx";
+import { DialogShell } from "./DialogShell.tsx";
 import { Empty } from "./Empty.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
@@ -90,6 +92,7 @@ import {
   loadRules,
   loadFeedWatch,
   saveRules,
+  deleteGlobalRule,
   loadUsage,
   loadSkills,
   loadSkillImports,
@@ -147,16 +150,16 @@ import { usageRowCost } from "../usage-view.ts";
 import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../settings-nav.ts";
 
 function useSaveFeedback() {
-  const [message, setMessage] = useSaveMessage();
+  const [message, setMessage, clear] = useSaveMessage();
   const [busy, setBusy] = useState(false);
   const save = async (patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch)) => {
     setBusy(true);
-    const ok = await saveSettings(patch);
+    const ok = await saveSettings(patch, { quiet: true });
     setBusy(false);
-    setMessage(ok ? t("已保存") : getState().notice ?? t("保存失败，请重试。"));
+    setMessage(ok ? t("已保存") : getState().settingsError ?? getState().notice ?? t("保存失败，请重试。"));
     return ok;
   };
-  return { save, busy, message };
+  return { save, busy, message, clear };
 }
 
 /** toast：整页级的保存提示浮在右上角，出现和消失都不把页面内容顶下去。 */
@@ -164,7 +167,7 @@ function SaveFeedback({ message, toast = false }: { message: string | null; toas
   return message ? <SaveMessage message={message} toast={toast} /> : null;
 }
 
-function AutoField({ value, placeholder, multiline, onSave }: { value: string; placeholder?: string; multiline?: boolean; onSave: (value: string) => Promise<boolean> }) {
+function AutoField({ value, placeholder, multiline, onSave, onEdit }: { value: string; placeholder?: string; multiline?: boolean; onSave: (value: string) => Promise<boolean>; onEdit?: () => void }) {
   const [text, setText] = useState(value);
   const [busy, setBusy] = useState(false);
   useEffect(() => setText(value), [value]);
@@ -175,7 +178,22 @@ function AutoField({ value, placeholder, multiline, onSave }: { value: string; p
     setBusy(false);
     if (!ok) setText(value);
   };
-  const props = { value: text, placeholder, disabled: busy, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setText(e.target.value), onBlur: () => void commit(), onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.blur(); } } };
+  const props = {
+    value: text,
+    placeholder,
+    disabled: busy,
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      setText(e.target.value);
+      onEdit?.();
+    },
+    onBlur: () => void commit(),
+    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        e.currentTarget.blur();
+      }
+    },
+  };
   return <div className="field">{multiline ? <textarea {...props} rows={3} /> : <input {...props} />}</div>;
 }
 
@@ -428,7 +446,7 @@ function RulesSection() {
     {rules === null ? (error ? <ErrorState title={t("全局规则加载失败")} error={error} onRetry={() => void loadRules()} /> : <DelayedSkeleton kind="list" />) :
       <Group>
         <div className="group-card settings-card rules-card">
-          {rules.map((rule) => <GlobalRuleRow key={rule.id} rule={rule} busy={busy} onSave={(text) => change(rules.map((item) => item.id === rule.id ? { ...item, text } : item))} onDelete={() => void change(rules.filter((item) => item.id !== rule.id))} />)}
+          {rules.map((rule) => <GlobalRuleRow key={rule.id} rule={rule} busy={busy} onSave={(text) => change(rules.map((item) => item.id === rule.id ? { ...item, text } : item))} onDelete={() => void deleteGlobalRule(rule.id)} />)}
           <RuleAdd busy={busy} onAdd={(text) => change([...rules, { text }])} />
         </div>
       </Group>}
@@ -470,6 +488,7 @@ function DesktopSection() {
   const [token, setToken] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testCapabilities, setTestCapabilities] = useState<string[] | undefined>(undefined);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [showDesktop, setShowDesktop] = useState(false);
@@ -480,6 +499,9 @@ function DesktopSection() {
         setView(v);
         setUrl(v.url);
         setEnabled(v.enabled);
+        if (!v.enabled) {
+          setTestCapabilities(undefined);
+        }
       })
       .catch((e: Error) => setMessage({ ok: false, text: t("无法读取云桌面配置：{error}", { error: e.message }) }));
   }, [s.settingsTick]);
@@ -494,8 +516,13 @@ function DesktopSection() {
     setMessage(null);
     try {
       const v = await saveDesktop({ revision: view.revision, url, enabled, ...(token ? { token } : {}) });
+      const connChanged = v.enabled !== view.enabled || v.url !== view.url || Boolean(token);
       setView(v);
       setToken("");
+      if (connChanged || !v.enabled) {
+        setTestCapabilities(undefined);
+        setTest(null);
+      }
       setMessage({ ok: true, text: t("已保存") });
     } catch (e) {
       setMessage({ ok: false, text: e instanceof Error ? e.message : String(e) });
@@ -510,12 +537,22 @@ function DesktopSection() {
     try {
       const result = await testDesktop();
       if (!result.ok) {
+        setTestCapabilities(undefined);
         setTest({ ok: false, text: result.error });
         return;
       }
       const profiles = result.health.screens.filter((item) => item.browserRunning).map((item) => item.id).join(t("、"));
-      setTest({ ok: true, text: t("已连接 · {width}×{height} · 浏览器：{profiles}", { width: result.health.display.width, height: result.health.display.height, profiles: profiles || t("无") }) });
+      const caps = result.health.capabilities ?? [];
+      setTestCapabilities(caps);
+      const multiReady = ["screen-delete", "screen-isolation", "screen-ephemeral"].every((cap) => caps.includes(cap));
+      const multi = multiReady
+        ? (typeof result.health.maxScreens === "number"
+          ? t("支持多屏幕（最多 {max} 块）", { max: result.health.maxScreens })
+          : t("支持多屏幕"))
+        : t("不支持多屏幕（请升级云桌面镜像）");
+      setTest({ ok: true, text: t("已连接 · {width}×{height} · 浏览器：{profiles} · {multi}", { width: result.health.display.width, height: result.health.display.height, profiles: profiles || t("无"), multi }) });
     } catch (e) {
+      setTestCapabilities(undefined);
       setTest({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
@@ -549,7 +586,7 @@ function DesktopSection() {
           <Group>
             <div className="lbl">{t("启用")}</div>
             <div className="ctl">
-              <button className={`tog${enabled ? "" : " off"}`} aria-label={t("启用云桌面")} aria-pressed={enabled} disabled={!view} onClick={() => setEnabled(!enabled)} />
+              <button className={`tog${enabled ? "" : " off"}`} aria-label={t("启用云桌面")} aria-pressed={enabled} disabled={!view} onClick={() => { setEnabled(!enabled); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} />
               <span className="note">
                 {(enabled ? t("已启用。登录 Hob 的用户可以观看桌面，接管后可以操作。") : t("未启用。界面不打开桌面，任务也不能使用桌面。")) + (enabledPending ? t("（保存后生效）") : "")}
               </span>
@@ -560,11 +597,11 @@ function DesktopSection() {
             <div className="formcard">
               <div className="lbl">{t("地址")}</div>
               <div className="field">
-                <input value={url} disabled={!view || busy} onChange={(e) => setUrl(e.target.value)} placeholder={t("桌面地址示例")} />
+                <input value={url} disabled={!view || busy} onChange={(e) => { setUrl(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} placeholder={t("桌面地址示例")} />
               </div>
               <div className="lbl">{t("令牌")}</div>
               <div className="field">
-                <input type="password" value={token} disabled={!view || busy} onChange={(e) => setToken(e.target.value)} placeholder={view?.tokenConfigured ? t("已保存，留空不变") : t("云桌面的访问令牌")} />
+                <input type="password" value={token} disabled={!view || busy} onChange={(e) => { setToken(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} placeholder={view?.tokenConfigured ? t("已保存，留空不变") : t("云桌面的访问令牌")} />
               </div>
               <div className="sfoot">
                 <button className="hob-btn" disabled={busy || !view} onClick={() => void testConnection()}>{t("测试连接")}</button>
@@ -579,6 +616,13 @@ function DesktopSection() {
           </Group>
         </>
       )}
+      <DesktopEnvSettings
+        view={view}
+        testCapabilities={view?.enabled ? testCapabilities : undefined}
+        onViewRevision={(nextRevision, nextPresets) =>
+          setView((cur) => (cur ? { ...cur, revision: nextRevision, proxyPresets: nextPresets } : cur))
+        }
+      />
       {showDesktop ? <Suspense fallback={null}><DesktopScreen initialScreen="hob" takeOver onClose={() => setShowDesktop(false)} /></Suspense> : null}
     </>
   );
@@ -685,7 +729,7 @@ function GeneralSection() {
 
       <Group>
         <div className="lbl">{t("时区")}</div>
-        <TimezoneField value={s.settings.settings.general.timezone} onSave={(timezone) => timezoneFeedback.save({ general: { timezone } })} />
+        <TimezoneField value={s.settings.settings.general.timezone} onEdit={timezoneFeedback.clear} onSave={(timezone) => timezoneFeedback.save({ general: { timezone } })} />
         <SaveFeedback message={timezoneFeedback.message} />
         <div className="note">{t("助手的「现在时间」和定时任务都按这个时区算。")}</div>
       </Group>
@@ -698,13 +742,13 @@ function GeneralSection() {
             placeholder={t("如 http://用户名:密码@127.0.0.1:7890")}
             disabled={proxyFeedback.busy}
             onFocus={() => setProxyFocused(true)}
-            onChange={(e) => setProxyInput(e.target.value)}
+            onChange={(e) => { setProxyInput(e.target.value); proxyFeedback.clear(); }}
             onBlur={() => { setProxyFocused(false); void saveProxy().then((ok) => { if (!ok) setProxyInput(proxyValue); }); }}
           />
         </div>
         <SaveFeedback message={proxyFeedback.message} />
         <div className="lbl sub">{t("不走代理的地址")}</div>
-        <AutoField value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onSave={(noProxy) => feedback.save({ general: { noProxy } })} />
+        <AutoField value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onEdit={feedback.clear} onSave={(noProxy) => feedback.save({ general: { noProxy } })} />
         <div className="note">{t("填了以后，Hob 连接模型、插件、网页搜索，以及助手运行的命令，都通过这个代理。")}</div>
       </Group>
 
@@ -718,11 +762,11 @@ function GeneralSection() {
       <Group>
         <div className="lbl">{t("个人信息")}</div>
         <div className="lbl sub">{t("称呼")}</div>
-        <AutoField placeholder={t("如「王先生」")} value={about.name} onSave={(name) => aboutFeedback.save({ general: { aboutYou: { name: name.trim() } } })} />
+        <AutoField placeholder={t("如「王先生」")} value={about.name} onEdit={aboutFeedback.clear} onSave={(name) => aboutFeedback.save({ general: { aboutYou: { name: name.trim() } } })} />
         <div className="lbl sub">{t("语言")}</div>
-        <AutoField placeholder={t("如「中文」")} value={about.language} onSave={(language) => aboutFeedback.save({ general: { aboutYou: { language: language.trim() } } })} />
+        <AutoField placeholder={t("如「中文」")} value={about.language} onEdit={aboutFeedback.clear} onSave={(language) => aboutFeedback.save({ general: { aboutYou: { language: language.trim() } } })} />
         <div className="lbl sub">{t("其他")}</div>
-        <AutoField multiline placeholder={t("如「不要看融资新闻」")} value={about.notes} onSave={(notes) => aboutFeedback.save({ general: { aboutYou: { notes } } })} />
+        <AutoField multiline placeholder={t("如「不要看融资新闻」")} value={about.notes} onEdit={aboutFeedback.clear} onSave={(notes) => aboutFeedback.save({ general: { aboutYou: { notes } } })} />
         <SaveFeedback message={aboutFeedback.message} />
         <div className="note">{t("所有助手都会参考这些信息；未填写的项不使用。")}</div>
       </Group>
@@ -737,7 +781,7 @@ function GeneralSection() {
   );
 }
 
-function TimezoneField({ value, onSave }: { value: string; onSave: (zone: string) => Promise<boolean> }) {
+function TimezoneField({ value, onSave, onEdit }: { value: string; onSave: (zone: string) => Promise<boolean>; onEdit?: () => void }) {
   const all = timezones();
   const [query, setQuery] = useState(value);
   const [open, setOpen] = useState(false);
@@ -773,6 +817,8 @@ function TimezoneField({ value, onSave }: { value: string; onSave: (zone: string
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
           onChange={(e) => {
             setQuery(e.target.value);
+            setError(null);
+            onEdit?.();
             setOpen(true);
           }}
           onBlur={() => {
@@ -1575,9 +1621,9 @@ function ProviderForm({
               : [...settings.roster, { ref, note: "", scores: guessModelScores({ id: model.id, name: model.name ?? model.id, reasoning: Boolean(model.reasoning) }), scoresConfirmed: false }];
             setRosterBusy(true);
             setRosterNotice(null);
-            void saveSettings({ models: { roster } }).then((ok) => {
+            void saveSettings({ models: { roster } }, { quiet: true }).then((ok) => {
               setRosterBusy(false);
-              setRosterNotice(ok ? t("已保存") : t("保存失败，请重试。"));
+              setRosterNotice(ok ? t("已保存") : getState().settingsError ?? t("保存失败，请重试。"));
             });
           }}
         />
@@ -2396,13 +2442,13 @@ function WorkSection() {
         <div className="lbl">{t("无响应判定时间")}</div>
         <div className="lbl sub">{t("任务")}</div>
         <div className="ctl">
-          <AutoField value={String(work.jobStallMinutes)} onSave={(value) => save({ jobStallMinutes: Number(value) })} />
+          <AutoField value={String(work.jobStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ jobStallMinutes: Number(value) })} />
           <span className="note">{t("分钟")}</span>
         </div>
 
         <div className="lbl sub">{t("助手回复")}</div>
         <div className="ctl">
-          <AutoField value={String(work.routerStallMinutes)} onSave={(value) => save({ routerStallMinutes: Number(value) })} />
+          <AutoField value={String(work.routerStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ routerStallMinutes: Number(value) })} />
           <span className="note">{t("分钟")}</span>
         </div>
         <SaveFeedback message={feedback.message} />
@@ -2849,7 +2895,7 @@ function PushSection() {
 
       <Group>
         <div className="lbl">{t("推送服务联系邮箱（选填）")}</div>
-        <AutoField placeholder="name@example.com" value={s.settings.settings.push.email} onSave={(email) => feedback.save({ push: { email: email.trim() } })} />
+        <AutoField placeholder="name@example.com" value={s.settings.settings.push.email} onEdit={feedback.clear} onSave={(email) => feedback.save({ push: { email: email.trim() } })} />
         <SaveFeedback message={feedback.message} />
         <div className="note">{t("推送服务使用此地址联系你；留空使用 Hob 的项目主页。")}</div>
       </Group>
@@ -3029,11 +3075,11 @@ function KnowledgeSection() {
   };
   return <>
     <PageHead title={t("知识库")} desc={t("配置向量模型，关闭时只按关键词查找。")} />
-    <Group><div className="lbl">{t("向量模型")}</div><Seg items={IMAGE_SOURCE_KEYS.map((key) => ({ key, label: imageSourceLabel(key) }))} value={source} onChange={setSource} disabled={busy} /></Group>
+    <Group><div className="lbl">{t("向量模型")}</div><Seg items={IMAGE_SOURCE_KEYS.map((key) => ({ key, label: imageSourceLabel(key) }))} value={source} onChange={(next) => { setSource(next); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} /></Group>
     {source === "openai" ? <Group><div className="formcard">
-      <div className="lbl">{t("服务地址")}</div><div className="field"><input aria-label={t("服务地址")} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} disabled={busy} placeholder="http://127.0.0.1:8080/v1" /></div>
-      <div className="lbl">{t("模型名称")}</div><div className="field"><input aria-label={t("模型名称")} value={model} onChange={(e) => setModel(e.target.value)} disabled={busy} /></div>
-      <div className="lbl">{t("API Key")}</div><div className="field"><input aria-label="API Key" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} disabled={busy} placeholder={configured ? t("已保存，留空不变") : t("请输入 API Key")} /></div>
+      <div className="lbl">{t("服务地址")}</div><div className="field"><input aria-label={t("服务地址")} value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} placeholder="http://127.0.0.1:8080/v1" /></div>
+      <div className="lbl">{t("模型名称")}</div><div className="field"><input aria-label={t("模型名称")} value={model} onChange={(e) => { setModel(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} /></div>
+      <div className="lbl">{t("API Key")}</div><div className="field"><input aria-label="API Key" type="password" value={apiKey} onChange={(e) => { setApiKey(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} placeholder={configured ? t("已保存，留空不变") : t("请输入 API Key")} /></div>
       <SaveRow saved={message?.text === t("已保存")} error={null} lead={<>
         <button className="hob-btn" disabled={busy} onClick={() => void run(false)}>{t("测试连接")}</button>
         {message && message.text !== t("已保存") ? <span className={message.ok ? "okline" : "badline"} role="status">{message.text}</span> : null}
@@ -3183,7 +3229,7 @@ function ImageSection() {
             <input
               value={baseUrl}
               placeholder="http://127.0.0.1:8080/v1"
-              onChange={(e) => setBaseUrl(e.target.value)}
+              onChange={(e) => { setBaseUrl(e.target.value); setError(null); }}
               disabled={busy}
             />
           </div>
@@ -3192,13 +3238,13 @@ function ImageSection() {
             <input
               value={model}
               placeholder="gpt-image-1"
-              onChange={(e) => setModel(e.target.value)}
+              onChange={(e) => { setModel(e.target.value); setError(null); }}
               disabled={busy}
             />
           </div>
           <div className="lbl">{t("默认尺寸")}</div>
           <div className="ctl">
-            <Select className="grow" value={size} onChange={setSize} disabled={busy} options={[{ value: "", label: t("不指定，使用接口默认值") }, ...IMAGE_SIZES.map((item) => ({ value: item, label: item }))]} />
+            <Select className="grow" value={size} onChange={(v) => { setSize(v); setError(null); }} disabled={busy} options={[{ value: "", label: t("不指定，使用接口默认值") }, ...IMAGE_SIZES.map((item) => ({ value: item, label: item }))]} />
           </div>
           <div className="lbl">{t("API Key")}</div>
           <div className="field">
@@ -3206,7 +3252,7 @@ function ImageSection() {
               type="password"
               value={apiKey}
               placeholder={keyConfigured ? t("已保存，留空不变") : "sk-…"}
-              onChange={(e) => setApiKey(e.target.value)}
+              onChange={(e) => { setApiKey(e.target.value); setError(null); }}
               disabled={busy}
             />
           </div>
@@ -3291,7 +3337,7 @@ export function SkillsSection() {
     const key = `${skill.source}:${skill.name}`;
     const current = state.settings.settings.skills?.disabled ?? [];
     const disabled = skill.enabled ? [...current, key] : current.filter((item) => item !== key);
-    if (await saveSettings({ skills: { disabled } })) await refresh(); else setError(getState().notice ?? t("保存失败"));
+    if (await saveSettings({ skills: { disabled } }, { quiet: true })) await refresh(); else setError(getState().settingsError ?? getState().notice ?? t("保存失败"));
   };
   const done = (message: string) => { void refresh(); setNotice(message); closeSub(); };
 
@@ -3373,14 +3419,20 @@ export function SkillsSection() {
 
 function SkillDetail({ skill, onDeleted, onRolledBack }: { skill: SkillView | undefined; onDeleted: (message: string) => void; onRolledBack: () => void }) {
   const [error, setError] = useState<string | null>(null);
+  const [rolledBack, setRolledBack] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  useEffect(() => {
+    setError(null);
+    setRolledBack(false);
+    setArchiving(false);
+  }, [skill?.name]);
   if (!skill) return <><SubBack label={t("技能")} /><div className="note">{t("技能不存在或已删除。")}</div></>;
   const remove = async () => {
-    if (!window.confirm(t("把技能「{name}」移到归档？它将不再出现在技能列表中，文件仍保留在归档目录。", { name: skill.title || skill.name }))) return;
+    setArchiving(false);
     try { await deleteSkill(skill.name); onDeleted(t("已把「{name}」移到归档", { name: skill.title || skill.name })); } catch (e) { setError(errText(e)); }
   };
   const rollback = async () => {
-    if (!window.confirm(t("把技能「{name}」回退到上一版？当前版本将保留在历史记录中。", { name: skill.title || skill.name }))) return;
-    try { await rollbackGeneralSkill(skill.name); setError(null); onRolledBack(); } catch (e) { setError(errText(e)); }
+    try { await rollbackGeneralSkill(skill.name); setError(null); setRolledBack(true); onRolledBack(); } catch (e) { setError(errText(e)); }
   };
   return (
     <>
@@ -3388,11 +3440,29 @@ function SkillDetail({ skill, onDeleted, onRolledBack }: { skill: SkillView | un
       <PageHead title={skill.title || skill.name} desc={skill.description} />
       <div className="sline">{skillSourceLabel(skill.source)}{skill.version ? t(" · 第 {version} 版", { version: skill.version }) : ""}{skill.updatedAt ? t(" · {when} 更新", { when: fmtWhen(skill.updatedAt) }) : ""}{skill.overridden ? t(" · 被优先级更高的同名技能覆盖") : ""}{skill.enabled ? "" : t(" · 已停用")}</div>
       <Markdown className="skill-doc fp-md markdown-body" text={skill.content} />
+      {rolledBack ? <div className="okline" role="status">{t("已回退到上一版，再点一次「回退到上一版」可恢复刚才的版本。")}</div> : null}
       {skill.source === "hob" ? (
         <SaveRow saved={false} error={error}>
           {skill.rollbackable ? <button className="hob-btn" onClick={() => void rollback()}>{t("回退到上一版")}</button> : null}
-          <button className="hob-btn hob-btn-danger" onClick={() => void remove()}>{t("移到归档")}</button>
+          <button className="hob-btn hob-btn-danger" onClick={() => setArchiving(true)}>{t("移到归档")}</button>
         </SaveRow>
+      ) : null}
+      {archiving ? (
+        <DialogShell
+          label={t("移到归档")}
+          title={t("移到归档")}
+          className="topic-mode-dialog"
+          onClose={() => setArchiving(false)}
+          onSubmit={(event) => { event.preventDefault(); void remove(); }}
+          actions={
+            <>
+              <button type="button" className="hob-btn" onClick={() => setArchiving(false)}>{t("取消")}</button>
+              <button type="submit" className="hob-btn hob-btn-danger">{t("确认归档")}</button>
+            </>
+          }
+        >
+          <div className="topic-mode-body">{t("把技能「{name}」移到归档？它将不再出现在技能列表中，文件仍保留在归档目录。", { name: skill.title || skill.name })}</div>
+        </DialogShell>
       ) : null}
     </>
   );
@@ -3729,7 +3799,7 @@ function OpenAISearchDetail({
               aria-label={t("服务商来源")}
               value={sourceId}
               disabled={busy}
-              onChange={(value) => { setSourceId(value); setSourceTouched(true); setTest(null); }}
+              onChange={(value) => { setSourceId(value); setSourceTouched(true); setTest(null); setError(null); }}
               options={sourceOptions}
             />
           </div>
@@ -3744,7 +3814,7 @@ function OpenAISearchDetail({
           <div className="field">
             <input
               value={model}
-              onChange={(e) => { setModel(e.target.value); setTest(null); }}
+              onChange={(e) => { setModel(e.target.value); setTest(null); setError(null); }}
               placeholder={DEFAULT_OPENAI_SEARCH_MODEL}
               disabled={busy}
             />
@@ -3760,7 +3830,7 @@ function OpenAISearchDetail({
               <div className="field">
                 <input
                   value={url}
-                  onChange={(e) => { setUrl(e.target.value); setTest(null); }}
+                  onChange={(e) => { setUrl(e.target.value); setTest(null); setError(null); }}
                   placeholder={DEFAULT_OPENAI_SEARCH_BASE_URL}
                   disabled={busy}
                 />
@@ -3839,12 +3909,12 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
           {info.url ? (
             <>
               <div className="lbl">{t("服务地址")}</div>
-              <div className="field"><input value={url} onChange={(e) => { setUrl(e.target.value); setTest(null); }} placeholder="http://127.0.0.1:8888" disabled={busy} /></div>
+              <div className="field"><input value={url} onChange={(e) => { setUrl(e.target.value); setTest(null); setError(null); }} placeholder="http://127.0.0.1:8888" disabled={busy} /></div>
             </>
           ) : null}
           <div className="lbl">{t("API Key")}{info.keyOptional ? t("（可选）") : ""}</div>
           <div className="field">
-            <input type="password" value={key} onChange={(e) => { setKey(e.target.value); setTest(null); }} placeholder={configured ? t("已保存，留空不变") : t("填写 API Key")} disabled={busy} />
+            <input type="password" value={key} onChange={(e) => { setKey(e.target.value); setTest(null); setError(null); }} placeholder={configured ? t("已保存，留空不变") : t("填写 API Key")} disabled={busy} />
           </div>
           <div className="note">{t("API Key 只保存在本机，保存后不再显示。")}</div>
           <div className="testrow">

@@ -32,6 +32,10 @@ import type {
   CleanupRunResult,
   DiscoveredModels,
   Draft,
+  DesktopProxyPresetView,
+  DesktopProxyProtocol,
+  DesktopScreenMeta,
+  DesktopScreenKeepRunningResult,
   DesktopScreenUser,
   DesktopScreensView,
   DesktopView,
@@ -121,6 +125,99 @@ import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginP
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
 export type ItemsQuery = string | { before?: string; around?: string; limit?: number };
+export type DesktopScreenFileConflict = "rename" | "overwrite" | "fail";
+export interface DesktopScreenFileEntry {
+  path: string;
+  desktopPath: string;
+  name: string;
+  dir?: string;
+  type: "file" | "dir";
+  size: number;
+  modifiedAt: string;
+  mtime?: string;
+  incomplete?: boolean;
+}
+export interface DesktopScreenFileList {
+  root: string;
+  dir: string;
+  entries: DesktopScreenFileEntry[];
+  truncated: boolean;
+  totalBytes: number;
+}
+export interface DesktopScreenFileUploadResult {
+  path: string;
+  desktopPath: string;
+  name: string;
+  size: number;
+  sha256: string;
+  file?: { path: string; desktopPath: string; name: string; size: number; sha256: string };
+  files?: Array<{ path: string; desktopPath: string; name: string; size: number; sha256: string }>;
+}
+export interface DesktopScreenFilesQuery {
+  dir?: string;
+  prefix?: string;
+  recursive?: boolean;
+  limit?: number;
+  signal?: AbortSignal;
+}
+export interface DesktopScreenFileUploadOptions {
+  dir?: string;
+  conflict?: DesktopScreenFileConflict;
+  signal?: AbortSignal;
+}
+export interface DesktopProxyPresetsView {
+  revision: number;
+  presets: DesktopProxyPresetView[];
+}
+export interface SaveDesktopProxyPresetBody {
+  revision?: number;
+  name: string;
+  protocol: DesktopProxyProtocol;
+  host: string;
+  port: number;
+  hasAuth?: boolean;
+  username?: string;
+  password?: string;
+  clearCredentials?: boolean;
+  defaultTimezone?: string;
+  defaultLang?: string;
+}
+export interface SaveDesktopProxyPresetResult {
+  preset: DesktopProxyPresetView;
+  proxyPresets: DesktopProxyPresetView[];
+  revision: number;
+  affectedRunningScreens: string[];
+}
+export interface DeleteDesktopProxyPresetResult {
+  ok: true;
+  deleted: true;
+  revision: number;
+  proxyPresets: DesktopProxyPresetView[];
+}
+export interface UpdateDesktopScreenBody {
+  name?: string;
+  purpose?: string | null;
+  proxyPresetId?: string | null;
+  proxy?: null | {
+    protocol: DesktopProxyProtocol;
+    host: string;
+    port: number;
+    hasAuth?: boolean;
+    username?: string;
+    password?: string;
+    clearCredentials?: boolean;
+  };
+  timezone?: string | null;
+  lang?: string | null;
+}
+export interface UpdateDesktopScreenResult {
+  ok: true;
+  screen: DesktopScreenMeta;
+  envChanged: boolean;
+  restarted: boolean;
+  effectiveTiming: "immediate_metadata" | "next_start" | "immediate_restarted";
+  restartError?: string;
+}
 
 function itemsQueryUrl(base: string, q?: ItemsQuery): string {
   const opts = typeof q === "string" ? { before: q } : (q ?? {});
@@ -137,9 +234,11 @@ export type AvatarDesignRole = { face: string; name: string; subject: string; ac
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  body?: Record<string, unknown>;
+  constructor(status: number, message: string, body?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -152,13 +251,17 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    let parsedBody: Record<string, unknown> | undefined;
     try {
-      const body = (await res.json()) as { error?: string };
-      if (body?.error) message = body.error;
+      const body = (await res.json()) as Record<string, unknown>;
+      if (body && typeof body === "object" && !Array.isArray(body)) {
+        parsedBody = body;
+        if (typeof body.error === "string" && body.error) message = body.error;
+      }
     } catch {
       /* 非 JSON 错误体，保留状态码 */
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, parsedBody);
   }
   if (res.status === 204) return undefined as T;
   const text = await res.text();
@@ -186,8 +289,12 @@ export interface HobApi {
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
   /** 首页的动态：助手按用户聊过的事找来的东西，新的在前 */
   feed(): Promise<{ posts: FeedPost[] }>;
-  /** 设置页只读的「正在关注」：每个助手现在盯的清单和最近状态 */
+  /** 「正在关注」：每个助手现在盯的清单和最近状态 */
   feedWatch(): Promise<FeedWatchView>;
+  /** 取消关注某一项，返回更新后的关注清单 */
+  unwatchFeed(assistantId: string, itemId: string): Promise<FeedWatchView>;
+  /** 撤销刚刚取消关注的那一项，放回原位置并保留巡查状态 */
+  restoreWatchFeed(assistantId: string, itemId: string): Promise<FeedWatchView>;
   /** 标「不感兴趣」（less）或撤销（null） */
   feedReaction(id: string, reaction: "less" | null): Promise<{ post: FeedPost }>;
   /** 看过这条；点「聊聊」时 chat 填 true，下一轮知道它被拿去聊过 */
@@ -263,11 +370,21 @@ export interface HobApi {
   deleteSkill(id: string): Promise<void>;
   rollbackGeneralSkill(name: string): Promise<AssistantSkill>;
   desktop(): Promise<DesktopView>;
+  desktopProxyPresets(): Promise<DesktopProxyPresetsView>;
+  saveDesktopProxyPreset(id: string, body: SaveDesktopProxyPresetBody): Promise<SaveDesktopProxyPresetResult>;
+  deleteDesktopProxyPreset(id: string, options?: { force?: boolean }): Promise<DeleteDesktopProxyPresetResult>;
   desktopScreens(): Promise<DesktopScreensView>;
+  updateDesktopScreen(id: string, body: UpdateDesktopScreenBody): Promise<UpdateDesktopScreenResult>;
+  deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }>;
+  setDesktopScreenKeepRunning(screenId: string, keepRunning: boolean): Promise<DesktopScreenKeepRunningResult>;
+  desktopScreenFiles(screenId: string, opts?: DesktopScreenFilesQuery): Promise<DesktopScreenFileList>;
+  uploadDesktopScreenFile(screenId: string, file: File, opts?: DesktopScreenFileUploadOptions): Promise<DesktopScreenFileUploadResult>;
+  desktopScreenFileDownloadUrl(screenId: string, relPath: string): string;
+  deleteDesktopScreenFile(screenId: string, relPath: string): Promise<{ deleted: boolean }>;
 
   saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
-  openDesktopBrowser(assistantId: string): Promise<{ ok: true }>;
+  openDesktopBrowser(target: string | { assistantId?: string; screen?: string }): Promise<{ ok: true }>;
   plugins(): Promise<PluginsView>;
   pluginCatalog(): Promise<PluginCatalogView>;
   installPlugin(id: string, source?: string): Promise<PluginView>;
@@ -413,6 +530,7 @@ export interface HobApi {
   answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<{ ok?: boolean; approval?: Approval; message?: string } | void>;
   answerLoginCapture(approvalId: string, answer: import("../../shared/types.ts").LoginCaptureAnswer): Promise<{ approval?: import("../../shared/types.ts").Approval }>;
   answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
+  saveCardValues(cardId: string, values: Record<string, unknown>, options?: { clientId?: string; keepalive?: boolean }): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
   createDraft(draftId: string, options?: { topics?: boolean }): Promise<void>;
   dismissDraft(draftId: string): Promise<void>;
   createRoutine(body: Omit<Routine, "id" | "createdAt" | "runs">): Promise<{ routine: Routine }>;
@@ -520,6 +638,10 @@ export const realApi: HobApi = {
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
   feed: () => req<{ posts: FeedPost[] }>("/api/feed"),
   feedWatch: () => req<FeedWatchView>("/api/feed/watch"),
+  unwatchFeed: (assistantId, itemId) =>
+    req<FeedWatchView>(`/api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
+  restoreWatchFeed: (assistantId, itemId) =>
+    req<FeedWatchView>(`/api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}/restore`, { method: "POST" }),
   feedReaction: (id, reaction) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
   feedSeen: (id, chat) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
   apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
@@ -556,7 +678,65 @@ export const realApi: HobApi = {
   deleteSkill: (id) => req<void>(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
   rollbackGeneralSkill: (name) => req<AssistantSkill>(`/api/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
   desktop: () => req<DesktopView>("/api/desktop"),
+  desktopProxyPresets: () => req<DesktopProxyPresetsView>("/api/desktop/proxies"),
+  saveDesktopProxyPreset: (id, body) =>
+    req<SaveDesktopProxyPresetResult>(`/api/desktop/proxies/${encodeURIComponent(id)}`, json(body, "PUT")),
+  deleteDesktopProxyPreset: (id, options) =>
+    req<DeleteDesktopProxyPresetResult>(
+      `/api/desktop/proxies/${encodeURIComponent(id)}${options?.force ? "?force=1" : ""}`,
+      { method: "DELETE" },
+    ),
   desktopScreens: () => req<DesktopScreensView>("/api/desktop/screens"),
+  updateDesktopScreen: (id, body) =>
+    req<UpdateDesktopScreenResult>(`/api/desktop/screens/${encodeURIComponent(id)}`, json(body, "PATCH")),
+  deleteDesktopScreen: (id, client) =>
+    req<{ ok: true; remoteDeleted: boolean }>(
+      `/api/desktop/screens/${encodeURIComponent(id)}${client ? `?client=${encodeURIComponent(client)}` : ""}`,
+      { method: "DELETE" },
+    ),
+  setDesktopScreenKeepRunning: (screenId, keepRunning) =>
+    req<DesktopScreenKeepRunningResult>(
+      `/api/desktop/screens/${encodeURIComponent(screenId)}/keep-running`,
+      json({ screenId, keepRunning }, "PUT"),
+    ),
+  desktopScreenFiles: (screenId, opts = {}) => {
+    const params = new URLSearchParams();
+    if (opts.dir) params.set("dir", opts.dir);
+    if (opts.prefix) params.set("prefix", opts.prefix);
+    if (opts.recursive) params.set("recursive", "1");
+    if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+    const qs = params.toString();
+    return req<DesktopScreenFileList>(
+      `/api/desktop/screens/${encodeURIComponent(screenId)}/files${qs ? `?${qs}` : ""}`,
+      opts.signal ? { signal: opts.signal } : undefined,
+    );
+  },
+  uploadDesktopScreenFile: (screenId, file, opts = {}) => {
+    const params = new URLSearchParams();
+    params.set("filename", file.name || "file");
+    if (opts.dir) params.set("dir", opts.dir);
+    if (opts.conflict) params.set("conflict", opts.conflict);
+    const rawType = (file.type || "").trim();
+    const contentType = rawType && !rawType.toLowerCase().startsWith("multipart/form-data")
+      ? rawType
+      : "application/octet-stream";
+    return req<DesktopScreenFileUploadResult>(
+      `/api/desktop/screens/${encodeURIComponent(screenId)}/files/upload?${params.toString()}`,
+      {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body: file,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+    );
+  },
+  desktopScreenFileDownloadUrl: (screenId, relPath) =>
+    `/api/desktop/screens/${encodeURIComponent(screenId)}/files/download?path=${encodeURIComponent(relPath)}`,
+  deleteDesktopScreenFile: (screenId, relPath) =>
+    req<{ deleted: boolean }>(
+      `/api/desktop/screens/${encodeURIComponent(screenId)}/files?path=${encodeURIComponent(relPath)}`,
+      { method: "DELETE" },
+    ),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
   testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
   backup: () => req<BackupView>("/api/backup"),
@@ -572,7 +752,14 @@ export const realApi: HobApi = {
   inspectBackupArchive: (archiveName, password) => req<BackupInspectResult>("/api/backup/inspect", json({ archiveName, ...(password ? { password } : {}) })),
   restoreBackup: (body) => req<{ pending: BackupPendingRestore; preRestoreArchiveName?: string; view: BackupView }>("/api/backup/restore", json(body)),
   cancelBackupRestore: () => req<{ view: BackupView }>("/api/backup/restore", { method: "DELETE" }),
-  openDesktopBrowser: (assistantId) => req<{ ok: true }>("/api/desktop/browser", json({ assistantId })),
+  openDesktopBrowser: (target) => {
+    const body = typeof target === "string"
+      ? { assistantId: target }
+      : target.screen
+        ? { screen: target.screen }
+        : { assistantId: target.assistantId };
+    return req<{ ok: true }>("/api/desktop/browser", json(body));
+  },
   plugins: () => req<PluginsView>("/api/plugins"),
   pluginCatalog: () => req<PluginCatalogView>("/api/plugins/catalog"),
   installPlugin: (id, source) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/install`, json({ source })),
@@ -785,6 +972,14 @@ export const realApi: HobApi = {
     req<{ approval?: import("../../shared/types.ts").Approval }>(`/api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
   answerCard: (cardId, action) =>
     req<{ card?: import("../../shared/cards.ts").CardRecord }>(`/api/cards/${encodeURIComponent(cardId)}`, json(action)),
+  saveCardValues: (cardId, values, options) =>
+    req<{ card?: import("../../shared/cards.ts").CardRecord }>(
+      `/api/cards/${encodeURIComponent(cardId)}/values`,
+      {
+        ...json({ values, ...(options?.clientId ? { clientId: options.clientId } : {}) }, "PATCH"),
+        ...(options?.keepalive ? { keepalive: true } : {}),
+      },
+    ),
   createDraft: (draftId, options) =>
     req<void>(`/api/drafts/${encodeURIComponent(draftId)}/create`, options ? json(options) : { method: "POST" }),
   dismissDraft: (draftId) =>

@@ -1,5 +1,6 @@
 import { t } from "../../../shared/i18n.ts";
 import type { FeedWatchItem, FeedWatchView } from "../../../shared/types.ts";
+import { unwatchFeed } from "../store.ts";
 import { fmtWhen } from "../util.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
@@ -22,7 +23,15 @@ function kindText(kind: FeedWatchItem["kind"]): string {
   return t("搜索词");
 }
 
-function WatchItemRow({ item }: { item: FeedWatchItem }) {
+function WatchItemRow({
+  item,
+  assistantId,
+  onUnwatch,
+}: {
+  item: FeedWatchItem;
+  assistantId: string;
+  onUnwatch: (assistantId: string, itemId: string) => void;
+}) {
   return (
     <div className="watch-item">
       <span className={`watch-kind kind-${item.kind}`}>{kindText(item.kind)}</span>
@@ -39,13 +48,20 @@ function WatchItemRow({ item }: { item: FeedWatchItem }) {
                 : t("还没查过")}
         </div>
       </div>
+      <button
+        type="button"
+        className="hob-btn hob-btn-sm watch-unwatch"
+        onClick={() => onUnwatch(assistantId, item.id)}
+      >
+        {t("取消关注")}
+      </button>
     </div>
   );
 }
 
 /**
- * 只读的关注清单：动态页展示全部助手（按助手分组），右栏只传 assistantId 展示该助手的条目。
- * 每一项写清类型、目标、为什么盯，以及最近查到的新东西或失败原因与时间。
+ * 关注清单：动态页展示全部助手（按助手分组），右栏只传 assistantId 展示该助手的条目。
+ * 每一项写清类型、目标、为什么盯、最近状态，并提供「取消关注」。
  */
 export function FeedWatchList({
   view,
@@ -54,6 +70,7 @@ export function FeedWatchList({
   emptyText,
   onRetry,
   onEmptyAction,
+  onUnwatch,
 }: {
   view: FeedWatchView | null;
   error: string | null;
@@ -61,7 +78,9 @@ export function FeedWatchList({
   emptyText?: string;
   onRetry?: () => void;
   onEmptyAction?: () => void;
+  onUnwatch?: (assistantId: string, itemId: string) => void;
 }) {
+  const handleUnwatch = onUnwatch ?? ((aid: string, itemId: string) => { void unwatchFeed(aid, itemId); });
   if (error) {
     return (
       <ErrorState
@@ -82,7 +101,7 @@ export function FeedWatchList({
     }
     return (
       <div className="group-card sidebar-card-group watch-card">
-        {items.map((item) => <WatchItemRow key={item.id} item={item} />)}
+        {items.map((item) => <WatchItemRow key={item.id} item={item} assistantId={assistantId} onUnwatch={handleUnwatch} />)}
       </div>
     );
   }
@@ -101,7 +120,7 @@ export function FeedWatchList({
         <div className="watch-group" key={group.assistantId}>
           <div className="watch-head">{group.assistantName}</div>
           <div className="group-card watch-card">
-            {group.items.map((item) => <WatchItemRow key={item.id} item={item} />)}
+            {group.items.map((item) => <WatchItemRow key={item.id} item={item} assistantId={group.assistantId} onUnwatch={handleUnwatch} />)}
           </div>
         </div>
       ))}

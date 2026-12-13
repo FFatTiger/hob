@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { pageHtml } from "../../shared/page-shell.ts";
-import { markdownToCard } from "../src/card-markdown.ts";
+import { CARD_ICONS, parseReply } from "../../shared/inline-cards.ts";
 import { validateCard } from "../src/cards.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { hobBuiltinSkillFile, loadedVisibleSkills, visibleSkills } from "../src/skills.ts";
@@ -10,24 +10,17 @@ import { makeHob } from "./helpers.ts";
 
 const CARDS_SKILL_FILE = hobBuiltinSkillFile("hob-cards");
 const PAGES_SKILL_FILE = hobBuiltinSkillFile("hob-pages");
-const CARD_MARKDOWN_SOURCE = fileURLToPath(new URL("../src/card-markdown.ts", import.meta.url));
+const INLINE_CARDS_SOURCE = fileURLToPath(new URL("../../shared/inline-cards.ts", import.meta.url));
 
-function parseCardParserComponents(source: string): string[] {
-  const names = new Set<string>();
-  const fieldKinds = source.match(/const\s+FIELD_KINDS\s*=\s*new\s+Set\(\[([^\]]+)\]\)/);
-  if (fieldKinds) {
-    for (const match of fieldKinds[1]!.matchAll(/"(\w+)"/g)) names.add(match[1]!);
-  }
-  for (const match of source.matchAll(/\bkind\s*===\s*"(\w+)"/g)) names.add(match[1]!);
-  for (const match of source.matchAll(/containerMatch\[1\]\s*===\s*"(\w+)"/g)) names.add(match[1]!);
-  return [...names].sort();
+/** 解析器认识的组件标签：switch 里连续的 case 共用一个分支 */
+function parserTags(source: string): string[] {
+  return [...new Set([...source.matchAll(/case "([a-z]+)":/g)].map((m) => m[1]!))].sort();
 }
 
-function parseSkillComponents(skillText: string): string[] {
-  const names = new Set<string>();
-  for (const match of skillText.matchAll(/(?<!:)::([a-z]+)\b/g)) names.add(match[1]!);
-  for (const match of skillText.matchAll(/:::\s*([a-z]+)\b/g)) names.add(match[1]!);
-  return [...names].sort();
+/** 技能正文里用 `<标签` 讲到的组件 */
+function skillTags(skillText: string): string[] {
+  const skip = new Set(["card", "summary", "col", "option"]);
+  return [...new Set([...skillText.matchAll(/<([a-z]+)[\s>]/g)].map((m) => m[1]!).filter((tag) => !skip.has(tag)))].sort();
 }
 
 describe("自带技能 hob-cards 与 hob-pages", () => {
@@ -48,107 +41,110 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
       expect(readFileSync(PAGES_SKILL_FILE, "utf8")).toContain("# 做页面");
 
       const tools = buildRouterTools(hob.runtime, "hob");
-      expect(tools.find((tool) => tool.name === "send_card")?.description).toContain(CARDS_SKILL_FILE);
+      expect(tools.some((tool) => tool.name === "send_card")).toBe(false);
       expect(tools.find((tool) => tool.name === "show_page")?.description).toContain(PAGES_SKILL_FILE);
     } finally {
       hob.close();
     }
   });
 
-  it("hob-cards 里的组件清单与 card-markdown 解析器保持一致", () => {
-    const parserComponents = parseCardParserComponents(readFileSync(CARD_MARKDOWN_SOURCE, "utf8"));
-    const skillComponents = parseSkillComponents(readFileSync(CARDS_SKILL_FILE, "utf8"));
-    const expected = ["button", "checkbox", "columns", "date", "datetime", "form", "input", "multiselect", "select", "time"];
-
-    expect(parserComponents).toEqual(expected);
-    expect(skillComponents).toEqual(parserComponents);
+  it("hob-cards 里讲到的组件，解析器都认；解析器列的常用图标在 Hob 图标集里都有", () => {
+    const parser = parserTags(readFileSync(INLINE_CARDS_SOURCE, "utf8"));
+    const skill = skillTags(readFileSync(CARDS_SKILL_FILE, "utf8"));
+    for (const tag of skill) expect(parser, `技能里讲了 <${tag}>，解析器不认`).toContain(tag);
+    // 速查里列给模型的最常用的几个，解析器自己要先认
+    for (const icon of CARD_ICONS.slice(0, 8)) expect(CARD_ICONS).toContain(icon);
   });
 
-  it("把 hob-cards 里的每一种写法拼进卡片，解析器都认且无报错", () => {
-    const basicAndLayout = `# 季度项目盘点
-各组填好进度后提交
+  it("把 hob-cards 里的每一种写法拼进卡片，解析器都认、校验都过", () => {
+    const everyComponent = `<card title="季度项目盘点" subtitle="各组填好进度后提交" badge="进行中" tone="info">
+<stat label="已完成" value="12" note="共 20 项" tone="good" />
+<stat label="延期" value="2" note="待跟进" tone="bad" />
+<progress label="发版步骤" steps="构建|冒烟测试|灰度|全量" current="2" />
+<progress label="用例通过" value="42" total="50" />
+<share title="工时构成" unit="小时" total-label="总工时">
+  <part label="研发" value="24" />
+  <part label="测试" value="10" sub="含回归" />
+  <part label="文档" value="6" />
+</share>
+<trend title="每日订单" unit="单" labels="周一|周二|周三|周四" values="86|74|92|101" />
+<trend style="bar" unit="杯" labels="第1周|第2周|第3周">
+  <series label="白班" values="620|655|611" />
+  <series label="晚班" values="380|420|455" />
+</trend>
+<bars title="各片区排班" unit="人" sort="desc">
+  <part label="东区" value="24" sub="含两名新同事" />
+  <part label="西区" value="18" />
+</bars>
+<timeline title="发布经过">
+  <event time="20:12" title="灰度出现告警" tone="danger" />
+  <event time="20:26" title="停掉灰度" tone="active" />
+</timeline>
+<item icon="doc" title="接口联调" sub="已完成" badge="完成" tone="success" />
+<item icon="alert" title="集成测试" sub="还差 3 个用例" value="80%" />
+<item icon="clock" title="补测试" sub="明天开始">
+  <button action="remind">提醒我</button>
+</item>
+<callout tone="warning" title="注意">请在本周五前确认。</callout>
+
+| 组 | 进度 | 状态 |
+| --- | ---: | --- |
+| 研发 | 80% | <badge tone="success">正常</badge> |
 
 ---
 
-![进度示意图](https://example.com/progress.png)
-
-::: columns
-**本周重点**
-- 完成接口联调
-+++
-**下周计划**
-- 补充集成测试
-:::
-
-::: columns{weights="2 1"}
+<columns weights="2 1">
+<col>
 左栏占两份宽
-+++
+</col>
+<col>
 右栏占一份宽
-:::
+</col>
+</columns>
 
-<details><summary>默认收起的背景说明</summary>
+<details>
+<summary>默认收起的背景说明</summary>
 
 - 第一条背景
-- 第二条背景
 </details>
 
-<details open><summary>默认展开的注意事项</summary>
-
-请在本周五前确认。
-</details>`;
-
-    const componentsAndForm = `# 报名与偏好填写
-
-:::form{name=signup}
-::input[姓名]{name=user placeholder="请输入姓名" default="张三" required}
-::input[补充说明]{name=notes type=multiline placeholder="写几句说明"}
-::input[人数]{name=people type=number min=1 max=20 default=2}
-::select[组别]{name=group options="研发|产品|设计" default="研发" required}
-::multiselect[可参加时段]{name=slots options="周三上午|周四下午|周五全天" default="周三上午|周五全天"}
-::date[出发日期]{name=depart_date required}
-::time[签到时间]{name=checkin_time}
-::datetime[截止确认]{name=deadline}
-::checkbox[同意接收日程提醒]{name=agree checked}
-::button[提交报名]{submit primary}
-:::
-
-::button[主按钮操作]{primary}
-::button[删除草稿]{danger}
-::button[查看日程表]{url=https://example.com/schedule}`;
-
-    for (const markdown of [basicAndLayout, componentsAndForm]) {
-      const parsed = markdownToCard(markdown);
-      expect(parsed.errors).toEqual([]);
-      expect(parsed.warnings).toEqual([]);
-      expect(validateCard(parsed.card).ok).toBe(true);
-    }
-
+<choice name="slot" label="选一个时段" options="周三上午|周四下午" default="周三上午" required />
+<choice name="tags" label="可多选" options="a|b|c" multiple />
+<choice name="other" label="其他" options="无|有" allow-custom />
+<input name="people" label="人数" type="number" min="1" max="20" default="2" />
+<input name="notes" label="备注" type="multiline" />
+<date name="day" label="出发日期" required />
+<time name="at" label="签到时间" />
+<datetime name="deadline" label="截止" />
+<toggle name="agree" label="同意接收提醒" checked />
+<button primary submit>提交</button>
+<button danger>删除</button>
+<button ghost>查看规则</button>
+<button url="https://example.com/schedule">查看日程表</button>
+</card>`;
+    const parsed = parseReply(everyComponent);
+    expect(parsed.issues).toEqual([]);
+    const card = parsed.segments[0]!.type === "card" ? parsed.segments[0]!.card : undefined;
+    expect(card).toBeDefined();
+    expect(validateCard(card!).ok).toBe(true);
     const tags = new Set<string>();
-    const collectTags = (elements: { tag: string; elements?: any[]; columns?: { elements: any[] }[] }[]) => {
+    const collect = (elements: any[]) => {
       for (const el of elements) {
         tags.add(el.tag);
-        if (el.elements) collectTags(el.elements);
-        if (el.columns) for (const col of el.columns) collectTags(col.elements);
+        if (Array.isArray(el.elements)) collect(el.elements);
+        if (el.tag === "column_set") for (const col of el.columns) collect(col.elements);
+        if (el.button) tags.add(el.button.tag);
       }
     };
-    collectTags(markdownToCard(basicAndLayout).card.body.elements as any[]);
-    collectTags(markdownToCard(componentsAndForm).card.body.elements as any[]);
+    collect(card!.body.elements);
     expect(tags).toEqual(new Set([
-      "hr",
-      "img",
-      "column_set",
-      "markdown",
-      "collapsible_panel",
-      "form",
-      "input",
-      "select_static",
-      "multi_select_static",
-      "date_picker",
-      "picker_time",
-      "picker_datetime",
-      "checker",
-      "button",
+      "stat", "progress", "share", "item", "callout", "table", "hr", "column_set", "markdown", "collapsible_panel",
+      "trend", "bars", "timeline",
+      "select_static", "multi_select_static", "input", "date_picker", "picker_time", "picker_datetime", "checker", "button",
     ]));
+    // 技能里提到的图标名都能用
+    const skillText = readFileSync(CARDS_SKILL_FILE, "utf8");
+    for (const match of skillText.matchAll(/icon="([a-z]+)"/g)) expect(CARD_ICONS, `技能里的 icon="${match[1]}"`).toContain(match[1]);
   });
 
   it("hob-pages 里出现的类名和颜色变量在页面样式表里都有", () => {

@@ -77,9 +77,17 @@ interface FeedState {
   searches?: { date: string; count: number };
 }
 
+/** 用户在界面上取消关注的目标（按助手、带时间），防止助手下一轮自己加回来。 */
+interface DismissedWatch {
+  kind: FeedWatchKind;
+  target: string;
+  at: string;
+}
+
 /** 关注清单：按助手分；巡查状态也跟着这一份走。 */
 interface WatchState {
   assistants: Record<string, WatchItemState[]>;
+  dismissed?: Record<string, DismissedWatch[]>;
 }
 
 /** 最近 7 天和用户说过话的助手才安排；最近 14 天的话带进这一轮。 */
@@ -265,6 +273,8 @@ export class FeedService {
   private cron?: Cron;
   /** 一次节拍还没跑完时不让下一拍叠上来（判断会话可能比 15 分钟长）。 */
   private running = false;
+  /** 最近取消关注的完整条目，供撤销时放回原位且保留巡查状态。 */
+  private removedWatch = new Map<string, { assistantId: string; index: number; item: WatchItemState }>();
 
   constructor(private readonly runtime: HobRuntime) {}
 
@@ -437,7 +447,18 @@ export class FeedService {
           && isWatchKind(String((item as WatchItemState).kind))
           && Array.isArray((item as WatchItemState).seen));
       }
-      return { assistants };
+      const dismissedSource = raw.dismissed && typeof raw.dismissed === "object" && !Array.isArray(raw.dismissed) ? raw.dismissed : {};
+      const dismissed: Record<string, DismissedWatch[]> = {};
+      for (const [assistantId, entries] of Object.entries(dismissedSource)) {
+        if (!Array.isArray(entries)) continue;
+        const valid = entries.filter((entry): entry is DismissedWatch => Boolean(entry)
+          && typeof entry === "object"
+          && isWatchKind(String((entry as DismissedWatch).kind))
+          && typeof (entry as DismissedWatch).target === "string"
+          && typeof (entry as DismissedWatch).at === "string");
+        if (valid.length) dismissed[assistantId] = valid;
+      }
+      return Object.keys(dismissed).length ? { assistants, dismissed } : { assistants };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取关注清单失败：", error);
       return { assistants: {} };
@@ -447,14 +468,77 @@ export class FeedService {
   private saveWatch(state: WatchState): void {
     const file = watchFile(this.runtime.home);
     mkdirSync(dirname(file), { recursive: true });
+    const cleanedDismissed: Record<string, DismissedWatch[]> = {};
+    for (const [assistantId, entries] of Object.entries(state.dismissed ?? {})) {
+      if (entries.length) cleanedDismissed[assistantId] = entries;
+    }
+    const payload: WatchState = Object.keys(cleanedDismissed).length
+      ? { assistants: state.assistants, dismissed: cleanedDismissed }
+      : { assistants: state.assistants };
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`);
     renameSync(tmp, file);
+    this.runtime.bus.emit({ type: "feed-watch" });
   }
 
   /** 一个助手现在的清单（含巡查状态）；没有就是空数组。 */
   watchItems(assistantId: string): WatchItemState[] {
     return this.watch().assistants[assistantId] ?? [];
+  }
+
+  /** 用户在这个助手下取消关注过的目标。 */
+  dismissedWatchTargets(assistantId: string): DismissedWatch[] {
+    return this.watch().dismissed?.[assistantId] ?? [];
+  }
+
+  /** 用户在界面上取消关注某一项：删掉该项并记入已取消列表，同时暂存完整状态以备撤销。 */
+  removeWatchItem(assistantId: string, itemId: string, now: Date = new Date()): { removed: WatchItemState; index: number; view: FeedWatchView } | undefined {
+    const state = this.watch();
+    const items = state.assistants[assistantId] ?? [];
+    const index = items.findIndex((entry) => entry.id === itemId);
+    if (index < 0) return undefined;
+    const removed = items[index]!;
+    const nextItems = items.filter((entry) => entry.id !== itemId);
+    const prevDismissed = state.dismissed?.[assistantId] ?? [];
+    const nextDismissed: DismissedWatch[] = [
+      ...prevDismissed.filter((entry) => !(entry.kind === removed.kind && sameWatchTarget(removed.kind, entry.target, removed.target))),
+      { kind: removed.kind, target: removed.target, at: now.toISOString() },
+    ];
+    this.saveWatch({
+      assistants: { ...state.assistants, [assistantId]: nextItems },
+      dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
+    });
+    const stashKey = `${assistantId}\0${itemId}`;
+    if (this.removedWatch.size >= 50) {
+      const oldest = this.removedWatch.keys().next().value;
+      if (oldest !== undefined) this.removedWatch.delete(oldest);
+    }
+    this.removedWatch.set(stashKey, { assistantId, index, item: removed });
+    return { removed, index, view: this.watchView() };
+  }
+
+  /** 撤销刚才取消关注的那一项：放回原位置，保留巡查状态并从已取消列表移除。 */
+  restoreWatchItem(assistantId: string, itemId: string): { item: FeedWatchItem; view: FeedWatchView } | undefined {
+    const stashKey = `${assistantId}\0${itemId}`;
+    const stashed = this.removedWatch.get(stashKey);
+    if (!stashed) return undefined;
+    const state = this.watch();
+    const current = [...(state.assistants[assistantId] ?? [])];
+    const alreadyPresent = current.some((entry) =>
+      entry.id === stashed.item.id || (entry.kind === stashed.item.kind && sameWatchTarget(stashed.item.kind, entry.target, stashed.item.target)));
+    if (!alreadyPresent) {
+      const insertAt = Math.min(stashed.index, current.length);
+      current.splice(insertAt, 0, stashed.item);
+    }
+    const nextDismissed = (state.dismissed?.[assistantId] ?? []).filter(
+      (entry) => !(entry.kind === stashed.item.kind && sameWatchTarget(stashed.item.kind, entry.target, stashed.item.target)),
+    );
+    this.saveWatch({
+      assistants: { ...state.assistants, [assistantId]: current },
+      dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
+    });
+    this.removedWatch.delete(stashKey);
+    return { item: this.watchItemView(stashed.item), view: this.watchView() };
   }
 
   /** 设置页的只读清单：只给界面要的字段，按助手分组，空的助手不列。 */
@@ -487,11 +571,18 @@ export class FeedService {
     };
   }
 
-  /** 整份替换一个助手的清单；同一目标保留原来的巡查状态。返回给模型看的文字。 */
-  setWatch(assistantId: string, raw: unknown, now: Date = new Date()): { ok: true; items: FeedWatchItem[] } | { ok: false; reason: string } {
+  /** 整份替换一个助手的清单；同一目标保留原来的巡查状态。用户取消过的目标默认拒绝，除非 restore 里明确列出。 */
+  setWatch(assistantId: string, raw: unknown, now: Date = new Date(), options: { restore?: unknown } = {}): { ok: true; items: FeedWatchItem[] } | { ok: false; reason: string } {
     if (!Array.isArray(raw)) return { ok: false, reason: "items 要是数组，每项写 { kind, target, why }。" };
+    if (options.restore !== undefined && (!Array.isArray(options.restore) || !options.restore.every((entry) => typeof entry === "string"))) {
+      return { ok: false, reason: "restore 要是字符串数组，列出这次要加回的目标。" };
+    }
     if (raw.length > WATCH_MAX_ITEMS) return { ok: false, reason: `一个助手最多盯 ${WATCH_MAX_ITEMS} 项，现在给了 ${raw.length} 项。挑最在意的几项，其余的合并或者拿掉。` };
-    const previous = this.watchItems(assistantId);
+    const state = this.watch();
+    const previous = state.assistants[assistantId] ?? [];
+    const dismissed = state.dismissed?.[assistantId] ?? [];
+    const restoreTargets = ((options.restore as string[] | undefined) ?? []).map((entry) => entry.trim()).filter(Boolean);
+    const restored = new Set<DismissedWatch>();
     const items: WatchItemState[] = [];
     for (const [index, entry] of raw.entries()) {
       const at = `第 ${index + 1} 项`;
@@ -505,21 +596,36 @@ export class FeedService {
       const targetError = watchTargetError(kind, target);
       if (targetError) return { ok: false, reason: `${at}：${targetError}` };
       if (items.some((existing) => sameWatchTarget(kind, existing.target, target))) return { ok: false, reason: `${at}和前面一项盯的是同一个目标，同一个助手里每个目标只留一项。` };
+      const dismissedEntry = dismissed.find((old) => old.kind === kind && sameWatchTarget(kind, old.target, target));
+      if (dismissedEntry) {
+        if (!restoreTargets.some((allowed) => sameWatchTarget(kind, allowed, target))) {
+          const date = localDate(this.timezone, new Date(dismissedEntry.at));
+          return {
+            ok: false,
+            reason: `${at}的目标「${target}」用户在正在关注页取消过它（${date}），不要擅自加回。如果用户没有在对话里明确说要重新关注它，请从清单里去掉；只有当用户这次在对话里明确要求重新关注时，才在 restore 参数里列出该目标。`,
+          };
+        }
+        restored.add(dismissedEntry);
+      }
       const kept = previous.find((old) => old.kind === kind && sameWatchTarget(kind, old.target, target));
       items.push(kept
         ? { ...kept, why }
         : { id: newId("w-", 6), kind, target, why, createdAt: now.toISOString(), seen: [] });
     }
-    const state = this.watch();
-    this.saveWatch({ ...state, assistants: { ...state.assistants, [assistantId]: items } });
+    const nextDismissed = dismissed.filter((entry) => !restored.has(entry));
+    this.saveWatch({
+      assistants: { ...state.assistants, [assistantId]: items },
+      dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
+    });
     return { ok: true, items: items.map((item) => this.watchItemView(item)) };
   }
 
-  /** 清单带给每日一轮的事实：每项一行，附上次查到新东西、报错、一直没东西。 */
+  /** 清单带给每日一轮的事实：每项一行，附上次查到新东西、报错、一直没东西；同时列出用户取消过的目标。 */
   private watchFactsText(assistantId: string, now: Date): string[] {
     const items = this.watchItems(assistantId);
-    if (!items.length) return ["你现在的关注清单：（空）", "关注清单可以先用 set_watch 立起来。"];
-    const lines = [`你现在的关注清单（${items.length} 项）：`];
+    const lines = !items.length
+      ? ["你现在的关注清单：（空）", "关注清单可以先用 set_watch 立起来。"]
+      : [`你现在的关注清单（${items.length} 项）：`];
     for (const item of items) {
       const status = item.error
         ? `上次巡查失败：${item.error}`
@@ -527,6 +633,13 @@ export class FeedService {
           ? `上次查到新东西：${agoText(this.timezone, new Date(item.foundAt), now)}`
           : "一直没查到新东西";
       lines.push(`- [${item.kind}] ${item.target}：${item.why}（${status}）`);
+    }
+    const dismissed = this.dismissedWatchTargets(assistantId);
+    if (dismissed.length) {
+      lines.push("以下目标用户在正在关注页取消过关注，不要再加回清单（除非用户在最近对话里明确要求重新关注）：");
+      for (const entry of dismissed) {
+        lines.push(`- [${entry.kind}] ${entry.target}（取消于 ${localDate(this.timezone, new Date(entry.at))}）`);
+      }
     }
     return lines;
   }
@@ -630,19 +743,13 @@ export class FeedService {
       .sort((a, b) => (rounds[a.id] ?? "").localeCompare(rounds[b.id] ?? ""));
   }
 
-  isBusy(): boolean {
-    return this.running;
-  }
-
   /** 每一拍：先巡查（代码，不调模型），再判断新东西，最后最多起一个每日一轮。 */
   async look(now: Date = new Date()): Promise<void> {
-    if (!this.settings().enabled || this.running || this.runtime.draining) return;
+    if (!this.settings().enabled || this.running) return;
     this.running = true;
     try {
       await this.patrol(now);
-      if (this.runtime.draining) return;
       await this.judge(now);
-      if (this.runtime.draining) return;
       await this.dailyRound(now);
     } finally {
       this.running = false;
@@ -1197,9 +1304,12 @@ export class FeedService {
           target: Type.String(),
           why: Type.String(),
         })),
+        restore: Type.Optional(Type.Array(Type.String(), {
+          description: "用户以前在正在关注页取消过关注的目标（填 target），默认不允许加回；只有当用户这次在对话里明确要求重新关注它时，才在这里列出这次要加回的目标。",
+        })),
       }),
       execute: async (_id: string, params: any) => {
-        const result = this.setWatch(assistantId, params.items);
+        const result = this.setWatch(assistantId, params.items, new Date(), { restore: params.restore });
         if (!result.ok) return { content: [{ type: "text" as const, text: result.reason }], details: undefined, isError: true };
         const lines = [`已保存 ${result.items.length} 项：`];
         if (!result.items.length) lines.push("（清单现在是空的）");

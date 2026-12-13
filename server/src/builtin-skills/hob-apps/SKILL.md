@@ -4,13 +4,14 @@ description: 写一个应用、改已有应用的程序，或者给应用换图�
 metadata:
   title: 做应用
   requires: exec
-  checked: 2026-12-10
+  # 2026-12-13 核过：appScriptTools 基于 buildRouterTools，应用内 tools 不含任何云桌面工具（desktop_files 仅在助手/任务会话脚本提供），与 desktop_app 区分清晰
+  checked: 2026-12-13
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 
 # 做应用
 
-应用是 Hob 一直替用户跑着的程序。这里写程序要照着什么来、怎么启动和确认、谁能打开、图标怎么做。
+应用是 Hob 在本机一直替用户跑着的程序（提供网页或本机后台服务）；需要在云桌面容器的 X11 屏幕内持续运行的非浏览器 GUI 软件由 `desktop_app` 托管，与这里区分。这里写 Hob 应用要照着什么来、怎么启动和确认、谁能打开、图标怎么做。
 
 ## 程序怎么写
 
@@ -22,7 +23,7 @@ metadata:
 
 ## 程序里调用你的工具
 
-- 用 node 运行的 JS 里，全局对象 tools 就是你能用的工具，包括插件的：await tools.工具名({ 参数 })。
+- 用 node 运行的 JS 里，全局对象 tools 就是你能用的工具，包括插件的：await tools.工具名({ 参数 })。应用里只提供可脚本化的本机/插件工具加上 `$notify`、`$handoff`，不含云桌面工具；不确定有哪些用 `tools.$list()` 看。
 - `tools.$notify({ text: 文字 })` 把一句话发到对话提醒用户；`tools.$handoff({ text: 文字 })` 把这件事交给你处理，程序自己定不了的事用它。
 - 别的语言写的程序，向环境变量 HOB_TOOLS_URL 发 POST 调用同一批工具，包括 $notify 和 $handoff：请求头 `Authorization: Bearer $HOB_TOOLS_TOKEN`，JSON 请求体 `{ name, args }`，返回 `{ value }`；出错时状态码不是 2xx，返回 `{ error }`。
 

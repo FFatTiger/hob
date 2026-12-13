@@ -1,5 +1,6 @@
 // 假的密码管理插件（stdio MCP）：带 list / secret / generate / save 四个凭据角色工具，密码库是一个 JSON 文件。
-// 做法和 bitwarden 插件的 server.mjs 一样：列表只给概况，密码只在 secret / save 这一次调用的结果里经过。
+// 做法和 bitwarden 插件的 server.mjs 一样：列表只给概况（含 hasTotp、hasPasskey），密码、两步验证密钥、通行密钥的私钥和备注只在 secret / save 这一次调用的结果里经过。
+// list / secret / save 的 _meta["hob/credentials"] 写成对象 { role, passkeys: true }，声明能存取通行密钥（和自带密码库一样）。
 // 环境变量：HOB_FAKE_VAULT 密码库 JSON（{ folders, items }，格式同 bitwarden/test/fixtures/fake-bw.mjs）；
 // HOB_FAKE_FAIL=secret|generate|save 让那一步报错（测失败路径），HOB_FAKE_FAIL_FILE 指向一个文件时每次调用都读它、以文件内容为准（跑着的时候切换）；
 // HOB_FAKE_LOG 把每次调用的工具名记一行（测「没有取过密码」）。
@@ -13,12 +14,14 @@ const logPath = process.env.HOB_FAKE_LOG ?? "";
 const load = () => JSON.parse(readFileSync(vaultPath, "utf8"));
 const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const empty = (structuredContent) => ({ content: [], structuredContent });
+const passkeysOf = (item) => (Array.isArray(item?.login?.fido2Credentials) ? item.login.fido2Credentials : []);
+const credential = (role) => ({ ui: { visibility: ["app"] }, "hob/credentials": ["list", "secret", "save"].includes(role) ? { role, passkeys: true } : role });
 
 const TOOLS = [
-  { name: "credentials_list", description: "列出登录", inputSchema: { type: "object", properties: {} }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "list" } },
-  { name: "credentials_secret", description: "取密码", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "secret" } },
-  { name: "credentials_generate", description: "生成密码", inputSchema: { type: "object", properties: { length: { type: "number" }, lowercase: { type: "boolean" }, uppercase: { type: "boolean" }, numbers: { type: "boolean" }, symbols: { type: "boolean" } }, required: ["length", "lowercase", "uppercase", "numbers", "symbols"] }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "generate" } },
-  { name: "credentials_save", description: "保存登录", inputSchema: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, uris: { type: "array", items: { type: "string" } }, username: { type: "string" }, password: { type: "string" }, folder: { type: "string" }, notes: { type: "string" } }, required: ["name", "uris", "username", "password"] }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "save" } },
+  { name: "credentials_list", description: "列出登录", inputSchema: { type: "object", properties: {} }, _meta: credential("list") },
+  { name: "credentials_secret", description: "取密码", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, _meta: credential("secret") },
+  { name: "credentials_generate", description: "生成密码", inputSchema: { type: "object", properties: { length: { type: "number" }, lowercase: { type: "boolean" }, uppercase: { type: "boolean" }, numbers: { type: "boolean" }, symbols: { type: "boolean" } }, required: ["length", "lowercase", "uppercase", "numbers", "symbols"] }, _meta: credential("generate") },
+  { name: "credentials_save", description: "保存登录", inputSchema: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, uris: { type: "array", items: { type: "string" } }, username: { type: "string" }, password: { type: "string" }, folder: { type: "string" }, totp: { type: "string" }, notes: { type: "string" }, passkeys: { type: "array", items: { type: "object" } } }, required: ["name", "uris", "username", "password"] }, _meta: credential("save") },
 ];
 
 const SETS = { lowercase: "abcdefghijkmnpqrstuvwxyz", uppercase: "ABCDEFGHJKLMNPQRSTUVWXYZ", numbers: "23456789", symbols: "!@#$%^&*-" };
@@ -34,13 +37,13 @@ function generate({ length, lowercase, uppercase, numbers, symbols }) {
 function call(name, args) {
   const vault = load();
   if (name === "credentials_list") {
-    return empty({ logins: vault.items.filter((item) => item.type === 1).map((item) => ({ id: String(item.id), name: item.name, username: item.login.username, uris: (item.login.uris ?? []).map((entry) => (typeof entry === "string" ? entry : entry.match !== undefined && entry.match !== null ? { uri: entry.uri, match: entry.match } : entry.uri)), ...(item.folderId ? { folder: vault.folders.find((folder) => folder.id === item.folderId)?.name } : {}) })) });
+    return empty({ logins: vault.items.filter((item) => item.type === 1).map((item) => { const passkeys = passkeysOf(item); return { id: String(item.id), name: item.name, username: item.login.username, uris: (item.login.uris ?? []).map((entry) => (typeof entry === "string" ? entry : entry.match !== undefined && entry.match !== null ? { uri: entry.uri, match: entry.match } : entry.uri)), ...(item.folderId ? { folder: vault.folders.find((folder) => folder.id === item.folderId)?.name } : {}), hasPassword: Boolean(item.login.password), hasTotp: typeof item.login.totp === "string" && item.login.totp.length > 0, hasPasskey: passkeys.length > 0, ...(passkeys.length ? { rpIds: [...new Set(passkeys.map((entry) => entry.rpId))] } : {}) }; }) });
   }
   if (name === "credentials_secret") {
     if (failAt() === "secret") return { content: [{ type: "text", text: "密码库锁着" }], isError: true };
     const item = vault.items.find((entry) => String(entry.id) === args.id);
     if (!item) return { content: [{ type: "text", text: "没有这个登录" }], isError: true };
-    return empty({ username: item.login.username, password: item.login.password, ...(item.login.notes ? { notes: item.login.notes } : {}) });
+    return empty({ username: item.login.username, password: item.login.password, ...(item.login.totp ? { totp: item.login.totp } : {}), ...(item.login.notes ? { notes: item.login.notes } : {}), ...(passkeysOf(item).length ? { passkeys: passkeysOf(item) } : {}) });
   }
   if (name === "credentials_generate") {
     if (failAt() === "generate") return { content: [{ type: "text", text: "生成器不可用" }], isError: true };
@@ -64,6 +67,19 @@ function call(name, args) {
       ...(folderId ? { folderId } : {}),
       login: { ...(existing?.login ?? {}), username: args.username, password: args.password, uris: args.uris.map((uri) => ({ uri })), ...(args.notes !== undefined ? { notes: args.notes } : {}) },
     };
+    // totp 不给（undefined）保留原来的；给了空字符串就清空
+    if (args.totp !== undefined) { if (args.totp) item.login.totp = args.totp; else delete item.login.totp; }
+    // passkeys 不给就保留原来的；给了就按 credentialId 合并（同一把用给的字段更新，新的加进去）
+    if (args.passkeys !== undefined) {
+      const merged = passkeysOf(item);
+      for (const entry of args.passkeys) {
+        const { credentialId, ...fields } = entry;
+        const rest = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+        const index = merged.findIndex((candidate) => candidate.credentialId === credentialId);
+        if (index >= 0) merged[index] = { ...merged[index], ...rest, credentialId }; else merged.push({ ...rest, credentialId });
+      }
+      if (merged.length) item.login.fido2Credentials = merged; else delete item.login.fido2Credentials;
+    }
     if (existing) vault.items[vault.items.indexOf(existing)] = item; else vault.items.push(item);
     writeFileSync(vaultPath, `${JSON.stringify(vault, null, 2)}\n`);
     return empty({ id: String(item.id), ...(folderId ? { folder: vault.folders.find((folder) => folder.id === folderId)?.name } : {}) });

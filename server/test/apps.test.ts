@@ -356,7 +356,12 @@ describe("进程守护", () => {
     mkdirSync(dir);
     writeFileSync(join(dir, "log.js"), "for (let i = 0; i < 600; i++) console.log('l' + i); setInterval(() => {}, 1000);");
     await run("start_app", { name: "logs", summary: "输出很多", dir, command: `${process.execPath} log.js` });
-    await waitFor(() => hob.runtime.apps.logs("logs").length === 500, 5_000);
+    // 长度到 500 在进程吐到第 500 行时就成立了，那时后面几百行还没吐；
+    // 等最后一行（l599）也到了再断言，不然断言赶在输出中途
+    await waitFor(() => {
+      const lines = hob.runtime.apps.logs("logs");
+      return lines.length === 500 && lines.at(-1)?.text === "l599";
+    }, 5_000);
     const lines = hob.runtime.apps.logs("logs").map((line) => line.text);
     expect(lines.at(-1)).toBe("l599");
     expect(lines[0]).toBe("l100");

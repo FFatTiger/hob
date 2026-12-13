@@ -13,11 +13,12 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 FROM node:22-bookworm-slim
-# 任务是带 bash 的编码 agent：给它常用命令行工具；rg/fd 预装，引擎就不用联网下载
+# 任务是带 bash 的编码 agent：给它常用命令行工具；rg/fd 预装，引擎就不用联网下载；
+# 补装 python3-venv 与 python3-pip，配合 /data/local 持久化用户工具目录让常用包管理器开箱即用。
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client python3 ripgrep fd-find procps tar tini \
+  && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client python3 python3-venv python3-pip ripgrep fd-find procps tar tini \
   && rm -rf /var/lib/apt/lists/* \
-  && mkdir /data /shared && chown node:node /data /shared
+  && mkdir -p /data /data/local /shared && chown -R node:node /data /shared
 WORKDIR /app
 COPY package.json ./
 COPY --from=deps /app/node_modules ./node_modules
@@ -27,7 +28,27 @@ COPY server/mcp ./server/mcp
 COPY shared ./shared
 COPY vendor ./vendor
 COPY --from=web /app/dist/web ./dist/web
-ENV NODE_ENV=production HOB_HOME=/data HOB_HOST=0.0.0.0 HOB_PORT=30148
+# 持久化用户工具本体落 /data/local，包管理器下载缓存落 /data/cache/tools（可自动清理，且均排除备份）；
+# 不改 HOME、不设 PIP_USER=1（避免破坏 Python venv），仅容器内设 PIP_BREAK_SYSTEM_PACKAGES=1 绕开 Debian PEP 668。
+ENV NODE_ENV=production \
+    HOB_HOME=/data \
+    HOB_HOST=0.0.0.0 \
+    HOB_PORT=30148 \
+    HOB_USER_TOOLS_DIR=/data/local \
+    PATH="/data/local/bin:/data/local/cargo/bin:${PATH}" \
+    NPM_CONFIG_PREFIX=/data/local \
+    NPM_CONFIG_CACHE=/data/cache/tools/npm \
+    PYTHONUSERBASE=/data/local \
+    PIP_CACHE_DIR=/data/cache/tools/pip \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    UV_TOOL_BIN_DIR=/data/local/bin \
+    UV_TOOL_DIR=/data/local/uv/tools \
+    UV_PYTHON_INSTALL_DIR=/data/local/uv/python \
+    UV_CACHE_DIR=/data/cache/tools/uv \
+    XDG_BIN_HOME=/data/local/bin \
+    GOBIN=/data/local/bin \
+    GOPATH=/data/local/go \
+    CARGO_HOME=/data/local/cargo
 USER node
 VOLUME /data
 # 30148 Hob；30149 应用（应用端口默认是 Hob 端口 + 1，见 docs/architecture.md「应用从哪个地址提供」）

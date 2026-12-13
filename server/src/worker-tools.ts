@@ -3,8 +3,11 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ApprovalOption } from "../../shared/types.ts";
 import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
-import { loginCard, prepareLogin } from "./login.ts";
+import type { DesktopToolSession } from "./desktop-tools.ts";
+import { buildWorkerDesktopScreenTool } from "./desktop-screen-tools.ts";
+import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
+import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 function ok(text: string) {
@@ -138,18 +141,38 @@ export function registerAskTool(runtime: HobRuntime, jobId: string, sediment = f
   };
 }
 
+function workerDesktopTarget(runtime: HobRuntime, jobId: string, desktop?: DesktopToolSession): { assistantId: string; screenId: string; ownerJobId: string } {
+  const job = runtime.store.job(jobId);
+  const assistantId = job?.assistantId ?? "";
+  const activeDesktop = desktop ?? runtime.jobs.workerDesktop(jobId);
+  const screenId = activeDesktop?.screenId
+    ?? job?.desktop?.screenId
+    ?? runtime.desktopScreens.primaryScreenId(assistantId);
+  return { assistantId, screenId, ownerJobId: jobId };
+}
+
+function workerScreenUnchanged(runtime: HobRuntime, jobId: string, desktop: DesktopToolSession | undefined, assistantId: string, expectedScreenId: string): () => void {
+  return () => {
+    const meta = runtime.desktopScreens.resolve(expectedScreenId);
+    if (!meta || meta.assistantId !== assistantId) {
+      throw new Error("目标云桌面屏幕已关闭或不再属于当前助手，本次登录操作已取消。");
+    }
+    if (workerDesktopTarget(runtime, jobId, desktop).screenId !== expectedScreenId) {
+      throw new Error("当前任务在登录操作期间已切换屏幕，本次登录操作已取消，请在新屏幕确认页面后再试。");
+    }
+  };
+}
+
 /** Worker 的登录工具：Hob 看过页面和密码管理器以后决定出哪张卡，卡片和答复走 ask_user 的路（交给助手，由助手请用户办）。凭据只在 Hob 内存和当前页面之间经过。 */
-export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment = false, credentials = false): ToolDefinition<any, any> {
+export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment = false, credentials = false, desktop?: DesktopToolSession): ToolDefinition<any, any> {
   return {
     name: "login",
     label: "登录",
-    description: credentials
-      ? "登录云桌面浏览器里当前打开的网站，先打开网站的登录页再调用。用户的密码管理器里存了这个网站的账号时，Hob 核对网址、请用户批准后，把账号和密码直接填进页面；没存的，请用户在卡片上填一次，存进密码管理器再填；页面要扫码、第三方账号或验证码这类只能用户本人完成的，请用户在云桌面里自己登录。密码不经过你。填好以后由你点登录按钮；分两步的登录页（先填用户名、点下一步才出密码框），点完下一步再调一次。site 写网站网址或名称，比如 forum.example.net 或「Example 论坛」；同一个网站存了几个账号时，account 写要用的用户名或邮箱，不确定就不填，用户在卡上选；reason 一句话写为什么要登录，显示在卡上；self 填 true 时不填账号，直接请用户在云桌面里自己登录。"
-      : "请用户在云桌面里登录一个网站：会出一张卡，用户登录完会告诉你；登录信息所有助手共用，登一次就行。site 写哪个网站，reason 一句话写为什么要登录。",
+    description: credentials ? LOGIN_DESCRIPTION : LOGIN_DESCRIPTION_PLAIN,
     parameters: Type.Object({
       site: Type.String({ description: "网站网址或名称" }),
       reason: Type.String({ description: "为什么要登录，一句话" }),
-      ...(credentials ? { account: Type.Optional(Type.String({ description: "用户名或邮箱，不确定就不填" })), self: Type.Optional(Type.Boolean({ description: "用户要自己登录时填 true" })) } : {}),
+      ...(credentials ? { account: Type.Optional(Type.String({ description: "用户名或邮箱，不确定就不填" })), self: Type.Optional(Type.Boolean({ description: "用户要自己登录时填 true" })), passkey: Type.Optional(Type.Boolean({ description: "页面要用通行密钥或安全密钥登录时填 true；页面上没有账号密码框时不用填，Hob 自己看得出来" })) } : {}),
     }),
     execute: async (_id, params: any, signal) => {
       if (sediment) return ok("沉淀时无需询问：把登录这一步写进技能，交给助手处理。");
@@ -158,10 +181,13 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
       const account = typeof params.account === "string" ? params.account.trim() : undefined;
       if (!site || !reason) return { content: [{ type: "text" as const, text: "site 和 reason 都要填写清楚。" }], details: undefined, isError: true };
       try {
-        const prepared = await prepareLogin(runtime, runtime.store.job(jobId)?.assistantId ?? "", site, account, params.self === true);
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
+        const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, screenId, ownerJobId, assertScreenUnchanged: checkScreen });
         if (prepared.kind === "message" || prepared.kind === "mismatch") return ok(prepared.text);
         if (prepared.kind === "failed") return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
-        const card = loginCard(prepared, site, reason);
+        checkScreen();
+        const card = loginCard(prepared, site, reason, screenId, isIsolatedScreen(runtime, screenId));
         return ok(await runtime.jobs.askQuestion(jobId, { title: card.title, ...(card.detail ? { detail: card.detail } : {}), options: card.options, login: card.login }, signal));
       } catch (error) {
         return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
@@ -170,8 +196,62 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
   };
 }
 
+/** Worker 的存两步验证密钥工具：Hob 从页面读密钥、存进密码管理器、填确认码，密钥和验证码不经过模型。 */
+export function registerSave2faTool(runtime: HobRuntime, jobId: string, sediment = false, desktop?: DesktopToolSession): ToolDefinition<any, any> {
+  return {
+    name: "save_2fa_secret",
+    label: "存两步验证密钥",
+    description: SAVE_2FA_DESCRIPTION,
+    parameters: Type.Object({
+      site: Type.Optional(Type.String({ description: "网站网址或名称，不填就按当前页面的网址找" })),
+      account: Type.Optional(Type.String({ description: "用户名或邮箱，同一个网站存了几个账号时写" })),
+    }),
+    execute: async (_id, params: any, _signal) => {
+      if (sediment) return ok("沉淀时无需调用：把存两步验证密钥这一步写进技能，交给助手处理。");
+      const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
+      const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
+      try {
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
+        return ok(await saveTotpFromPage(runtime, assistantId, site, account, { screenId, ownerJobId, assertScreenUnchanged: checkScreen }));
+      } catch (error) {
+        return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+      }
+    },
+  };
+}
+
+/** Worker 的添加通行密钥工具：批准后 Hob 挂上空的认证器，网站创建好以后存进密码管理器，私钥不经过模型。 */
+export function registerAddPasskeyTool(runtime: HobRuntime, jobId: string, sediment = false, desktop?: DesktopToolSession): ToolDefinition<any, any> {
+  return {
+    name: "add_passkey",
+    label: "添加通行密钥",
+    description: ADD_PASSKEY_DESCRIPTION,
+    parameters: Type.Object({
+      site: Type.Optional(Type.String({ description: "网站网址或名称，不填就按当前页面的网址找" })),
+      account: Type.Optional(Type.String({ description: "用户名或邮箱，同一个网站存了几个账号时写" })),
+    }),
+    execute: async (_id, params: any, signal) => {
+      if (sediment) return ok("沉淀时无需调用：把添加通行密钥这一步写进技能，交给助手处理。");
+      const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
+      const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
+      try {
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
+        const prepared = await preparePasskeyAdd(runtime, assistantId, site, account, { screenId, ownerJobId, assertScreenUnchanged: checkScreen });
+        if (prepared.kind !== "approval") return prepared.kind === "failed" ? { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true } : ok((prepared as { text: string }).text);
+        checkScreen();
+        const card = loginCard(prepared, prepared.approval.host, prepared.detail, screenId, isIsolatedScreen(runtime, screenId));
+        return ok(await runtime.jobs.askQuestion(jobId, { title: card.title, detail: card.detail, options: card.options, login: { site: prepared.approval.host, reason: card.detail!, screenId, fillLogin: prepared.approval } }, signal));
+      } catch (error) {
+        return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+      }
+    },
+  };
+}
+
 /** Worker 的生成并填写新密码工具：凭据只在 Hob 内存和当前页面之间经过。 */
-export function registerFillNewPasswordTool(runtime: HobRuntime, jobId: string, sediment = false): ToolDefinition<any, any> {
+export function registerFillNewPasswordTool(runtime: HobRuntime, jobId: string, sediment = false, desktop?: DesktopToolSession): ToolDefinition<any, any> {
   return {
     name: "fill_new_password",
     label: "生成并填写新密码",
@@ -188,13 +268,16 @@ export function registerFillNewPasswordTool(runtime: HobRuntime, jobId: string, 
       if (!username) return { content: [{ type: "text" as const, text: "username 要填写注册或登录用的用户名或邮箱。" }], details: undefined, isError: true };
       try {
         const characters = Array.isArray(params.characters) ? params.characters as ("lowercase" | "uppercase" | "numbers" | "symbols")[] : undefined;
-        const prepared = await prepareFillNewPassword(runtime, runtime.store.job(jobId)?.assistantId ?? "", username, params.length === undefined ? undefined : Number(params.length), characters, typeof params.name === "string" ? params.name : undefined);
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
+        const prepared = await prepareFillNewPassword(runtime, assistantId, username, params.length === undefined ? undefined : Number(params.length), characters, typeof params.name === "string" ? params.name : undefined, { screenId, ownerJobId, assertScreenUnchanged: checkScreen });
         if (prepared.kind === "message") return ok(prepared.text);
+        checkScreen();
         const answer = await runtime.jobs.askQuestion(jobId, {
           title: prepared.title,
           detail: prepared.detail,
           options: [{ key: "A", label: "不允许" }, { key: "B", label: "生成并填写" }],
-          login: { site: prepared.approval.host, reason: prepared.detail, fillNewPassword: prepared.approval },
+          login: { site: prepared.approval.host, reason: prepared.detail, screenId, fillNewPassword: prepared.approval },
         }, signal);
         return ok(answer);
       } catch (error) {
@@ -247,4 +330,13 @@ export function registerImageTool(runtime: HobRuntime, jobId: string): ToolDefin
       }
     },
   };
+}
+
+/** Worker 的受限版云桌面屏幕管理工具：仅允许 list / use / create(ephemeral) / close(本任务 ephemeral)。 */
+export function registerDesktopScreenTool(
+  runtime: HobRuntime,
+  jobId: string,
+  desktop: DesktopToolSession,
+): ToolDefinition<any, any> {
+  return buildWorkerDesktopScreenTool(runtime, jobId, desktop);
 }

@@ -25,7 +25,7 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
       screens: screens("s-solo"),
       profiles,
       users: { "s-solo": [{ assistantId: "solo", jobId: "j-1", place: {} }] },
-    })).toEqual({
+    })).toMatchObject({
       aid: "solo", screenId: "s-solo", awake: true, status: "active", watch: ["s-solo"], activeWatch: ["s-solo"],
     });
 
@@ -34,7 +34,7 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
       screens: screens("s-solo"),
       profiles,
       users: { "s-solo": [{ assistantId: "solo", jobId: "j-2", place: { groupId: "t" } }] },
-    })).toEqual({
+    })).toMatchObject({
       aid: "solo", screenId: "s-solo", awake: true, status: "elsewhere",
       usedBy: { assistantId: "solo", jobId: "j-2", place: { groupId: "t" } },
       watch: ["s-solo"], activeWatch: [],
@@ -46,7 +46,7 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
       profiles,
       users: {},
       connected: true,
-    })).toEqual({
+    })).toMatchObject({
       aid: "solo", screenId: "s-solo", awake: true, status: "idle", watch: ["s-solo"], activeWatch: [],
     });
 
@@ -56,7 +56,7 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
       profiles,
       users: {},
       connected: true,
-    })).toEqual({
+    })).toMatchObject({
       aid: "solo", screenId: "s-solo", awake: false, status: "asleep", watch: ["s-solo"], activeWatch: [],
     });
 
@@ -66,7 +66,7 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
       profiles,
       users: {},
       connected: false,
-    })).toEqual({
+    })).toMatchObject({
       aid: "solo", screenId: "s-solo", awake: false, status: "off", watch: ["s-solo"], activeWatch: [],
     });
     expect(panelDesk([], "solo", null, groups, {
@@ -182,5 +182,120 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
     expect(desktopUserWhere({ assistantId: "dev", place: { groupId: "g" } }, groups, assistants, "t")).toBe("General");
     expect(desktopUserWhere({ assistantId: "dev", place: {} }, groups, assistants, "t")).toBe("开发 · Direct chat");
     setLocale("zh-CN");
+  });
+
+  it("多屏助手：覆盖名下全部屏幕，按 手动选中 > 当前活跃 > 其他运行中 > 主屏 排序并在删除后回退", () => {
+    const catalog = [
+      { id: "s-solo", assistantId: "solo", kind: "primary" as const, loginIsolation: "shared" as const },
+      { id: "sc-admin", assistantId: "solo", kind: "named" as const, name: "项目演示后台", loginIsolation: "isolated" as const },
+      { id: "ep-check", assistantId: "solo", kind: "ephemeral" as const, name: "文档站核查", loginIsolation: "shared" as const },
+    ];
+
+    // 1. 当前会话活跃屏（临时屏）优先于空闲主屏和休眠长期屏
+    const activeEphemeral = panelDesk([], "solo", null, groups, {
+      screens: [
+        { id: "s-solo", running: true },
+        { id: "ep-check", running: true },
+      ],
+      profiles,
+      catalog,
+      users: { "ep-check": [{ assistantId: "solo", jobId: "j-ep", place: {} }] },
+      connected: true,
+    });
+    expect(activeEphemeral).toMatchObject({
+      aid: "solo",
+      screenId: "ep-check",
+      awake: true,
+      status: "active",
+      watch: ["s-solo", "sc-admin", "ep-check"],
+      activeWatch: ["ep-check"],
+    });
+    expect(activeEphemeral.screens.map((item) => item.id)).toEqual(["s-solo", "sc-admin", "ep-check"]);
+    expect(activeEphemeral.screens.find((item) => item.id === "sc-admin")?.status).toBe("asleep");
+
+    // 2. 用户手动选中已休眠长期屏时，优先停在手动选中的屏幕上
+    const manualAsleep = panelDesk([], "solo", null, groups, {
+      screens: [
+        { id: "s-solo", running: true },
+        { id: "ep-check", running: true },
+      ],
+      profiles,
+      catalog,
+      users: { "ep-check": [{ assistantId: "solo", jobId: "j-ep", place: {} }] },
+      connected: true,
+    }, undefined, false, "sc-admin");
+    expect(manualAsleep).toMatchObject({
+      aid: "solo",
+      screenId: "sc-admin",
+      awake: false,
+      status: "asleep",
+    });
+
+    // 3. 手动选中的临时屏已从 catalog 删除 → 自动回退到其他运行中屏（主屏）
+    const afterDelete = panelDesk([], "solo", null, groups, {
+      screens: [{ id: "s-solo", running: true }],
+      profiles,
+      catalog: catalog.filter((item) => item.id !== "ep-check"),
+      users: {},
+      connected: true,
+    }, undefined, false, "ep-check");
+    expect(afterDelete).toMatchObject({
+      aid: "solo",
+      screenId: "s-solo",
+      awake: true,
+      status: "idle",
+    });
+
+    // 4. 所有屏幕均休眠且无手动选中 → 落在主屏上，仍暴露全部屏幕供切换唤醒
+    const allAsleep = panelDesk([], "solo", null, groups, {
+      screens: [],
+      profiles,
+      catalog: catalog.slice(0, 2),
+      users: {},
+      connected: true,
+    });
+    expect(allAsleep).toMatchObject({
+      aid: "solo",
+      screenId: "s-solo",
+      awake: false,
+      status: "asleep",
+    });
+    expect(allAsleep.screens.map((item) => item.id)).toEqual(["s-solo", "sc-admin"]);
+  });
+
+  it("群信息页多屏：watch/activeWatch 覆盖成员全部屏幕，可见列表仅在多块运行中屏幕时大于 1", () => {
+    const catalog = [
+      { id: "s-po", assistantId: "po", kind: "primary" as const, loginIsolation: "shared" as const },
+      { id: "s-dev", assistantId: "dev", kind: "primary" as const, loginIsolation: "shared" as const },
+      { id: "ep-dev", assistantId: "dev", kind: "ephemeral" as const, name: "回归验证", loginIsolation: "isolated" as const },
+      { id: "s-qa", assistantId: "qa", kind: "primary" as const, loginIsolation: "shared" as const },
+    ];
+    // 只有 dev 的临时屏在跑：watch 包含全体成员全部屏幕，但 visibleScreens 只有这一块运行中屏幕（不出现切换条）
+    const singleRunning = panelDesk([], null, "t", groups, {
+      screens: [{ id: "ep-dev", running: true }],
+      profiles,
+      catalog,
+      users: { "ep-dev": [{ assistantId: "dev", jobId: "j-dev", place: { groupId: "t" } }] },
+      connected: true,
+    });
+    expect(singleRunning).toMatchObject({
+      aid: "dev",
+      screenId: "ep-dev",
+      status: "active",
+      watch: ["s-po", "s-dev", "ep-dev", "s-qa"],
+      activeWatch: ["ep-dev"],
+    });
+    expect(singleRunning.screens.map((item) => item.id)).toEqual(["ep-dev"]);
+
+    // 两块屏幕同时运行：visibleScreens 包含两块运行中屏幕，可手动切到另一块
+    const twoRunning = panelDesk([], null, "t", groups, {
+      screens: [{ id: "s-po", running: true }, { id: "ep-dev", running: true }],
+      profiles,
+      catalog,
+      users: { "ep-dev": [{ assistantId: "dev", jobId: "j-dev", place: { groupId: "t" } }] },
+      connected: true,
+    }, undefined, false, "s-po");
+    expect(twoRunning.screens.map((item) => item.id)).toEqual(["s-po", "ep-dev"]);
+    expect(twoRunning.screenId).toBe("s-po");
   });
 });

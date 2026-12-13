@@ -15,6 +15,7 @@ import { createMemoryManager, type MemoryManager } from "./memory/registry.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { DesktopControl } from "./desktop-control.ts";
 import { DesktopEvents } from "./desktop-events.ts";
+import { DesktopScreenManager } from "./desktop-screens.ts";
 import { DelegationManager } from "./delegations.ts";
 import type { GroupManager } from "./groups.ts";
 import type { AssistantTopicManager } from "./assistant-topics.ts";
@@ -79,8 +80,6 @@ export interface HobRuntime {
   scriptTools: ScriptToolCredentials;
   home: string;
   config: HobConfig;
-  /** 正在排空准备重启：不再启动新的后台活，等手上的对话和任务结束 */
-  draining: boolean;
   store: Store;
   bus: Bus;
   knowledge: KnowledgeStore;
@@ -106,6 +105,7 @@ export interface HobRuntime {
   memory: MemoryManager;
   desktop: DesktopService;
   desktopControl: DesktopControl;
+  desktopScreens: DesktopScreenManager;
   desktopEvents: DesktopEvents;
   /** 服务商：设置里存不敏感的，Key 存 secrets.json，变动套进引擎 */
   providers: ProviderService;
@@ -252,7 +252,6 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     scriptTools: new ScriptToolCredentials(),
     home: options.home,
     config: options.config,
-    draining: false,
     store,
     bus,
     avatars,
@@ -269,6 +268,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     models,
   } as HobRuntime;
   runtime.desktopControl = new DesktopControl(runtime);
+  runtime.desktopScreens = new DesktopScreenManager(runtime, options.env ?? process.env);
   runtime.desktopEvents = new DesktopEvents(runtime);
   runtime.router = new RouterManagerImpl(runtime);
   runtime.apps = new AppHost(runtime, (app) => appScriptTools(runtime, app));
@@ -353,7 +353,6 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     store,
     settings,
     bus,
-    isDraining: () => runtime.draining,
     isJobActive: (jobId) => runtime.jobs.isActive(jobId),
     isCacheBusy: (name) => {
       if (name === "plugin-sources") return plugins.store.sources.list().some((s) => plugins.store.sources.isRefreshing(s.id));

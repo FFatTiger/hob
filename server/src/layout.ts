@@ -17,6 +17,7 @@ import {
   systemDir,
 } from "./config.ts";
 import { isDirectoryPath, isOsMetadataFile, listSubdirs } from "./fs-scan.ts";
+import { DEFAULT_USER_TOOLS_DIRNAME, tryUserToolsHomeTopDir } from "./user-tools.ts";
 
 /** 迁移前至少要留出的余量：备份之外还要写日志和后续运行。 */
 const SPACE_MARGIN = 64 * 1024 * 1024;
@@ -26,7 +27,15 @@ const BACKUP_MARKER = ".hob-backup.json";
 const FALLBACK_OWNER = "hob";
 
 /** 只有 v2 布局才有的根条目：根上出现别的东西就说明还是 v1。 */
-const V2_ROOT_ENTRIES = new Set(["layout.json", "system", "cache", "knowledge", "skills", "assistants", "groups", "archive"]);
+const V2_ROOT_ENTRIES = new Set(["layout.json", "system", "cache", DEFAULT_USER_TOOLS_DIRNAME, "knowledge", "skills", "assistants", "groups", "archive"]);
+
+/** 迁移备份、核对与回滚时必须保留的顶层目录（始终保留 local，若自定义工具目录在 HOB_HOME 内也一并保留）。 */
+function preservedRootEntries(home: string, env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const preserved = new Set<string>([DEFAULT_USER_TOOLS_DIRNAME]);
+  const customTop = tryUserToolsHomeTopDir(home, env);
+  if (customTop) preserved.add(customTop);
+  return preserved;
+}
 
 type MoveKind = "dir" | "file";
 
@@ -213,9 +222,10 @@ function createFreshLayout(home: string): void {
 }
 
 /** 根上除了 v2 该有的东西以外还有别的：说明是 v1（或者半搬的）数据。 */
-function looksLegacy(home: string): boolean {
+function looksLegacy(home: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!existsSync(home)) return false;
-  return readdirSync(home).some((name) => !V2_ROOT_ENTRIES.has(name) && !name.startsWith(BACKUP_PREFIX) && !isOsMetadataFile(name));
+  const preserved = preservedRootEntries(home, env);
+  return readdirSync(home).some((name) => !V2_ROOT_ENTRIES.has(name) && !preserved.has(name) && !name.startsWith(BACKUP_PREFIX) && !isOsMetadataFile(name));
 }
 
 export function findBackups(home: string): string[] {
@@ -234,13 +244,16 @@ function latestCompleteBackup(home: string): string | undefined {
   return findBackups(home).filter(isCompleteBackup).at(-1);
 }
 
-/** 遍历数据目录时跳过根上的备份目录（备份里有整份数据，不能算进数据本身）。 */
-function skipBackup(rel: string): boolean {
-  return rel.split(sep)[0]!.startsWith(BACKUP_PREFIX);
+/** 遍历数据目录时跳过根上的备份目录与持久化用户工具目录（不能算进迁移数据本身，回滚也不删）。 */
+function skipNonLayout(preserved: Set<string>): (rel: string) => boolean {
+  return (rel: string) => {
+    const top = rel.split(sep)[0]!;
+    return top.startsWith(BACKUP_PREFIX) || preserved.has(top);
+  };
 }
 
-function dataManifest(home: string): TreeEntry[] {
-  return manifestTree(home, skipBackup);
+function dataManifest(home: string, preserved: Set<string>): TreeEntry[] {
+  return manifestTree(home, skipNonLayout(preserved));
 }
 
 // ---------- 路径映射（moves.json） ----------
@@ -641,8 +654,9 @@ export function migrateHome(home: string, options: MigrateOptions = {}): Migrati
     return done({ status: "created" });
   }
 
+  const preserved = preservedRootEntries(home);
   const plan = buildMigrationPlan(home);
-  const before = dataManifest(home);
+  const before = dataManifest(home, preserved);
   const needed = totalBytes(before) + SPACE_MARGIN;
   const available = options.availableBytes ?? availableBytes(home);
   if (available < needed) {
@@ -655,7 +669,7 @@ export function migrateHome(home: string, options: MigrateOptions = {}): Migrati
   const reusedBackup = !!backupDir;
   if (!backupDir) {
     backupDir = join(home, `${BACKUP_PREFIX}${stamp()}`);
-    copyChildren(home, backupDir, (name) => name.startsWith(BACKUP_PREFIX));
+    copyChildren(home, backupDir, (name) => name.startsWith(BACKUP_PREFIX) || preserved.has(name));
     options.hooks?.afterBackup?.(backupDir);
     const problems = compareTree(backupDir, before);
     if (problems.length) {
@@ -709,7 +723,7 @@ export function migrateHome(home: string, options: MigrateOptions = {}): Migrati
   const summary = done({
     status: "migrated",
     backupDir,
-    files: countFiles(dataManifest(home)),
+    files: countFiles(dataManifest(home, preserved)),
     jobs: jobCount,
     orphans: plan.orphans,
     logPath,
@@ -723,15 +737,16 @@ export function restoreHome(home: string, options: { log?: (line: string) => voi
   const echo = options.log ?? ((line: string) => console.log(line));
   const backupDir = latestCompleteBackup(home);
   if (!backupDir) throw new Error(`没有找到完整的备份（${BACKUP_PREFIX}*），没法恢复。`);
-  const expected = manifestTree(backupDir, (rel) => rel === BACKUP_MARKER);
+  const preserved = preservedRootEntries(home);
+  const expected = manifestTree(backupDir, (rel) => rel === BACKUP_MARKER || preserved.has(rel.split(sep)[0]!));
   const files = countFiles(expected);
   echo(`从备份恢复：${relative(home, backupDir)}（${files} 个文件）`);
   for (const name of readdirSync(home)) {
-    if (name.startsWith(BACKUP_PREFIX)) continue;
+    if (name.startsWith(BACKUP_PREFIX) || preserved.has(name)) continue;
     rmSync(join(home, name), { recursive: true, force: true });
   }
-  copyChildren(backupDir, home, (name) => name === BACKUP_MARKER);
-  const problems = compareTree(home, expected, skipBackup);
+  copyChildren(backupDir, home, (name) => name === BACKUP_MARKER || preserved.has(name));
+  const problems = compareTree(home, expected, skipNonLayout(preserved));
   if (problems.length) throw new Error(`从备份恢复后核对不上：${problems.slice(0, 3).join("；")}`);
   echo(`恢复完成，${files} 个文件核对一致`);
   return { backupDir, files };

@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setLocale } from "../../../shared/i18n.ts";
 import type { GroupSummary, Job } from "../../../shared/types.ts";
+import "../i18n/en/index.ts";
 
 const data = vi.hoisted(() => ({
   sel: "hob" as string | null, gsel: null as string | null, panelStack: [] as any[], nowWide: false,
@@ -16,7 +18,7 @@ const data = vi.hoisted(() => ({
     screens: [{ id: "screen-a", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }] as any[],
     users: { "screen-a": [{ assistantId: "hob", place: {} }] } as Record<string, any[]>,
     connected: true,
-  },
+  } as { profiles: Record<string, string>; catalog?: any[]; screens: any[]; users: Record<string, any[]>; connected: boolean },
   settings: { settings: { general: { timezone: "UTC" }, models: { conversation: { ref: "p/m", thinking: "low" }, work: { ref: "p/m", thinking: "low" }, roster: [] }, image: { source: "off" }, providers: [] } },
 }));
 vi.mock("../store.ts", () => ({ useApp: () => data, openAssistantPanel: vi.fn(), openGroupSettings: vi.fn(), openMemberPanel: vi.fn(), archiveGroup: vi.fn(), archiveAssistant: vi.fn(), patchGroup: vi.fn(), patchAssistant: vi.fn(), patchGroupMemberModels: vi.fn(), loadModels: vi.fn(async () => ({ models: [], updatedAt: null, error: null })), loadPlugins: vi.fn(async () => undefined), loadGroupProfile: vi.fn(async () => undefined), loadAssistantSkills: vi.fn(async () => undefined), loadKnowledge: vi.fn(async () => undefined), collapsePanel: vi.fn(), openNewRoutine: vi.fn(), openJob: vi.fn(), openJobs: vi.fn(), openSidebarPage: vi.fn(), openFilePreview: vi.fn(), openKnowledge: vi.fn(), openSettingsSection: vi.fn(), focusComposer: vi.fn(), jumpToDelegation: vi.fn(), setNotice: vi.fn(), updateRule: vi.fn(), runRoutine: vi.fn(), saveRoutine: vi.fn(), showNowWide: vi.fn(), setNowWide: vi.fn(), toggleNowWide: vi.fn(), panelLogin: () => null, finishLoginDesktop: vi.fn(), closeLoginDesktop: vi.fn(), closeTopic: vi.fn(async () => null), reopenTopic: vi.fn(async () => null) }));
@@ -28,6 +30,7 @@ import { Panel } from "./Panel.tsx";
 const job = (status: Job["status"]): Job => ({ id: "j", assistantId: "hob", title: "示例任务", instruction: "", status, createdAt: "2026-01-01T00:00:00Z", endedAt: status === "done" ? "2026-01-01T01:00:00Z" : undefined, stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
 
 beforeEach(() => {
+  setLocale("zh-CN");
   data.sel = "hob";
   data.gsel = null;
   data.panelStack = [];
@@ -41,6 +44,7 @@ beforeEach(() => {
   data.profiles = { hob: { assistant: { id: "hob", name: "Hob", duty: "主助手", sprite: "hob", primary: true, knowledge: [], busy: false }, rules: [], worklog: [] } };
   data.desktop = {
     profiles: { hob: "screen-a" },
+    catalog: undefined,
     screens: [{ id: "screen-a", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
     users: { "screen-a": [{ assistantId: "hob", place: {} }] },
     connected: true,
@@ -290,4 +294,153 @@ it("群成员详情页合成一行模型下拉（不再分对话模型和默认�
   expect(topicHtml).toContain("在「深色模式」里");
   expect(topicHtml).toContain("只在本话题生效");
   expect(topicHtml).toContain("跟随本话题默认 · p/m");
+});
+
+it("单屏助手零打扰不显示切换条；多屏助手显示胶囊切换条、属性角标且小屏不含删除按钮", () => {
+  // 单屏：无胶囊切换条、无「主屏」字样
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }],
+    screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
+    users: { hob: [{ assistantId: "hob", place: {} }] },
+    connected: true,
+  };
+  const singleHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(singleHtml).toContain('class="now-desk"');
+  expect(singleHtml).not.toContain("now-screen-tabs");
+  expect(singleHtml).not.toContain("主屏");
+
+  // 多屏（主屏 + 独立登录长期屏 + 运行中临时屏）：显示胶囊切换条，自动聚焦当前活跃独立屏，角标显示「独立登录 · 实时」，无删除按钮
+  data.jobs = {
+    "j-ep": { ...job("running"), id: "j-ep", title: "核查开源文档站" },
+  };
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+      { id: "sc-demo", assistantId: "hob", kind: "named", name: "项目演示后台", loginIsolation: "isolated" },
+      { id: "ep-1", assistantId: "hob", kind: "ephemeral", name: "文档核查", loginIsolation: "shared", owner: { kind: "job", jobId: "j-ep", title: "核查开源文档站" } },
+    ],
+    screens: [
+      { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
+      { id: "sc-demo", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true },
+      { id: "ep-1", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, ephemeral: true },
+    ],
+    users: { "sc-demo": [{ assistantId: "hob", place: {} }] },
+    connected: true,
+  };
+  const namedActiveHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(namedActiveHtml).toContain('class="now-screen-tabs"');
+  expect(namedActiveHtml).toContain("主屏");
+  expect(namedActiveHtml).toContain("项目演示后台");
+  expect(namedActiveHtml).toContain("文档核查");
+  expect(namedActiveHtml).toContain("独立登录 · 实时");
+  expect(namedActiveHtml).not.toContain("删除屏幕");
+  expect(namedActiveHtml).not.toContain("关闭临时屏");
+
+  // 临时屏作为当前会话唯一活跃屏时：角标显示「临时 · 「任务名」正在用」
+  data.desktop = {
+    ...data.desktop,
+    screens: [
+      { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
+      { id: "sc-demo", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, isolated: true },
+      { id: "ep-1", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, ephemeral: true },
+    ],
+    users: { "ep-1": [{ assistantId: "hob", jobId: "j-ep", place: {} }] },
+  };
+  const ephemeralActiveHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(ephemeralActiveHtml).toContain("临时 · 「核查开源文档站」正在用");
+
+  // 多屏全部休眠时：保留胶囊切换条并在其下展示休眠唤醒行
+  data.desktop = {
+    ...data.desktop,
+    screens: [],
+    users: {},
+    connected: true,
+  };
+  const multiAsleepHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(multiAsleepHtml).toContain('class="now-screen-tabs"');
+  expect(multiAsleepHtml).toContain('class="now-asleep-row"');
+  expect(multiAsleepHtml).toContain("云桌面 · 主屏");
+});
+
+it("右栏屏幕开启「保持运行」且无任务活跃时简洁显示保持运行；有任务活跃时优先显示活跃状态", () => {
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", keepRunning: true },
+    ],
+    screens: [
+      { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, keepRunning: true },
+    ],
+    users: {},
+    connected: true,
+  };
+  const primaryKeepHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(primaryKeepHtml).toContain('class="now-live-text">保持运行</span>');
+  expect(primaryKeepHtml).not.toContain('class="now-live-text">空闲</span>');
+
+  // 独立登录长期屏开启保持运行且无任务活跃：显示「独立登录 · 保持运行」
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+      { id: "sc-demo01", assistantId: "hob", kind: "named", name: "项目演示后台", loginIsolation: "isolated", keepRunning: true },
+    ],
+    screens: [
+      { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null },
+      { id: "sc-demo01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, keepRunning: true },
+    ],
+    users: {},
+    connected: true,
+  };
+  const isolatedKeepHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(isolatedKeepHtml).toContain('class="now-live-text">独立登录 · 保持运行</span>');
+
+  // 有活跃任务占用时优先显示「实时」而不覆盖活跃状态
+  data.desktop = {
+    ...data.desktop,
+    users: { "sc-demo01": [{ assistantId: "hob", place: {} }] },
+  };
+  const activeTaskHtml = renderToStaticMarkup(<Panel page={null} />);
+  expect(activeTaskHtml).toContain('class="now-live-text">独立登录 · 实时</span>');
+});
+
+afterEach(() => {
+  setLocale("zh-CN");
+});
+
+it("单屏主屏处于休眠态时，开启「保持运行」在右栏底部入口显示「保持运行 · 已休眠」，未开启仍显示「已休眠」", () => {
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", keepRunning: true },
+    ],
+    screens: [
+      { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, keepRunning: true },
+    ],
+    users: {},
+    connected: true,
+  };
+  const asleepKeepZh = renderToStaticMarkup(<Panel page={null} />);
+  expect(asleepKeepZh).toContain("<span>云桌面</span><small>保持运行 · 已休眠</small>");
+
+  setLocale("en");
+  const asleepKeepEn = renderToStaticMarkup(<Panel page={null} />);
+  expect(asleepKeepEn).toContain("<span>Cloud desktop</span><small>Keep running · Asleep</small>");
+  setLocale("zh-CN");
+
+  data.desktop = {
+    profiles: { hob: "hob" },
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+    ],
+    screens: [
+      { id: "hob", running: false, browserRunning: false, viewers: 0, lastActiveAt: null, keepRunning: false },
+    ],
+    users: {},
+    connected: true,
+  };
+  const asleepPlainZh = renderToStaticMarkup(<Panel page={null} />);
+  expect(asleepPlainZh).toContain("<span>云桌面</span><small>已休眠</small>");
 });

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
@@ -7,9 +10,12 @@ const TIMEOUT = 60_000;
 let server: ViteDevServer;
 let browser: Browser;
 let base: string;
+let cacheDir: string;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
+  // 每个文件用自己的依赖缓存，免得并发时几个 vite 服务互相顶掉预构建结果（504 Outdated Optimize Dep）
+  cacheDir = mkdtempSync(join(tmpdir(), "hob-virtual-list-vite-"));
+  server = await createServer({ cacheDir, server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   const addr = server.httpServer!.address();
   if (!addr || typeof addr === "string") throw new Error("no vite port");
@@ -20,6 +26,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   await server?.close();
+  if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
 });
 
 async function newDesktopPage(): Promise<Page> {
@@ -49,11 +56,14 @@ describe("VirtualList 消息列表虚拟化不变量", () => {
       expect(initStats.hasLast).toBe(true);
 
       // 2. 滚到顶部附近，触发向上翻页：记录可见首条元素位置，加载更早 50 条（含表格、代码块等变高消息），位置差 < 2px
+      const countBeforeScroll = await page.evaluate(() => window.__virt!.getItemsCount());
       await page.evaluate(() => {
         const el = document.querySelector(".msgs")!;
         el.scrollTop = 100;
       });
-      await page.waitForFunction(() => document.querySelector(".msgs")!.scrollTop < 300);
+      // 滚到顶部附近会触发自动加载更早消息；拼接后锚点让位会把滚动位置推离顶部，
+      // 所以不能拿「回到顶部附近」当等待条件，等自动加载真的发生再记录锚点
+      await page.waitForFunction((c) => window.__virt!.getItemsCount() > c, countBeforeScroll);
       await page.waitForTimeout(200);
       const anchorBefore = await page.evaluate(() => {
         const el = document.querySelector(".msgs")!;
@@ -216,7 +226,10 @@ describe("VirtualList 消息列表虚拟化不变量", () => {
       const vrows = await page.locator(".msgs .vrow").count();
       expect(vrows).toBeLessThan(60);
 
+      const groupCountBeforeScroll = await page.evaluate(() => window.__virt!.getGroupItemsCount());
       await page.evaluate(() => { document.querySelector(".msgs")!.scrollTop = 100; });
+      // 同上：等滚动触发的自动加载发生、锚点让位落定，再记录锚点
+      await page.waitForFunction((c) => window.__virt!.getGroupItemsCount() > c, groupCountBeforeScroll);
       await page.waitForTimeout(200);
       const before = await page.evaluate(() => {
         const el = document.querySelector(".msgs")!;

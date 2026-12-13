@@ -36,7 +36,7 @@ export function greeting(hour = new Date().getHours()): string {
   return t("晚上好");
 }
 
-export function Home() {
+export function Home({ covered = false }: { covered?: boolean } = {}) {
   const s = useAppSelect(pickHomePage, shallow);
   const [text, setDraft] = useState("");
   const [to, setTo] = useState<string | null>(null);
@@ -133,7 +133,7 @@ export function Home() {
     : (["main", "side"] as const).filter((col) => layout[col].some((id) => hasModule[id])).length;
 
   return (
-    <main className={`home${editing ? " editing" : ""}`}>
+    <main className={`home${editing ? " editing" : ""}`} inert={covered} aria-hidden={covered || undefined}>
       <div className={`home-in${shownCols === 0 ? " home-empty" : shownCols === 1 ? " home-single" : ""}`} ref={page}>
         <div className="home-head">
           <div className="home-hi">

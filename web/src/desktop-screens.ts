@@ -1,16 +1,27 @@
 import { useEffect, useState } from "react";
-import type { DesktopScreen, DesktopScreenUser } from "../../shared/types.ts";
-import { desktopMockScene } from "./mock.ts";
+import type { DesktopScreen, DesktopScreenKeepRunningResult, DesktopScreenMeta, DesktopScreenUser } from "../../shared/types.ts";
+import { desktopMockKeepDelayMs, desktopMockKeepError, desktopMockScene, initialMockDesktopScreens } from "./mock.ts";
 import { realApi as api } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
 import { t } from "../../shared/i18n.ts";
 
-export interface DesktopScreensSnapshot { screens: DesktopScreen[]; profiles: Record<string, string>; users: Record<string, DesktopScreenUser[]>; /** Hob 当刻连着 desktopd 没有；不知道时留空，右栏不据此判断休眠 */ connected?: boolean; error?: string }
+export interface DesktopScreensSnapshot {
+  screens: DesktopScreen[];
+  profiles: Record<string, string>;
+  catalog?: DesktopScreenMeta[];
+  users: Record<string, DesktopScreenUser[]>;
+  /** Hob 当刻连着 desktopd 没有；不知道时留空，右栏不据此判断休眠 */
+  connected?: boolean;
+  maxScreens?: number;
+  capabilities?: string[];
+  error?: string;
+}
 
 const EMPTY: DesktopScreensSnapshot = { screens: [], profiles: {}, users: {} };
 
 // 演示模式不走这里的订阅，shared 一直是 EMPTY
 let shared: DesktopScreensSnapshot = EMPTY;
+let mockState: DesktopScreensSnapshot | null = null;
 // 推送来的屏幕版本：拉快照期间收到推送，就留着推送的屏幕
 let version = 0;
 // 最近一次拉快照的序号：先发的请求晚回来，不覆盖后发的
@@ -36,8 +47,11 @@ async function refreshShared() {
     setShared((old) => ({
       profiles: result.profiles,
       screens: version === pushed ? result.screens : old.screens,
+      catalog: version === pushed ? result.catalog : old.catalog,
       users: version === pushed ? (result.users ?? {}) : old.users,
       connected: result.connected,
+      maxScreens: version === pushed ? result.maxScreens : old.maxScreens,
+      capabilities: version === pushed ? result.capabilities : old.capabilities,
     }));
   } catch (error) {
     if (stale()) return;
@@ -46,15 +60,18 @@ async function refreshShared() {
 }
 
 function attachShared() {
-  if (stopSubscriptions) return;
+  if (stopSubscriptions || typeof subscribeEvents !== "function" || typeof subscribeConnection !== "function") return;
   const unsubEvents = subscribeEvents((value) => {
     if (value.type === "desktop-screens" && Array.isArray(value.screens)) {
       version++;
       setShared((old) => ({
         profiles: old.profiles,
         screens: value.screens,
+        catalog: Array.isArray(value.catalog) ? value.catalog : old.catalog,
         users: value.users && typeof value.users === "object" ? value.users : old.users,
         ...(typeof value.connected === "boolean" ? { connected: value.connected } : {}),
+        ...(typeof value.maxScreens === "number" ? { maxScreens: value.maxScreens } : old.maxScreens !== undefined ? { maxScreens: old.maxScreens } : {}),
+        ...(Array.isArray(value.capabilities) ? { capabilities: value.capabilities } : old.capabilities !== undefined ? { capabilities: old.capabilities } : {}),
       }));
     } else if (value.type === "assistant" || value.type === "assistant_removed") {
       void refreshShared();
@@ -80,10 +97,26 @@ function attachShared() {
 export function resetDesktopScreensForTest(): void {
   stopSubscriptions?.();
   shared = EMPTY;
+  mockState = null;
   version = 0;
   latest = 0;
   epoch = 0;
   listeners.clear();
+}
+
+function resolveInitialMockSnapshot(): DesktopScreensSnapshot {
+  const scene = desktopMockScene();
+  if (scene !== "ready" && scene !== "deployed") return EMPTY;
+  const view = initialMockDesktopScreens();
+  return {
+    screens: view.screens,
+    profiles: view.profiles,
+    catalog: view.catalog,
+    users: view.users ?? {},
+    connected: view.connected,
+    ...(view.maxScreens !== undefined ? { maxScreens: view.maxScreens } : {}),
+    ...(view.capabilities !== undefined ? { capabilities: view.capabilities } : {}),
+  };
 }
 
 /** 订阅共享的云桌面快照：多处订阅只共用全局唯一实时连接与同一份快照。 */
@@ -100,37 +133,48 @@ export function subscribeDesktopScreens(listener: (snapshot: DesktopScreensSnaps
 
 /** 复用全局实时连接共享云桌面快照：首次和重连拉一次，其余由服务端推送。 */
 export function useDesktopScreens(): DesktopScreensSnapshot {
-  const [snapshot, setSnapshot] = useState<DesktopScreensSnapshot>(() => shared);
+  const [snapshot, setSnapshot] = useState<DesktopScreensSnapshot>(() => mockState ?? shared);
   useEffect(() => {
     if (MOCK) {
-      if (desktopMockScene() === "ready" || desktopMockScene() === "deployed") {
-        setSnapshot({
-          screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
-          profiles: { hob: "hob" },
-          users: { hob: [{ assistantId: "hob", place: {} }] },
-          connected: true,
-        });
+      if (!mockState) {
+        const initial = resolveInitialMockSnapshot();
+        if (initial !== EMPTY) {
+          mockState = initial;
+          setSnapshot(initial);
+        }
+      } else {
+        setSnapshot(mockState);
       }
       // 演示和验收用：页面里发 hob-mock-desktop 事件（detail 是在不在运行，或完整快照），模拟云桌面状态变化
       const onMock = (event: Event) => {
         const detail = (event as CustomEvent).detail;
         if (detail && typeof detail === "object" && "screens" in detail) {
           const next = detail as Partial<DesktopScreensSnapshot>;
-          setSnapshot((old) => ({
-            screens: next.screens ?? old.screens,
-            profiles: next.profiles ?? old.profiles,
-            users: next.users ?? {},
-            connected: next.connected ?? old.connected,
-          }));
+          setSnapshot((old) => {
+            const merged: DesktopScreensSnapshot = {
+              screens: next.screens ?? old.screens,
+              profiles: next.profiles ?? old.profiles,
+              catalog: next.catalog !== undefined ? next.catalog : old.catalog,
+              users: next.users ?? {},
+              connected: next.connected ?? old.connected,
+              ...(next.maxScreens !== undefined ? { maxScreens: next.maxScreens } : old.maxScreens !== undefined ? { maxScreens: old.maxScreens } : {}),
+              ...(next.capabilities !== undefined ? { capabilities: next.capabilities } : old.capabilities !== undefined ? { capabilities: old.capabilities } : {}),
+            };
+            mockState = merged;
+            return merged;
+          });
           return;
         }
         const running = Boolean(detail);
-        setSnapshot({
+        const merged: DesktopScreensSnapshot = {
           screens: [{ id: "hob", running, browserRunning: running, viewers: 0, lastActiveAt: null }],
           profiles: { hob: "hob" },
+          catalog: [{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }],
           users: running ? { hob: [{ assistantId: "hob", place: {} }] } : {},
           connected: true,
-        });
+        };
+        mockState = merged;
+        setSnapshot(merged);
       };
       window.addEventListener("hob-mock-desktop", onMock);
       return () => window.removeEventListener("hob-mock-desktop", onMock);
@@ -146,4 +190,114 @@ export async function startDesktopScreen(id: string): Promise<void> {
     const body = await response.json().catch(() => ({})) as { error?: string };
     throw new Error(body.error ?? t("无法启动屏幕。"));
   }
+}
+
+/** 立即将服务端返回的最新屏幕元数据合入本地快照（无需等待下一次推送）。 */
+export function applyDesktopScreenMeta(updated: DesktopScreenMeta): void {
+  if (MOCK) {
+    const current = mockState ?? resolveInitialMockSnapshot();
+    const next: DesktopScreensSnapshot = {
+      ...current,
+      catalog: (current.catalog ?? []).map((item) => (item.id === updated.id ? updated : item)),
+    };
+    mockState = next;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: next }));
+    }
+    return;
+  }
+  setShared((old) => ({
+    ...old,
+    catalog: old.catalog?.map((item) => (item.id === updated.id ? updated : item)),
+  }));
+}
+
+/** 主动重新拉取一次桌面屏幕快照（用于 409/删除等冲突后核对实时状态）。 */
+export async function refreshDesktopScreensNow(): Promise<void> {
+  if (MOCK) return;
+  await refreshShared();
+}
+
+export async function deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }> {
+  if (MOCK) {
+    const current = mockState ?? resolveInitialMockSnapshot();
+    const target = current.catalog?.find((item) => item.id === id);
+    if (!target) throw new Error(t("无法删除屏幕。"));
+    if (target.kind === "primary") throw new Error(t("无法删除屏幕。"));
+    const next: DesktopScreensSnapshot = {
+      ...current,
+      screens: current.screens.filter((item) => item.id !== id),
+      catalog: current.catalog?.filter((item) => item.id !== id),
+      users: Object.fromEntries(Object.entries(current.users).filter(([key]) => key !== id)),
+    };
+    mockState = next;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: next }));
+    }
+    return { ok: true, remoteDeleted: true };
+  }
+  const result = await api.deleteDesktopScreen(id, client);
+  setShared((old) => ({
+    ...old,
+    screens: old.screens.filter((item) => item.id !== id),
+    catalog: old.catalog?.filter((item) => item.id !== id),
+    users: Object.fromEntries(Object.entries(old.users).filter(([key]) => key !== id)),
+  }));
+  return result;
+}
+
+export async function setDesktopScreenKeepRunning(
+  screenId: string,
+  keepRunning: boolean,
+): Promise<DesktopScreenKeepRunningResult> {
+  if (MOCK) {
+    const delay = desktopMockKeepDelayMs();
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (desktopMockKeepError()) {
+      throw new Error(t("云桌面服务暂时无响应，未更改保持运行状态。"));
+    }
+    const current = mockState ?? resolveInitialMockSnapshot();
+    if (current.connected === false) {
+      throw new Error(t("云桌面当前未连接，请稍后重试。"));
+    }
+    if (!current.capabilities?.includes("screen-keep-running")) {
+      throw new Error(t("当前云桌面镜像版本不支持屏幕保持运行，请升级 hob-desktop 镜像。"));
+    }
+    const target = current.catalog?.find((item) => item.id === screenId);
+    if (!target) throw new Error(t("屏幕不存在。"));
+    if (target.kind === "ephemeral") {
+      throw new Error(t("临时屏幕不允许开启保持运行。"));
+    }
+    const next: DesktopScreensSnapshot = {
+      ...current,
+      catalog: current.catalog?.map((item) => {
+        if (item.id !== screenId) return item;
+        if (keepRunning) return { ...item, keepRunning: true };
+        const { keepRunning: _removed, ...rest } = item;
+        return rest;
+      }),
+      screens: current.screens.map((item) =>
+        item.id === screenId ? { ...item, keepRunning } : item,
+      ),
+    };
+    mockState = next;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: next }));
+    }
+    return { screenId, keepRunning };
+  }
+  const result = await api.setDesktopScreenKeepRunning(screenId, keepRunning);
+  setShared((old) => ({
+    ...old,
+    catalog: old.catalog?.map((item) => {
+      if (item.id !== result.screenId) return item;
+      if (result.keepRunning) return { ...item, keepRunning: true };
+      const { keepRunning: _removed, ...rest } = item;
+      return rest;
+    }),
+    screens: old.screens.map((item) =>
+      item.id === result.screenId ? { ...item, keepRunning: result.keepRunning } : item,
+    ),
+  }));
+  return result;
 }

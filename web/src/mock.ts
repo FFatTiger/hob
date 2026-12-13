@@ -18,6 +18,8 @@ import type {
   AvatarGenView,
   PixelAvatarResult,
   Delegation,
+  DesktopProxyPresetView,
+  DesktopScreensView,
   DesktopView,
   Draft,
   EffectiveRule,
@@ -92,7 +94,7 @@ import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
-import { ApiError, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
+import { ApiError, type DesktopScreenFileEntry, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
 import type { WebhookAttempt, WebhookCredential, WebhookView } from "../../shared/webhooks.ts";
 
 function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defaultLimit = 50) {
@@ -116,6 +118,7 @@ function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defau
   return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
 }
 import { currentLocale } from "../../shared/i18n.ts";
+import { cardIsQuickChoice, cardNeedsRecord, parseReply } from "../../shared/inline-cards.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
@@ -132,9 +135,12 @@ import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
+import { CARDS_V2_ENTRIES, cardsV2Records } from "./mock-cards-v2.ts";
+import { CHARTS_SCENES } from "./mock-cards-charts.ts";
+import { CARD_SHOWCASE_DATA, SHOWCASE_MODEL_LABELS, type ShowcaseModelKey } from "./mock-card-showcase.ts";
 import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
-const mockUpdate: UpdateCheck = { status: "available", latest: "1.28.0" };
+const mockUpdate: UpdateCheck = { status: "available", latest: "1.29.0" };
 
 /** 演示里「让模型写」会给每个助手选的标志物（现编，换不同领域）；主助手没有标志物，不走这里。 */
 const MOCK_LOOKS: Record<string, string> = {
@@ -187,7 +193,7 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
@@ -197,7 +203,26 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
   | "cards-380-single-pending" | "cards-380-single-answered" | "cards-380-single-expired"
   | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
-  | "cards-380-form-pending" | "cards-380-form-answered" | "cards-380-form-expired";
+  | "cards-380-form-pending" | "cards-380-form-answered" | "cards-380-form-expired"
+  // 407：新语义组件卡片演示（浅色、深色、群聊头像对齐）
+  | "cards-v2" | "cards-v2-dark" | "cards-v2-group" | "cards-v2-group-dark"
+  // 412：回复正文里写的卡片（气泡 → 卡片 → 气泡，最后一张要用户选）；-streaming 停在写到一半
+  | "inline-cards" | "inline-cards-dark" | "inline-cards-streaming"
+  // 414：占比组件演示（环形、分段横条、边界情况：9+ 项、长名字、一项占 95%）
+  | "share-ring" | "share-ring-dark" | "share-bar" | "share-bar-dark"
+  | "share-edge-many" | "share-edge-long" | "share-edge-dominant"
+  // 417：趋势、条形、时间线、关键数字的小走势线（浅色、深色、边界情况）
+  | "charts-trend" | "charts-trend-dark" | "charts-trend-columns" | "charts-trend-columns-dark"
+  | "charts-bars" | "charts-bars-dark" | "charts-timeline" | "charts-timeline-dark"
+  | "charts-stat" | "charts-stat-dark" | "charts-stat-mixed"
+  | "charts-edge-trend" | "charts-edge-bars" | "charts-edge-timeline"
+  // 416：卡片三种状态演示（问题卡、快捷提问、活卡片）
+  | "card-states" | "card-states-dark"
+  // 418：真实模型卡片展示集（每个模型一个对话，浅色/深色各一）
+  | "card-showcase-glm" | "card-showcase-glm-dark"
+  | "card-showcase-deepseek" | "card-showcase-deepseek-dark"
+  | "card-showcase-gemini" | "card-showcase-gemini-dark"
+  | "card-showcase-qwen" | "card-showcase-qwen-dark";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -207,6 +232,44 @@ export const SCENE_UI: Record<
   "cards-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "cards-gallery": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-gallery-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "cards-v2": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-v2-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "cards-v2-group": { sel: null, gsel: "g-home", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-v2-group-dark": { sel: null, gsel: "g-home", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "inline-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "inline-cards-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "inline-cards-streaming": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-ring": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-ring-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "share-bar": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-bar-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "share-edge-many": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-edge-long": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-edge-dominant": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-trend": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-trend-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-trend-columns": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-trend-columns-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-bars": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-bars-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-timeline": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-timeline-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-stat": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-stat-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-stat-mixed": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-edge-trend": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-edge-bars": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-edge-timeline": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-states": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-states-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "card-showcase-glm": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-showcase-glm-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "card-showcase-deepseek": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-showcase-deepseek-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "card-showcase-gemini": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-showcase-gemini-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "card-showcase-qwen": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-showcase-qwen-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -216,6 +279,8 @@ export const SCENE_UI: Record<
   "ask-cards-mobile": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-cards-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "login-cards": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "login-cards-screens": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "desktop-delete-card": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "plugin-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "tool-login-signed-out": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "tool-login-device": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
@@ -522,6 +587,31 @@ function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
 
+/**
+ * 演示页把卡片上改的值存进浏览器本地（按场景和卡片分开），刷新后还在（票 420）。
+ * 只给 ?mock=1 用：真后端的值存在 HOB_HOME 里。
+ */
+const CARD_VALUES_KEY = "hob.mock.card-values.";
+
+function storedCardValues(scene: SceneId): Record<string, Record<string, unknown>> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${CARD_VALUES_KEY}${scene}`) ?? "{}") as unknown;
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, Record<string, unknown>> : {};
+  } catch {
+    return {};
+  }
+}
+
+function storeCardValues(scene: SceneId, cardId: string, values: Record<string, unknown>) {
+  const all = storedCardValues(scene);
+  all[cardId] = { ...(all[cardId] ?? {}), ...clone(values) };
+  try {
+    localStorage.setItem(`${CARD_VALUES_KEY}${scene}`, JSON.stringify(all));
+  } catch {
+    // 存不下（隐私模式、配额满了）就当没存：演示页不报错
+  }
+}
+
 /** 消耗页的假数据：四个模型、三个助手（一个有归档），一年的用量；工作日多、周末少，最近几个月用得更多。 */
 const USAGE_MODELS: { id: string; provider: string; input: number; output: number; cache: number; weight: number; price: TokenPrice }[] = [
   { id: "claude-sonnet-4-5", provider: "anthropic", input: 3200, output: 350, cache: 0.68, weight: 1, price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
@@ -609,19 +699,305 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
   return { rows, assistants: USAGE_ASSISTANTS.map(({ id, name, archived }) => ({ id, name, archived })) };
 }
 
-/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed。 */
+/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed，或 ?mock_desktop=multi/keep/keep-legacy/env/legacy/locale-only/proxy-only。 */
 type DesktopScene = "none" | "ready" | "deployed" | "failed";
+type DesktopMockMode = "" | "multi" | "keep" | "keep-legacy" | "env" | "legacy" | "locale-only" | "proxy-only";
+
+export function desktopMockMode(): DesktopMockMode {
+  const value = new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop");
+  if (value === "multi" || value === "keep" || value === "keep-legacy" || value === "env" || value === "legacy" || value === "locale-only" || value === "proxy-only") return value;
+  return "";
+}
+
+export function desktopMockMulti(): boolean {
+  return desktopMockMode() === "multi";
+}
+
+function desktopMockLoginScreens(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("scene") === "login-cards-screens";
+}
 
 export function desktopMockScene(): DesktopScene {
   const value = new URLSearchParams(globalThis.location?.search ?? "").get("desktop");
-  return value === "ready" || value === "deployed" || value === "failed" ? value : "none";
+  if (value === "ready" || value === "deployed" || value === "failed") return value;
+  if (desktopMockMode() !== "" || desktopMockLoginScreens()) return "ready";
+  return "none";
+}
+
+export function desktopMockKeepError(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop_keep_error") === "1";
+}
+
+export function desktopMockKeepDelayMs(): number {
+  const raw = Number(new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop_keep_delay") ?? "0");
+  return Number.isFinite(raw) && raw > 0 ? Math.min(5000, Math.floor(raw)) : 0;
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.27.0",
+  version: "1.28.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
+  maxScreens: 6,
+  capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
 };
+
+const MOCK_ENV_PROXY_PRESETS: DesktopProxyPresetView[] = [
+  {
+    id: "jp-tokyo",
+    name: "日本东京节点",
+    protocol: "socks5",
+    host: "tokyo-gw.example.test",
+    port: 1080,
+    hasAuth: true,
+    credentialsConfigured: true,
+    defaultTimezone: "Asia/Tokyo",
+    defaultLang: "ja-JP",
+  },
+  {
+    id: "us-west-long",
+    name: "美国西部俄勒冈多区域跨境验收专用出口代理网关预设节点",
+    protocol: "http",
+    host: "oregon-edge.example.test",
+    port: 8080,
+    hasAuth: true,
+    credentialsConfigured: false,
+  },
+  {
+    id: "eu-frankfurt",
+    name: "法兰克福中转节点",
+    protocol: "https",
+    host: "fra-relay.example.test",
+    port: 8443,
+    hasAuth: false,
+    credentialsConfigured: false,
+    defaultTimezone: "Europe/Berlin",
+    defaultLang: "de-DE",
+  },
+];
+
+export function initialMockDesktopScreens(): DesktopScreensView {
+  const scene = desktopMockScene();
+  const mode = desktopMockMode();
+  if (mode === "env" || mode === "legacy" || mode === "locale-only" || mode === "proxy-only") {
+    const capabilities = mode === "legacy"
+      ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files"]
+      : mode === "locale-only"
+        ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-locale"]
+        : mode === "proxy-only"
+          ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy"]
+          : ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy", "screen-locale", "screen-keep-running"];
+    return {
+      screens: [
+        { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
+        { id: "sc-eu-run", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, ephemeral: false, timezone: "Europe/Berlin", lang: "de-DE", proxy: { protocol: "https", host: "fra-relay.example.test", port: 8443, hasAuth: false } },
+        { id: "sc-us-busy", running: true, browserRunning: true, viewers: 1, lastActiveAt: null, isolated: true, ephemeral: false, timezone: "America/New_York", lang: "en-US", proxy: { protocol: "socks5", host: "tokyo-gw.example.test", port: 1080, hasAuth: true } },
+        { id: "ep-check01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, ephemeral: true, timezone: "America/Los_Angeles", lang: "en-US" },
+      ],
+      profiles: { hob: "hob", page: "page" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        {
+          id: "sc-jp-idle",
+          assistantId: "hob",
+          kind: "named",
+          name: "东京站点验收台",
+          purpose: "核查日本区演示站点价格与语言展示",
+          loginIsolation: "isolated",
+          proxy: {
+            protocol: "socks5",
+            host: "tokyo-gw.example.test",
+            port: 1080,
+            hasAuth: true,
+            presetId: "jp-tokyo",
+            presetName: "日本东京节点",
+          },
+          timezone: "Asia/Tokyo",
+          lang: "ja-JP",
+          createdAt: minsAgo(180),
+        },
+        {
+          id: "sc-eu-run",
+          assistantId: "hob",
+          kind: "named",
+          name: "欧洲多语言超长名称测试验收长期独立工作台屏幕示例",
+          purpose: "德语与欧区时区页面回归核验",
+          loginIsolation: "isolated",
+          proxy: {
+            protocol: "https",
+            host: "fra-relay.example.test",
+            port: 8443,
+            hasAuth: false,
+            presetId: "eu-frankfurt",
+            presetName: "法兰克福中转节点",
+          },
+          timezone: "Europe/Berlin",
+          lang: "de-DE",
+          createdAt: minsAgo(90),
+        },
+        {
+          id: "sc-shared-idle",
+          assistantId: "hob",
+          kind: "named",
+          name: "共享登录文档校验屏",
+          loginIsolation: "shared",
+          timezone: "Asia/Singapore",
+          lang: "en-US",
+          createdAt: minsAgo(60),
+        },
+        {
+          id: "sc-us-busy",
+          assistantId: "hob",
+          kind: "named",
+          name: "美东后台巡检屏",
+          loginIsolation: "isolated",
+          proxy: {
+            protocol: "socks5",
+            host: "tokyo-gw.example.test",
+            port: 1080,
+            hasAuth: true,
+            presetId: "jp-tokyo",
+            presetName: "日本东京节点",
+          },
+          timezone: "America/New_York",
+          lang: "en-US",
+          createdAt: minsAgo(45),
+        },
+        {
+          id: "ep-check01",
+          assistantId: "hob",
+          kind: "ephemeral",
+          name: "临时比价核验任务",
+          loginIsolation: "isolated",
+          timezone: "America/Los_Angeles",
+          lang: "en-US",
+          owner: { kind: "job", jobId: "job-env-ephemeral", title: "比价页面核验" },
+          createdAt: minsAgo(5),
+        },
+        { id: "page", assistantId: "page", kind: "primary", loginIsolation: "shared" },
+      ],
+      users: {
+        "sc-us-busy": [{ assistantId: "hob", place: {} }],
+        "ep-check01": [{ assistantId: "hob", jobId: "job-env-ephemeral", place: {} }],
+      },
+      connected: scene !== "failed",
+      maxScreens: 6,
+      capabilities,
+    };
+  }
+  const en = currentLocale() === "en";
+  if (mode === "keep") {
+    return {
+      screens: [
+        { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(2), keepRunning: false },
+        { id: "sc-demo01", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(1), isolated: true, ephemeral: false, keepRunning: true },
+        { id: "ep-task01", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(1), isolated: false, ephemeral: true, keepRunning: false },
+      ],
+      profiles: { hob: "hob", page: "page" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        {
+          id: "sc-demo01",
+          assistantId: "hob",
+          kind: "named",
+          name: en ? "Staging Console" : "项目演示后台",
+          purpose: en ? "Long-lived console screen with isolated sign-in" : "维护开源项目演示站点的独立后台账号",
+          loginIsolation: "isolated",
+          keepRunning: true,
+          createdAt: minsAgo(120),
+        },
+        {
+          id: "ep-task01",
+          assistantId: "hob",
+          kind: "ephemeral",
+          name: en ? "Docs Audit" : "文档站核查",
+          loginIsolation: "shared",
+          owner: { kind: "job", jobId: "job-multi-ephemeral", title: en ? "Audit docs site" : "核查开源文档站演示页" },
+          createdAt: minsAgo(3),
+        },
+        { id: "page", assistantId: "page", kind: "primary", loginIsolation: "shared" },
+      ],
+      users: {
+        "ep-task01": [{ assistantId: "hob", jobId: "job-multi-ephemeral", place: {} }],
+      },
+      connected: scene !== "failed",
+      maxScreens: 6,
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-keep-running"],
+    };
+  }
+  if (mode === "keep-legacy") {
+    return {
+      screens: [
+        { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(2) },
+        { id: "sc-legacy01", running: true, browserRunning: true, viewers: 0, lastActiveAt: minsAgo(5), isolated: false, ephemeral: false },
+      ],
+      profiles: { hob: "hob" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        {
+          id: "sc-legacy01",
+          assistantId: "hob",
+          kind: "named",
+          name: en ? "Legacy Screen" : "旧版演示屏",
+          loginIsolation: "shared",
+          createdAt: minsAgo(60),
+        },
+      ],
+      users: {},
+      connected: scene !== "failed",
+      maxScreens: 6,
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
+    };
+  }
+  if (desktopMockMulti() || desktopMockLoginScreens()) {
+    return {
+      screens: [
+        { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
+        { id: "sc-demo01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, ephemeral: false },
+        { id: "ep-task01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: false, ephemeral: true },
+      ],
+      profiles: { hob: "hob", page: "page" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        {
+          id: "sc-demo01",
+          assistantId: "hob",
+          kind: "named",
+          name: "项目演示后台",
+          purpose: "维护开源项目演示站点的独立后台账号",
+          loginIsolation: "isolated",
+          createdAt: minsAgo(120),
+        },
+        {
+          id: "ep-task01",
+          assistantId: "hob",
+          kind: "ephemeral",
+          name: "文档站核查",
+          loginIsolation: "shared",
+          owner: { kind: "job", jobId: "job-multi-ephemeral", title: "核查开源文档站演示页" },
+          createdAt: minsAgo(3),
+        },
+        { id: "page", assistantId: "page", kind: "primary", loginIsolation: "shared" },
+      ],
+      users: {
+        "sc-demo01": [{ assistantId: "hob", place: {} }],
+        "ep-task01": [{ assistantId: "hob", jobId: "job-multi-ephemeral", place: {} }],
+      },
+      connected: scene !== "failed",
+      maxScreens: 6,
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files"],
+    };
+  }
+  const connected = scene === "ready" || scene === "deployed";
+  return {
+    screens: scene === "failed" ? [] : [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
+    profiles: { hob: "hob" },
+    catalog: [{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }],
+    users: connected ? { hob: [{ assistantId: "hob", place: {} }] } : {},
+    connected,
+    maxScreens: 6,
+    capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
+  };
+}
 
 const DESKTOP_VIEWS: Record<DesktopScene, DesktopView> = {
   none: { revision: 1, url: "", enabled: false, deployed: false, tokenConfigured: false },
@@ -656,7 +1032,7 @@ interface Db {
  * 演示数据按界面语言出两份。只有 README 截图用到的场景有英文版：界面英文时这些场景的数据
  * 也换成英文，免得截图里一半英文一半中文。别的场景照旧只有中文数据。
  */
-const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
+const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
 
 function englishDemo(scene: SceneId): boolean {
   return currentLocale() === "en" && ENGLISH_DEMO_SCENES.includes(scene);
@@ -1751,6 +2127,7 @@ cp now.txt "$seen"`,
       { kind: "user", id: "bubble-user-file", at: minsAgo(1), text: "帮我看看这份报告", files: ["/mock/u-k2m9xq-季度报告.pdf"] },
       { kind: "user", id: "bubble-user-2", at: minsAgo(1), text: "画个简单的表格给我，有几种方式？" },
       asst("bubble-table", minsAgo(0), "主要有四种：\n\n| 方式 | 适合什么情况 | 能不能改 |\n| --- | --- | --- |\n| 聊天里直接画 | 简单的表，看一眼就行 | 让我重画 |\n| 发 Excel 或 CSV 文件 | 要下载、自己改或者算 | 能 |\n| 做成页面 | 能排序、筛选，以后还要更新 | 能 |\n| 做成图片 | 要转发给别人或者发朋友圈 | 不能 |\n\n想要哪种？告诉我放什么内容。"),
+      { kind: "user", id: "bubble-album-4", at: minsAgo(0), text: "这四张帮我挑一张当封面", files: ["/mock/photo.jpg", "/mock/photo2.jpg", "/mock/desktop.jpg", "/mock/avatar-gen/fitness-2-pass.png"] },
     ];
   }
 
@@ -1831,11 +2208,199 @@ cp now.txt "$seen"`,
     approvals["ap-login-approve"] = { ...base, id: "ap-login-approve", title: "在 forum.example.net 登录", detail: "Hob 从 密码库、Bitwarden 取出密码，直接填进登录页，助手看不到。", login: { site: "Example 论坛", reason: "查看新私信", fillLogin: { host: "forum.example.net", state: "pending", candidates: [candidate("vault", "密码库", "v1", "lin@example.com"), candidate("bitwarden", "Bitwarden", "b1", "reader@example.net", "读书账号")] } } };
     approvals["ap-login-entry"] = { ...base, id: "ap-login-entry", title: "在 wiki.example.org 登录", detail: "密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进密码库再填进登录页，助手看不到。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "Example 百科", reason: "查看收藏", entry: { host: "wiki.example.org", state: "pending", providers: [{ provider: "vault", providerName: "密码库" }, { provider: "bitwarden", providerName: "Bitwarden" }] } } };
     approvals["ap-login-self"] = { ...base, id: "ap-login-self", title: "需要登录：chat.example.org", detail: "这个网站只能用第三方账号登录", options: [{ key: "A", label: "已登录" }], recommended: "A", login: { site: "chat.example.org", reason: "这个网站只能用第三方账号登录" } };
+    // 400：用通行密钥登录的批准卡、给账号添加通行密钥的批准卡（没有「以后都允许」、没有「我自己登录」）
+    const photo = { provider: "vault", providerName: "密码库", id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], hasPasskey: true, rpIds: ["photo.example.org"] };
+    approvals["ap-login-passkey"] = { ...base, id: "ap-login-passkey", title: "用通行密钥登录 photo.example.org", detail: "Hob 从 密码库 取出 photo.example.org 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", login: { site: "摄影社区", reason: "看最新的约拍贴", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: ["photo.example.org"] }, candidates: [photo] } } };
+    approvals["ap-add-passkey"] = { ...base, id: "ap-add-passkey", title: "在 photo.example.org 添加通行密钥", detail: "Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 密码库 里的这条登录，助手看不到私钥。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: "摄影社区", reason: "给账号加一个通行密钥", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: [], register: true }, candidates: [photo] } } };
+    // 428：同一个用户名对应两条不同条目（待答）、以及答完「这个网站以后都允许」以后的登录批准卡
+    approvals["ap-login-same-account"] = {
+      ...base,
+      id: "ap-login-same-account",
+      title: "在 cloud.example.org 登录",
+      detail: "Hob 从 Bitwarden 取出密码，直接填进登录页，助手看不到。",
+      login: {
+        site: "Example 云盘",
+        reason: "同步本周资料",
+        fillLogin: {
+          host: "cloud.example.org",
+          state: "pending",
+          candidates: [
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org"] },
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-2", name: "云盘（备用）", username: "13800138000", uris: ["https://cloud.example.org"] },
+          ],
+        },
+      },
+    };
+    approvals["ap-login-answered"] = {
+      ...base,
+      id: "ap-login-answered",
+      status: "answered",
+      chosen: "C",
+      answeredAt: minsAgo(0),
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 Bitwarden、密码库 取出密码，直接填进登录页，助手看不到。",
+      login: {
+        site: "Example 门户",
+        reason: "查看公告栏",
+        fillLogin: {
+          host: "portal.example.org",
+          state: "filled",
+          chosenId: "bitwarden:bw-a1",
+          result: "已登录 · 以后都允许",
+          candidates: [
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-a1", name: "门户（个人）", username: "13900139000@example.org", uris: ["https://portal.example.org"] },
+            { provider: "vault", providerName: "密码库", id: "v-a1", name: "门户（团队）", username: "13900139000@example.org", uris: ["https://portal.example.org"] },
+          ],
+        },
+      },
+    };
     items.hob = [
       { kind: "user", id: "lc-1", at: minsAgo(5), text: "去 Example 论坛看看有没有新私信" },
       { kind: "question", id: "lc-2", at: minsAgo(4), approvalId: "ap-login-approve" },
       { kind: "question", id: "lc-3", at: minsAgo(3), approvalId: "ap-login-entry" },
       { kind: "question", id: "lc-4", at: minsAgo(2), approvalId: "ap-login-self" },
+      { kind: "user", id: "lc-5u", at: minsAgo(1), text: "登录摄影社区看看最新的约拍贴" },
+      { kind: "question", id: "lc-5", at: minsAgo(1), approvalId: "ap-login-passkey" },
+      { kind: "question", id: "lc-6", at: minsAgo(1), approvalId: "ap-add-passkey" },
+      { kind: "user", id: "lc-7u", at: minsAgo(0), text: "去云盘同步一下资料，再顺手看一眼门户公告" },
+      { kind: "question", id: "lc-7", at: minsAgo(0), approvalId: "ap-login-same-account" },
+      { kind: "question", id: "lc-8", at: minsAgo(0), approvalId: "ap-login-answered" },
+    ];
+  }
+
+  if (scene === "login-cards-screens") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) { hob.busy = false; hob.activity = undefined; }
+    // 427 + 428：同一虚拟站点、同一虚拟账号在独立登录屏与共享登录屏下的待答与已答对照
+    const sameAccount = { provider: "vault", providerName: "密码库", id: "v-portal", name: "Example 门户", username: "alex@example.org", uris: ["https://portal.example.org"] };
+    const sharedOptions: Approval["options"] = [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }];
+    const isolatedOptions: Approval["options"] = [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }];
+    approvals["ap-iso-pending"] = {
+      id: "ap-iso-pending",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: isolatedOptions,
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(3),
+      login: {
+        site: "Example 门户",
+        reason: "在独立登录屏里登录门户账号",
+        screenId: "sc-demo01",
+        fillLogin: { host: "portal.example.org", state: "pending", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-shared-pending"] = {
+      id: "ap-shared-pending",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: sharedOptions,
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(2),
+      login: {
+        site: "Example 门户",
+        reason: "在共享登录屏里登录门户账号",
+        screenId: "ep-task01",
+        fillLogin: { host: "portal.example.org", state: "pending", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-iso-answered"] = {
+      id: "ap-iso-answered",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: isolatedOptions,
+      status: "answered",
+      chosen: "B",
+      source: "router",
+      createdAt: minsAgo(1),
+      answeredAt: minsAgo(1),
+      login: {
+        site: "Example 门户",
+        reason: "在独立登录屏里登录门户账号",
+        screenId: "sc-demo01",
+        fillLogin: { host: "portal.example.org", state: "filled", chosenId: "vault:v-portal", result: "已登录 · 这次允许", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-shared-answered"] = {
+      id: "ap-shared-answered",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: sharedOptions,
+      status: "answered",
+      chosen: "C",
+      source: "router",
+      createdAt: minsAgo(0),
+      answeredAt: minsAgo(0),
+      login: {
+        site: "Example 门户",
+        reason: "在共享登录屏里登录门户账号",
+        screenId: "ep-task01",
+        fillLogin: { host: "portal.example.org", state: "filled", chosenId: "vault:v-portal", result: "已登录 · 以后都允许", candidates: [sameAccount] },
+      },
+    };
+    items.hob = [
+      { kind: "user", id: "lcs-u1", at: minsAgo(4), text: "分别在独立登录屏和共享登录屏打开 portal.example.org，登录 alex@example.org。" },
+      { kind: "question", id: "lcs-q1", at: minsAgo(3), approvalId: "ap-iso-pending" },
+      { kind: "question", id: "lcs-q2", at: minsAgo(2), approvalId: "ap-shared-pending" },
+      { kind: "question", id: "lcs-q3", at: minsAgo(1), approvalId: "ap-iso-answered" },
+      { kind: "question", id: "lcs-q4", at: minsAgo(0), approvalId: "ap-shared-answered" },
+    ];
+  }
+
+  if (scene === "desktop-delete-card") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) { hob.busy = false; hob.activity = undefined; }
+    approvals["ap-del-iso"] = {
+      id: "ap-del-iso",
+      assistantId: "hob",
+      title: L("删除长期屏幕「东京站点验收台」吗？", "Delete persistent screen “Tokyo QA Workbench”?"),
+      detail: L(
+        "将永久删除长期屏幕「东京站点验收台」（sc-jp-idle，独立登录），清除其中保存的浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复。你确认之前不会删除。",
+        "This will permanently delete the persistent screen “Tokyo QA Workbench” (sc-jp-idle, isolated sign-in) and clear its saved browser sign-in state, tabs, and all files in its inbox and downloads, and cannot be undone. Nothing is deleted until you confirm.",
+      ),
+      options: [
+        { key: "A", label: L("确认删除", "Delete screen") },
+        { key: "B", label: L("先不删除", "Keep it") },
+      ],
+      status: "pending",
+      source: "router",
+      desktopScreenDelete: {
+        screenId: "sc-jp-idle",
+        name: L("东京站点验收台", "Tokyo QA Workbench"),
+        loginIsolation: "isolated",
+      },
+      createdAt: minsAgo(2),
+    };
+    approvals["ap-del-shared"] = {
+      id: "ap-del-shared",
+      assistantId: "hob",
+      title: L("删除长期屏幕「共享登录文档校验屏」吗？", "Delete persistent screen “Shared Docs Check”?"),
+      detail: L(
+        "将永久删除长期屏幕「共享登录文档校验屏」（sc-shared-idle，共享登录），清除其中保存的浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复。你确认之前不会删除。",
+        "This will permanently delete the persistent screen “Shared Docs Check” (sc-shared-idle, shared sign-in) and clear its saved browser sign-in state, tabs, and all files in its inbox and downloads, and cannot be undone. Nothing is deleted until you confirm.",
+      ),
+      options: [
+        { key: "A", label: L("确认删除", "Delete screen") },
+        { key: "B", label: L("先不删除", "Keep it") },
+      ],
+      status: "pending",
+      source: "router",
+      desktopScreenDelete: {
+        screenId: "sc-shared-idle",
+        name: L("共享登录文档校验屏", "Shared Docs Check"),
+        loginIsolation: "shared",
+      },
+      createdAt: minsAgo(1),
+    };
+    items.hob = [
+      { kind: "user", id: "ddc-u1", at: minsAgo(3), text: L("把不再使用的长期屏幕删掉吧。", "Please remove the unused persistent screens.") },
+      { kind: "question", id: "ddc-q1", at: minsAgo(2), approvalId: "ap-del-iso" },
+      { kind: "question", id: "ddc-q2", at: minsAgo(1), approvalId: "ap-del-shared" },
     ];
   }
 
@@ -2800,6 +3365,42 @@ cp now.txt "$seen"`,
     ]);
   }
 
+  if (scene === "cards-v2" || scene === "cards-v2-dark") {
+    const now = new Date().toISOString();
+    const records = cardsV2Records(now);
+    for (const record of records) cards[record.id] = record;
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) hob.busy = false;
+    const flow: Item[] = [];
+    CARDS_V2_ENTRIES.forEach((entry, index) => {
+      const baseMin = 40 - index * 5;
+      if (entry.userBefore) flow.push({ kind: "user", id: `${entry.id}-u`, at: minsAgo(baseMin), text: entry.userBefore });
+      if (entry.bubbleBefore) flow.push({ kind: "assistant", id: `${entry.id}-b1`, at: minsAgo(baseMin), text: entry.bubbleBefore });
+      flow.push({ kind: "card", id: `${entry.id}-c`, at: minsAgo(baseMin), cardId: entry.id });
+      if (entry.bubbleAfter) flow.push({ kind: "assistant", id: `${entry.id}-b2`, at: minsAgo(baseMin), text: entry.bubbleAfter });
+    });
+    items.hob = flow;
+  }
+
+  if (scene === "cards-v2-group" || scene === "cards-v2-group-dark") {
+    const now = new Date().toISOString();
+    const records = cardsV2Records(now, "g-home");
+    for (const record of records) cards[record.id] = record;
+    homeItems.length = 0;
+    const first = CARDS_V2_ENTRIES[0]!;
+    const second = CARDS_V2_ENTRIES[1]!;
+    homeItems.push(
+      { kind: "user", id: "gv2-u1", at: minsAgo(15), text: first.userBefore!, speaker: "user" },
+      { kind: "assistant", id: "gv2-b1", at: minsAgo(14), text: first.bubbleBefore!, speaker: "hob" },
+      { kind: "card", id: "gv2-c1", at: minsAgo(14), cardId: first.id, speaker: "hob" },
+      { kind: "assistant", id: "gv2-b2", at: minsAgo(14), text: first.bubbleAfter!, speaker: "hob" },
+      { kind: "user", id: "gv2-u2", at: minsAgo(8), text: second.userBefore!, speaker: "user" },
+      { kind: "assistant", id: "gv2-b3", at: minsAgo(7), text: "我按仓单逐项核对了一遍，当前备货状态如下：", speaker: "house" },
+      { kind: "card", id: "gv2-c2", at: minsAgo(7), cardId: second.id, speaker: "house" },
+      { kind: "assistant", id: "gv2-b4", at: minsAgo(7), text: "提袋那项点「补订」后我会直接联系包装厂加急发同城闪送。", speaker: "house" },
+    );
+  }
+
   if (scene === "cards-doc" || scene === "cards-doc-dark") {
     const now = new Date().toISOString();
     const cardId = "doc-report-card";
@@ -2822,6 +3423,374 @@ cp now.txt "$seen"`,
       },
       { kind: "card", id: "doc-card-item", at: minsAgo(2), cardId },
     ];
+  }
+
+  if (scene === "inline-cards" || scene === "inline-cards-dark" || scene === "inline-cards-streaming") {
+    // 票 412：回复正文里直接写卡片，按顺序显示成「气泡 → 卡片 → 气泡」，最后一张要用户选
+    const now = new Date().toISOString();
+    const formCard = parseReply([
+      '<card title="定下一期的时间" subtitle="读书会 · 《夜航西飞》" badge="待你定" tone="warning">',
+      '<choice name="slot" label="哪个时间段" options="周六 14:00–16:00|周日 10:00–12:00|下周三 19:00–21:00" default="周六 14:00–16:00" required />',
+      '<input name="note" label="想补充的一句" type="multiline" placeholder="比如要不要准备茶点" />',
+      '<toggle name="remind" label="前一天提醒我" checked />',
+      '<button primary submit>就定这个时间</button>',
+      '<button>先不定</button>',
+      "</card>",
+    ].join("\n")).segments.find((s) => s.type === "card")!.card;
+    cards["mock-inline-form"] = { id: "mock-inline-form", owner: { type: "assistant", assistantId: "hob" }, card: formCard, status: "open", createdAt: now };
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.last = { text: L("三个时间段都问过了，哪个人多就定哪个。", "I asked about all three slots; we'll go with the one most people can make."), at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "inl-u1", at: minsAgo(9), text: L("读书会报名的情况整理一下，顺便把下一期的时间定下来。", "Sum up the sign-ups for the reading club and let's fix the next date.") },
+      {
+        kind: "assistant",
+        id: "inl-a1",
+        at: minsAgo(8),
+        // 流式截图：停在最后一张卡片写到一半（刚写出标题和一个选项）
+        text: scene === "inline-cards-streaming"
+          ? [
+              L("这一期报名 18 人，比上期多了 6 个；有 3 位还没回要不要来，场地已经够用。", "18 people signed up this time, 6 more than last round; 3 haven't replied yet, and the room is big enough."),
+              "",
+              '<card title="本期报名" subtitle="《夜航西飞》· 社区图书馆三楼" badge="已截止" tone="success">',
+              L('<stat label="已报名" value="18 人" note="上期 12 人" tone="good" />', '<stat label="Signed up" value="18" note="last time 12" tone="good" />'),
+              L('<stat label="待回复" value="3 人" note="周五前再问一次" tone="bad" />', '<stat label="No reply yet" value="3" note="ask again by Friday" tone="bad" />'),
+              L('<stat label="场地容量" value="24 座" note="够用" />', '<stat label="Room capacity" value="24 seats" note="enough" />'),
+              "</card>",
+              "",
+              L("场地和材料都好说，时间还得你定：周六下午人最多，但两位领读人只有周日早上有空。", "The room and materials are easy; the date is your call: Saturday afternoon works for the most people, but both facilitators are only free Sunday morning."),
+              "",
+              '<card title="定下一期的时间" subtitle="读书会 · 《夜航西飞》" badge="待你定" tone="warning">',
+              '<choice name="slot" label="哪个时间段" options="周六 14:00–16:00|周日 10:00',
+            ].join("\n")
+          : [
+          L("这一期报名 18 人，比上期多了 6 个；有 3 位还没回要不要来，场地已经够用。", "18 people signed up this time, 6 more than last round; 3 haven't replied yet, and the room is big enough."),
+          "",
+          '<card title="本期报名" subtitle="《夜航西飞》· 社区图书馆三楼" badge="已截止" tone="success">',
+          L('<stat label="已报名" value="18 人" note="上期 12 人" tone="good" />', '<stat label="Signed up" value="18" note="last time 12" tone="good" />'),
+          L('<stat label="待回复" value="3 人" note="周五前再问一次" tone="bad" />', '<stat label="No reply yet" value="3" note="ask again by Friday" tone="bad" />'),
+          L('<stat label="场地容量" value="24 座" note="够用" />', '<stat label="Room capacity" value="24 seats" note="enough" />'),
+          "",
+          L("<progress label=\"筹备\" steps=\"报名|定场地|准备材料|开场\" current=\"2\" />", "<progress label=\"Prep\" steps=\"Sign-ups|Room|Materials|Start\" current=\"2\" />"),
+          "",
+          '<item icon="check" title="场地预约" sub="三楼活动室，已确认" badge="已确认" tone="success" />',
+          L('<item icon="clock" title="导读材料" sub="还有两章没整理" badge="进行中" tone="info" />', '<item icon="clock" title="Reading guide" sub="two chapters left" badge="In progress" tone="info" />'),
+          L('<item icon="alert" title="茶点" sub="还没人认领" badge="待安排" tone="warning" />', '<item icon="alert" title="Refreshments" sub="nobody has claimed it" badge="To arrange" tone="warning" />'),
+          "</card>",
+          "",
+          L("场地和材料都好说，时间还得你定：周六下午人最多，但两位领读人只有周日早上有空。", "The room and materials are easy; the date is your call: Saturday afternoon works for the most people, but both facilitators are only free Sunday morning."),
+          "",
+          '<card title="定下一期的时间" subtitle="读书会 · 《夜航西飞》" badge="待你定" tone="warning">',
+          '<choice name="slot" label="哪个时间段" options="周六 14:00–16:00|周日 10:00–12:00|下周三 19:00–21:00" default="周六 14:00–16:00" required />',
+          '<input name="note" label="想补充的一句" type="multiline" placeholder="比如要不要准备茶点" />',
+          '<toggle name="remind" label="前一天提醒我" checked />',
+          '<button primary submit>就定这个时间</button>',
+          '<button>先不定</button>',
+          "</card>",
+        ].join("\n"),
+        ...(scene === "inline-cards-streaming" ? { streaming: true } : { cards: [null, "mock-inline-form"] }),
+      },
+    ];
+    if (scene === "inline-cards-streaming" && hob) hob.busy = true;
+  }
+
+  const chartsEntry = CHARTS_SCENES[scene];
+  if (chartsEntry) {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) hob.busy = false;
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: `${scene}-u`, at: minsAgo(6), text: chartsEntry.user },
+      { kind: "assistant", id: `${scene}-a`, at: minsAgo(5), text: chartsEntry.reply },
+    ];
+  }
+
+  if (scene === "card-states" || scene === "card-states-dark") {
+    // 票 416：一个对话里三张卡——问题卡、快捷提问、活卡片
+    const now = new Date().toISOString();
+    const questionMd = [
+      '<card title="木工体验课报名" subtitle="周日 14:00 · 城东木作工坊" badge="待你定" tone="warning">',
+      '<choice name="wood" label="选一块木料" options="黑胡桃木|白橡木|樱桃木" default="黑胡桃木" required />',
+      '<input name="engraving" label="托盘底部刻字" placeholder="名字缩写或日期（可选）" />',
+      '<toggle name="apron" label="现场借用围裙和护目镜" checked />',
+      "<button primary submit>确认报名</button>",
+      "<button>这周先不去</button>",
+      "</card>",
+    ].join("\n");
+    const quickMd = [
+      '<card title="中场茶歇喝点什么" subtitle="工坊提供一杯现冲饮品">',
+      '<choice name="drink" label="挑一杯" options="手冲单品咖啡|桂花乌龙茶|气泡苹果汁" />',
+      "</card>",
+    ].join("\n");
+    const liveMd = [
+      '<card title="进工坊前准备清单" subtitle="边收拾边勾，随时改">',
+      '<choice name="pack" label="要带的东西" options="包头防滑鞋|大号帆布袋|保温杯|发圈袖套" multiple />',
+      '<toggle name="remind" label="开课前 2 小时提醒我出发" checked />',
+      "</card>",
+    ].join("\n");
+    const qCard = parseReply(questionMd).segments.find((s) => s.type === "card")!.card;
+    const quickCard = parseReply(quickMd).segments.find((s) => s.type === "card")!.card;
+    const liveCard = parseReply(liveMd).segments.find((s) => s.type === "card")!.card;
+    cards["mock-cs-question"] = { id: "mock-cs-question", owner: { type: "assistant", assistantId: "hob" }, card: qCard, status: "open", createdAt: now };
+    cards["mock-cs-quick"] = { id: "mock-cs-quick", owner: { type: "assistant", assistantId: "hob" }, card: quickCard, status: "open", createdAt: now };
+    cards["mock-cs-live"] = { id: "mock-cs-live", owner: { type: "assistant", assistantId: "hob" }, card: liveCard, status: "open", createdAt: now };
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.last = { text: "周日木工体验课的报名表、饮品和准备清单都整理好了。", at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "cs-u1", at: minsAgo(6), text: "周日下午城东那家木工体验课帮我安排一下，顺便列一份准备清单。" },
+      {
+        kind: "assistant",
+        id: "cs-a1",
+        at: minsAgo(5),
+        text: [
+          "问过工坊了，周日下午 14:00 还有名额。报名表、茶歇和准备清单都放下面了：",
+          "",
+          questionMd,
+          "",
+          quickMd,
+          "",
+          liveMd,
+        ].join("\n"),
+        cards: ["mock-cs-question", "mock-cs-quick", "mock-cs-live"],
+      },
+    ];
+  }
+
+  const showcaseMatch = scene.match(/^card-showcase-(glm|deepseek|gemini|qwen)(?:-dark)?$/);
+  if (showcaseMatch) {
+    // 票 418：真实模型卡片展示集，照真实链路 parseReply + cardNeedsRecord 挂接交互卡记录
+    const modelKey = showcaseMatch[1] as ShowcaseModelKey;
+    const entries = CARD_SHOWCASE_DATA[modelKey] ?? [];
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.duty = SHOWCASE_MODEL_LABELS[modelKey];
+      hob.last = { text: `${SHOWCASE_MODEL_LABELS[modelKey]} · ${entries.length} 条真实回复`, at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    const timeline: Item[] = [];
+    const keys: Array<"A" | "B" | "C"> = ["A", "B", "C"];
+    entries.forEach((entry, idx) => {
+      const userAt = minsAgo((entries.length - idx) * 4 + 1);
+      const replyAt = minsAgo((entries.length - idx) * 4);
+      timeline.push({ kind: "user", id: `sc-${modelKey}-${entry.id}-u`, at: userAt, text: entry.user });
+      if (entry.reply) {
+        const parsed = parseReply(entry.reply);
+        let cardIdx = 0;
+        const cardIds = parsed.segments.flatMap((seg) => {
+          if (seg.type !== "card") return [];
+          const ci = cardIdx++;
+          if (!cardNeedsRecord(seg.card)) return [null];
+          const cardId = `mock-sc-${modelKey}-${entry.id}-${ci}`;
+          cards[cardId] = {
+            id: cardId,
+            owner: { type: "assistant", assistantId: "hob" },
+            card: seg.card,
+            status: "open",
+            createdAt: replyAt,
+          };
+          return [cardId];
+        });
+        timeline.push({
+          kind: "assistant",
+          id: `sc-${modelKey}-${entry.id}-a`,
+          at: replyAt,
+          text: entry.reply,
+          ...(cardIds.some(Boolean) ? { cards: cardIds } : {}),
+        });
+      }
+      if (entry.askUser) {
+        const apId = `ap-sc-${modelKey}-${entry.id}`;
+        approvals[apId] = {
+          id: apId,
+          assistantId: "hob",
+          title: entry.askUser.title,
+          ...(entry.askUser.detail ? { detail: entry.askUser.detail } : {}),
+          options: entry.askUser.options.slice(0, 3).map((opt, oi) => ({
+            key: keys[oi]!,
+            label: opt.label,
+          })),
+          status: "pending",
+          source: "router",
+          createdAt: replyAt,
+        };
+        timeline.push({ kind: "question", id: `sc-${modelKey}-${entry.id}-q`, at: replyAt, approvalId: apId });
+      }
+      if (entry.showPage) {
+        const noteText = entry.showPage.summary
+          ? `调用了 show_page：「${entry.showPage.title}」（${entry.showPage.summary}）`
+          : `调用了 show_page：「${entry.showPage.title}」`;
+        timeline.push({ kind: "note", id: `sc-${modelKey}-${entry.id}-p`, at: replyAt, icon: "info", text: noteText });
+      }
+    });
+    items.hob = timeline;
+  }
+
+  if (
+    scene === "share-ring" || scene === "share-ring-dark"
+    || scene === "share-bar" || scene === "share-bar-dark"
+    || scene === "share-edge-many" || scene === "share-edge-long" || scene === "share-edge-dominant"
+  ) {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) hob.busy = false;
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    if (scene === "share-ring" || scene === "share-ring-dark") {
+      items.hob = [
+        { kind: "user", id: "sr-u1", at: minsAgo(6), text: "社区烘焙坊十月份的原材料采购一共花了多少？各项各占多少给我画一下。" },
+        {
+          kind: "assistant",
+          id: "sr-a1",
+          at: minsAgo(5),
+          text: [
+            "十月原材料合计 11,000 元，黄油一项占了四成以上，比上月涨了 7 个点。",
+            "",
+            '<card title="十月原材料采购占比" subtitle="社区烘焙坊 · 10 月入库单汇总">',
+            '<share unit="元" total-label="月度原料">',
+            '<part label="进口发酵黄油" value="4,800" />',
+            '<part label="高筋与全麦面粉" value="2,600" />',
+            '<part label="动物淡奶油" value="1,900" />',
+            '<part label="核桃与蔓越莓干" value="1,100" />',
+            '<part label="白砂糖与鲜酵母" value="600" />',
+            "</share>",
+            "</card>",
+            "",
+            "如果下月准备换国产黄油试烘一批可颂，我可以先按现在用量帮你算省出多少。",
+          ].join("\n"),
+        },
+      ];
+    } else if (scene === "share-bar" || scene === "share-bar-dark") {
+      items.hob = [
+        { kind: "user", id: "sb-u1", at: minsAgo(6), text: "春季城郊徒步全程 33 公里，各段路况和里程占比整理一张卡给我发群里。" },
+        {
+          kind: "assistant",
+          id: "sb-a1",
+          at: minsAgo(5),
+          text: [
+            "沿江绿道占了一半以上，坡度集中在半山林径那一段，整体对新手友好。",
+            "",
+            '<card title="春季城郊徒步分段里程">',
+            '<share style="bar" unit="公里">',
+            '<part label="沿江绿道" value="18" sub="平缓柏油步道，适合热身拉速" />',
+            '<part label="古桥老街" value="6.5" sub="青石板慢行段，沿途有补水点" />',
+            '<part label="半山林径" value="4.5" sub="碎石缓坡，累计爬升 240 米" />',
+            '<part label="水库环线" value="3" sub="木栈道与湖边土路" />',
+            '<part label="终点草坪" value="1" sub="拉伸放松与返程集合区" />',
+            "</share>",
+            "",
+            "来源：徒步协会春季勘线轨迹（实测 GPX 汇总）。",
+            "</card>",
+          ].join("\n"),
+        },
+      ];
+    } else if (scene === "share-edge-many") {
+      items.hob = [
+        { kind: "user", id: "sm-u1", at: minsAgo(6), text: "把开源影像工具集 11 个模块的代码行数占比列出来，看看超过 8 项时怎么显示。" },
+        {
+          kind: "assistant",
+          id: "sm-a1",
+          at: minsAgo(5),
+          text: [
+            "超过 8 项时前 7 项单独列出，后面 4 个小模块自动合并成「其他」。",
+            "",
+            '<card title="影像工具集代码占比（11 个模块）">',
+            '<share unit="千行" total-label="总行数">',
+            '<part label="RAW 解码引擎" value="42" />',
+            '<part label="色彩管理管线" value="28" />',
+            '<part label="GPU 滤镜着色器" value="21" />',
+            '<part label="镜头畸变校正" value="16" />',
+            '<part label="元数据读写" value="12" />',
+            '<part label="缩略图缓存服务" value="9" />',
+            '<part label="命令行批处理" value="7" />',
+            '<part label="导出插件接口" value="4" />',
+            '<part label="快捷键映射" value="3" />',
+            '<part label="本地化词库" value="2" />',
+            '<part label="测试夹具脚本" value="1" />',
+            "</share>",
+            "</card>",
+          ].join("\n"),
+        },
+      ];
+    } else if (scene === "share-edge-long") {
+      items.hob = [
+        { kind: "user", id: "sl-u1", at: minsAgo(6), text: "把这次高原长途自驾的油费路桥费明细做成占比卡，类目名字都写完整。" },
+        {
+          kind: "assistant",
+          id: "sl-a1",
+          at: minsAgo(5),
+          text: [
+            '<card title="长名字换行测试 · 高原环线交通开支">',
+            '<share unit="元" total-label="交通合计">',
+            '<part label="川西高海拔连续爬坡与垭口盘山路段 95 号汽油全程加注费用" value="2,460" sub="含康定至理塘、稻城至香格里拉两段高油耗区间及中途补油" />',
+            '<part label="跨省高速公路分段通行费及特长隧道群桥梁附加收费" value="1,320" sub="ETC 账单核对已扣 95 折" />',
+            '<part label="景区摆渡车换乘与城区地下车库过夜停车费" value="540" />',
+            '<part label="出发前机油防冻液更换与备胎动平衡整备" value="680" />',
+            "</share>",
+            "",
+            "---",
+            "",
+            '<share style="bar" unit="元">',
+            '<part label="川西高海拔连续爬坡与垭口盘山路段 95 号汽油全程加注费用" value="2,460" sub="含康定至理塘、稻城至香格里拉两段高油耗区间及中途补油" />',
+            '<part label="跨省高速公路分段通行费及特长隧道群桥梁附加收费" value="1,320" sub="ETC 账单核对已扣 95 折" />',
+            '<part label="景区摆渡车换乘与城区地下车库过夜停车费" value="540" />',
+            '<part label="出发前机油防冻液更换与备胎动平衡整备" value="680" />',
+            "</share>",
+            "</card>",
+          ].join("\n"),
+        },
+      ];
+    } else if (scene === "share-edge-dominant") {
+      items.hob = [
+        { kind: "user", id: "sd-u1", at: minsAgo(6), text: "冷库去年的用电结构拉一下，压缩机是不是几乎占了全部？" },
+        {
+          kind: "assistant",
+          id: "sd-a1",
+          at: minsAgo(5),
+          text: [
+            "对，制冷压缩机占了 95%，其余三项加起来只占 5%，门禁照明不到 1%。",
+            "",
+            '<card title="冷库全年用电去向（单项占 95%）">',
+            '<share style="bar" unit="万度">',
+            '<part label="主压缩机制冷机组" value="95" sub="24 小时恒温运行" />',
+            '<part label="冷风机与库内照明" value="3.2" />',
+            '<part label="定期除霜电加热" value="1.4" />',
+            '<part label="门禁监控与值班室" value="0.4" />',
+            "</share>",
+            "",
+            "---",
+            "",
+            '<share style="ring" unit="万度" total-label="年总耗电">',
+            '<part label="主压缩机制冷机组" value="95" />',
+            '<part label="冷风机与库内照明" value="3.2" />',
+            '<part label="定期除霜电加热" value="1.4" />',
+            '<part label="门禁监控与值班室" value="0.4" />',
+            "</share>",
+            "</card>",
+          ].join("\n"),
+        },
+      ];
+    }
   }
 
   if (scene === "readme-interactive-cards") {
@@ -3365,7 +4334,7 @@ cp now.txt "$seen"`,
       revision: 1,
       settings: {
         general: {
-          theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : "system",
+          theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : (typeof location !== "undefined" && new URLSearchParams(location.search).get("light") === "1") ? "light" : "system",
           timezone: "Asia/Tokyo",
           proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" },
           avatarSeries,
@@ -3677,6 +4646,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
+  // 票 420：演示页上改的卡片值从浏览器本地读回来，刷新后还在
+  const savedCardValues = storedCardValues(scene);
+  for (const [cardId, values] of Object.entries(savedCardValues)) {
+    const card = db.cards[cardId];
+    if (card) card.values = { ...(card.values ?? {}), ...clone(values) };
+  }
+  // 票 420：?saveFail=1 存值一律失败，用来看失败提示和重试；?saveFail=once 每张卡头一次失败、重试能成功
+  const saveFail = new URLSearchParams(globalThis.location?.search ?? "").get("saveFail");
+  const saveFailedOnce = new Set<string>();
   // 首页推荐：像一个真在用的账号那样，从手上的事里想出几件具体的事（不是「帮我看看 X」）；
   // 只放 s1 / s6：这两套数据里写作、服务器、记账都在
   const homeSuggestions: HomeSuggestion[] = scene === "s1" || scene === "s6"
@@ -3700,8 +4678,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["coin", "orders", "网店每来一单都推给我，超过五百的马上告诉我。", "接上了：一直在后台收订单，收到就记下来，超过 500 的马上提醒你。"],
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
-  // README 截图用的场景内容是挑过的，不往里加
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") ? [] : appTalk) {
+  // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -3756,7 +4734,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     db.groups = []; db.jobs = {}; db.approvals = {}; db.delegations = {}; db.routines = []; db.items = {};
   }
   const pluginViews: PluginView[] = [];
-  const pluginSources: import("../../shared/types.ts").PluginSourceView[] = [{ id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins" }];
+  const pluginSources: import("../../shared/types.ts").PluginSourceView[] = [{ id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", official: true }];
+  const pluginAppsCatalog: import("../../shared/types.ts").CatalogAppItem[] = [];
   const pluginCatalog: import("../../shared/types.ts").PluginCatalogView["plugins"] = [
     { id: "github", version: scene === "plugin-demo" ? "1.0.0" : "1.2.0", manifest: { name: "GitHub", description: "查看和管理代码仓库、议题与拉取请求。", mockIcon: githubIcon, extensions: { "com.hob.plugins": { publisher: "GitHub", categories: ["development"] } } }, installed: false },
     { id: "gmail", version: "1.0.0", manifest: { name: "Gmail", description: "查找邮件、创建草稿并管理邮件。", mockIcon: gmailIcon, extensions: { "com.hob.plugins": { publisher: "Google", categories: ["communication"] } } }, installed: false },
@@ -3831,6 +4810,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   ] as [string, string, boolean][]).map(([name, description, readOnlyHint]) => ({ name, toolName: `email_${name}`, enabled: true, description, inputSchema: {}, annotations: { readOnlyHint } }));
   const vault = makePlugin("vault", "builtin");
   vault.manifest = pluginCatalog[3]!.manifest;
+  vault.plugin.fillTotp = false;
+  vault.plugin.usePasskeys = false;
+  vault.supportsPasskeys = true;
   vault.missing = [];
   vault.services[0]!.status = "connected";
   vault.services[0]!.missing = [];
@@ -3842,13 +4824,28 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   ] as [string, string, boolean][]).map(([name, description, readOnlyHint]) => ({ name, toolName: `vault_${name}`, enabled: true, description, inputSchema: {}, annotations: { readOnlyHint: Boolean(readOnlyHint) } }));
   const mockVaultLogins: PluginLoginView[] = scene === "vault-empty" ? [] : [
     { id: "vault-forum", name: "Example 论坛", username: "lin@example.com", uris: ["https://forum.example.net/login"], folder: "论坛账号", hasPassword: true, hasTotp: true },
-    { id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], folder: "论坛账号", hasPassword: true, hasTotp: false },
+    { id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], folder: "论坛账号", hasPassword: false, hasTotp: false, hasPasskey: true, rpIds: ["photo.example.org"] },
     { id: "vault-books", name: "二手书市", username: "lin@example.com", uris: ["https://books.example.com"], folder: "论坛账号", hasPassword: true, hasTotp: false },
     { id: "vault-shop", name: "Example 商城", username: "lin@example.com", uris: ["https://shop.example.com"], folder: "购物", hasPassword: true, hasTotp: false },
     { id: "vault-water", name: "水电缴费", username: "13800000000", uris: ["https://pay.example.cn"], folder: "生活", hasPassword: true, hasTotp: false },
     { id: "vault-router", name: "家里路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "家里", hasPassword: true, hasTotp: false },
   ];
   const mockVaultTotps = new Map<string, string>(scene === "vault-empty" ? [] : [["vault-forum", "JBSWY3DPEHPK3PXP"]]);
+  // 399：一个外部凭据插件（Bitwarden），和自带密码库一样有「代填两步验证码」开关（这里演示打开的样子）；400：两个都声明了能存取通行密钥，有「使用通行密钥」开关
+  const bitwarden: PluginView = {
+    plugin: { id: "bitwarden", version: "2.0.3", source: "official", sourceName: "Hob 官方", enabled: true, runMode: "resident", fillTotp: true, usePasskeys: true, assistants: ["hob", "page"], tools: {}, config: {} },
+    canSleep: true,
+    manifest: { name: "Bitwarden", displayName: "Bitwarden", description: L("连接 Bitwarden 密码库，登录网站时由 Hob 直接填写密码。", "Connect your Bitwarden vault so Hob fills logins directly."), mockIcon: bitwardenIcon, extensions: { "com.hob.plugins": { publisher: "Bitwarden", categories: ["productivity"] } } },
+    config: {},
+    missing: [],
+    credentialRoles: ["list", "secret", "generate", "save"],
+    supportsPasskeys: true,
+    services: [{ pluginId: "bitwarden", name: "bitwarden", status: "connected", missing: [], tools: [] }],
+  };
+  const mockBitwardenLogins: PluginLoginView[] = [
+    { id: "bw-mail", name: "Example 邮箱", username: "lin@example.org", uris: ["https://mail.example.org"], folder: "生活", hasPassword: true, hasTotp: true },
+    { id: "bw-cloud", name: "Example 网盘", username: "lin@example.org", uris: ["https://cloud.example.org"], hasPassword: true, hasTotp: false },
+  ];
   for (const plugin of [github, gmail, email, vault, custom]) plugin.plugin.assistants = ["hob", "page"];
   const isProviderScene = scene.startsWith("provider-");
   const mockHost: import("../../shared/types.ts").ProviderHostStatusView = {
@@ -4469,7 +5466,147 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       pluginViews.push(copilotPlugin, zcodePlugin, github, vault);
     }
   } else {
-    pluginViews.push(github, gmail, email, vault, custom);
+    pluginViews.push(github, gmail, email, vault, bitwarden, custom);
+    if (scene !== "plugin-demo") {
+      pluginSources[0]!.updatedAt = new Date(Date.now() - 18 * 60_000).toISOString();
+      pluginSources.push({
+        id: "community",
+        name: L("社区插件源", "Community source"),
+        subtitle: L("Hob 社区整理的常用工具与应用", "Community-curated plugins and apps for Hob"),
+        url: "https://github.com/hob-community/hob-plugins",
+        updatedAt: new Date(Date.now() - 45 * 60_000).toISOString(),
+      });
+      const extraPlugins: import("../../shared/types.ts").PluginCatalogView["plugins"] = [
+        { id: "bitwarden", version: "2.0.3", manifest: bitwarden.manifest, installed: false },
+        { id: "cloudflare", version: "1.1.0", manifest: { name: "Cloudflare", description: L("管理 DNS 解析、Workers 与 Pages 部署记录，查看站点流量与证书状态。", "Manage DNS records, Workers, and Pages deployments, and inspect traffic and certificates."), mockIcon: cloudflareIcon, extensions: { "com.hob.plugins": { publisher: "Cloudflare", categories: ["development"] } } }, installed: false },
+        { id: "copilot", version: "1.0.1", hasProviders: true, manifest: { name: "copilot", displayName: "GitHub Copilot", description: L("使用 GitHub Copilot 订阅接入主流推理与编程模型，支持多账号与额度查询。", "Use your GitHub Copilot subscription for chat and coding models with quota tracking."), mockIcon: copilotIcon, extensions: { "com.hob.plugins": { publisher: "magpie-community", categories: ["providers", "development"], unofficial: true, reviewedVersion: "1.0.1", permissions: ["network", "bun_runtime"], providers: [{ package: "@magpie-community/copilot-auth", version: "1.0.1" }] } } }, installed: false },
+        { id: "chatgpt", version: "1.0.1", hasProviders: true, manifest: { name: "chatgpt", displayName: "ChatGPT", description: L("接入 ChatGPT 订阅模型。", "Connect models included in your ChatGPT subscription."), mockIcon: chatgptIcon, extensions: { "com.hob.plugins": { publisher: "magpie-community", categories: ["providers"], unofficial: true, reviewedVersion: "4.4.0", permissions: ["network", "bun_runtime"], providers: [{ package: "opencode-openai-codex-auth", version: "4.4.0" }] } } }, installed: false },
+        { id: "zcode", version: "1.0.1", hasProviders: true, manifest: { name: "zcode", displayName: "ZCode", description: L("接入智谱 GLM 编程套餐与团队席位，支持网页登录与额度查询。", "Connect GLM coding plans and team seats with web sign-in and quota tracking."), mockIcon: zcodeIcon, extensions: { "com.hob.plugins": { publisher: "magpie-community", categories: ["providers"], unofficial: true, reviewedVersion: "0.1.69", permissions: ["network", "bun_runtime"], providers: [{ package: "@magpie-community/opencode-zcode-auth", version: "0.1.69" }] } } }, installed: false },
+        { id: "agy-cli", version: "1.0.1", source: "community", sourceName: L("社区插件源", "Community source"), hasProviders: true, manifest: { name: "agy-cli", displayName: "Antigravity", description: L("通过本机命令行接入 Antigravity 模型与多档思考配置。", "Connect Antigravity models and thinking levels through the local CLI."), mockIcon: agyCliIcon, extensions: { "com.hob.plugins": { publisher: "magpie-community", categories: ["providers"], unofficial: true, reviewedVersion: "0.1.115", permissions: ["network", "subprocess", "local_credentials", "bun_runtime"], providers: [{ package: "@magpie-community/opencode-agy-cli-auth", version: "0.1.115" }] } } }, installed: false },
+        { id: "slack", version: "1.3.0", manifest: { name: "Slack", description: L("读取频道消息、搜索历史讨论，并在确认后发送通知到指定频道。", "Read channel threads, search past discussions, and post updates after confirmation."), extensions: { "com.hob.plugins": { publisher: "Slack", categories: ["communication"] } } }, installed: false },
+        { id: "telegram-bot", version: "1.0.4", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Telegram", description: L("转发群组摘要和定时提醒。", "Forward group digests and scheduled alerts."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["communication"] } } }, installed: false },
+        { id: "discord-bridge", version: "1.1.2", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Discord", description: L("查看服务器频道动态、整理社区反馈并回复公告帖。", "Monitor server channels, summarize community feedback, and reply to announcements."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["communication"] } } }, installed: false },
+        { id: "notion", version: "1.4.0", manifest: { name: "Notion", description: L("检索工作区页面、查询数据库条目，并按模板创建项目周报和会议纪要。", "Search workspace pages, query databases, and draft meeting notes from templates."), extensions: { "com.hob.plugins": { publisher: "Notion", categories: ["productivity"] } } }, installed: false },
+        { id: "linear", version: "1.2.1", manifest: { name: "Linear", description: L("查看迭代进度、筛选缺陷单，并创建或更新任务状态。", "Inspect sprint progress, filter bug reports, and create or update issues."), extensions: { "com.hob.plugins": { publisher: "Linear", categories: ["development", "productivity"] } } }, installed: false },
+        { id: "jira", version: "1.0.8", manifest: { name: "Jira", description: L("查询项目工单和看板列，汇总每周延期事项。", "Query project tickets and board columns and summarize overdue items."), extensions: { "com.hob.plugins": { publisher: "Atlassian", categories: ["development", "productivity"] } } }, installed: false },
+        { id: "gitlab", version: "1.1.0", manifest: { name: "GitLab", description: L("检查合并请求、流水线状态与发布标签，支持自托管实例。", "Inspect merge requests, CI pipelines, and release tags on self-hosted instances."), extensions: { "com.hob.plugins": { publisher: "GitLab", categories: ["development"] } } }, installed: false },
+        { id: "sentry", version: "1.0.5", manifest: { name: "Sentry", description: L("拉取线上报错堆栈、受影响用户数与最近发布关联。", "Pull production stack traces, affected user counts, and recent release links."), extensions: { "com.hob.plugins": { publisher: "Sentry", categories: ["development", "data"] } } }, installed: false },
+        { id: "postgres", version: "1.2.0", manifest: { name: "PostgreSQL", description: L("以只读方式查看表结构并执行统计查询，辅助定位数据异常。", "Inspect schemas and run read-only analytical queries to diagnose data anomalies."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["data", "development"] } } }, installed: false },
+        { id: "bigquery", version: "1.0.2", manifest: { name: "BigQuery", description: L("查询分析数据集并导出汇总结果。", "Query analytics datasets and export summary tables."), extensions: { "com.hob.plugins": { publisher: "Google", categories: ["data"] } } }, installed: false },
+        { id: "duckdb-local", version: "0.9.4", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "DuckDB", description: L("直接对本地 CSV 和 Parquet 文件做聚合分析，无需搭建数据库服务。", "Run SQL aggregations directly over local CSV and Parquet files with no server setup."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["data"] } } }, installed: false },
+        { id: "brave-search", version: "1.1.0", manifest: { name: "Brave Search", description: L("实时检索网页和新闻摘要，补充公开文档与最新动态。", "Search web pages and news summaries for up-to-date public documentation."), extensions: { "com.hob.plugins": { publisher: "Brave", categories: ["search"] } } }, installed: false },
+        { id: "arxiv-reader", version: "1.0.0", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "arXiv", description: L("按主题和作者检索预印本论文，提取摘要与引用信息。", "Search preprints by topic or author and extract abstracts and citations."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["search", "data"] } } }, installed: false },
+        { id: "figma", version: "1.2.3", manifest: { name: "Figma", description: L("读取设计稿节点、组件标注与设计变量，方便前端核对间距与配色。", "Inspect design frames, component specs, and tokens for front-end handoff."), extensions: { "com.hob.plugins": { publisher: "Figma", categories: ["design"] } } }, installed: false },
+        { id: "svg-craft", version: "1.0.1", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "SVG 优化器", description: L("清理多余路径与元数据，压缩图标和插画体积。", "Strip redundant paths and metadata to shrink icons and vector artwork."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["design"] } } }, installed: false },
+        { id: "podcast-notes", version: "1.0.3", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: L("播客笔记", "Podcast Notes"), description: L("拉取订阅节目的单集列表与章节时间戳，整理收听要点。", "Fetch subscribed podcast episodes with chapter timestamps and key takeaways."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["media"] } } }, installed: false },
+        { id: "youtube-transcript", version: "1.1.1", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "YouTube 字幕", description: L("获取公开视频的字幕文稿与章节分段，快速提炼重点。", "Fetch public video transcripts and chapters to summarize long talks."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["media", "search"] } } }, installed: false },
+        { id: "stripe", version: "1.0.6", manifest: { name: "Stripe", description: L("查看订单收入、订阅续费与退款记录，生成月度对账摘要。", "Review revenue, subscription renewals, and refunds to prepare monthly summaries."), extensions: { "com.hob.plugins": { publisher: "Stripe", categories: ["finance"] } } }, installed: false },
+        { id: "exchange-rates", version: "1.0.0", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: L("汇率换算", "Exchange Rates"), description: L("查询多币种实时与历史汇率，辅助报销与跨境账单核对。", "Look up live and historical currency rates for expense reports and invoices."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["finance"] } } }, installed: false },
+        { id: "home-assistant", version: "1.3.1", manifest: { name: "Home Assistant", description: L("读取家中传感器状态、电耗统计与自动化场景，并按规则执行控制。", "Read home sensors, energy stats, and scenes, and trigger actions by rule."), extensions: { "com.hob.plugins": { publisher: "Home Assistant", categories: ["home"] } } }, installed: false },
+        { id: "weather-desk", version: "1.0.2", manifest: { name: L("气象预报", "Weather Forecast"), description: L("获取未来 7 天逐小时天气、降水概率与空气质量。", "Fetch hourly 7-day forecasts, precipitation chances, and air quality."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["home", "other"] } } }, installed: false },
+        { id: "vercel", version: "1.2.0", manifest: { name: "Vercel", description: L("查看前端项目部署记录、预览链接与构建日志。", "Inspect project deployments, preview URLs, and build logs."), extensions: { "com.hob.plugins": { publisher: "Vercel", categories: ["development"] } } }, installed: false },
+        { id: "docker-local", version: "1.0.4", manifest: { name: "Docker", description: L("列出本机容器状态、资源占用和最近日志，协助排查服务异常。", "List local containers, resource usage, and recent logs for troubleshooting."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["development"] } } }, installed: false },
+        { id: "kubernetes-ro", version: "1.1.0", manifest: { name: "Kubernetes", description: L("只读查看集群节点、Pod 状态、事件和滚动发布进度。", "Read-only inspection of cluster nodes, pods, events, and rollout status."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["development"] } } }, installed: false },
+        { id: "datadog", version: "1.0.3", manifest: { name: "Datadog", description: L("查询服务监控指标、告警历史与链路追踪摘要。", "Query service metrics, alert history, and distributed trace summaries."), extensions: { "com.hob.plugins": { publisher: "Datadog", categories: ["development", "data"] } } }, installed: false },
+        { id: "grafana", version: "1.0.7", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Grafana", description: L("按面板拉取时序图表快照与告警规则状态。", "Fetch time-series panel snapshots and alert rule states."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["data", "development"] } } }, installed: false },
+        { id: "clickhouse", version: "1.0.1", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "ClickHouse", description: L("执行只读分析查询，统计日志规模与慢查询排行。", "Run read-only analytical queries and inspect slow query stats."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["data"] } } }, installed: false },
+        { id: "redis-inspect", version: "0.9.5", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Redis", description: L("查看键空间分布、内存占用与慢日志。", "Inspect keyspace distribution, memory usage, and slow logs."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["data", "development"] } } }, installed: false },
+        { id: "airtable", version: "1.1.2", manifest: { name: "Airtable", description: L("读取与筛选多维表格视图，按确认规则补充新记录。", "Read and filter base views and append records after confirmation."), extensions: { "com.hob.plugins": { publisher: "Airtable", categories: ["productivity", "data"] } } }, installed: false },
+        { id: "todoist", version: "1.0.9", manifest: { name: "Todoist", description: L("查看今日待办、项目清单与逾期任务，协助安排优先级。", "Review today's tasks, project lists, and overdue items."), extensions: { "com.hob.plugins": { publisher: "Doist", categories: ["productivity"] } } }, installed: false },
+        { id: "obsidian-vault", version: "1.2.0", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Obsidian", description: L("按标签和双向链接检索本地 Markdown 笔记库。", "Search local Markdown vaults by tags and backlinks."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["productivity", "search"] } } }, installed: false },
+        { id: "google-drive", version: "1.3.0", manifest: { name: "Google Drive", description: L("搜索云端文档、读取共享表格内容并汇总评论。", "Search cloud files, read shared sheets, and summarize comments."), extensions: { "com.hob.plugins": { publisher: "Google", categories: ["productivity"] } } }, installed: false },
+        { id: "dropbox-files", version: "1.0.0", manifest: { name: "Dropbox", description: L("浏览同步目录与最近改动文件，生成共享摘要。", "Browse synced folders and recent file updates."), extensions: { "com.hob.plugins": { publisher: "Dropbox", categories: ["productivity"] } } }, installed: false },
+        { id: "zoom-meetings", version: "1.0.6", manifest: { name: "Zoom", description: L("查询会议日程、录屏链接与会后纪要草稿。", "Look up scheduled meetings, recordings, and summary drafts."), extensions: { "com.hob.plugins": { publisher: "Zoom", categories: ["communication"] } } }, installed: false },
+        { id: "teams-chat", version: "1.0.2", manifest: { name: "Microsoft Teams", description: L("查看团队频道消息与未读提及，整理每日沟通要点。", "Read team channel messages and unread mentions to prepare daily digests."), extensions: { "com.hob.plugins": { publisher: "Microsoft", categories: ["communication"] } } }, installed: false },
+        { id: "feishu-docs", version: "1.1.4", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: L("飞书文档", "Feishu Docs"), description: L("读取知识空间文档与多维表格，汇总项目周报。", "Read wiki documents and bitables for weekly project summaries."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["communication", "productivity"] } } }, installed: false },
+        { id: "exa-search", version: "1.0.5", manifest: { name: "Exa Search", description: L("面向技术文档与论文的语义网页检索。", "Semantic web search tailored for technical documentation and research."), extensions: { "com.hob.plugins": { publisher: "Exa", categories: ["search"] } } }, installed: false },
+        { id: "wikipedia", version: "1.0.0", manifest: { name: L("维基百科", "Wikipedia"), description: L("快速检索多语种词条摘要与参考条目。", "Look up multilingual article summaries and references."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["search"] } } }, installed: false },
+        { id: "hackernews", version: "1.0.1", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Hacker News", description: L("拉取热门榜单、按关键词检索讨论帖并归纳高赞评论。", "Fetch front-page stories, search discussions, and summarize top threads."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["search", "media"] } } }, installed: false },
+        { id: "canva-assets", version: "1.0.0", manifest: { name: "Canva", description: L("查找团队品牌素材与模板尺寸，导出预览图。", "Browse team brand assets and templates and export previews."), extensions: { "com.hob.plugins": { publisher: "Canva", categories: ["design"] } } }, installed: false },
+        { id: "lottie-check", version: "0.9.1", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Lottie 检查器", description: L("检查动效 JSON 帧率、图层体积与兼容性问题。", "Inspect Lottie JSON frame rates, layer sizes, and compatibility warnings."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["design", "media"] } } }, installed: false },
+        { id: "spotify-dj", version: "1.0.2", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Spotify", description: L("查看最近播放歌单、按心情整理曲目列表。", "Inspect recently played playlists and organize tracks by mood."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["media"] } } }, installed: false },
+        { id: "unsplash-stock", version: "1.0.0", manifest: { name: "Unsplash", description: L("按主题检索可商用配图并附带署名信息。", "Search royalty-free photography by topic with attribution details."), extensions: { "com.hob.plugins": { publisher: "Unsplash", categories: ["media", "design"] } } }, installed: false },
+        { id: "invoice-parser", version: "1.0.3", manifest: { name: L("发票核对", "Invoice Checker"), description: L("提取 PDF 电子发票抬头、税号与金额，导出报销明细。", "Extract titles, tax IDs, and totals from PDF invoices for expense sheets."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["finance", "productivity"] } } }, installed: false },
+        { id: "budget-sync", version: "1.0.0", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: L("预算同步", "Budget Sync"), description: L("汇总银行账单 CSV 与分类预算，标记异常大额支出。", "Consolidate bank CSV statements against category budgets and flag spikes."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["finance"] } } }, installed: false },
+        { id: "smart-energy", version: "1.0.1", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: L("用电监测", "Energy Monitor"), description: L("读取智能插座功率曲线，统计峰谷电费占比。", "Read smart-plug power curves and break down peak/off-peak electricity cost."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["home", "data"] } } }, installed: false },
+        { id: "parcel-track", version: "1.0.0", manifest: { name: L("快递追踪", "Parcel Tracker"), description: L("查询国内外快递物流节点，异常停滞时主动提醒。", "Track domestic and international parcel milestones and alert on stalls."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["home", "other"] } } }, installed: false },
+      ];
+      pluginCatalog.push(...extraPlugins);
+      pluginAppsCatalog.push(
+        {
+          id: "focus-timer",
+          version: "1.2.0",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: [],
+          manifest: { id: "focus-timer", version: "1.2.0", name: L("番茄专注", "Focus Timer"), description: L("带网页的专注计时器，记录每日完成时段并生成每周专注曲线。", "Web focus timer that tracks daily sessions and charts weekly focus trends."), run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+        },
+        {
+          id: "expense-ledger",
+          version: "1.0.4",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: ["hob"],
+          manifest: { id: "expense-ledger", version: "1.0.4", name: L("日常账本", "Expense Ledger"), description: L("轻量记账面板，支持分类预算提醒和月底导出表格。", "Lightweight expense tracker with category budgets and monthly CSV exports."), run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+        },
+        {
+          id: "rss-digest",
+          version: "0.9.2",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: [],
+          manifest: { id: "rss-digest", version: "0.9.2", name: L("订阅聚合", "RSS Digest"), description: L("后台定时拉取 RSS 源并去重，新文章汇总后推送到对话。", "Fetches and deduplicates RSS feeds in the background and sends summaries."), run: "node worker.mjs", web: false, autostart: true, license: "MIT" },
+        },
+        {
+          id: "uptime-watch",
+          version: "1.1.0",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: [],
+          manifest: { id: "uptime-watch", version: "1.1.0", name: L("站点巡检", "Uptime Watch"), description: L("周期探测接口可用性与证书到期日，异常时立刻转交助手排查。", "Monitors endpoint availability and TLS expiry, handing off outages immediately."), run: "node server.mjs", web: true, autostart: true, license: "Apache-2.0" },
+        },
+        {
+          id: "oncall-roster",
+          version: "1.0.1",
+          source: "community",
+          sourceName: L("社区插件源", "Community source"),
+          official: false,
+          installedAssistants: [],
+          manifest: { id: "oncall-roster", version: "1.0.1", name: L("值班排班表", "On-call Roster"), description: L("团队轮值日历与交接清单，支持一键换班和临近提醒。", "Team rotation calendar and handoff checklist with quick shift swaps."), run: "node server.mjs", web: true, autostart: false, license: "MIT" },
+        },
+        {
+          id: "pantry-inventory",
+          version: "0.8.5",
+          source: "community",
+          sourceName: L("社区插件源", "Community source"),
+          official: false,
+          installedAssistants: [],
+          manifest: { id: "pantry-inventory", version: "0.8.5", name: L("家庭物资清单", "Home Inventory"), description: L("记录常备耗材数量与保质期，临期或低库存时提醒补货。", "Tracks household supplies and expiry dates with low-stock reminders."), run: "node server.mjs", web: true, autostart: false, license: "MIT" },
+        },
+        {
+          id: "release-board",
+          version: "1.0.0",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: [],
+          manifest: { id: "release-board", version: "1.0.0", name: L("发布日历", "Release Calendar"), description: L("按版本汇总待发变更、检查项完成度与上线窗口。", "Tracks upcoming releases, readiness checklists, and rollout windows."), run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+        },
+        {
+          id: "reading-queue",
+          version: "0.9.0",
+          source: "community",
+          sourceName: L("社区插件源", "Community source"),
+          official: false,
+          installedAssistants: [],
+          manifest: { id: "reading-queue", version: "0.9.0", name: L("稍后阅读", "Reading Queue"), description: L("收藏长文链接并离线保存正文，按阅读时长排每日清单。", "Saves long-form articles offline and organizes daily reading queues."), run: "node server.mjs", web: true, autostart: false, license: "MIT" },
+        },
+      );
+    }
   }
   // 297：本地装的头像系列插件（画廊里有它的「森林小队」，插件详情里列出来）
   if (scene.startsWith("avatar-")) {
@@ -4671,6 +5808,94 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "dev-r3", text: L("新增第三方依赖前先说明原因和替代方案", "Explain the reason and alternatives before adding a new dependency"), changedAt: minsAgo(45) },
   ];
   if (new URLSearchParams(globalThis.location?.search ?? "").has("citation")) (db.items.hob ??= []).push({ kind: "assistant", id: "mock-citation", at: new Date().toISOString(), text: "这里是资料里的结论：[工作记录.md](#k/k-2/0)。" });
+  if (desktopMockMulti()) {
+    for (const existing of Object.values(db.jobs)) {
+      if (existing.assistantId === "hob" && !existing.groupId && existing.status === "running") {
+        existing.status = "done";
+        existing.endedAt = minsAgo(15);
+      }
+    }
+    const multiRunJob: Job = {
+      id: "job-multi-ephemeral",
+      assistantId: "hob",
+      title: "核查开源文档站演示页",
+      instruction: "使用独立临时屏幕访问 https://docs.example.org/demo，检查导航、示例链接和移动端排版是否正常。",
+      status: "running",
+      createdAt: minsAgo(4),
+      startedAt: minsAgo(4),
+      stats: { reads: 2, commands: 3, edits: 0 },
+      desktop: { mode: "ephemeral", screenId: "ep-task01", loginIsolation: "shared" },
+      activity: [
+        { at: minsAgo(4), verb: "读", text: "docs/checklist.md" },
+        { at: minsAgo(3), verb: "跑", text: "浏览器 打开 https://docs.example.org/demo" },
+        { at: minsAgo(1), verb: "搜", text: "broken links · mobile layout" },
+      ],
+    };
+    const multiDoneEphemeralJob: Job = {
+      id: "job-multi-done-ephemeral",
+      assistantId: "hob",
+      title: "验证公开文档站访客视角",
+      instruction: "用独立登录的临时屏幕以未登录访客身份验证 https://docs.example.org/getting-started 页面展示。",
+      status: "done",
+      summary: "已完成未登录访客视角验证：文档首页、快速开始与 API 参考均可正常匿名访问，无登录跳转拦截。",
+      createdAt: minsAgo(25),
+      startedAt: minsAgo(25),
+      endedAt: minsAgo(18),
+      durationMs: 7 * 60_000,
+      stats: { reads: 1, commands: 2, edits: 0 },
+      desktop: { mode: "ephemeral", screenId: "ep-old99", loginIsolation: "isolated", destroyedAt: minsAgo(18) },
+      activity: [
+        { at: minsAgo(24), verb: "跑", text: "浏览器 打开 https://docs.example.org/getting-started" },
+        { at: minsAgo(19), verb: "说", text: "访客视角核验完成" },
+      ],
+    };
+    const multiNamedJob: Job = {
+      id: "job-multi-named",
+      assistantId: "hob",
+      title: "更新项目演示后台配置",
+      instruction: "在长期屏幕「项目演示后台」中核对演示站环境变量和构建状态。",
+      status: "done",
+      summary: "已核对演示后台配置，等待完成本次账号验证后同步最新预览版本。",
+      createdAt: minsAgo(40),
+      startedAt: minsAgo(40),
+      endedAt: minsAgo(34),
+      durationMs: 6 * 60_000,
+      stats: { reads: 1, commands: 2, edits: 0 },
+      desktop: { mode: "named", screenId: "sc-demo01", loginIsolation: "isolated" },
+      activity: [
+        { at: minsAgo(39), verb: "跑", text: "浏览器 打开 https://demo.example.org/admin" },
+        { at: minsAgo(35), verb: "说", text: "演示后台配置检查完成" },
+      ],
+    };
+    db.jobs[multiRunJob.id] = multiRunJob;
+    db.jobs[multiDoneEphemeralJob.id] = multiDoneEphemeralJob;
+    db.jobs[multiNamedJob.id] = multiNamedJob;
+    const multiLoginApproval: Approval = {
+      id: "ap-multi-login",
+      assistantId: "hob",
+      title: "需要登录：demo.example.org",
+      detail: "该页面需要独立账号登录，完成后继续检查演示后台构建状态。",
+      options: [{ key: "A", label: "已登录" }],
+      recommended: "A",
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(2),
+      login: {
+        site: "demo.example.org",
+        reason: "在隔离的演示后台屏幕里登录演示账号，避免影响主屏登录态",
+        screenId: "sc-demo01",
+      },
+    };
+    db.approvals[multiLoginApproval.id] = multiLoginApproval;
+    db.items.hob = [
+      { kind: "user", id: "multi-u1", at: minsAgo(26), text: "先用访客视角核对公开文档站，再同时开一块临时屏检查演示页，并帮我查看项目演示后台的配置。" },
+      { kind: "assistant", id: "multi-a1", at: minsAgo(25), text: "好的，我先用独立登录的临时屏幕完成访客视角检查，再把演示页核查放到单独的临时屏幕并行执行，后台核对留在「项目演示后台」长期屏幕里，互不干扰。" },
+      { kind: "job", id: "multi-j-done", at: minsAgo(25), jobId: multiDoneEphemeralJob.id },
+      { kind: "job", id: "multi-j-named", at: minsAgo(16), jobId: multiNamedJob.id },
+      { kind: "job", id: "multi-j-run", at: minsAgo(4), jobId: multiRunJob.id },
+      { kind: "question", id: "multi-q-login", at: minsAgo(2), approvalId: multiLoginApproval.id },
+    ];
+  }
   let collections: KnowledgeCollection[] = [{ id: "kc-1", name: L("工作资料", "Work docs"), createdAt: minsAgo(1000), count: 0 }, { id: "kc-2", name: L("灵感收藏", "Ideas"), createdAt: minsAgo(900), count: 0 }];
   let entries: KnowledgeEntry[] = [
     ["项目封面.png", "Project cover.png"],
@@ -4819,6 +6044,71 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   /** 模拟模式里的记忆设置：没配 Lore 时缺省本地记忆。 */
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
+  if (desktopMockMode() === "env" || desktopMockMode() === "legacy" || desktopMockMode() === "locale-only" || desktopMockMode() === "proxy-only") {
+    desktop = { ...desktop, proxyPresets: clone(MOCK_ENV_PROXY_PRESETS) };
+  } else {
+    desktop = { ...desktop, proxyPresets: desktop.proxyPresets ?? [] };
+  }
+  let mockDesktopState: DesktopScreensView = clone(initialMockDesktopScreens());
+  const mockDesktopFileEntry = (
+    screenId: string,
+    relPath: string,
+    size: number,
+    modifiedAt: string,
+    incomplete?: boolean,
+  ): DesktopScreenFileEntry => {
+    const slash = relPath.lastIndexOf("/");
+    const name = slash >= 0 ? relPath.slice(slash + 1) : relPath;
+    const dir = slash >= 0 ? relPath.slice(0, slash) : "";
+    return {
+      path: relPath,
+      desktopPath: `/data/files/${screenId}/${relPath}`,
+      name,
+      dir,
+      type: "file",
+      size,
+      modifiedAt,
+      mtime: modifiedAt,
+      ...(incomplete ? { incomplete: true } : {}),
+    };
+  };
+  const mockDesktopFiles: Record<string, DesktopScreenFileEntry[]> = {
+    hob: [
+      mockDesktopFileEntry("hob", "downloads/release-notes.pdf", 1_482_240, minsAgo(12)),
+      mockDesktopFileEntry("hob", "downloads/example-report.csv", 49_766, minsAgo(35)),
+      mockDesktopFileEntry("hob", "downloads/demo-bundle.zip.crdownload", 19_293_798, minsAgo(1), true),
+      mockDesktopFileEntry("hob", "inbox/contract-draft.docx", 221_184, minsAgo(18)),
+      mockDesktopFileEntry("hob", "inbox/design-tokens.json", 14_540, minsAgo(64)),
+    ],
+    "sc-demo01": [
+      mockDesktopFileEntry("sc-demo01", "downloads/release-notes.pdf", 1_482_240, minsAgo(6)),
+      mockDesktopFileEntry("sc-demo01", "downloads/example-report.csv", 49_766, minsAgo(24)),
+      mockDesktopFileEntry("sc-demo01", "downloads/dataset-export.tar.gz.crdownload", 13_421_772, minsAgo(1), true),
+      mockDesktopFileEntry("sc-demo01", "inbox/contract-draft.docx", 221_184, minsAgo(10)),
+      mockDesktopFileEntry("sc-demo01", "inbox/demo-banner.png", 393_216, minsAgo(42)),
+    ],
+    "ep-task01": [
+      mockDesktopFileEntry("ep-task01", "downloads/site-audit-summary.csv", 33_178, minsAgo(2)),
+      mockDesktopFileEntry("ep-task01", "inbox/docs-checklist.md", 6_963, minsAgo(3)),
+    ],
+  };
+  const mockDesktopDownloadUrls = new Map<string, string>();
+  const pickMockUploadName = (screenId: string, dir: string, rawName: string, conflict: "rename" | "overwrite" | "fail"): string => {
+    const list = mockDesktopFiles[screenId] ?? [];
+    const safeName = rawName.split(/[/\\]/).filter(Boolean).pop() || "file";
+    const exists = (name: string) => list.some((entry) => entry.path === `${dir}/${name}`);
+    if (!exists(safeName)) return safeName;
+    if (conflict === "overwrite") return safeName;
+    if (conflict === "fail") throw new ApiError(409, `目标文件已存在：${dir}/${safeName}`);
+    const dot = safeName.lastIndexOf(".");
+    const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
+    const ext = dot > 0 ? safeName.slice(dot) : "";
+    for (let n = 2; n <= 999; n++) {
+      const candidate = `${stem}-${n}${ext}`;
+      if (!exists(candidate)) return candidate;
+    }
+    return `${stem}-${Date.now()}${ext}`;
+  };
   const providersView = (): ProvidersView => ({
     providers: db.settings.settings.providers.map((provider) => ({ ...provider, keyConfigured: keys.has(provider.id) })),
     ...(mockPluginProviderSummaries.length ? { pluginProviders: clone(mockPluginProviderSummaries) } : {}),
@@ -4996,6 +6286,24 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   for (const post of feedPosts.filter((item) => item.starred)) {
     stars = [{ conversation: { kind: "feed", id: post.assistantId }, itemId: post.id, speaker: post.assistantId, at: post.at, starredAt: post.at, text: post.text }, ...stars];
   }
+  const watchGroups: import("../../shared/types.ts").FeedWatchGroup[] = [
+    {
+      assistantId: "hob",
+      assistantName: L("Hob", "Hob"),
+      items: [
+        { id: "w-demo-1", kind: "github" as const, target: "acme/planner", why: L("你说过在等这个项目修掉导出乱码", "You said you were waiting for this project to fix garbled exports"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8), foundAt: minsAgo(2 * 60) },
+        { id: "w-demo-2", kind: "rss" as const, target: "https://example.test/notices/feed.xml", why: L("你在等这份公告的下一版", "You are waiting for the next version of this notice"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8) },
+      ],
+    },
+    {
+      assistantId: "travel",
+      assistantName: L("旅行助手", "Travel"),
+      items: [
+        { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: "请求超时", failedAt: minsAgo(30) },
+      ],
+    },
+  ];
+  const removedWatch = new Map<string, { assistantId: string; assistantName: string; groupIndex: number; itemIndex: number; item: import("../../shared/types.ts").FeedWatchItem }>();
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {
     if (scene === "avatar-nogen") throw new ApiError(400, "尚未配置图像生成：请在「设置 → 图像生成」中配置。");
@@ -5073,26 +6381,35 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { ok: true };
     },
     feed: async () => ({ posts: clone(feedPosts) }),
-    // 设置 → 后台功能 → 动态里的只读清单（票 361）
-    feedWatch: async () => ({
-      groups: [
-        {
-          assistantId: "hob",
-          assistantName: L("Hob", "Hob"),
-          items: [
-            { id: "w-demo-1", kind: "github" as const, target: "acme/planner", why: L("你说过在等这个项目修掉导出乱码", "You said you were waiting for this project to fix garbled exports"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8), foundAt: minsAgo(2 * 60) },
-            { id: "w-demo-2", kind: "rss" as const, target: "https://example.test/notices/feed.xml", why: L("你在等这份公告的下一版", "You are waiting for the next version of this notice"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8) },
-          ],
-        },
-        {
-          assistantId: "travel",
-          assistantName: L("旅行助手", "Travel"),
-          items: [
-            { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: "请求超时", failedAt: minsAgo(30) },
-          ],
-        },
-      ],
-    }),
+    feedWatch: async () => ({ groups: clone(watchGroups) }),
+    unwatchFeed: async (assistantId, itemId) => {
+      const groupIndex = watchGroups.findIndex((g) => g.assistantId === assistantId);
+      if (groupIndex < 0) throw new ApiError(404, "这条关注已不在");
+      const group = watchGroups[groupIndex]!;
+      const itemIndex = group.items.findIndex((entry) => entry.id === itemId);
+      if (itemIndex < 0) throw new ApiError(404, "这条关注已不在");
+      const [removed] = group.items.splice(itemIndex, 1);
+      removedWatch.set(`${assistantId}\0${itemId}`, { assistantId, assistantName: group.assistantName, groupIndex, itemIndex, item: removed! });
+      if (!group.items.length) watchGroups.splice(groupIndex, 1);
+      emit({ type: "feed-watch" });
+      return { groups: clone(watchGroups) };
+    },
+    restoreWatchFeed: async (assistantId, itemId) => {
+      const key = `${assistantId}\0${itemId}`;
+      const stashed = removedWatch.get(key);
+      if (!stashed) throw new ApiError(404, "这条关注已无法撤销");
+      let group = watchGroups.find((g) => g.assistantId === assistantId);
+      if (!group) {
+        group = { assistantId, assistantName: stashed.assistantName, items: [] };
+        watchGroups.splice(Math.min(stashed.groupIndex, watchGroups.length), 0, group);
+      }
+      if (!group.items.some((entry) => entry.id === stashed.item.id)) {
+        group.items.splice(Math.min(stashed.itemIndex, group.items.length), 0, stashed.item);
+      }
+      removedWatch.delete(key);
+      emit({ type: "feed-watch" });
+      return { groups: clone(watchGroups) };
+    },
     feedReaction: async (id, reaction) => {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");
@@ -5519,7 +6836,294 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     deleteSkill: async () => {},
     rollbackGeneralSkill: async (name) => ({ name, title: name, description: "回退后的技能", path: `/skills/${name}/SKILL.md`, version: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), uses: 0, enabled: true }),
     desktop: async () => clone(desktop),
-    desktopScreens: async () => ({ screens: desktopMockScene() === "failed" ? [] : [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }], profiles: { hob: "hob" }, connected: desktopMockScene() === "ready" || desktopMockScene() === "deployed" }),
+    desktopProxyPresets: async () => ({
+      revision: desktop.revision,
+      presets: clone(desktop.proxyPresets ?? []),
+    }),
+    saveDesktopProxyPreset: async (id, body) => {
+      const cleanId = id.trim();
+      if (!/^[a-z0-9-]{1,32}$/.test(cleanId)) throw new ApiError(400, "代理预设 ID 仅支持小写字母、数字和短横线（1–32 字符）。");
+      if (body.revision !== undefined && body.revision !== desktop.revision) {
+        throw new ApiError(409, "设置已被其他窗口修改，请刷新后再保存。");
+      }
+      const name = (body.name ?? "").trim();
+      if (!name || [...name].length > 40) throw new ApiError(400, "出口代理预设名称须为 1–40 字。");
+      const host = (body.host ?? "").trim();
+      if (!host || host.includes("@") || host.includes("://") || /\s/.test(host)) {
+        throw new ApiError(400, "代理主机地址无效，请不要填写完整地址或用户名密码。");
+      }
+      if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
+        throw new ApiError(400, "代理端口须为 1–65535 的整数。");
+      }
+      const existing = (desktop.proxyPresets ?? []).find((item) => item.id === cleanId);
+      const hasNewCreds = Boolean((body.username && body.username.trim()) || body.password);
+      const hasAuth = body.clearCredentials ? false : hasNewCreds ? true : (body.hasAuth ?? existing?.hasAuth ?? false);
+      const credentialsConfigured = !hasAuth
+        ? false
+        : hasNewCreds
+          ? true
+          : Boolean(existing?.credentialsConfigured);
+      const nextPreset: DesktopProxyPresetView = {
+        id: cleanId,
+        name,
+        protocol: body.protocol,
+        host,
+        port: body.port,
+        hasAuth,
+        credentialsConfigured,
+        ...(body.defaultTimezone?.trim() ? { defaultTimezone: body.defaultTimezone.trim() } : {}),
+        ...(body.defaultLang?.trim() ? { defaultLang: body.defaultLang.trim() } : {}),
+      };
+      const prevList = desktop.proxyPresets ?? [];
+      const nextList = existing
+        ? prevList.map((item) => (item.id === cleanId ? nextPreset : item))
+        : [...prevList, nextPreset];
+      desktop = { ...desktop, revision: desktop.revision + 1, proxyPresets: nextList };
+      // 同步实时预设名称到屏幕 catalog
+      mockDesktopState = {
+        ...mockDesktopState,
+        catalog: mockDesktopState.catalog.map((item) =>
+          item.proxy?.presetId === cleanId
+            ? {
+                ...item,
+                proxy: {
+                  protocol: nextPreset.protocol,
+                  host: nextPreset.host,
+                  port: nextPreset.port,
+                  hasAuth: nextPreset.hasAuth,
+                  presetId: nextPreset.id,
+                  presetName: nextPreset.name,
+                },
+              }
+            : item,
+        ),
+      };
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      const affectedRunningScreens = mockDesktopState.catalog
+        .filter((item) => item.proxy?.presetId === cleanId && mockDesktopState.screens.some((s) => s.id === item.id && s.running))
+        .map((item) => item.id);
+      return {
+        preset: clone(nextPreset),
+        proxyPresets: clone(nextList),
+        revision: desktop.revision,
+        affectedRunningScreens,
+      };
+    },
+    deleteDesktopProxyPreset: async (id, options) => {
+      const cleanId = id.trim();
+      const existing = (desktop.proxyPresets ?? []).find((item) => item.id === cleanId);
+      if (!existing) throw new ApiError(404, `出口代理预设不存在：${cleanId}。`);
+      const refs = mockDesktopState.catalog.filter((item) => item.proxy?.presetId === cleanId);
+      if (!options?.force && refs.length > 0) {
+        const names = refs.map((item) => `屏幕「${item.name ?? item.id}」（${item.id}）`).join("、");
+        throw new ApiError(
+          409,
+          `出口代理预设「${existing.name}」（${cleanId}）正在被引用（${names}），请先更换或关闭这些屏幕/任务后再删除，或传入 force=true 强制删除（强制删除后原屏幕不会降级为直连，将拒绝启动）。`,
+        );
+      }
+      const nextList = (desktop.proxyPresets ?? []).filter((item) => item.id !== cleanId);
+      desktop = { ...desktop, revision: desktop.revision + 1, proxyPresets: nextList };
+      return { ok: true as const, deleted: true as const, revision: desktop.revision, proxyPresets: clone(nextList) };
+    },
+    desktopScreens: async () => clone(mockDesktopState),
+    updateDesktopScreen: async (id, body) => {
+      const target = mockDesktopState.catalog.find((item) => item.id === id);
+      if (!target) throw new ApiError(404, "屏幕不存在。", { code: "screen_not_found" });
+      if (target.kind === "primary") throw new ApiError(400, "默认主屏不能修改。", { code: "invalid_screen_kind" });
+      if (target.kind === "ephemeral") throw new ApiError(400, "临时屏幕创建后不可修改。", { code: "screen_ephemeral_immutable" });
+      const live = mockDesktopState.screens.find((s) => s.id === id);
+      const users = mockDesktopState.users?.[id] ?? [];
+      if ((live?.viewers ?? 0) > 0) {
+        throw new ApiError(409, "当前有界面正在观看该屏幕，请等待空闲后再修改代理、时区或语言。", { code: "screen_busy" });
+      }
+      if (users.length > 0) {
+        throw new ApiError(409, "屏幕当前正在使用中，请等待空闲后再修改代理、时区或语言。", { code: "screen_in_use" });
+      }
+      if ((live?.managedAppsRunning ?? 0) > 0) {
+        throw new ApiError(409, "屏幕上仍有运行中的常驻应用，请先停掉后再修改代理、时区或语言。", { code: "screen_has_managed_apps" });
+      }
+      const caps = mockDesktopState.capabilities ?? [];
+      const touchesProxy = body.proxyPresetId !== undefined || body.proxy !== undefined;
+      const touchesLocale = body.timezone !== undefined || body.lang !== undefined;
+      if (touchesProxy && !caps.includes("screen-proxy")) {
+        throw new ApiError(409, "当前云桌面镜像版本不支持每屏独立出口代理（缺少 screen-proxy 能力），请升级 hob-desktop 镜像。", { code: "desktop_upgrade_required" });
+      }
+      if (touchesLocale && !caps.includes("screen-locale")) {
+        throw new ApiError(409, "当前云桌面镜像版本不支持每屏时区或语言覆盖（缺少 screen-locale 能力），请升级 hob-desktop 镜像。", { code: "desktop_upgrade_required" });
+      }
+      let nextProxy = target.proxy;
+      if (body.proxyPresetId !== undefined) {
+        if (body.proxyPresetId === null || body.proxyPresetId === "") {
+          nextProxy = undefined;
+        } else {
+          if (target.loginIsolation !== "isolated") {
+            throw new ApiError(400, "只有独立登录屏幕才能配置出口代理。", { code: "proxy_requires_isolation" });
+          }
+          const preset = (desktop.proxyPresets ?? []).find((item) => item.id === body.proxyPresetId);
+          if (!preset) throw new ApiError(404, `未找到出口代理预设「${body.proxyPresetId}」。`, { code: "proxy_preset_not_found" });
+          if (preset.hasAuth && !preset.credentialsConfigured) {
+            throw new ApiError(409, `出口代理预设「${preset.name}」（${preset.id}）需要认证凭据，但尚未填写；请先在「设置 → 云桌面」填写凭据后再试。`, { code: "proxy_credentials_missing" });
+          }
+          nextProxy = {
+            protocol: preset.protocol,
+            host: preset.host,
+            port: preset.port,
+            hasAuth: preset.hasAuth,
+            presetId: preset.id,
+            presetName: preset.name,
+          };
+        }
+      } else if (body.proxy === null) {
+        nextProxy = undefined;
+      }
+      const nextTimezone = body.timezone !== undefined ? (body.timezone ? body.timezone.trim() : undefined) : target.timezone;
+      const nextLang = body.lang !== undefined ? (body.lang ? body.lang.trim() : undefined) : target.lang;
+      if (nextLang && !/^[A-Za-z]{2,3}(?:-[A-Za-z]{4})?(?:-[A-Za-z]{2}|[0-9]{3})?$/.test(nextLang)) {
+        throw new ApiError(400, "语言标签格式无效，请使用 BCP 47 格式（如 zh-CN、en-US、ja-JP）。", { code: "invalid_lang" });
+      }
+      const updated = {
+        ...target,
+        ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+        ...(nextProxy ? { proxy: nextProxy } : {}),
+        ...(nextTimezone ? { timezone: nextTimezone } : {}),
+        ...(nextLang ? { lang: nextLang } : {}),
+      };
+      if (!nextProxy) delete updated.proxy;
+      if (!nextTimezone) delete updated.timezone;
+      if (!nextLang) delete updated.lang;
+      mockDesktopState = {
+        ...mockDesktopState,
+        catalog: mockDesktopState.catalog.map((item) => (item.id === id ? updated : item)),
+      };
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      const envChanged = touchesProxy || touchesLocale;
+      const wasRunning = Boolean(live?.running);
+      return {
+        ok: true as const,
+        screen: clone(updated),
+        envChanged,
+        restarted: envChanged && wasRunning,
+        effectiveTiming: !envChanged ? "immediate_metadata" : wasRunning ? "immediate_restarted" : "next_start",
+      };
+    },
+    deleteDesktopScreen: async (id) => {
+      const target = mockDesktopState.catalog.find((item) => item.id === id);
+      if (!target) throw new Error("屏幕不存在。");
+      if (target.kind === "primary") throw new Error("默认主屏不能删除。");
+      mockDesktopState = {
+        ...mockDesktopState,
+        screens: mockDesktopState.screens.filter((item) => item.id !== id),
+        catalog: mockDesktopState.catalog.filter((item) => item.id !== id),
+        users: Object.fromEntries(Object.entries(mockDesktopState.users ?? {}).filter(([key]) => key !== id)),
+      };
+      delete mockDesktopFiles[id];
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      return { ok: true as const, remoteDeleted: true };
+    },
+    setDesktopScreenKeepRunning: async (screenId, keepRunning) => {
+      const delay = desktopMockKeepDelayMs();
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (desktopMockKeepError()) {
+        throw new ApiError(502, "云桌面服务暂时无响应，未更改保持运行状态。");
+      }
+      if (!mockDesktopState.connected) {
+        throw new ApiError(502, "云桌面当前未连接，请稍后重试。");
+      }
+      if (!mockDesktopState.capabilities?.includes("screen-keep-running")) {
+        throw new ApiError(409, "当前云桌面镜像版本不支持屏幕保持运行，请升级 hob-desktop 镜像。");
+      }
+      const target = mockDesktopState.catalog.find((item) => item.id === screenId);
+      if (!target) throw new ApiError(404, "屏幕不存在。");
+      if (target.kind === "ephemeral") throw new ApiError(409, "临时屏幕不允许开启保持运行。");
+      mockDesktopState = {
+        ...mockDesktopState,
+        catalog: mockDesktopState.catalog.map((item) =>
+          item.id === screenId
+            ? { ...item, ...(keepRunning ? { keepRunning: true } : { keepRunning: undefined }) }
+            : item,
+        ),
+        screens: mockDesktopState.screens.map((item) =>
+          item.id === screenId ? { ...item, keepRunning } : item,
+        ),
+      };
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      return { screenId, keepRunning };
+    },
+    desktopScreenFiles: async (screenId, opts = {}) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const all = mockDesktopFiles[screenId] ?? [];
+      const dir = (opts.dir ?? "").replace(/^\/+|\/+$/g, "");
+      let entries = dir
+        ? all.filter((entry) => entry.path === dir || entry.path.startsWith(`${dir}/`))
+        : [...all];
+      if (opts.prefix) {
+        entries = entries.filter((entry) =>
+          dir
+            ? entry.path.slice(dir.length + 1).startsWith(opts.prefix!) || entry.path.startsWith(opts.prefix!)
+            : entry.path.startsWith(opts.prefix!),
+        );
+      }
+      entries.sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt));
+      const limit = opts.limit ?? 200;
+      const truncated = entries.length > limit;
+      const sliced = truncated ? entries.slice(0, limit) : entries;
+      const totalBytes = all.reduce((sum, entry) => sum + (entry.type === "file" ? entry.size : 0), 0);
+      return {
+        root: `/data/files/${screenId}`,
+        dir,
+        entries: clone(sliced),
+        truncated,
+        totalBytes,
+      };
+    },
+    uploadDesktopScreenFile: async (screenId, file, opts = {}) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const dir = (opts.dir ?? "inbox").replace(/^\/+|\/+$/g, "") || "inbox";
+      const conflict = opts.conflict ?? "rename";
+      const finalName = pickMockUploadName(screenId, dir, file.name, conflict);
+      const relPath = `${dir}/${finalName}`;
+      const now = new Date().toISOString();
+      const entry = mockDesktopFileEntry(screenId, relPath, file.size, now, /\.(?:crdownload|part|tmp)$/i.test(finalName));
+      const prev = mockDesktopFiles[screenId] ?? [];
+      mockDesktopFiles[screenId] = [entry, ...prev.filter((item) => item.path !== relPath)];
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        mockDesktopDownloadUrls.set(`${screenId}:${relPath}`, URL.createObjectURL(file));
+      }
+      const uploaded = {
+        path: relPath,
+        desktopPath: entry.desktopPath,
+        name: finalName,
+        size: file.size,
+        sha256: "0".repeat(64),
+      };
+      return { ...uploaded, file: uploaded, files: [uploaded] };
+    },
+    desktopScreenFileDownloadUrl: (screenId, relPath) =>
+      mockDesktopDownloadUrls.get(`${screenId}:${relPath}`)
+      ?? `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock desktop file: /data/files/${screenId}/${relPath}\n`)}`,
+    deleteDesktopScreenFile: async (screenId, relPath) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const clean = relPath.replace(/^\/+|\/+$/g, "");
+      if (clean === "inbox" || clean === "downloads") {
+        throw new ApiError(400, `不能删除顶层目录 ${clean}。`);
+      }
+      const prev = mockDesktopFiles[screenId] ?? [];
+      const next = prev.filter((item) => item.path !== clean);
+      mockDesktopFiles[screenId] = next;
+      mockDesktopDownloadUrls.delete(`${screenId}:${clean}`);
+      return { deleted: next.length !== prev.length };
+    },
     saveDesktop: async (body) => {
       desktop = { ...desktop, revision: desktop.revision + 1, url: body.url, enabled: body.enabled, tokenConfigured: desktop.tokenConfigured || Boolean(body.token) };
       return clone(desktop);
@@ -5527,7 +7131,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     testDesktop: async () => {
       if (desktopMockScene() === "failed") return { ok: false, error: `无法连接 ${desktop.url}，请确认云桌面已部署并启动。` };
       if (!desktop.url) return { ok: false, error: "请先填写云桌面地址。" };
-      return { ok: true, health: clone(DESKTOP_HEALTH) };
+      return {
+        ok: true,
+        health: clone({
+          ...DESKTOP_HEALTH,
+          screens: clone(mockDesktopState.screens),
+          capabilities: mockDesktopState.capabilities ?? DESKTOP_HEALTH.capabilities,
+        }),
+      };
     },
     backup: async () => clone(mockBackup),
     saveBackup: async (body) => {
@@ -5622,7 +7233,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     pluginCatalog: async () => clone({
       sources: pluginSources,
       plugins: pluginCatalog.map(p => ({ ...p, source: p.source ?? "official", sourceName: p.sourceName ?? "Hob 官方", installed: pluginViews.some(v => v.plugin.id === p.id && v.plugin.source === (p.source ?? "official")) })),
-      apps: [],
+      apps: pluginAppsCatalog,
     }),
     refreshPluginSources: async () => ({ ok: true }),
     addPluginSource: async url => { const source = { id: `source-${pluginSources.length}`, url, name: url }; pluginSources.push(source); return clone(source); },
@@ -5635,7 +7246,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "plugin-updates", updates: mockPluginUpdates() });
       return clone(p);
     },
-    patchPlugin: async (id, patch) => { const p = mockPlugin(id); if (patch.enabled !== undefined) p.plugin.enabled = patch.enabled; if (patch.runMode !== undefined) p.plugin.runMode = patch.runMode; if (patch.assistants !== undefined) p.plugin.assistants = patch.assistants ?? undefined; if (patch.tools) { p.plugin.tools = patch.tools; for (const service of p.services) for (const tool of service.tools) tool.enabled = p.plugin.tools[tool.name]?.enabled !== false; } return clone(p); },
+    patchPlugin: async (id, patch) => { const p = mockPlugin(id); if (patch.enabled !== undefined) p.plugin.enabled = patch.enabled; if (patch.runMode !== undefined) p.plugin.runMode = patch.runMode; if (patch.fillTotp !== undefined) p.plugin.fillTotp = patch.fillTotp; if (patch.usePasskeys !== undefined) p.plugin.usePasskeys = patch.usePasskeys; if (patch.assistants !== undefined) p.plugin.assistants = patch.assistants ?? undefined; if (patch.tools) { p.plugin.tools = patch.tools; for (const service of p.services) for (const tool of service.tools) tool.enabled = p.plugin.tools[tool.name]?.enabled !== false; } return clone(p); },
     savePluginConfig: async (id, values) => { const p = mockPlugin(id); for (const [key, value] of Object.entries(values)) { const field = p.config[key]; if (!field) throw new Error(`未声明的配置项 ${key}`); if (field.sensitive) field.configured = value !== null && value !== ""; else { field.value = value; if (value === null) delete p.plugin.config[key]; else p.plugin.config[key] = value; } } p.missing = Object.entries(p.config).filter(([, field]) => field.required && !(field.sensitive ? field.configured : field.value !== undefined && field.value !== null && field.value !== "")).map(([key]) => key); for (const service of p.services) { service.status = p.missing.length ? "pending_config" : service.oauth?.declared && !service.oauth.loggedIn ? "needs_login" : "connected"; service.missing = p.missing; } return clone(p); },
     addPluginProfile: async (id, name) => { const p = mockPlugin(id); if (!name.trim()) throw new Error("名称不能为空"); if ((p.profiles ?? []).some(profile => profile.name === name.trim())) throw new Error(`已经有叫「${name.trim()}」的配置了`); const profile = { id: `email-profile-${Date.now()}`, name: name.trim(), config: Object.fromEntries(Object.entries(p.config).map(([key, field]) => [key, { ...field, ...(field.sensitive ? { configured: false } : {}) }])), missing: Object.entries(p.config).filter(([, field]) => field.required).map(([key]) => key) }; (p.profiles ??= []).push(profile); return clone(p); },
     updatePluginProfile: async (id, profileId, name) => { const p = mockPlugin(id); const profile = p.profiles?.find(item => item.id === profileId); if (!profile) throw new Error("配置不存在"); if (!name.trim()) throw new Error("名称不能为空"); if ((p.profiles ?? []).some(item => item.id !== profileId && item.name === name.trim())) throw new Error(`已经有叫「${name.trim()}」的配置了`); profile.name = name.trim(); return clone(p); },
@@ -5660,7 +7271,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { ok: true as const, status: { signedIn: false } };
     },
     removePluginLoginAuto: async (id, host, username) => { const p = mockPlugin(id); p.autoLogins = (p.autoLogins ?? []).filter(entry => entry.host !== host || entry.username !== username); return clone(p); },
-    pluginLogins: async id => { const p = mockPlugin(id); const logins = id === "vault" ? mockVaultLogins : []; return { service: p.services[0]?.name ?? id, logins: clone(logins), folders: [...new Set(logins.flatMap(login => login.folder ? [login.folder] : []))] }; },
+    pluginLogins: async id => { const p = mockPlugin(id); const logins = id === "vault" ? mockVaultLogins : id === "bitwarden" ? mockBitwardenLogins : []; return { service: p.services[0]?.name ?? id, logins: clone(logins), folders: [...new Set(logins.flatMap(login => login.folder ? [login.folder] : []))] }; },
     pluginLoginSecret: async (_id, loginId) => { const totp = mockVaultTotps.get(loginId); return { username: mockVaultLogins.find(login => login.id === loginId)?.username ?? "", password: "mock-vault-secret", ...(totp ? { totp } : {}) }; },
     savePluginLogin: async (id, body) => { const p = mockPlugin(id); const savedId = body.id ?? `vault-${mockVaultLogins.length + 1}`; if (id === "vault") { const existing = mockVaultLogins.find(login => login.id === body.id); if (existing) Object.assign(existing, { name: body.name, username: body.username, uris: body.uris, folder: body.folder, ...(body.totp !== undefined ? { hasTotp: Boolean(body.totp) } : {}) }); else mockVaultLogins.push({ id: savedId, name: body.name, username: body.username, uris: body.uris, ...(body.folder ? { folder: body.folder } : {}), hasPassword: true, hasTotp: Boolean(body.totp) }); if (body.totp !== undefined) { if (body.totp) mockVaultTotps.set(existing?.id ?? savedId, body.totp); else mockVaultTotps.delete(existing?.id ?? savedId); } } return { id: body.id ?? (id === "vault" ? savedId : `mock-${p.plugin.id}`) }; },
     deletePluginLogin: async (_id, loginId) => { const index = mockVaultLogins.findIndex(login => login.id === loginId); if (index >= 0) mockVaultLogins.splice(index, 1); mockVaultTotps.delete(loginId); return { ok: true as const }; },
@@ -6130,7 +7741,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       };
     },
     items: async (assistantId, query) => {
-      const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[assistantId] ?? [], query);
+      const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[assistantId] ?? [], query, scene.startsWith("card-showcase-") ? 120 : 50);
       const pageIds = new Set(slice.map((item) => item.id));
       const starredIds = stars.filter((s) => s.conversation.kind === "assistant" && s.conversation.id === assistantId && pageIds.has(s.itemId)).map((s) => s.itemId);
       return {
@@ -7137,6 +8748,24 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       } else if (answer.key) ap.chosen = answer.key;
       else ap.answerText = (answer.text ?? "").trim();
       ap.answeredAt = new Date().toISOString();
+      if (ap.login?.fillLogin && ap.login.fillLogin.state !== "self") {
+        const fill = ap.login.fillLogin;
+        if (answer.candidateId) fill.chosenId = answer.candidateId;
+        else if (!fill.chosenId && fill.candidates.length === 1) fill.chosenId = `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}`;
+        if (answer.key === "A") {
+          fill.state = "rejected";
+          fill.result = "已拒绝";
+        } else if (fill.passkey?.register) {
+          fill.state = "filled";
+          fill.result = "认证器已挂上 · 等网站创建通行密钥";
+        } else if (fill.passkey) {
+          fill.state = "filled";
+          fill.result = "通行密钥已挂上 · 等网站验证";
+        } else {
+          fill.state = "filled";
+          fill.result = answer.key === "C" ? "已登录 · 以后都允许" : "已登录 · 这次允许";
+        }
+      }
       const option = ap.options.find((o) => o.key === answer.key);
       if (option?.always && ap.ruleText) {
         const rules = (db.rules[ap.assistantId] ??= []);
@@ -7199,13 +8828,46 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       pushItem("hob", { kind: "delegation", id: uid("item-"), at: next.createdAt, delegationId: next.id });
       pushItem(next.to, { kind: "user", id: uid("item-"), at: next.createdAt, text: next.text, from: { assistantId: "hob", name: "Hob", delegationId: next.id } });
     },
+    saveCardValues: async (cardId, values) => {
+      const card = db.cards[cardId];
+      if (!card) throw new ApiError(404, "卡片不存在");
+      if (card.owner.type !== "assistant" || card.secret) throw new ApiError(400, "这张卡片不支持保存字段值");
+      if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
+      if (saveFail === "1" || (saveFail === "once" && !saveFailedOnce.has(cardId))) {
+        saveFailedOnce.add(cardId);
+        throw new ApiError(0, "演示：存值没发出去");
+      }
+      const now = new Date().toISOString();
+      card.version = (card.version ?? 1) + 1;
+      card.values = { ...(card.values ?? {}), ...clone(values) };
+      card.valuesUpdatedAt = now;
+      card.updatedAt = now;
+      storeCardValues(scene, cardId, values);
+      emit({ type: "card", card: clone(card) });
+      return { card: clone(card) };
+    },
     answerCard: async (cardId, action) => {
       const card = db.cards[cardId];
       if (!card) throw new ApiError(404, "卡片不存在");
+      if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (cardId.includes("processing")) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      if (card.owner.type === "assistant" && !card.secret) {
+        const tag = typeof action.action?.tag === "string" ? action.action.tag : "";
+        if (tag !== "button" && !(tag === "select_static" && cardIsQuickChoice(card.card))) {
+          throw new ApiError(400, "卡片操作类型无效");
+        }
+      }
+      const merged = { ...(card.values ?? {}), ...(action.form_value ? clone(action.form_value) : {}) };
+      card.version = (card.version ?? 1) + 1;
       card.status = "done";
       card.updatedAt = new Date().toISOString();
-      card.result = { action: clone(action.action), ...(action.button_text ? { buttonText: action.button_text } : {}), ...(action.form_value ? { fields: clone(action.form_value) } : {}) };
+      if (Object.keys(merged).length) card.values = merged;
+      card.result = {
+        action: clone(action.action),
+        ...(action.action_id ? { actionId: action.action_id } : {}),
+        ...(action.button_text ? { buttonText: action.button_text } : {}),
+        ...(Object.keys(merged).length ? { fields: merged, values: merged } : {}),
+      };
       emit({ type: "card", card: clone(card) });
       return { card: clone(card) };
     },

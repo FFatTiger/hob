@@ -133,6 +133,35 @@ export function buildSettingsTools(
         }
         try {
           const resolved = await resolveSecretField(ctx, area, field);
+          const formElements = resolved.inputKind === "credentials"
+            ? [
+                {
+                  tag: "input" as const,
+                  name: "username",
+                  label: t("用户名"),
+                  input_type: "text" as const,
+                  placeholder: t("请输入代理用户名"),
+                  required: false,
+                },
+                {
+                  tag: "input" as const,
+                  name: "password",
+                  label: t("密码"),
+                  input_type: "password" as const,
+                  placeholder: t("请输入代理密码"),
+                  required: false,
+                },
+              ]
+            : [
+                {
+                  tag: "input" as const,
+                  name: "secret",
+                  label: t("密钥"),
+                  input_type: "password" as const,
+                  placeholder: t("请输入{label}", { label: resolved.label }),
+                  required: true,
+                },
+              ];
           const record: CardRecord = {
             id: newId("c-"),
             owner: { type: "assistant", assistantId },
@@ -150,14 +179,7 @@ export function buildSettingsTools(
                     tag: "form",
                     name: "secret_form",
                     elements: [
-                      {
-                        tag: "input",
-                        name: "secret",
-                        label: t("密钥"),
-                        input_type: "password",
-                        placeholder: t("请输入{label}", { label: resolved.label }),
-                        required: true,
-                      },
+                      ...formElements,
                       {
                         tag: "button",
                         text: t("取消"),

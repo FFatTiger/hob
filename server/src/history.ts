@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import type { ConversationRef, GroupItem, HistoryMatch, HistorySearchResult } from "../../shared/types.ts";
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
+import { replyPlainText } from "../../shared/inline-cards.ts";
 import { textOfContent } from "./transcript.ts";
 import type { Store } from "./store.ts";
 
@@ -49,7 +50,9 @@ export async function searchHistory(store: Store, options: { query?: string; sta
         ? groupNames.get(ref.id) ?? ref.id
         : topicNames.get(ref.id) ?? ref.id;
   const add = (ref: ConversationRef, rawItem: { id: string; speaker: string; at: string; text: string }) => {
-    const item = { ...rawItem, text: redactWebhookSecrets(rawItem.text) };
+    // 只把助手回复里的卡片换成文字；用户贴的卡片语法按原文搜
+    const redacted = redactWebhookSecrets(rawItem.text);
+    const item = { ...rawItem, text: rawItem.speaker === "user" ? redacted : replyPlainText(redacted) };
     if (!item.text.trim() || !words.every((word) => item.text.toLocaleLowerCase().includes(word))) return;
     const starred = marked.has(key(ref, item.id));
     if (options.starred && !starred) return;

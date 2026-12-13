@@ -14,6 +14,7 @@ import type {
   Group,
   Job,
   JobAppPublish,
+  JobDesktopConfig,
   JobsPage,
   JobRound,
   JobStatus,
@@ -29,7 +30,8 @@ import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
 import { resolveMovedPath } from "./layout.ts";
-import { availableDesktopTools, browserShellEnv, type DesktopToolSession } from "./desktop-tools.ts";
+import { availableDesktopTools, browserShellEnv, cleanupStalePlaywrightCaches, type DesktopToolSession } from "./desktop-tools.ts";
+import { validateStartJobDesktopConfig, type StartJobDesktopInput } from "./desktop-screen-tools.ts";
 import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
@@ -47,7 +49,10 @@ import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
-import { registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
+import { registerAddPasskeyTool, registerAskTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
+import { totpSetupAvailable } from "./totp-setup.ts";
+import { disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
+import { stopLoginCaptureForApproval } from "./login-capture.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { searchTools } from "./search.ts";
@@ -139,6 +144,8 @@ export interface StartJobInput {
   after?: string[];
   /** 发布应用到市场任务的关联参数 */
   appPublish?: JobAppPublish;
+  /** 本任务使用的云桌面屏幕配置（主屏 / 临时屏 / 长期屏） */
+  desktop?: StartJobDesktopInput;
 }
 
 interface WorkerState {
@@ -251,6 +258,29 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
       const command = String(args.command ?? "");
       return { at: new Date().toISOString(), verb: "跑", text: browserCommandLabel(command) ?? trim(commandSummary(command), 120) };
     }
+    case "desktop_exec": {
+      const command = trim(commandSummary(String(args.command ?? "")), 120);
+      return {
+        at: new Date().toISOString(),
+        verb: "跑",
+        text: command ? t("{label}：{text}", { label: t("云桌面运行"), text: command }) : t("云桌面运行"),
+      };
+    }
+    case "desktop_app": {
+      const action = typeof args.action === "string" ? args.action : "";
+      const target = trim(String(args.name ?? args.id ?? ""), 80);
+      const label = action === "start" ? t("启动桌面应用")
+        : action === "stop" ? t("停止桌面应用")
+        : action === "restart" ? t("重启桌面应用")
+        : action === "remove" ? t("移除桌面应用")
+        : action === "logs" ? t("查看桌面应用日志")
+        : t("查看桌面应用");
+      return {
+        at: new Date().toISOString(),
+        verb: "跑",
+        text: target ? t("{label}：{text}", { label, text: target }) : label,
+      };
+    }
     case "edit":
       return { at: new Date().toISOString(), verb: "改", text: path };
     case "write":
@@ -272,14 +302,9 @@ export class JobManager {
   private queue: string[] = [];
   private followUps = new Map<string, string>();
   private finishing = new Map<string, Promise<void>>();
+  private stoppingJobs = new Set<string>();
+  private inFlightApprovals = new Map<string, { approvalId: string; jobId?: string; done: Promise<void> }>();
   private sediments = new Map<string, SedimentState>();
-  private pendingNotifications = new Set<Promise<unknown>>();
-
-  private trackNotification<T>(promise: Promise<T>): Promise<T> {
-    this.pendingNotifications.add(promise);
-    void promise.finally(() => { this.pendingNotifications.delete(promise); });
-    return promise;
-  }
 
   private watchdog?: NodeJS.Timeout;
   /** 测试中将模型和工具的时限调到毫秒级。 */
@@ -440,6 +465,49 @@ export class JobManager {
       ...(hasImageFiles(input.files) ? { hasImages: true } : {}),
     });
     const id = this.nextJobId();
+    let resolvedDesktop: JobDesktopConfig | undefined;
+    let createdEphemeralId: string | undefined;
+    if (input.desktop) {
+      const validatedDesktop = await validateStartJobDesktopConfig(this.runtime, assistantId, input.desktop, {
+        checkCapability: true,
+        signal,
+      });
+      signal?.throwIfAborted();
+      const waitingOnPredecessors = after.some((depId) => this.store.job(depId)?.status !== "done");
+      if (validatedDesktop?.mode === "ephemeral" && !waitingOnPredecessors) {
+        const created = await this.runtime.desktopScreens.createScreen({
+          assistantId,
+          kind: "ephemeral",
+          name: this.jobScreenName(input.title),
+          loginIsolation: validatedDesktop.loginIsolation ?? "shared",
+          ...(validatedDesktop.proxy?.presetId
+            ? { proxyPresetId: validatedDesktop.proxy.presetId }
+            : validatedDesktop.proxy
+              ? { proxy: validatedDesktop.proxy }
+              : {}),
+          ...(validatedDesktop.timezone !== undefined ? { timezone: validatedDesktop.timezone } : {}),
+          ...(validatedDesktop.lang !== undefined ? { lang: validatedDesktop.lang } : {}),
+          owner: { kind: "job", jobId: id, title: input.title },
+        }, signal);
+        createdEphemeralId = created.id;
+        resolvedDesktop = {
+          mode: "ephemeral",
+          screenId: created.id,
+          loginIsolation: created.loginIsolation,
+          ...(created.proxy ? { proxy: created.proxy } : {}),
+          ...(created.timezone !== undefined ? { timezone: created.timezone } : {}),
+          ...(created.lang !== undefined ? { lang: created.lang } : {}),
+        };
+      } else {
+        resolvedDesktop = validatedDesktop;
+      }
+      if (signal?.aborted) {
+        if (createdEphemeralId) {
+          await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: id, allowStopEphemeralApps: true }).catch(() => undefined);
+        }
+        signal.throwIfAborted();
+      }
+    }
     const durations = input.routineId ? (this.store.routine(input.routineId)?.runs ?? [])
       .filter((run) => run.status === "done" && run.durationMs !== undefined && Number.isFinite(run.durationMs) && run.durationMs >= 0)
       .slice(0, 5).map((run) => run.durationMs!).sort((a, b) => a - b) : [];
@@ -475,11 +543,19 @@ export class JobManager {
       ...(!input.groupId && input.topicId ? { topicId: input.topicId } : {}),
       ...(input.startedBy ? { startedBy: input.startedBy } : {}),
       ...(input.appPublish ? { appPublish: input.appPublish } : {}),
+      ...(resolvedDesktop ? { desktop: resolvedDesktop } : {}),
     };
     this.store.saveJob(job);
     input.onEnqueued?.();
     if (job.delegationId) this.runtime.delegations.addJob(job.delegationId, job.id);
-    await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
+    try {
+      await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
+    } catch (error) {
+      if (createdEphemeralId) {
+        await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: id, allowStopEphemeralApps: true }).catch(() => undefined);
+      }
+      throw error;
+    }
     if (signal?.aborted) {
       await this.finish(job.id, "stopped", undefined, t("创建任务调用已中止"));
       signal.throwIfAborted();
@@ -569,6 +645,107 @@ export class JobManager {
     await this.finish(job.id, "failed", undefined, message);
   }
 
+  private jobScreenName(title: string): string | undefined {
+    const trimmed = [...title.replace(/[\0\r\n]+/g, " ").trim()].slice(0, 40).join("");
+    return trimmed || undefined;
+  }
+
+  private async resolveWorkerDesktopScreen(job: Job, sediment: boolean): Promise<string | undefined> {
+    const view = this.runtime.desktop.view();
+    if (!view.enabled || !view.url || !view.tokenConfigured) return undefined;
+
+    const config = job.desktop;
+    if (!config || config.mode === "primary") {
+      return this.runtime.desktopScreens.primaryScreenId(job.assistantId);
+    }
+
+    if (sediment) {
+      // 沉淀轮：不分配新临时屏；原临时屏或已销毁的长期屏不报错，跳过云桌面会话
+      if (config.mode === "ephemeral") return undefined;
+      const target = config.screenId ? this.runtime.desktopScreens.resolve(config.screenId) : undefined;
+      if (!target || target.kind !== "named" || target.assistantId !== job.assistantId) return undefined;
+      return target.id;
+    }
+
+    if (config.mode === "named") {
+      const target = config.screenId ? this.runtime.desktopScreens.resolve(config.screenId) : undefined;
+      if (!target || target.kind !== "named" || target.assistantId !== job.assistantId) {
+        throw new Error("原任务使用的长期屏幕已被删除。");
+      }
+      return target.id;
+    }
+
+    const existing = config.screenId ? this.runtime.desktopScreens.resolve(config.screenId) : undefined;
+    if (
+      existing
+      && existing.kind === "ephemeral"
+      && existing.assistantId === job.assistantId
+      && existing.owner?.kind === "job"
+      && existing.owner.jobId === job.id
+    ) {
+      return existing.id;
+    }
+
+    const created = await this.runtime.desktopScreens.createScreen({
+      assistantId: job.assistantId,
+      kind: "ephemeral",
+      name: this.jobScreenName(job.title),
+      loginIsolation: config.loginIsolation ?? "shared",
+      ...(config.proxy?.presetId
+        ? { proxyPresetId: config.proxy.presetId }
+        : config.proxy
+          ? { proxy: config.proxy }
+          : {}),
+      ...(config.timezone !== undefined ? { timezone: config.timezone } : {}),
+      ...(config.lang !== undefined ? { lang: config.lang } : {}),
+      owner: { kind: "job", jobId: job.id, title: job.title },
+    });
+    const current = this.store.job(job.id) ?? job;
+    const { destroyedAt: _destroyedAt, ...prevDesktop } = current.desktop ?? config;
+    const updated: Job = {
+      ...current,
+      desktop: {
+        ...prevDesktop,
+        mode: "ephemeral",
+        screenId: created.id,
+        loginIsolation: created.loginIsolation,
+        ...(created.proxy ? { proxy: created.proxy } : {}),
+        ...(created.timezone !== undefined ? { timezone: created.timezone } : {}),
+        ...(created.lang !== undefined ? { lang: created.lang } : {}),
+      },
+    };
+    this.store.saveJob(updated);
+    this.bus.emit({ type: "job", job: updated });
+    return created.id;
+  }
+
+  private async destroyJobEphemeralScreens(job: Job): Promise<boolean> {
+    const screenIds = new Set<string>();
+    for (const meta of this.runtime.desktopScreens.listForAssistant(job.assistantId)) {
+      if (meta.kind === "ephemeral" && meta.owner?.kind === "job" && meta.owner.jobId === job.id) {
+        screenIds.add(meta.id);
+      }
+    }
+    const primaryJobScreen = job.desktop?.mode === "ephemeral" ? job.desktop.screenId : undefined;
+    if (primaryJobScreen) {
+      const meta = this.runtime.desktopScreens.resolve(primaryJobScreen);
+      if (meta?.kind === "ephemeral") screenIds.add(meta.id);
+    }
+    let primaryDestroyed = Boolean(primaryJobScreen && !this.runtime.desktopScreens.resolve(primaryJobScreen));
+    for (const screenId of screenIds) {
+      try {
+        await this.runtime.desktopScreens.deleteScreen(screenId, {
+          ignoreJobId: job.id,
+          allowStopEphemeralApps: true,
+        });
+        if (screenId === primaryJobScreen) primaryDestroyed = true;
+      } catch (error) {
+        console.error(`销毁任务临时云桌面屏幕失败（${job.id} / ${screenId}）：`, error instanceof Error ? error.message : String(error));
+      }
+    }
+    return primaryDestroyed;
+  }
+
   /**
    * 开会话：任务这一轮和沉淀那一轮共用这一段，模型、提示词、技能、工具、自定义工具都一样。
    * 沉淀另要 write、edit（助手没开「改文件」也要有）；report、ask_user 开会话时就定好按沉淀处理，
@@ -587,6 +764,7 @@ export class JobManager {
     const knowledge = await boundKnowledge(this.runtime, job.assistantId);
     const ownDir = this.store.workDir(job.id, job.assistantId);
     const workerCwd = job.cwd ?? ownDir;
+    const workerWriteRoots = () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])];
     const agentsFiles = job.cwd && job.cwd !== ownDir ? loadWorkspaceAgentsFile(job.cwd) : [];
     const customTools = [
       registerReportTool(this.runtime, job.id, sediment, Boolean(job.appPublish)),
@@ -599,19 +777,53 @@ export class JobManager {
     if (abilities.image) customTools.push(registerImageTool(this.runtime, job.id));
     if (abilities.exec) customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd));
     customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers));
-    const desktop = await availableDesktopTools(
-      this.runtime,
-      job.assistantId,
-      !!this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"),
-      job.title,
-      join(this.store.workDir(job.id), "screenshots"),
-      { jobId: job.id, place: placeOf(job) },
-    );
-    const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
-    customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled));
-    if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
-    if (desktop) customTools.push(...desktop.tools());
-    const cliEnvironment = desktop ? await desktop.preparePlaywrightCli() : undefined;
+    const screenId = await this.resolveWorkerDesktopScreen(job, sediment);
+    let workerSession: AgentSession | undefined;
+    const workerCanSeeImages = () => {
+      if (workerSession?.model) return Boolean(workerSession.model.input?.includes("image"));
+      return Boolean(this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"));
+    };
+    const desktop = screenId
+      ? await availableDesktopTools(
+          this.runtime,
+          job.assistantId,
+          workerCanSeeImages,
+          job.title,
+          join(this.store.workDir(job.id), "screenshots"),
+          { jobId: job.id, place: placeOf(job) },
+          {
+            screenId,
+            ownerJobId: job.id,
+            allowExec: () => {
+              const current = this.store.assistant(job.assistantId);
+              return current ? current.abilities?.exec !== false : abilities.exec !== false;
+            },
+          },
+        )
+      : undefined;
+    try {
+      const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
+      customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled, desktop));
+      if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment, desktop));
+      const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
+      if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment, desktop));
+      if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment, desktop));
+      if (desktop) {
+        if (abilities.exec !== false) {
+          customTools.push(...desktop.tools());
+          customTools.push(desktop.execTool());
+          customTools.push(desktop.appTool());
+        }
+        customTools.push(desktop.filesTool({
+          cwd: workerCwd,
+          allowedWriteRoots: workerWriteRoots,
+          canWrite: sediment || abilities.write,
+        }));
+        if (!sediment) {
+          customTools.push(registerDesktopScreenTool(this.runtime, job.id, desktop));
+        }
+      }
+      if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));
     const memoryProvider = this.runtime.settings.memory().provider;
@@ -656,7 +868,7 @@ export class JobManager {
       file: this.store.workerFile(job.id),
       cwd: job.cwd ?? homedir(),
       agentsFiles,
-      writeGuard: { home: this.runtime.home, roots: () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])] },
+      writeGuard: { home: this.runtime.home, roots: workerWriteRoots },
       model: job.model ?? this.runtime.settings.settings.models.work.ref,
       thinking: job.thinking ?? this.runtime.settings.settings.models.work.thinking,
       memory: memoryProvider,
@@ -671,6 +883,8 @@ export class JobManager {
           abilities: promptAbilities,
           desktopEnabled: !!desktop,
           credentialsEnabled,
+          totpSetupEnabled: totpSetup,
+          passkeysEnabled: !!desktop && passkeysAvailable(this.runtime, job.assistantId),
           knowledgeNames: knowledge.map((collection) => collection.name),
           // 任务也看得到名下已有的应用：「## 应用」一节和助手那边同一份
           apps: this.runtime.apps.manageable(job.assistantId),
@@ -716,11 +930,17 @@ export class JobManager {
         });
         scriptRevokes.add(credential.revoke);
         const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(job.assistantId)];
+        const cliEnvironment = desktop?.cliEnvironment();
         return { command, cwd, env: this.runtime.scriptTools.environment(proxyEnvironment(browserShellEnv(env, cliEnvironment, this.runtime.memory), this.runtime.settings.settings.general), credential.token, binDirs) };
       },
       toolSearch,
     });
+    workerSession = opened.session;
     return { session: opened.session, manager: opened.manager, mcpServers: pluginToolDisplayNames(this.runtime.plugins), scriptRevokes, ...(desktop ? { desktop } : {}) };
+    } catch (error) {
+      await desktop?.dispose();
+      throw error;
+    }
   }
 
   private async launch(job: Job, followUp?: string): Promise<void> {
@@ -733,12 +953,24 @@ export class JobManager {
     this.bus.emit({ type: "job", job: running });
 
     const { session, manager, mcpServers, desktop, scriptRevokes } = await this.openWorkerSession(running);
-    if (this.store.job(running.id)?.status !== "running") { session.dispose(); await desktop?.dispose(); return; }
+    const latestJob = this.store.job(running.id);
+    if (latestJob?.status !== "running") {
+      this.expireJobApprovals(running.id);
+      await disposePasskeySessionsForJob(this.runtime, running.id);
+      session.dispose();
+      await desktop?.dispose();
+      const destroyed = await this.destroyJobEphemeralScreens(latestJob ?? running);
+      if (latestJob && latestJob.desktop?.mode === "ephemeral" && destroyed && !latestJob.desktop.destroyedAt) {
+        const marked: Job = { ...latestJob, desktop: { ...latestJob.desktop, destroyedAt: new Date().toISOString() } };
+        this.store.saveJob(marked);
+        this.bus.emit({ type: "job", job: marked });
+      }
+      return;
+    }
 
-    // 开会话的这段时间里沉淀可能做完了：带上存着的沉淀状态
-    const latest = this.store.job(running.id)?.sediment;
+    // 开会话的这段时间里沉淀可能做完了，临时屏 id 也可能已落盘：以存储里最新任务为准
     const worker: WorkerState = {
-      job: latest ? { ...running, sediment: latest } : running,
+      job: latestJob,
       session,
       manager,
       askedFollowUp: false,
@@ -1016,20 +1248,40 @@ export class JobManager {
   private async finishOnce(jobId: string, status: JobStatus, summary?: string, reason?: string, files?: string[], publishedUrl?: string): Promise<void> {
     const job = this.store.job(jobId);
     if (!job || ENDED.includes(job.status)) return;
-    const worker = this.workers.get(jobId);
-    if (worker) worker.stopped = true;
-    if (worker?.finishTimer) clearTimeout(worker.finishTimer);
-    this.followUps.delete(jobId);
-    worker?.scriptRevokes?.forEach((revoke) => revoke());
-    await worker?.desktop?.dispose();
-    await this.settle(job, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
+    this.stoppingJobs.add(jobId);
+    try {
+      const worker = this.workers.get(jobId);
+      if (worker) {
+        worker.stopped = true;
+        if (worker.finishTimer) clearTimeout(worker.finishTimer);
+        const pendingAsk = worker.ask;
+        worker.ask = undefined;
+        pendingAsk?.("（任务已结束）");
+      }
+      this.followUps.delete(jobId);
+      worker?.scriptRevokes?.forEach((revoke) => revoke());
+      // 先失效该任务的非在途待答卡，等待正在执行的审批安全退出后再兜底失效并清理认证器与桌面资源
+      this.expireJobApprovals(jobId, { skipInFlight: true });
+      await this.waitInFlightApprovals(jobId);
+      this.expireJobApprovals(jobId);
+      await disposePasskeySessionsForJob(this.runtime, jobId);
+      await worker?.desktop?.dispose();
+      const latestJob = this.store.job(jobId) ?? job;
+      const primaryDestroyed = await this.destroyJobEphemeralScreens(latestJob);
+      const settledJob: Job = latestJob.desktop?.mode === "ephemeral" && primaryDestroyed && !latestJob.desktop.destroyedAt
+        ? { ...latestJob, desktop: { ...latestJob.desktop, destroyedAt: new Date().toISOString() } }
+        : latestJob;
+      await this.settle(settledJob, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
 
-    if (worker?.session) {
-      worker.session.dispose();
+      if (worker?.session) {
+        worker.session.dispose();
+      }
+      this.workers.delete(jobId);
+      await this.blockDependents(this.store.job(jobId) ?? job);
+      this.pump();
+    } finally {
+      this.stoppingJobs.delete(jobId);
     }
-    this.workers.delete(jobId);
-    await this.blockDependents(this.store.job(jobId) ?? job);
-    this.pump();
   }
 
   /** 写 report.md、工作日志、推事件。 */
@@ -1130,23 +1382,19 @@ export class JobManager {
         this.store.saveRoutine(updated);
         this.bus.emit({ type: "routine", routine: updated });
         const resultsHint = backgroundSettings(this.runtime.settings.settings.general).sedimentHint;
-        void this.trackNotification(
-          this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }), {
-            routine: { id: routine.id, name: routine.name, jobId: job.id },
-            ...resultDetails,
-          }).catch((error) => console.error("发送定时任务结果失败：", error)),
-        );
+        void this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }), {
+          routine: { id: routine.id, name: routine.name, jobId: job.id },
+          ...resultDetails,
+        }).catch((error) => console.error("发送定时任务结果失败：", error));
       }
     } else if (assistant) {
       const text = assistantJobResultEvent(this.runtime.home, next, { toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: backgroundSettings(this.runtime.settings.settings.general).sedimentHint });
       if (delegationId) {
-        void this.trackNotification(
-          this.runtime.router.relay(job.assistantId, text, delegationId, resultDetails).catch((error: unknown) => {
-            this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);
-          }),
-        );
+        void this.runtime.router.relay(job.assistantId, text, delegationId, resultDetails).catch((error: unknown) => {
+          this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);
+        });
       } else {
-        void this.trackNotification(this.notifyAssistant(next, text, resultDetails).catch((error) => console.error("发送任务结果失败：", error)));
+        void this.notifyAssistant(next, text, resultDetails).catch((error) => console.error("发送任务结果失败：", error));
       }
     }
   }
@@ -1160,6 +1408,12 @@ export class JobManager {
     await this.finishing.get(jobId);
     const target = this.store.job(jobId);
     if (!target) throw new Error("没有这个任务。");
+    if (ENDED.includes(target.status) && target.desktop?.mode === "named") {
+      const targetScreen = target.desktop.screenId ? this.runtime.desktopScreens.resolve(target.desktop.screenId) : undefined;
+      if (!targetScreen || targetScreen.kind !== "named" || targetScreen.assistantId !== target.assistantId) {
+        throw new Error("原任务使用的长期屏幕已被删除。");
+      }
+    }
     const markExternal = Boolean(options?.externalDriven);
     // 用户绕过助手直接对任务说的话，助手也要知道：任务之后来问、交结果时它才对得上
     if (source === "user") void this.runtime.router.remember(target.startedBy ?? target.assistantId, `用户给任务「${target.title}」（${target.id}）追加了回复：${text}`, placeOf(target)).catch((error) => console.error("记进助手会话失败：", error));
@@ -1167,8 +1421,66 @@ export class JobManager {
     const job = this.store.job(jobId);
     if (!job) throw new Error("没有这个任务。");
     if (ENDED.includes(job.status)) {
+      if (job.desktop?.mode === "named") {
+        const targetScreen = job.desktop.screenId ? this.runtime.desktopScreens.resolve(job.desktop.screenId) : undefined;
+        if (!targetScreen || targetScreen.kind !== "named" || targetScreen.assistantId !== job.assistantId) {
+          throw new Error("原任务使用的长期屏幕已被删除。");
+        }
+      }
       const cleanedAt = job.workCleaned?.at;
       const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, workCleaned: _workCleaned, ...rest } = job;
+      let nextDesktop = rest.desktop;
+      let ephemeralNote = "";
+      let createdEphemeralId: string | undefined;
+      if (rest.desktop?.mode === "ephemeral") {
+        const hadPreviousScreen = Boolean(rest.desktop.screenId || rest.desktop.destroyedAt);
+        const desktopView = this.runtime.desktop.view();
+        const desktopEnabled = desktopView.enabled && !!desktopView.url && desktopView.tokenConfigured;
+        if (desktopEnabled) {
+          const existing = rest.desktop.screenId ? this.runtime.desktopScreens.resolve(rest.desktop.screenId) : undefined;
+          if (
+            existing
+            && existing.kind === "ephemeral"
+            && existing.assistantId === job.assistantId
+            && existing.owner?.kind === "job"
+            && existing.owner.jobId === job.id
+          ) {
+            const { destroyedAt: _destroyedAt, ...desktopRest } = rest.desktop;
+            nextDesktop = { ...desktopRest, screenId: existing.id };
+          } else {
+            const created = await this.runtime.desktopScreens.createScreen({
+              assistantId: job.assistantId,
+              kind: "ephemeral",
+              name: this.jobScreenName(job.title),
+              loginIsolation: rest.desktop.loginIsolation ?? "shared",
+              ...(rest.desktop.proxy?.presetId
+                ? { proxyPresetId: rest.desktop.proxy.presetId }
+                : rest.desktop.proxy
+                  ? { proxy: rest.desktop.proxy }
+                  : {}),
+              ...(rest.desktop.timezone !== undefined ? { timezone: rest.desktop.timezone } : {}),
+              ...(rest.desktop.lang !== undefined ? { lang: rest.desktop.lang } : {}),
+              owner: { kind: "job", jobId: job.id, title: job.title },
+            });
+            createdEphemeralId = created.id;
+            const { destroyedAt: _destroyedAt, ...desktopRest } = rest.desktop;
+            nextDesktop = {
+              ...desktopRest,
+              screenId: created.id,
+              loginIsolation: created.loginIsolation,
+              ...(created.proxy ? { proxy: created.proxy } : {}),
+              ...(created.timezone !== undefined ? { timezone: created.timezone } : {}),
+              ...(created.lang !== undefined ? { lang: created.lang } : {}),
+            };
+            if (hadPreviousScreen) {
+              ephemeralNote = "上一轮使用的临时云桌面屏幕已在任务结束时销毁，本轮已分配新的临时屏幕，原有标签页需重新打开。\n\n";
+            }
+          }
+        } else {
+          const { destroyedAt: _destroyedAt, screenId: _screenId, ...desktopRest } = rest.desktop;
+          nextDesktop = desktopRest;
+        }
+      }
       const previous = job.rounds ?? [];
       // 这一轮的报告另存一份：下一轮写报告会覆盖原文件。原文件不在了就不存，不让续做因此失败
       const savedReport = reportPath && existsSync(reportPath) ? join(dirname(reportPath), `report.round-${previous.length + 1}.md`) : undefined;
@@ -1180,6 +1492,7 @@ export class JobManager {
       const rounds = [...previous, ended];
       const queued: Job = {
         ...rest,
+        ...(nextDesktop ? { desktop: nextDesktop } : {}),
         ...(markExternal || rest.externalDriven ? { externalDriven: true } : {}),
         rounds,
         status: "queued",
@@ -1191,13 +1504,16 @@ export class JobManager {
         await this.runtime.router.addItem(job.assistantId, { kind: "job", jobId, round: rounds.length }, placeOf(job));
       } catch (error) {
         this.store.saveJob(job);
+        if (createdEphemeralId) {
+          await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: job.id, allowStopEphemeralApps: true }).catch(() => undefined);
+        }
         throw error;
       }
       if (cleanedAt) this.store.workDir(jobId, job.assistantId);
       const cleanedNote = cleanedAt
         ? `这个任务的工作目录在 ${monthDayText(this.runtime.settings.settings.general.timezone, new Date(cleanedAt))} 清理过，之前下载、解包、编译的中间文件已经没了，交付文件还在。需要的东西重新获取。\n\n`
         : "";
-      this.followUps.set(jobId, `${cleanedNote}${interrupted ? `上一轮回顾停了，${reviewedSkillsText(interrupted)}\n` : ""}${source === "router" ? `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」` : "用户"}接着说（${monthDayTimeText(this.runtime.settings.settings.general.timezone)}）：${text}`);
+      this.followUps.set(jobId, `${cleanedNote}${ephemeralNote}${interrupted ? `上一轮回顾停了，${reviewedSkillsText(interrupted)}\n` : ""}${source === "router" ? `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」` : "用户"}接着说（${monthDayTimeText(this.runtime.settings.settings.general.timezone)}）：${text}`);
       this.bus.emit({ type: "job", job: queued });
       this.publishBusy(queued);
       this.queue.push(jobId);
@@ -1214,12 +1530,16 @@ export class JobManager {
     // 任务卡在 ask_user 等答复：用户在对话里回的话就是答复，不然插话要等提问返回才读得到，任务永远等下去
     const asking = worker.ask ? this.store.pendingApprovals().find((item) => item.jobId === jobId && item.status === "pending" && !item.appRelease) : undefined;
     if (asking) {
-      const answered: Approval = source === "user"
-        ? { ...asking, status: "answered", answerText: text, answeredAt: new Date().toISOString() }
-        : { ...asking, status: "expired" };
-      this.store.saveApproval(answered);
-      this.bus.emit({ type: "approval", approval: answered });
-      this.resolveAsk(answered, source === "user" ? `用户没有选给出的选项，而是在对话里回复：${text}` : `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」回复：${text}`);
+      if (source === "user") {
+        const answered: Approval = { ...asking, status: "answered", answerText: text, answeredAt: new Date().toISOString() };
+        this.store.saveApproval(answered);
+        if (answered.groupId) this.runtime.groups.publish(answered.groupId);
+        this.bus.emit({ type: "approval", approval: answered });
+        this.resolveAsk(answered, `用户没有选给出的选项，而是在对话里回复：${text}`);
+      } else {
+        const expired = this.expireApproval(asking.id) ?? { ...asking, status: "expired" as const };
+        this.resolveAsk(expired, `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」回复：${text}`);
+      }
       return;
     }
     // 先显示出来：任务在跑命令时要等这一步做完才读到，界面上标着「等待读取」
@@ -1237,6 +1557,22 @@ export class JobManager {
 
   isActive(jobId: string): boolean {
     return this.workers.has(jobId) || this.finishing.has(jobId) || this.sediments.has(jobId);
+  }
+
+  workerDesktop(jobId: string): DesktopToolSession | undefined {
+    return this.workers.get(jobId)?.desktop;
+  }
+
+  /** 返回当前活跃 Worker 中正在绑定某块云桌面屏幕的任务（供删屏占用护栏使用）。 */
+  activeJobUsingScreen(screenId: string, ignoreJobId?: string): Job | undefined {
+    for (const [id, worker] of this.workers) {
+      if (ignoreJobId && id === ignoreJobId) continue;
+      if (worker.stopped) continue;
+      if (worker.desktop?.screenId === screenId) {
+        return this.store.job(id) ?? worker.job;
+      }
+    }
+    return undefined;
   }
 
   /** 钉住或取消钉住任务工作目录；已清理过的任务不能再打开。 */
@@ -1269,7 +1605,6 @@ export class JobManager {
   }
 
   startSediment(jobId: string, options: { note?: string } = {}): void {
-    if (this.runtime.draining) throw new Error("服务正在准备重启，暂时不开始技能沉淀，请稍后再试。");
     const job = this.store.job(jobId);
     if (!job) throw new Error("任务不存在");
     if (!ENDED.includes(job.status) || this.finishing.has(jobId) || this.workers.has(jobId)) throw new Error("任务还没结束，做完以后再让它回顾。");
@@ -1287,7 +1622,7 @@ export class JobManager {
     } finally {
       if (!state.cancelled) {
         const sediment = this.store.job(job.id)?.sediment;
-        if (sediment?.status === "failed") void this.trackNotification(this.notifyAssistant(job, `任务「${job.title}」（${job.id}）沉淀完了：沉淀失败，${sediment.reason}。`, undefined, "sediment").catch((error) => console.error("发送沉淀结果失败：", error)));
+        if (sediment?.status === "failed") void this.notifyAssistant(job, `任务「${job.title}」（${job.id}）沉淀完了：沉淀失败，${sediment.reason}。`, undefined, "sediment").catch((error) => console.error("发送沉淀结果失败：", error));
       }
       if (this.sediments.get(job.id) === state) this.sediments.delete(job.id);
     }
@@ -1387,19 +1722,87 @@ export class JobManager {
     }
   }
 
+  /** 判断任务是否正在终止或已结束（仅对真实存在或正在终止的任务返回 true）。 */
+  isStoppingOrEnded(jobId: string): boolean {
+    if (this.stoppingJobs.has(jobId)) return true;
+    if (this.workers.get(jobId)?.stopped) return true;
+    if (this.finishing.has(jobId)) return true;
+    const job = this.store.job(jobId);
+    return Boolean(job && ENDED.includes(job.status));
+  }
+
+  /** 登记单张审批卡的在途答复锁；同一审批卡并发答复返回 null。 */
+  beginApprovalAnswer(approvalId: string, jobId?: string): (() => void) | null {
+    if (this.inFlightApprovals.has(approvalId)) return null;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    this.inFlightApprovals.set(approvalId, { approvalId, ...(jobId ? { jobId } : {}), done });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.inFlightApprovals.delete(approvalId);
+      resolveDone();
+    };
+  }
+
+  isApprovalInFlight(approvalId: string): boolean {
+    return this.inFlightApprovals.has(approvalId);
+  }
+
+  async waitInFlightApprovals(jobId: string): Promise<void> {
+    while (true) {
+      const pending = [...this.inFlightApprovals.values()].filter((entry) => entry.jobId === jobId);
+      if (!pending.length) return;
+      await Promise.all(pending.map((entry) => entry.done));
+    }
+  }
+
+  /** 安全失效单张待答审批卡，并同步清理登录抓取会话与群待办计数。 */
+  expireApproval(approvalId: string): Approval | undefined {
+    const current = this.store.approval(approvalId);
+    this.deliveredQuestions.delete(approvalId);
+    stopLoginCaptureForApproval(this.runtime, approvalId);
+    if (!current || current.status !== "pending") return undefined;
+    const expired: Approval = { ...current, status: "expired" };
+    this.store.saveApproval(expired);
+    if (expired.groupId) this.runtime.groups.publish(expired.groupId);
+    this.bus.emit({ type: "approval", approval: expired });
+    return expired;
+  }
+
+  private expireJobApprovals(jobId: string, options?: { skipInFlight?: boolean }): number {
+    let count = 0;
+    for (const approval of this.store.pendingApprovals()) {
+      if (approval.status !== "pending" || approval.source !== "job" || approval.jobId !== jobId) continue;
+      if (options?.skipInFlight && this.inFlightApprovals.has(approval.id)) continue;
+      if (this.expireApproval(approval.id)) count += 1;
+    }
+    return count;
+  }
+
   async stop(jobId: string, reason = "你停止了"): Promise<void> {
     const job = this.store.job(jobId);
     if (!job) throw new Error("没有这个任务。");
-    const worker = this.workers.get(jobId);
-    if (worker) {
-      // 先标记再 abort：终止命令的过程中模型可能接着把 report 跑完，那不能把 stopped 改成完成
-      worker.stopped = true;
-      worker.ask?.("（任务已停止）");
-      worker.ask = undefined;
-      // abort 会把正在执行的工具（bash 子进程）一起终止
-      await worker.session?.abort().catch(() => undefined);
+    this.stoppingJobs.add(jobId);
+    try {
+      const worker = this.workers.get(jobId);
+      if (worker) {
+        // 先标记再失效非在途待答卡、唤醒阻塞提问并 abort：避免终止过程中模型跑完 report 或滞留待答卡
+        worker.stopped = true;
+      }
+      this.expireJobApprovals(jobId, { skipInFlight: true });
+      if (worker) {
+        const pendingAsk = worker.ask;
+        worker.ask = undefined;
+        pendingAsk?.("（任务已停止）");
+        // abort 会把正在执行的工具（bash 子进程）一起终止
+        await worker.session?.abort().catch(() => undefined);
+      }
+      await this.finish(jobId, "stopped", undefined, reason);
+    } finally {
+      this.stoppingJobs.delete(jobId);
     }
-    await this.finish(jobId, "stopped", undefined, reason);
   }
 
   /** 发布应用确认卡：直接把确认卡放进任务所在会话，让任务进入 waiting 等待用户点击「发布」或「取消」。 */
@@ -1411,6 +1814,9 @@ export class JobManager {
     const job = this.store.job(jobId);
     if (!job) throw new Error(`任务不存在：${jobId}`);
     const worker = this.workers.get(jobId);
+    if (!worker || worker.stopped || this.isStoppingOrEnded(jobId) || signal?.aborted) {
+      return !worker ? "（任务未在运行）" : "（任务已停止）";
+    }
     const approval: Approval = {
       id: newId("q-"),
       assistantId: job.assistantId,
@@ -1426,11 +1832,11 @@ export class JobManager {
       createdAt: new Date().toISOString(),
     };
     this.store.saveApproval(approval);
-    if (!worker) {
-      this.store.saveApproval({ ...approval, status: "expired" });
-      return "（任务未在运行）";
-    }
     await this.runtime.router.addItem(job.assistantId, { kind: "question", approvalId: approval.id }, placeOf(job));
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) {
+      this.expireApproval(approval.id);
+      return "（发布确认已中止）";
+    }
     this.bus.emit({ type: "approval", approval });
     const resumeTimeout = pauseToolTimeoutForUser(signal);
     let resolveAnswer!: (answer: string) => void;
@@ -1440,18 +1846,17 @@ export class JobManager {
     });
     this.beginWait(worker);
     const cancel = () => {
-      if (worker.ask !== resolveAnswer) return;
-      worker.ask = undefined;
-      const pending = this.store.approval(approval.id);
-      if (pending?.status === "pending") {
-        const expired = { ...pending, status: "expired" as const };
-        this.store.saveApproval(expired);
-        this.bus.emit({ type: "approval", approval: expired });
+      const wasCurrent = worker.ask === resolveAnswer;
+      if (wasCurrent) worker.ask = undefined;
+      if (!this.inFlightApprovals.has(approval.id)) {
+        this.expireApproval(approval.id);
       }
-      this.endWait(worker);
-      resolveAnswer("（发布确认已中止）");
+      if (wasCurrent) {
+        this.endWait(worker);
+        resolveAnswer("（发布确认已中止）");
+      }
     };
-    if (signal?.aborted) { cancel(); return answer; }
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) { cancel(); return answer; }
     signal?.addEventListener("abort", cancel, { once: true });
     try { return await answer; } finally { signal?.removeEventListener("abort", cancel); resumeTimeout(); }
   }
@@ -1465,6 +1870,9 @@ export class JobManager {
     const job = this.store.job(jobId);
     if (!job) throw new Error(`任务不存在：${jobId}`);
     const worker = this.workers.get(jobId);
+    if (!worker || worker.stopped || this.isStoppingOrEnded(jobId) || signal?.aborted) {
+      return !worker ? "（任务未在运行）" : "（任务已停止）";
+    }
     const approval: Approval = {
       id: newId("q-"),
       assistantId: job.assistantId,
@@ -1481,7 +1889,6 @@ export class JobManager {
       createdAt: new Date().toISOString(),
     };
     this.store.saveApproval(approval);
-    if (!worker) { this.store.saveApproval({ ...approval, status: "expired" }); return "（任务未在运行）"; }
     // 任务里问的卡也要当场出现在界面上（自己登录卡还要靠这条事件开始盯浏览器）
     this.bus.emit({ type: "approval", approval });
     const resumeTimeout = pauseToolTimeoutForUser(signal);
@@ -1493,19 +1900,18 @@ export class JobManager {
     const delegationId = !job.routineId && job.delegationId && this.runtime.delegations.resume(job.delegationId) ? job.delegationId : undefined;
     this.beginWait(worker);
     const cancel = () => {
-      if (worker.ask !== resolveAnswer) return;
-      worker.ask = undefined;
-      const pending = this.store.approval(approval.id);
-      if (pending?.status === "pending") {
-        const expired = { ...pending, status: "expired" as const };
-        this.store.saveApproval(expired);
-        this.bus.emit({ type: "approval", approval: expired });
+      const wasCurrent = worker.ask === resolveAnswer;
+      if (wasCurrent) worker.ask = undefined;
+      if (!this.inFlightApprovals.has(approval.id)) {
+        this.expireApproval(approval.id);
       }
       this.deliveredQuestions.delete(approval.id);
-      this.endWait(worker);
-      resolveAnswer("（提问已中止）");
+      if (wasCurrent) {
+        this.endWait(worker);
+        resolveAnswer("（提问已中止）");
+      }
     };
-    if (signal?.aborted) { cancel(); return answer; }
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) { cancel(); return answer; }
     signal?.addEventListener("abort", cancel, { once: true });
     const sentence = (value: string) => /[。！？.!?]\s*$/.test(value) ? value : `${value}。`;
     const text = `任务「${job.title}」（${job.id}）在等你回复：${sentence(input.title)}${input.detail ? sentence(input.detail) : ""}选项：${input.options.map((option) => `${option.key} ${option.label}${option.key === input.recommended ? "（推荐）" : ""}`).join("、")}。`;
@@ -1527,7 +1933,9 @@ export class JobManager {
         return false;
       });
     }
-    if (!signal?.aborted && delivered === false) {
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) {
+      cancel();
+    } else if (delivered === false) {
       await this.finishUnsentQuestion(jobId, approval, "没有送到助手");
       cancel();
     }
@@ -1557,21 +1965,14 @@ export class JobManager {
       const approval = this.store.pendingApprovals().find((item) => item.jobId === job.id && item.status === "pending");
       if (!approval || !this.deliveredQuestions.delete(approval.id)) continue;
       const question = approval.title;
-      const expired = { ...approval, status: "expired" as const };
-      this.store.saveApproval(expired);
-      this.bus.emit({ type: "approval", approval: expired });
+      this.expireApproval(approval.id);
       await this.finish(job.id, "stuck", undefined, `提问没有得到答复：${question}`);
     }
   }
 
   /** 任务提问投递失败时立即收尾，原因写进任务报告和结果事件。 */
   private async finishUnsentQuestion(jobId: string, approval: Approval, detail?: string): Promise<void> {
-    const current = this.store.approval(approval.id);
-    if (current?.status === "pending") {
-      const expired = { ...current, status: "expired" as const };
-      this.store.saveApproval(expired);
-      this.bus.emit({ type: "approval", approval: expired });
-    }
+    this.expireApproval(approval.id);
     await this.finish(jobId, "stuck", undefined, `提问没有得到答复：${approval.title}${detail ? `（${detail}）` : ""}`);
   }
 
@@ -1605,8 +2006,9 @@ export class JobManager {
 
   /** Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）。 */
   resolveAsk(approval: Approval, answer: string): void {
-    const worker = approval.jobId ? this.workers.get(approval.jobId) : undefined;
-    if (!worker?.ask) return;
+    if (!approval.jobId) return;
+    const worker = this.workers.get(approval.jobId);
+    if (!worker?.ask || worker.stopped || this.isStoppingOrEnded(approval.jobId)) return;
     worker.ask(answer);
     worker.ask = undefined;
     this.endWait(worker);
@@ -1704,34 +2106,7 @@ export class JobManager {
     }
     this.queue = [];
     this.followUps.clear();
-  }
-
-  hasActiveWork(): boolean {
-    return this.active.size > 0 || this.finishing.size > 0 || this.sediments.size > 0 || this.pendingNotifications.size > 0;
-  }
-
-  busyDetails(): string[] {
-    const out: string[] = [];
-    const seenJobs = new Set<string>();
-    for (const job of this.active.values()) {
-      seenJobs.add(job.id);
-      const assistantName = this.store.assistant(job.assistantId)?.name ?? job.assistantId;
-      out.push(`任务「${job.title}」（${job.id}，助手「${assistantName}」，状态：${job.status}）`);
-    }
-    for (const jobId of this.finishing.keys()) {
-      if (seenJobs.has(jobId)) continue;
-      const job = this.store.job(jobId);
-      const assistantName = job ? (this.store.assistant(job.assistantId)?.name ?? job.assistantId) : "";
-      out.push(`任务「${job?.title ?? jobId}」（${jobId}${assistantName ? `，助手「${assistantName}」` : ""}，正在收尾）`);
-    }
-    for (const jobId of this.sediments.keys()) {
-      const job = this.store.job(jobId);
-      out.push(`任务「${job?.title ?? jobId}」（${jobId}）技能沉淀中`);
-    }
-    if (!out.length && this.pendingNotifications.size > 0) {
-      out.push("任务结果投递中");
-    }
-    return out;
+    void cleanupStalePlaywrightCaches(this.runtime);
   }
 
   disposeAll(): void {

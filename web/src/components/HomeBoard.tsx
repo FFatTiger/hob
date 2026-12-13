@@ -2,12 +2,13 @@
 // 点「编辑首页」以后可以拖着换位置（两栏之间也能拖）、收起不要的、把收起的加回来；排布存在这台浏览器里。
 // 平时没内容的模块不出现；编辑时都摆出来，空的写一句它放什么。数据都是现有状态里的。
 // 模块标题在卡片外面，内容放在和手机首页同一套的浅灰分组卡片里（HomeBits 和 styles.css 的 .hs-*）。
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type FocusEvent, type ReactNode, type RefObject } from "react";
 import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import type { AppSummary, Approval, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
 import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type HomeColumn, type HomeFeed, type HomeLayout, type HomeModuleId, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
+import { prefersReducedMotion } from "../motion.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
 import { chatFeed, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, shallow, starFeed, useApp, useAppSelect, type State } from "../store.ts";
@@ -234,7 +235,7 @@ export function FeedPage({ full = false, standalone = false }: { full?: boolean;
   );
 }
 
-/** 动态页下面的一层：完整的只读关注清单，按助手分组；桌面可点上方「动态」返回，手机有顶栏返回。 */
+/** 动态页下面的一层：完整的关注清单，按助手分组、支持取消关注；桌面可点上方「动态」返回，手机有顶栏返回。 */
 export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
   const s = useApp();
   useEffect(() => {
@@ -247,7 +248,7 @@ export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const note = t("助手列出来、代码定时去查的东西。只读；想改就在对话里跟助手说。");
+  const note = t("助手列出来、代码定时去查的东西。不需要的可以直接取消关注；想新增或修改，在对话里跟助手说。");
   return (
     <main className={`feedpage setpage feed-watch-page${narrow ? " narrow" : ""}`}>
       {narrow ? (
@@ -282,21 +283,120 @@ export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
   );
 }
 
-/** 应用：有网页的放缩略图，没网页的一个终端图标；下面名字和今天的访问。最多四个，其余去应用页看。 */
-const APPS_SHOWN = 4;
-function Apps({ apps }: { apps: AppSummary[] }) {
+/** 应用：有网页的放缩略图，没网页的一个终端图标；下面名字和今天的访问。超过一屏（4 个）按页轮播。 */
+export const APPS_SHOWN = 4;
+export const APPS_CAROUSEL_MS = 7000;
+
+function AppTile({ app }: { app: AppSummary }) {
+  return (
+    <button className="ha" onClick={() => openApp(app.id)} title={app.summary}>
+      <span className="ha-frame">
+        <AppShot app={app} className="ha-shot" />
+        <AppIcon app={app} size={46} />
+      </span>
+      <span className="ha-name"><span className={`ha-dot ${app.status}`} aria-hidden="true" />{app.name}</span>
+      {app.visitsToday ? <span className="ha-sub">{t("今天 {n} 次访问", { n: app.visitsToday })}</span> : null}
+    </button>
+  );
+}
+
+export function Apps({ apps }: { apps: AppSummary[] }) {
+  const pageCount = Math.ceil(apps.length / APPS_SHOWN);
+  const [page, setPage] = useState(0);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
+  const [reduced, setReduced] = useState(prefersReducedMotion);
+  const pointerDown = useRef(false);
+
+  const currentPage = pageCount > 0 ? Math.min(page, pageCount - 1) : 0;
+
+  useEffect(() => {
+    if (page !== currentPage) setPage(currentPage);
+  }, [page, currentPage]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = () => setHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => setReduced(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (pageCount <= 1 || hovered || focused || hidden || reduced) return;
+    const timer = window.setInterval(() => {
+      setPage((current) => (current + 1) % pageCount);
+    }, APPS_CAROUSEL_MS);
+    return () => window.clearInterval(timer);
+  }, [pageCount, hovered, focused, hidden, reduced, currentPage]);
+
+  const onBlur = (event: FocusEvent<HTMLDivElement>) => {
+    pointerDown.current = false;
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
+  };
+
+  if (pageCount <= 1) {
+    return (
+      <HomeSec title={t("应用")} aside={<button className="hs-link" onClick={openApps}>{t("全部")}</button>} className="hm-apps">
+        <div className="hs-group hm-apps-g">
+          <div className="ha-grid">
+            {apps.map((app) => <AppTile key={app.id} app={app} />)}
+          </div>
+        </div>
+      </HomeSec>
+    );
+  }
+
+  const pages = Array.from({ length: pageCount }, (_, index) => apps.slice(index * APPS_SHOWN, (index + 1) * APPS_SHOWN));
+
   return (
     <HomeSec title={t("应用")} aside={<button className="hs-link" onClick={openApps}>{t("全部")}</button>} className="hm-apps">
-      <div className="hs-group hm-apps-g">
-        <div className="ha-grid">
-          {apps.slice(0, APPS_SHOWN).map((app) => (
-            <button key={app.id} className="ha" onClick={() => openApp(app.id)} title={app.summary}>
-              <span className="ha-frame">
-                <AppShot app={app} className="ha-shot" />
-                <AppIcon app={app} size={46} />
-              </span>
-              <span className="ha-name"><span className={`ha-dot ${app.status}`} aria-hidden="true" />{app.name}</span>
-              {app.visitsToday ? <span className="ha-sub">{t("今天 {n} 次访问", { n: app.visitsToday })}</span> : null}
+      <div
+        className="hs-group hm-apps-g"
+        onPointerEnter={(event) => { if (event.pointerType !== "touch") setHovered(true); }}
+        onPointerLeave={(event) => { if (event.pointerType !== "touch") setHovered(false); }}
+        onPointerDown={() => { pointerDown.current = true; }}
+        onPointerUp={() => { pointerDown.current = false; }}
+        onFocus={() => {
+          if (pointerDown.current) {
+            pointerDown.current = false;
+            return;
+          }
+          setFocused(true);
+        }}
+        onBlur={onBlur}
+      >
+        <div className="ha-viewport">
+          <div className="ha-track" style={{ ["--ha-page" as string]: currentPage } as CSSProperties}>
+            {pages.map((items, index) => (
+              <div key={index} className="ha-page" aria-hidden={index !== currentPage || undefined} inert={index !== currentPage}>
+                <div className="ha-grid">
+                  {items.map((app) => <AppTile key={app.id} app={app} />)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="ha-dots" role="group" aria-label={t("应用分页")}>
+          {pages.map((_, index) => (
+            <button
+              key={index}
+              type="button"
+              className={`ha-dot-btn${index === currentPage ? " on" : ""}`}
+              aria-label={t("第 {n} 页", { n: index + 1 })}
+              aria-current={index === currentPage ? "true" : undefined}
+              onClick={() => setPage(index)}
+            >
+              <span className="ha-dot-pill" aria-hidden="true" />
             </button>
           ))}
         </div>

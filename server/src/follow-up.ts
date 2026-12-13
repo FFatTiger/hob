@@ -2,6 +2,7 @@ import type { AssistantMessage, Context, Message, Model } from "@earendil-works/
 import { basename } from "node:path";
 import { attachmentName, isImagePath } from "../../shared/media.ts";
 import type { GroupItem, Item } from "../../shared/types.ts";
+import { replyHistoryText } from "../../shared/inline-cards.ts";
 import { completeWithUsage } from "./background-usage.ts";
 
 /** 给推荐提问模型的固定系统提示词。 */
@@ -131,7 +132,8 @@ export function routerHistory(entries: readonly SessionEntryLike[]): FollowUpTur
       if (text) turns.push({ role: "user", text });
     } else if (entry.message.role === "assistant") {
       const text = contentText(entry.message.content, true);
-      if (text) turns.push({ role: "assistant", text });
+      // 正文里写的卡片只留一行摘要：推荐模型不用看卡片 JSON
+      if (text) turns.push({ role: "assistant", text: replyHistoryText(text) });
     }
   }
   return turns;
@@ -151,6 +153,8 @@ export function itemText(item: Item): string {
     case "user":
       return [item.text, ...(item.files ?? []).map((file) => isImagePath(file) ? "（图片）" : `（文件：${attachmentName(basename(file))}）`), item.quote ? `（引用：「${item.quote.text}」）` : ""].filter(Boolean).join("\n");
     case "assistant":
+      // 正文里写的卡片只留一行摘要：推荐模型不用看卡片 JSON
+      return item.text ? replyHistoryText(item.text) : "";
     case "note":
       return item.text || "";
     case "job":

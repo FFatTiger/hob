@@ -1,27 +1,23 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
-let server: ViteDevServer;
+let server: TestViteServer;
 let browser: Browser;
 let page: Page;
 let base: string;
 const BROWSER_TEST_TIMEOUT = 90_000;
 
 beforeAll(async () => {
-  server = await createServer({
-    server: { port: 0, host: "127.0.0.1", proxy: {} },
+  server = await startTestVite("hob-cleanup-vite-", {
+    server: { proxy: {} },
     plugins: [{ name: "cleanup-test-exports", enforce: "pre", transform(code, id) {
       if (id.endsWith("/components/Items.tsx")) return `${code}\nexport { QuestionCard, JobCard };`;
     } }],
   });
-  await server.listen();
-  await server.transformRequest("/src/main.tsx");
-  await server.transformRequest("/test/cleanup-fixture.jsx");
-  const address = server.httpServer!.address();
-  if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-  base = `http://127.0.0.1:${address.port}`;
+  await server.server.transformRequest("/src/main.tsx");
+  await server.server.transformRequest("/test/cleanup-fixture.jsx");
+  base = server.url;
   browser = await launchTestBrowser();
   page = await browser.newPage({ locale: "zh-CN" });
   page.setDefaultTimeout(60_000);
@@ -230,7 +226,7 @@ describe("前端失败路径", () => {
     await toggle.click();
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
     await page.locator(".rail-plugins").click();
-    await page.locator(".plugin-content").getByRole("button", { name: /GitHub/ }).click();
+    await page.locator(".setnav").getByRole("button", { name: /GitHub/ }).click();
     await expect.poll(() => page.locator(".plugin-content").getByRole("switch", { name: "Hob" }).getAttribute("aria-checked")).toBe("false");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/?mock=1&scene=plugin-demo&lang=zh-CN`);

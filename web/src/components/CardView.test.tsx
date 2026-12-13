@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, CardRecord } from "../../../shared/types.ts";
+import { parseReply } from "../../../shared/inline-cards.ts";
 
-vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => true) }));
+vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => ({ ok: true })), saveCardValues: vi.fn(async () => ({ ok: true })) }));
 
 import { approvalToCardRecord } from "../approval-card.ts";
 import { CardView } from "./CardView.tsx";
@@ -440,8 +441,8 @@ describe("CardView", () => {
     expect(html).toContain('<div class="hc-md"><h3>第一节</h3>');
     expect(html).toContain("<p>第一段正文。</p>");
     expect(html).toContain('<p>第二段正文，详情见 <a target="_blank" rel="noreferrer" href="https://example.org/report">报告</a>。</p>');
-    expect(html).toContain('</div><div class="hc-table-wrap">');
-    expect(html).toContain('</table></div><div class="hc-md"><h3>第二节</h3>');
+    expect(html).toContain('</div><div class="hc-table-shell"><div class="hc-table-wrap"><table class="hc-table">');
+    expect(html).toContain('</table></div></div><div class="hc-md"><h3>第二节</h3>');
     expect(html).toContain("</p>\n<h3>第三节</h3>\n<p>段落后正文。</p>");
 
     const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
@@ -522,5 +523,371 @@ describe("CardView", () => {
     );
     expect(cancelledHtml).toContain("hc-disabled");
     expect(cancelledHtml).toMatch(/class="hob-btn hc-btn-chosen"[^>]*disabled=""/);
+  });
+
+  it("renders semantic v2 components (stat, badge, item, progress, callout), right-aligned numeric table columns, and text buttons", () => {
+    const v2Card: CardRecord = {
+      id: "c-v2",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: {
+          title: "季度发布检查",
+          subtitle: "上线前核对",
+          badge: { text: "进行中", tone: "active" },
+        },
+        body: {
+          elements: [
+            { tag: "stat", label: "通过用例", value: "128", unit: "条", note: "覆盖率稳定", tone: "good" },
+            { tag: "stat", label: "阻塞项", value: "2", unit: "个", tone: "bad" },
+            { tag: "progress", label: "阶段", steps: [{ label: "构建", status: "done" }, { label: "灰度", status: "current" }, { label: "全量", status: "todo" }] },
+            { tag: "progress", label: "服务切换", current: 8, total: 12, unit: "台" },
+            { tag: "item", icon: "doc", title: "变更清单", description: "包含 3 个接口调整", badge: { text: "已审", tone: "success" } },
+            { tag: "item", icon: "clock", title: "定时任务", value: "14:00" },
+            { tag: "callout", tone: "warning", title: "回滚窗口", content: "灰度期保留旧版本 **24 小时**。" },
+            {
+              tag: "table",
+              columns: [
+                { name: "name", display_name: "模块" },
+                { name: "delta", display_name: "变化" },
+                { name: "state", display_name: "状态" },
+              ],
+              rows: [
+                { name: "网关", delta: "+12%", state: { tag: "badge", text: "正常", tone: "success" } },
+                { name: "计费", delta: "-3%", state: { tag: "badge", text: "留意", tone: "warning" } },
+              ],
+            },
+            { tag: "button", text: "稍后处理", type: "text" },
+            { tag: "button", text: "开始灰度", type: "primary_filled" },
+          ],
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={v2Card} fresh={false} bare />);
+    expect(html).toContain("hc-badge hc-badge-active");
+    expect(html).toContain("hc-stats");
+    expect(html).toContain("hc-stat-good");
+    expect(html).toContain("hc-stat-bad");
+    expect(html).toContain("hc-steps");
+    expect(html).toContain("hc-progress-segs");
+    expect(html).toContain("hc-items");
+    expect(html).toContain("hc-item-ic");
+    expect(html).toContain("hc-callout hc-callout-warning");
+    expect(html).toContain('<th class="num">变化</th>');
+    expect(html).toContain('<td class="num"><span>+12%</span></td>');
+    expect(html).toContain("hc-badge hc-badge-success");
+    expect(html).toContain("hob-btn hob-btn-ghost");
+    expect(html).toContain("hob-btn hob-btn-primary");
+  });
+
+  it("表格里文字和徽标混写的格子：文字和胶囊同一行，整格只有徽标的还是胶囊", () => {
+    const mixedCard: CardRecord = {
+      id: "c-mixed",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "体检档案" },
+        body: {
+          elements: [{
+            tag: "table",
+            columns: [{ name: "k", display_name: "项目" }, { name: "v", display_name: "结果" }, { name: "p", display_name: "单价" }],
+            rows: [
+              { k: "体重", v: { tag: "text_with_badges", parts: ["5.6 kg", { tag: "badge", text: "建议控食", tone: "warning" }] }, p: "10.4 元/个" },
+              { k: "疫苗", v: { tag: "badge", text: "下月到期", tone: "danger" }, p: "12 元/个" },
+            ],
+          }],
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={mixedCard} fresh={false} bare />);
+    expect(html).toContain('<td>5.6 kg <span class="hc-badge hc-badge-warning">建议控食</span></td>');
+    expect(html).toContain('<td><span class="hc-badge hc-badge-danger">下月到期</span></td>');
+    // 「10.4 元/个」这种带单位的数也算数字列：右对齐、不折成两行
+    expect(html).toContain('<td class="num"><span>10.4 元/个</span></td>');
+
+    // 手机上分栏上下排；行组里的分栏是一行「标签 + 内容」，不被竖向排掉
+    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    expect(css).toContain(".hc-columns { flex-direction: column; gap: var(--sp-7); }");
+    expect(css).toContain(".hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; gap: var(--sp-4); }");
+  });
+
+  it("renders radio option rows with only left radio dot (no right checkmark) and deduplicates identical checker label", () => {
+    const html = renderToStaticMarkup(
+      <CardView
+        record={{
+          id: "c-fixes",
+          owner: { type: "assistant", assistantId: "hob" },
+          status: "open",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          card: {
+            schema: "2.0",
+            header: { title: "交互细节检查" },
+            body: {
+              elements: [
+                {
+                  tag: "form",
+                  name: "check_form",
+                  elements: [
+                    {
+                      tag: "select_static",
+                      name: "room",
+                      label: "活动室",
+                      options: [
+                        { text: "南馆多功能厅 · 40 座 · 带双屏投影", value: "south" },
+                        { text: "东馆阶梯教室 · 28 座 · 带无线麦", value: "east" },
+                      ],
+                      initial_option: "south",
+                    },
+                    { tag: "checker", name: "same1", text: "对外开放社区居民报名", checked: true },
+                    { tag: "checker", name: "same2", label: "开启提醒", text: "开启提醒" },
+                    { tag: "checker", name: "diff", label: "通知方式", text: "活动开始前 1 小时提醒" },
+                  ],
+                },
+              ],
+            },
+          },
+        }}
+        fresh={false}
+        bare
+      />,
+    );
+    // 单选列表行只有左侧圆点，不再在右侧画重复的对勾
+    expect(html).toContain('hc-radio-dot on');
+    expect(html).not.toMatch(/hc-option-row active[\s\S]*?<svg/);
+    // 开关无独立 label 或 label 与 text 相同时只显示一次
+    expect(html.match(/对外开放社区居民报名/g)?.length).toBe(1);
+    expect(html.match(/开启提醒/g)?.length).toBe(1);
+    // 开关 label 与 text 不同时两者都保留
+    expect(html).toContain("通知方式");
+    expect(html).toContain("活动开始前 1 小时提醒");
+  });
+
+  it("renders share component (ring & bar) with computed percentages, fixed palette order, and >8 item grouping", () => {
+    const shareCard: CardRecord = {
+      id: "c-share",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "占比渲染检查" },
+        body: {
+          elements: [
+            {
+              tag: "share",
+              title: "预算拆分",
+              unit: "万元",
+              total_label: "总预算",
+              style: "ring",
+              items: [
+                { label: "布展", value: 18, raw_value: "18" },
+                { label: "运输", value: 9, raw_value: "9" },
+                { label: "物料", value: 3, raw_value: "3" },
+              ],
+            },
+            {
+              tag: "share",
+              style: "bar",
+              unit: "分",
+              items: [
+                { label: "结构", value: 90, raw_value: "90", note: "承重测试" },
+                { label: "工艺", value: 60, raw_value: "60" },
+              ],
+            },
+            {
+              tag: "share",
+              style: "bar",
+              items: Array.from({ length: 10 }, (_, idx) => ({
+                label: `项${idx + 1}`,
+                value: 10 - idx,
+                raw_value: String(10 - idx),
+              })),
+            },
+          ],
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={shareCard} fresh={false} bare />);
+    expect(html).toContain("hc-share hc-share-ring");
+    expect(html).toContain("hc-share hc-share-bar");
+    expect(html).toContain("总预算");
+    // 环形中间的总数带上写的单位
+    expect(html).toContain('<span class="hc-share-total">30 万元</span>');
+    expect(html).toContain("18 万元");
+    expect(html).toContain("60%");
+    expect(html).toContain("30%");
+    expect(html).toContain("10%");
+    expect(html).toContain("承重测试");
+    expect(html).toContain("90 分");
+    // 固定调色板顺序：c0, c1, c2 ... c7
+    expect(html).toContain("var(--share-c0)");
+    expect(html).toContain("var(--share-c1)");
+    expect(html).toContain("var(--share-c2)");
+    expect(html).toContain("var(--share-c7)");
+    // 10 项合并为前 7 项 + 其他（其余 3 项）
+    expect(html).toContain("项7");
+    expect(html).not.toContain("项8");
+    expect(html).toContain("其他");
+    expect(html).toContain("其余 3 项");
+  });
+
+  it("deduplicates percentage display when model writes percentages directly as values", () => {
+    const html = renderToStaticMarkup(
+      <CardView
+        record={{
+          id: "c-share-pct",
+          owner: { type: "assistant", assistantId: "hob" },
+          status: "open",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          card: {
+            schema: "2.0",
+            header: { title: "客群比例" },
+            body: {
+              elements: [
+                {
+                  tag: "share",
+                  style: "bar",
+                  items: [
+                    { label: "国内", value: 68, raw_value: "68%" },
+                    { label: "海外", value: 32, raw_value: "32%" },
+                  ],
+                },
+              ],
+            },
+          },
+        }}
+        fresh={false}
+        bare
+      />,
+    );
+    expect(html.match(/68%/g)?.length).toBe(2); // 1 in title attr, 1 in visible pct-main (no duplicate val-sub)
+    expect(html).not.toContain("hc-share-val-sub");
+  });
+
+  it("replaces header.badge with 已提交 on done question cards, shows saved values on live cards with hint, and renders quick-choice as buttons", () => {
+    const questionOpen: CardRecord = {
+      id: "c-q-1",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      values: { count: 4 },
+      card: {
+        schema: "2.0",
+        header: { title: "周末团建", badge: { text: "待你定", tone: "warning" } },
+        body: {
+          elements: [
+            { tag: "input", name: "count", label: "人数", input_type: "number", default_value: 2 },
+            { tag: "button", text: "确认方案", type: "primary_filled", form_action_type: "submit" },
+            { tag: "button", text: "暂缓", type: "default" },
+          ],
+        },
+      },
+    };
+    const openHtml = renderToStaticMarkup(<CardView record={questionOpen} fresh={false} bare />);
+    expect(openHtml).toContain("待你定");
+    expect(openHtml).not.toContain("已提交");
+    expect(openHtml).toContain('value="4"');
+
+    const questionDone: CardRecord = {
+      ...questionOpen,
+      status: "done",
+      result: { action: { tag: "button" }, buttonText: "确认方案", fields: { count: 4 }, values: { count: 4 } },
+    };
+    const doneHtml = renderToStaticMarkup(<CardView record={questionDone} fresh={false} bare />);
+    expect(doneHtml).toContain("已提交");
+    expect(doneHtml).not.toContain("待你定");
+    expect(doneHtml).toContain('value="4"');
+    expect(doneHtml).toMatch(/class="hob-btn hob-btn-primary hc-btn-chosen"[^>]*disabled=""/);
+
+    const liveCard: CardRecord = {
+      id: "c-live-1",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      values: { water: true },
+      card: {
+        schema: "2.0",
+        header: { title: "露营装备清单" },
+        body: {
+          elements: [
+            { tag: "checker", name: "water", text: "饮用水", checked: false },
+            { tag: "checker", name: "lamp", text: "营地灯", checked: false },
+          ],
+        },
+      },
+    };
+    const liveHtml = renderToStaticMarkup(<CardView record={liveCard} fresh={false} bare />);
+    expect(liveHtml).not.toContain("改动会自动保存");
+    expect(liveHtml).toContain('checked=""');
+
+    const quickCard: CardRecord = {
+      id: "c-quick-1",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "选一家餐厅" },
+        body: {
+          elements: [
+            {
+              tag: "select_static",
+              name: "place",
+              label: "今晚去哪",
+              options: [{ text: "川菜馆", value: "川菜馆" }, { text: "面馆", value: "面馆" }],
+            },
+          ],
+        },
+      },
+    };
+    const quickOpenHtml = renderToStaticMarkup(<CardView record={quickCard} fresh={false} bare />);
+    expect(quickOpenHtml).toContain("hc-quick-choices");
+    expect(quickOpenHtml).toContain('<button type="button" class="hob-btn"');
+
+    const quickDoneHtml = renderToStaticMarkup(
+      <CardView
+        record={{
+          ...quickCard,
+          status: "done",
+          result: { action: { tag: "select_static", name: "place", option: "面馆" }, fields: { place: "面馆" }, values: { place: "面馆" } },
+        }}
+        fresh={false}
+        bare
+      />,
+    );
+    expect(quickDoneHtml).toContain("已提交");
+    expect(quickDoneHtml).toMatch(/class="hob-btn hc-btn-chosen"[^>]*disabled=""[^>]*>.*?面馆<\/button>/);
+  });
+
+  it("427-3：卡片内 Markdown 混排时非 https 图片不渲染 img，自闭合与成对徽标同时画出", () => {
+    const reply = [
+      '<card title="混排检查">',
+      "![示例](http://example.org/p.png)",
+      "",
+      '<badge text="甲"/> 和 <badge>乙</badge>',
+      "",
+      '状态 <badge tone="success" text="丙"/> 和 <badge tone="danger">丁</badge>',
+      "</card>",
+    ].join("\n");
+    const parsed = parseReply(reply);
+    const seg = parsed.segments.find((s) => s.type === "card");
+    expect(seg?.type).toBe("card");
+    if (!seg || seg.type !== "card") return;
+    const html = renderToStaticMarkup(
+      <CardView
+        record={{ id: "c-mix", owner: { type: "assistant", assistantId: "hob" }, card: seg.card, status: "open", createdAt: "2026-01-01T00:00:00Z" }}
+        fresh={false}
+        bare
+        readOnly
+      />,
+    );
+    expect(html).not.toContain("<img");
+    expect(html).toContain("![示例](http://example.org/p.png)");
+    expect(html).toContain('<span class="hc-badge hc-badge-neutral">甲</span> 和 <span class="hc-badge hc-badge-neutral">乙</span>');
+    expect(html).toContain('<span class="hc-badge hc-badge-success">丙</span> 和 <span class="hc-badge hc-badge-danger">丁</span>');
   });
 });

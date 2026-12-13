@@ -7,12 +7,12 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/apps.test.ts",
   "server/test/assistant-skills.test.ts",
   "server/test/assistant-topic-routing.test.ts",
+  "server/test/avatar-gen-data.test.ts",
   "server/test/boot.test.ts",
   "server/test/cards-plugin.test.ts",
   "server/test/claude-bridge.test.ts",
   "server/test/default-plugins.test.ts",
   "server/test/desktop.test.ts",
-  "server/test/drain.test.ts",
   "server/test/events-ws.test.ts",
   "server/test/feed-watch-service.test.ts",
   "server/test/feed.test.ts",
@@ -37,6 +37,7 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/proactive.test.ts",
   "server/test/prompt.test.ts",
   "server/test/providers.test.ts",
+  "server/test/restart-resume.test.ts",
   "server/test/routine-once.test.ts",
   "server/test/routines.test.ts",
   "server/test/skill-scope.test.ts",
@@ -45,6 +46,7 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/thinking.test.ts",
   "server/test/tool-timeout.test.ts",
   "server/test/update-check.test.ts",
+  "server/test/user-tools.test.ts",
 ];
 
 // 测试在仓库根跑（vite.config.ts 的 root 是 web，这里不跟着走）
@@ -70,7 +72,12 @@ export default defineConfig({
         test: {
           name: "isolated",
           isolate: true,
-          include: [...ISOLATED_SERVER_TESTS, "web/test/**/*.test.ts", "web/src/**/*.test.tsx"],
+          include: [
+            ...ISOLATED_SERVER_TESTS,
+            "web/test/**/*.test.ts",
+            "web/src/**/*.test.ts",
+            "web/src/**/*.test.tsx",
+          ],
           // 截图对比一条一条开浏览器，太慢；单独跑 npm run test:visual（见 vitest.visual.config.ts）
           exclude: [...configDefaults.exclude, "web/test/visual/**"],
         },

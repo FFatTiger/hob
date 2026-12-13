@@ -12,7 +12,7 @@ import { startHob } from "../src/main.ts";
 import { hashPassword } from "../src/password.ts";
 import { PiHost } from "../src/pi.ts";
 import { resolvePosixShell } from "../src/shell.ts";
-import { makeHob } from "./helpers.ts";
+import { makeHob, waitFor } from "./helpers.ts";
 
 const tempDirs: string[] = [];
 const savedMemoryDir = process.env.PI_MEMORY_DIR;
@@ -244,15 +244,15 @@ describe("定时检查脚本进程组超时清理", () => {
       if (process.platform !== "win32" && existsSync(pidFile)) {
         const childPid = Number(readFileSync(pidFile, "utf8").trim());
         if (Number.isInteger(childPid) && childPid > 0) {
-          await new Promise((r) => setTimeout(r, 150));
-          let alive = false;
-          try {
-            process.kill(childPid, 0);
-            alive = true;
-          } catch {
-            alive = false;
-          }
-          expect(alive).toBe(false);
+          // 壳进程退出后 runNow 立刻返回，孙进程 sleep 20 收到 SIGTERM 后在负载下可能超过 150ms 才被内核回收
+          await waitFor(() => {
+            try {
+              process.kill(childPid, 0);
+              return false;
+            } catch {
+              return true;
+            }
+          }, 3_000);
         }
       }
     } finally {

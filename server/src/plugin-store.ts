@@ -27,6 +27,10 @@ export interface InstalledPlugin {
   sourceName?: string;
   enabled: boolean;
   runMode?: PluginRunMode;
+  /** 凭据插件的「代填两步验证码」开关：只在打开时写，关着就不写（默认关） */
+  fillTotp?: boolean;
+  /** 凭据插件的「使用通行密钥」开关：只在打开时写，关着就不写（默认关） */
+  usePasskeys?: boolean;
   assistants?: string[];
   tools: Record<string, { enabled?: boolean }>;
   config?: Record<string, PluginConfigValue>;
@@ -767,7 +771,15 @@ export class PluginStore {
     const raw = this.get(id).runMode;
     return raw === "idle" ? "idle" : "resident";
   }
-  patch(id: string, patch: { enabled?: boolean; runMode?: PluginRunMode; assistants?: string[] | null; tools?: InstalledPlugin["tools"] }): void {
+  /** 凭据插件有没有开「代填两步验证码」（和 runMode 一样放在插件自己的记录里，默认关） */
+  fillTotp(id: string): boolean {
+    return this.get(id).fillTotp === true;
+  }
+  /** 凭据插件有没有开「使用通行密钥」（同上，默认关） */
+  usePasskeys(id: string): boolean {
+    return this.get(id).usePasskeys === true;
+  }
+  patch(id: string, patch: { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[] | null; tools?: InstalledPlugin["tools"] }): void {
     const doc = this.read();
     const p = doc.plugins.find(item => item.id === id);
     if (!p) throw new Error(`插件 ${id} 未安装`);
@@ -782,6 +794,14 @@ export class PluginStore {
       if (!this.hasStdioService(id)) throw new Error("远程插件或无本地服务的插件不支持更改运行方式");
       p.runMode = patch.runMode;
     }
+    if (patch.fillTotp !== undefined) {
+      if (typeof patch.fillTotp !== "boolean") throw new Error("fillTotp 必须是布尔值");
+      if (patch.fillTotp) p.fillTotp = true; else delete p.fillTotp;
+    }
+    if (patch.usePasskeys !== undefined) {
+      if (typeof patch.usePasskeys !== "boolean") throw new Error("usePasskeys 必须是布尔值");
+      if (patch.usePasskeys) p.usePasskeys = true; else delete p.usePasskeys;
+    }
     if (patch.assistants !== undefined) { if (patch.assistants !== null && (!Array.isArray(patch.assistants) || patch.assistants.some(a => typeof a !== "string"))) throw new Error("assistants 必须是字符串数组"); if (patch.assistants === null) delete p.assistants; else p.assistants = patch.assistants; }
     if (patch.tools !== undefined) {
       if (!object(patch.tools)) throw new Error("tools 必须是对象");
@@ -795,6 +815,8 @@ export class PluginStore {
     const { manifest, config } = this.files(id);
     const runMode = this.runMode(id);
     const canSleep = this.canSleep(id);
+    const fillTotp = this.fillTotp(id);
+    const usePasskeys = this.usePasskeys(id);
     const fieldView = (values: Record<string, PluginConfigValue>) => Object.fromEntries(Object.entries(config).map(([key, field]) => {
       const { default: defaultValue, ...rest } = field;
       const effective = values[key] ?? defaultValue;
@@ -803,10 +825,10 @@ export class PluginStore {
     const safeManifest = { ...manifest }; delete safeManifest.userConfig;
     if (plugin.profiles) {
       const profiles = plugin.profiles.map(profile => ({ id: profile.id, name: profile.name, config: fieldView(this.profileValues(id, profile)), missing: validatePluginValues(config, this.profileValues(id, profile)) }));
-      return { plugin: { ...plugin, runMode, config: {}, profiles: plugin.profiles.map(profile => ({ ...profile, config: Object.fromEntries(Object.entries(profile.config).filter(([key]) => !config[key]?.sensitive)) })) }, manifest: safeManifest, config: {}, profiles, missing: [...new Set(profiles.flatMap(profile => profile.missing))], canSleep };
+      return { plugin: { ...plugin, runMode, fillTotp, usePasskeys, config: {}, profiles: plugin.profiles.map(profile => ({ ...profile, config: Object.fromEntries(Object.entries(profile.config).filter(([key]) => !config[key]?.sensitive)) })) }, manifest: safeManifest, config: {}, profiles, missing: [...new Set(profiles.flatMap(profile => profile.missing))], canSleep };
     }
     const values = this.values(id);
     const safeConfig = Object.fromEntries(Object.entries(plugin.config ?? {}).filter(([key]) => !config[key]?.sensitive));
-    return { plugin: { ...plugin, runMode, config: safeConfig }, manifest: safeManifest, config: fieldView(values), missing: validatePluginValues(config, values), canSleep };
+    return { plugin: { ...plugin, runMode, fillTotp, usePasskeys, config: safeConfig }, manifest: safeManifest, config: fieldView(values), missing: validatePluginValues(config, values), canSleep };
   }
 }

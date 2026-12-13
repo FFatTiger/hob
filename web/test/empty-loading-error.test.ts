@@ -1,18 +1,17 @@
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../server/src/http.ts";
 import { attachWebSockets } from "../../server/src/main.ts";
 import { makeHob, type TestHob } from "../../server/test/helpers.ts";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
 let hob: TestHob;
 let apiServer: ReturnType<typeof serve>;
 let detachWs: () => void;
-let vite: ViteDevServer;
+let vite: TestViteServer;
 let browser: Browser;
 let page: Page;
 let baseUrl = "";
@@ -28,10 +27,8 @@ beforeAll(async () => {
   const apiPort = (apiServer.address() as AddressInfo).port;
   const apiTarget = `http://127.0.0.1:${apiPort}`;
 
-  vite = await createServer({
+  vite = await startTestVite("hob-empty-loading-vite-", {
     server: {
-      port: 0,
-      host: "127.0.0.1",
       proxy: {
         "/api": {
           target: apiTarget,
@@ -41,9 +38,7 @@ beforeAll(async () => {
       },
     },
   });
-  await vite.listen();
-  const webAddr = vite.httpServer!.address() as AddressInfo;
-  baseUrl = `http://127.0.0.1:${webAddr.port}`;
+  baseUrl = vite.url;
 
   browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });

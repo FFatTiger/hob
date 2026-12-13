@@ -72,6 +72,7 @@ import { DelayedSkeleton } from "./Skeleton.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { ComposerPlus } from "./ComposerPlus.tsx";
 import { Disclosure } from "./Disclosure.tsx";
+import { PushPrompt } from "./PushPrompt.tsx";
 
 const EMPTY_CHAT_ITEMS: Item[] = [];
 const EMPTY_RUNNING_JOBS: RunningJob[] = [];
@@ -812,7 +813,7 @@ function useConversationView() {
   return { ...view, items, empty, thinking };
 }
 
-export const Chat = memo(function Chat() {
+export const Chat = memo(function Chat({ covered = false }: { covered?: boolean }) {
   const view = useConversationView();
   const { g, a, topic, parent, isNewTopic, sessionKey, targetKey, items, loaded, loading, error, hasMoreAfter, empty, busy, thinking, gen, scrollTarget, sel, tsel } = view;
   const { sideCollapsed, collapsed } = useAppSelect((s) => ({ sideCollapsed: sideHiddenOf(s), collapsed: s.collapsed }), shallow);
@@ -828,7 +829,7 @@ export const Chat = memo(function Chat() {
   useJumpToTarget(scrollRef, targetKey, scrollTarget, items.length, stick.jumpTo);
 
   return (
-    <main className="chat">
+    <main className="chat" inert={covered} aria-hidden={covered || undefined}>
       <div className="chead">
         {sideCollapsed ? <button className="hob-icon-btn side-expand" title={t("展开左栏")} aria-label={t("展开左栏")} onClick={toggleSideCollapsed}><Icon name="panel" size={18} style={{ transform: "scaleX(-1)" }} /></button> : null}
         <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} />
@@ -840,6 +841,7 @@ export const Chat = memo(function Chat() {
           </div>
         ) : null}
       </div>
+      <PushPrompt narrow={false} />
       <ConversationBody
         className="msgs"
         scrollRef={scrollRef}
@@ -1153,6 +1155,7 @@ export const ChatPage = memo(function ChatPage() {
           </button>
         </div>
       </div>
+      <PushPrompt narrow />
       <ConversationBody
         className="mmsgs"
         scrollRef={scrollRef}

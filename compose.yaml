@@ -9,6 +9,9 @@ services:
       HOB_PASSWORD: ${HOB_PASSWORD:-}
       HOB_DESKTOP_URL: http://desktop:6080
       HOB_DESKTOP_TOKEN_FILE: /shared/desktop-token
+      # 镜像默认开启持久化用户工具目录（/data/local，随 hob-data 卷持久化并排除备份；包缓存落 /data/cache/tools）。
+      # 可改为其他挂载目录（如 /tools），或设为 off 关闭：
+      # HOB_USER_TOOLS_DIR: off
       # 可选：由部署接管 Kioku 记忆服务（配置地址并从下面两个密钥变量中二选一时生效，设置页变为只读）
       # HOB_KIOKU_URL: https://kioku.example.com
       # HOB_KIOKU_API_KEY 与 HOB_KIOKU_API_KEY_FILE 二选一（不要同时设置）
@@ -43,6 +46,11 @@ services:
       # TZ 是 IANA 名（默认 UTC），DESKTOP_LANG 是 BCP 47 标签（默认 zh-CN）。分辨率另用 DESKTOP_RESOLUTION（默认 1280x800）。
       TZ: ${TZ:-UTC}
       DESKTOP_LANG: ${DESKTOP_LANG:-zh-CN}
+      # 完全开放云电脑模式：容器内默认 uid 1000（hob）+ 免密 sudo，安全边界由 Docker 容器与宿主机隔离承担；
+      # 请勿加 --privileged 或挂载宿主机敏感目录。设为 0 可关闭免密 sudo 并在降权时加 --no-new-privs：
+      # DESKTOP_ALLOW_SUDO: 1
+      # 容器重建时在后台非阻塞自动补装 /data/system-packages 清单中的系统包（默认 1，设为 0 关闭）：
+      # DESKTOP_AUTO_RESTORE_PACKAGES: 1
     volumes:
       - hob-desktop-data:/data
       - hob-shared:/shared

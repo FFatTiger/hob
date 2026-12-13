@@ -177,6 +177,38 @@ describe("plugin storage", () => {
     }
   }, 60_000);
 
+  it("stores the fill-2FA switch on the plugin record only while it is on", () => {
+    const plugins = store();
+    plugins.install("vault");
+    const pluginsJsonPath = join(plugins.home, "system/plugins.json");
+    expect(plugins.fillTotp("vault")).toBe(false);
+    expect(plugins.view("vault").plugin.fillTotp).toBe(false);
+    expect(readFileSync(pluginsJsonPath, "utf8")).not.toContain("fillTotp");
+    plugins.patch("vault", { fillTotp: true });
+    expect(plugins.fillTotp("vault")).toBe(true);
+    expect(plugins.view("vault").plugin.fillTotp).toBe(true);
+    expect(JSON.parse(readFileSync(pluginsJsonPath, "utf8")).plugins.find((item: { id: string }) => item.id === "vault").fillTotp).toBe(true);
+    plugins.patch("vault", { fillTotp: false });
+    expect(plugins.fillTotp("vault")).toBe(false);
+    expect(readFileSync(pluginsJsonPath, "utf8")).not.toContain("fillTotp");
+    expect(() => plugins.patch("vault", { fillTotp: "yes" as unknown as boolean })).toThrow(/fillTotp/);
+  });
+
+  it("stores the passkey switch on the plugin record only while it is on", () => {
+    const plugins = store();
+    plugins.install("vault");
+    const pluginsJsonPath = join(plugins.home, "system/plugins.json");
+    expect(plugins.usePasskeys("vault")).toBe(false);
+    expect(plugins.view("vault").plugin.usePasskeys).toBe(false);
+    expect(readFileSync(pluginsJsonPath, "utf8")).not.toContain("usePasskeys");
+    plugins.patch("vault", { usePasskeys: true });
+    expect(plugins.usePasskeys("vault")).toBe(true);
+    expect(JSON.parse(readFileSync(pluginsJsonPath, "utf8")).plugins.find((item: { id: string }) => item.id === "vault").usePasskeys).toBe(true);
+    plugins.patch("vault", { usePasskeys: false });
+    expect(readFileSync(pluginsJsonPath, "utf8")).not.toContain("usePasskeys");
+    expect(() => plugins.patch("vault", { usePasskeys: "on" as unknown as boolean })).toThrow(/usePasskeys/);
+  });
+
   it("defaults runMode to resident without migration and enforces keepAlive and remote rules", () => {
     const plugins = store();
     plugins.install("email");

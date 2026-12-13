@@ -28,7 +28,6 @@ import {
   setJobKeepWork,
   shallow,
   togglePreviewFull,
-  stopJob,
   useApp,
   useAppSelect,
   type PanelPage,
@@ -38,8 +37,10 @@ import { fmtBytes, fmtDuration, fmtElapsed, fmtTokens, fmtWhen } from "../util.t
 import { Markdown } from "./Markdown.tsx";
 import { PanelHead } from "./PanelHead.tsx";
 import { Brief } from "./Brief.tsx";
+import { StopJobButton } from "./StopJobButton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
+import { desktopCatalogOf } from "../panel-stack.ts";
 import { JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
 
@@ -265,12 +266,51 @@ const JobDetail = memo(function JobDetail({
   const usage = job.usage;
   const reason = jobReason(job);
   const full = s.full;
+  const jobDesktop = job.desktop;
+  const desktopCatalog = desktopCatalogOf(desktop);
+  const desktopScreenMeta = jobDesktop?.screenId ? desktopCatalog.find((item) => item.id === jobDesktop.screenId) : undefined;
+  const hasCatalog = Boolean(desktop.catalog && desktop.catalog.length > 0);
+  const ephemeralDestroyed = jobDesktop?.mode === "ephemeral" && (
+    Boolean(jobDesktop.destroyedAt) ||
+    (Boolean(jobDesktop.screenId) && hasCatalog && !desktopScreenMeta)
+  );
+  const namedDeleted = jobDesktop?.mode === "named" && Boolean(jobDesktop.screenId) && hasCatalog && !desktopScreenMeta;
+  const desktopTag = (() => {
+    if (!jobDesktop || jobDesktop.mode === "primary") return null;
+    const isolated = (desktopScreenMeta?.loginIsolation ?? jobDesktop.loginIsolation) === "isolated";
+    if (jobDesktop.mode === "ephemeral") {
+      const base = isolated ? t("临时屏幕 · 独立登录") : t("临时屏幕");
+      return {
+        label: ephemeralDestroyed ? t("{label}（已销毁）", { label: base }) : base,
+        isolated,
+        ended: ephemeralDestroyed,
+      };
+    }
+    const name = desktopScreenMeta?.name || jobDesktop.screenId;
+    const base = name
+      ? (isolated ? t("长期屏幕 · {name} · 独立登录", { name }) : t("长期屏幕 · {name}", { name }))
+      : (isolated ? t("长期屏幕 · 独立登录") : t("长期屏幕"));
+    return {
+      label: namedDeleted ? t("{label}（已删除）", { label: base }) : base,
+      isolated,
+      ended: namedDeleted,
+    };
+  })();
+  const hasDesktopStep = shownSteps?.some((step) => step.name?.startsWith("browser_") || step.name?.startsWith("desktop_"));
+  const canOpenDesktop = jobDesktop?.mode === "ephemeral"
+    ? Boolean(jobDesktop.screenId) && !ephemeralDestroyed
+    : jobDesktop?.mode === "named"
+      ? Boolean(jobDesktop.screenId) && !namedDeleted
+      : Boolean(hasDesktopStep);
+  const targetDesktopScreen = (jobDesktop?.mode === "ephemeral" || jobDesktop?.mode === "named") && jobDesktop.screenId
+    ? jobDesktop.screenId
+    : (desktop.profiles[job.assistantId] ?? job.assistantId);
 
   return (
     <>
       <PanelHead className="jdhead" title={<span className="t">{t("任务")}</span>} close>
         {job.status === "done" ? <button className="hob-btn hob-btn-sm" disabled={job.sediment?.status === "running"} onClick={() => { void sedimentJob(job.id); }}><Icon name="book" size={14} />{job.sediment?.status === "running" ? t("正在沉淀…") : t("沉淀成技能")}</button> : null}
-        {shownSteps?.some((step) => step.name?.startsWith("browser_") || step.name?.startsWith("desktop_")) ? <button className="hob-btn hob-btn-sm" onClick={() => setShowDesktop(true)}><Icon name="pointer" size={14} />{t("查看桌面")}</button> : null}
+        {canOpenDesktop ? <button className="hob-btn hob-btn-sm" onClick={() => setShowDesktop(true)}><Icon name="pointer" size={14} />{t("查看桌面")}</button> : null}
         <button className="hob-icon-btn fp-act fp-wide-btn" title={t("切换全宽")} onClick={togglePreviewFull}>
           <Icon name={full ? "shrink" : "expand"} size={17} />
         </button>
@@ -286,6 +326,12 @@ const JobDetail = memo(function JobDetail({
             </span>
           ) : null}
           {job.groupId ? <span>{group ? t("来自「{name}」", { name: group.name }) : t("来自已结束的群")}</span> : null}
+          {desktopTag ? (
+            <span className={`hob-tag jd-desktop-tag${desktopTag.ended ? " old" : ""}`}>
+              <Icon name={desktopTag.isolated ? "lock" : "monitor"} size={12} />
+              {desktopTag.label}
+            </span>
+          ) : null}
           <span>{fmtWhen(started)}</span>
           {elapsed !== undefined ? <span>{t("用时 {duration}", { duration: fmtDuration(elapsed) })}</span> : null}
         </div>
@@ -331,7 +377,7 @@ const JobDetail = memo(function JobDetail({
       </div>
 
       <ReplyBox job={job} />
-      {showDesktop ? <Suspense fallback={<div>{t("正在打开云桌面…")}</div>}><DesktopScreen initialScreen={desktop.profiles[job.assistantId] ?? job.assistantId} onClose={() => setShowDesktop(false)} /></Suspense> : null}
+      {showDesktop ? <Suspense fallback={<div>{t("正在打开云桌面…")}</div>}><DesktopScreen initialScreen={targetDesktopScreen} onClose={() => setShowDesktop(false)} /></Suspense> : null}
     </>
   );
 }, (prev, next) => {
@@ -450,9 +496,7 @@ function ReplyBox({ job }: { job: Job }) {
           }}
         />
         {stop ? (
-          <button className="sendbtn stop" title={t("停止")} aria-label={t("停止")} onClick={() => void stopJob(job.id)}>
-            <Icon name="stop" size={16} />
-          </button>
+          <StopJobButton jobId={job.id} iconSize={16} variant="composer" />
         ) : (
           <button className="sendbtn" title={t("发送")} aria-label={t("发送")} disabled={!sendable} onClick={submit}>
             <Icon name="send" size={16} />

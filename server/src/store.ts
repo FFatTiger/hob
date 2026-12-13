@@ -281,7 +281,7 @@ export class Store {
       if (profile) out.push(profile);
     }
     // 主助手永远在最前：新装时自带的助手和它同一毫秒建出来，按时间排会被目录顺序排到前面
-    return out.sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)) || a.createdAt.localeCompare(b.createdAt));
+    return out.sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)) || (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
   }
 
   assistant(id: string): Assistant | undefined {

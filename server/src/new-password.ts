@@ -1,6 +1,6 @@
 import type { FillLoginCandidate, FillNewPasswordApproval, PasswordCharacter } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { credentialCandidates, fillInputAt, inspectCurrentPage, pageInfo, type PageInfo } from "./login.ts";
+import { assertScreenBelongsToAssistant, credentialCandidates, fillInputAt, inspectCurrentPage, pageInfo, type LoginDesktopTarget, type PageInfo } from "./login.ts";
 import { DesktopToolSession, rememberFilledSecret } from "./desktop-tools.ts";
 import { displayHostOf, parseUrl, portOfUrl, urisMatchUrl } from "./uri-match.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -96,8 +96,9 @@ export async function prepareFillNewPassword(
   length?: number,
   characters?: PasswordCharacter[],
   name?: string,
+  target: LoginDesktopTarget = {},
 ): Promise<FillNewPasswordPreparation> {
-  const info = await inspectCurrentPage(runtime, assistantId);
+  const info = await inspectCurrentPage(runtime, assistantId, target);
   const passwordInputs = info.inputs.filter((input) => input.type === "password");
   if (!passwordInputs.length) return { kind: "message", text: `当前页面（${info.url}）上没有找到密码框。先打开注册或修改密码的表单再调 fill_new_password。` };
   const pageOrigin = originOf(info.url);
@@ -110,6 +111,7 @@ export async function prepareFillNewPassword(
   if (invalid) return { kind: "message", text: `characters 里没有这种字符种类：${invalid}。` };
   const siteHost = displayHostOf(info.url) ?? info.host;
   const allCandidates = await credentialCandidates(runtime, assistantId, "");
+  target.assertScreenUnchanged?.();
   const listed = matching(allCandidates, info.url, username);
   const recent = recentForAny(runtime.home, siteHost, username, runtime.plugins.credentialProviders(assistantId, "generate").map((provider) => provider.pluginId));
   // 30 分钟内刚由 fill_new_password 存进去的那一条（网站拒收后的重试）：还是注册，只是更新它，不多存
@@ -164,7 +166,16 @@ export function passwordTargets(info: PageInfo, mode: FillNewPasswordApproval["m
   return (passwords.length >= 3 ? passwords.slice(1) : passwords).map((input) => input.index);
 }
 
-export async function generateSaveAndFill(runtime: HobRuntime, assistantId: string, approval: FillNewPasswordApproval, folder?: string): Promise<void> {
+export async function generateSaveAndFill(
+  runtime: HobRuntime,
+  assistantId: string,
+  approval: FillNewPasswordApproval,
+  folder?: string,
+  target: LoginDesktopTarget = {},
+): Promise<void> {
+  const screenId = target.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId);
+  if (screenId) assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+  target.assertScreenUnchanged?.();
   const generateProvider = providerFor(runtime, assistantId, "generate", approval.provider);
   const saveProvider = providerFor(runtime, assistantId, "save", approval.provider);
   if (!generateProvider || !saveProvider) throw new NewPasswordError(`${approval.providerName} 的凭据工具现在不可用。`, false, approval.providerName, approval.name);
@@ -188,6 +199,7 @@ export async function generateSaveAndFill(runtime: HobRuntime, assistantId: stri
       oldPassword = typeof secret.password === "string" ? secret.password : "";
       if (!oldPassword) throw new Error("密码管理器没有存原来的密码。");
     }
+    target.assertScreenUnchanged?.();
     const savedValue = await runtime.plugins.callCredential(saveProvider, {
       ...(approval.candidate ? { id: approval.candidate.id } : {}),
       name: approval.name,
@@ -201,9 +213,19 @@ export async function generateSaveAndFill(runtime: HobRuntime, assistantId: stri
     saved = true;
     const savedFolder = approval.mode === "change" ? approval.candidate?.folder : folder || undefined;
     rememberRecent(runtime.home, { provider: approval.provider, itemId: savedId, host: approval.host, username: approval.username, name: approval.name, ...(savedFolder ? { folder: savedFolder } : {}) });
-    const session = new DesktopToolSession(runtime, assistantId);
+    const session = new DesktopToolSession(
+      runtime,
+      assistantId,
+      false,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      { ...(screenId ? { screenId } : {}), ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}) },
+    );
     try {
       await session.withCurrentPage(async (page) => {
+        target.assertScreenUnchanged?.();
         const current = await pageInfo(page);
         const currentSite = displayHostOf(current.url) ?? current.host;
         const expectedParsed = parseUrl(approval.pageUrl || approval.origin || approval.host);
@@ -222,8 +244,8 @@ export async function generateSaveAndFill(runtime: HobRuntime, assistantId: stri
         }
         for (const index of targets) await fillInputAt(page, current, index, password);
         // 页面上现在有这些密码：助手的浏览器命令（快照、读值）输出里要把它们抹掉
-        rememberFilledSecret(runtime, assistantId, password, oldPassword);
-      });
+        rememberFilledSecret(runtime, screenId ?? assistantId, password, oldPassword);
+      }, approval.pageUrl || approval.origin || approval.host);
     } finally {
       await session.dispose();
     }

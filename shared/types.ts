@@ -9,11 +9,17 @@ import type { Face } from "./faces.ts";
 export type { Face };
 export type {
   Card,
+  CardActionDescriptor,
   CardActionRequest,
   CardActionResult,
+  CardBadge,
+  CardBadgeTone,
+  CardBadgeValue,
   CardBehavior,
   CardButton,
   CardButtonType,
+  CardCallout,
+  CardCalloutTone,
   CardChecker,
   CardCollapsiblePanel,
   CardColumn,
@@ -26,9 +32,11 @@ export type {
   CardForm,
   CardHeader,
   CardImg,
+  CardInlineSource,
   CardInput,
   CardInputType,
   CardInteractiveContainer,
+  CardItem,
   CardMarkdown,
   CardMultiSelectStatic,
   CardOwner,
@@ -36,9 +44,18 @@ export type {
   CardOwnerPlugin,
   CardOverflow,
   CardOverflowOption,
+  CardPendingDelivery,
+  CardProgress,
+  CardProgressStep,
+  CardProgressStepStatus,
   CardRecord,
   CardSelectOption,
   CardSelectStatic,
+  CardShare,
+  CardShareItem,
+  CardShareStyle,
+  CardStat,
+  CardStatTone,
   CardTable,
   CardTableColumn,
   CardText,
@@ -46,6 +63,7 @@ export type {
   CardValidationError,
   CardValidationMode,
   CardValidationResult,
+  CardValuesRequest,
   ValidatedCard,
 } from "./cards.ts";
 
@@ -318,13 +336,16 @@ export interface PluginInstallProgress {
 export type PluginRunMode = "resident" | "idle";
 
 export interface PluginView {
-  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
+  /** fillTotp：凭据插件的「代填两步验证码」开关（默认关）；usePasskeys：凭据插件的「使用通行密钥」开关（默认关）；supportsPasskeys：插件按凭据协议声明了能存取通行密钥（有这一项的凭据插件才显示那个开关） */
+  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
   canSleep?: boolean;
   manifest: Record<string, unknown>;
   config: Record<string, Record<string, unknown>>;
   profiles?: PluginProfileView[];
   missing: string[];
   credentialRoles?: PluginCredentialRole[];
+  /** 这个凭据插件的 list / secret / save 都声明了 passkeys: true：能存取通行密钥 */
+  supportsPasskeys?: boolean;
   /** 工具插件通过 _meta["hob/login"] 声明的登录能力与状态 */
   login?: PluginToolLoginView;
   skills?: string[];
@@ -391,10 +412,28 @@ export interface PluginLoginView {
   folder?: string;
   hasPassword: boolean;
   hasTotp: boolean;
+  /** 这条登录存了通行密钥（只是有没有）和它们所属的网站（rpId）；私钥不进列表 */
+  hasPasskey?: boolean;
+  rpIds?: string[];
 }
 export interface PluginLoginsView { service: string; logins: PluginLoginView[]; folders: string[] }
 
-export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
+/**
+ * 凭据协议里的一条通行密钥（字段名对齐 Bitwarden 登录条目的 fido2Credentials，方便外部插件直接映射）：
+ * credentialId、userHandle 是 base64，keyValue 是 PKCS#8 的 ECDSA P-256 私钥（base64），counter 是签名计数（每次验证加一，存回密码管理器），
+ * rpId 是这把钥匙属于哪个网站，discoverable 是不是可发现（驻留）密钥，userName 是注册时网站记的用户名。
+ */
+export interface PasskeyCredential {
+  credentialId: string;
+  rpId: string;
+  userHandle: string;
+  keyValue: string;
+  counter: number;
+  discoverable: boolean;
+  userName?: string;
+}
+
+export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
 
 export interface LoginAutoEntry {
   provider: string;
@@ -1150,6 +1189,8 @@ export interface Job {
   workCleaned?: { at: Iso; reason: "age" | "disk"; bytes: number };
   /** 发布应用到市场任务的参数与已导出信息 */
   appPublish?: JobAppPublish;
+  /** 本任务使用的云桌面屏幕配置（缺省使用助手主屏） */
+  desktop?: JobDesktopConfig;
   activity: ActivityLine[]; // 最近 200 行
 }
 
@@ -1208,6 +1249,11 @@ export interface FillLoginCandidate {
   username: string;
   folder?: string;
   uris: CredentialUri[];
+  /** 这条登录存了两步验证密钥（凭据插件 list 返回的 hasTotp） */
+  hasTotp?: boolean;
+  /** 这条登录存了通行密钥（凭据插件 list 返回的 hasPasskey）和它们属于哪些网站（rpIds） */
+  hasPasskey?: boolean;
+  rpIds?: string[];
 }
 
 export type PasswordCharacter = "lowercase" | "uppercase" | "numbers" | "symbols";
@@ -1235,6 +1281,8 @@ export interface FillLoginApproval {
   currentHost?: string;
   candidates: FillLoginCandidate[];
   chosenId?: string;
+  /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证；register 是 add_passkey 的批准卡：挂上空的认证器等网站创建新钥匙，再存进这条登录 */
+  passkey?: { rpIds: string[]; register?: boolean };
   /** self：用户在卡上点了「我自己登录」，卡换成「自己登录」卡的样子，等用户登完 */
   state?: "pending" | "filled" | "rejected" | "mismatch" | "failed" | "self";
   result?: string;
@@ -1316,6 +1364,12 @@ export interface AppReleaseApproval {
   invalidReason?: string;
 }
 
+export interface DesktopScreenDeleteApproval {
+  screenId: string;
+  name: string;
+  loginIsolation: DesktopLoginIsolation;
+}
+
 export interface Approval {
   id: string;
   assistantId: string; // 提问的助手
@@ -1337,9 +1391,10 @@ export interface Approval {
   groupId?: string; // 在群里提的问题：卡片进群的时间线
   topicId?: string; // 在助手话题里提的问题：答案回话题
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
-  login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
+  login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
+  desktopScreenDelete?: DesktopScreenDeleteApproval; // 删除长期云桌面屏幕确认卡：选 A 确认删除，选 B 保留
   createdAt: Iso;
   answeredAt?: Iso;
 }
@@ -1369,7 +1424,7 @@ export type NoteIcon = "memory" | "rule" | "routine" | "split" | "info" | "skill
 
 export type Item = (
   | { kind: "user"; id: string; at: Iso; text: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string }; reactions?: { by: string; emoji: string }[] }
-  | { kind: "assistant"; id: string; at: Iso; text: string; streaming?: boolean; routine?: { id: string; name: string; jobId?: string }; quote?: { itemId: string; text: string } }
+  | { kind: "assistant"; id: string; at: Iso; text: string; streaming?: boolean; routine?: { id: string; name: string; jobId?: string }; quote?: { itemId: string; text: string }; cards?: (string | null)[] } // cards：回复正文里的卡片按顺序对应，交互卡片是它的记录 id（CardRecord），展示卡片为 null；回复写完时由服务端解析并追加（hob.item.update）
   | { kind: "note"; id: string; at: Iso; icon: NoteIcon; text: string; request?: string; routineId?: string; handbackId?: string; path?: string; targetGroupId?: string; targetTopicId?: string; detail?: string; files?: string[] } // request：定时任务到点时交给群主的全文，界面不显示，转进话题、派任务时带上 // path：点了预览这个文件（如技能的 SKILL.md） // detail：点开才看的原因（工具报错的原文）或较长的汇报正文 // 居中灰色一行，如 "记忆已更新 · 不看融资新闻"
   | { kind: "todos"; id: string; at: Iso; items: TodoItem[]; why: TodoArchiveWhy } // 老数据：以前收起的一份待办。现在不再写入，界面不显示（对话里只放用户需要看的东西）
   | { kind: "question"; id: string; at: Iso; approvalId: string }
@@ -2025,8 +2080,8 @@ export interface Settings {
   models: ModelSettings;
   image: ImageSettings;
   search: SearchSettings;
-  /** 云桌面令牌保存在 secrets.json，不包含在设置中。 */
-  desktop?: { url: string; enabled: boolean };
+  /** 云桌面令牌与出口代理凭据保存在 secrets.json，不包含在设置中。 */
+  desktop?: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[] };
   claude?: ClaudeCodeSettings;
   /** 停用的技能，键为来源和技能名。 */
   skills?: { disabled: string[] };
@@ -2059,6 +2114,37 @@ export interface EmbeddingSettingsSaved {
 /** POST /api/knowledge/embedding/test：失败也是 200，原因在这里。 */
 export type EmbeddingTestResult = { ok: true; dims: number } | { ok: false; error: string };
 
+export type DesktopProxyProtocol = "http" | "https" | "socks5";
+
+/** 脱敏后的代理展示信息：类型层面就不包含 username / password / 完整含密 URL */
+export interface DesktopScreenProxyInfo {
+  protocol: DesktopProxyProtocol;
+  host: string;
+  port: number;
+  hasAuth: boolean;
+  /** 若引用了「设置 → 云桌面」中的命名代理预设，记录预设 id 与名称 */
+  presetId?: string;
+  presetName?: string;
+}
+
+/** 设置 → 云桌面 中的命名出口代理预设（非敏感部分存 settings.json，凭据存 secrets.json） */
+export interface DesktopProxyPreset {
+  id: string;
+  name: string;
+  protocol: DesktopProxyProtocol;
+  host: string;
+  port: number;
+  hasAuth: boolean;
+  /** 可选默认建议：选用该预设建屏时，若未显式填 timezone/lang 可自动带出 */
+  defaultTimezone?: string;
+  defaultLang?: string;
+}
+
+/** 设置视图返回的代理预设摘要（仅标明凭据是否已配置，永不含明文） */
+export interface DesktopProxyPresetView extends DesktopProxyPreset {
+  credentialsConfigured: boolean;
+}
+
 /** HOB_HOME/settings.json：界面可改的设置，写入走 revision 比对（CAS）。 */
 export interface DesktopView {
   revision: number;
@@ -2066,6 +2152,7 @@ export interface DesktopView {
   enabled: boolean;
   deployed: boolean;
   tokenConfigured: boolean;
+  proxyPresets?: DesktopProxyPresetView[];
 }
 
 /**
@@ -2074,16 +2161,115 @@ export interface DesktopView {
  */
 export interface Place { groupId?: string; topicId?: string }
 
-export interface DesktopScreen { id: string; running: boolean; browserRunning: boolean; viewers: number; lastActiveAt: string | null }
+export type DesktopScreenKind = "primary" | "named" | "ephemeral";
+export type DesktopLoginIsolation = "shared" | "isolated";
+
+export type DesktopScreenOwner =
+  | { kind: "job"; jobId: string; title?: string }
+  | { kind: "session"; sessionKey: string; place: Place };
+
+export interface DesktopScreenMeta {
+  id: string;
+  assistantId: string;
+  kind: DesktopScreenKind;
+  name?: string;
+  purpose?: string;
+  loginIsolation: DesktopLoginIsolation;
+  keepRunning?: boolean;
+  owner?: DesktopScreenOwner;
+  instanceId?: string;
+  proxy?: DesktopScreenProxyInfo;
+  timezone?: string;
+  lang?: string;
+  createdAt?: Iso;
+}
+
+export interface DesktopScreen {
+  id: string;
+  running: boolean;
+  browserRunning: boolean;
+  viewers: number;
+  lastActiveAt: string | null;
+  isolated?: boolean;
+  ephemeral?: boolean;
+  keepRunning?: boolean;
+  proxy?: Pick<DesktopScreenProxyInfo, "protocol" | "host" | "port" | "hasAuth">;
+  timezone?: string;
+  lang?: string;
+  managedAppsRunning?: number;
+  managedAppsTotal?: number;
+  managedAppNames?: string[];
+}
+
+export interface DesktopScreenKeepRunningResult {
+  screenId: string;
+  keepRunning: boolean;
+}
+
+export type DesktopAppRestartPolicy = "on-failure" | "always" | "never";
+export type DesktopAppStatus = "running" | "restarting" | "stopped" | "failed";
+
+export interface DesktopAppLogLine {
+  at: Iso;
+  stream: "stdout" | "stderr";
+  text: string;
+}
+
+export interface DesktopAppSummary {
+  id: string;
+  name: string;
+  screenId: string;
+  command: string;
+  cwd: string;
+  autostart: boolean;
+  restartPolicy: DesktopAppRestartPolicy;
+  desiredState: "running" | "stopped";
+  status: DesktopAppStatus;
+  pid: number | null;
+  startedAt: Iso | null;
+  restartCount: number;
+  lastExitCode: number | null;
+  lastSignal: string | null;
+  lastError: string | null;
+  createdAt: Iso;
+  updatedAt: Iso;
+}
+
 export interface DesktopScreenUser { assistantId: string; jobId?: string; place: Place }
-/** GET /api/desktop/screens：助手到屏幕的对应固定，connected 是 Hob 当刻有没有连着 desktopd。 */
+
+/** GET /api/desktop/screens：返回运行态快照、主屏映射与全量屏幕元数据，connected 是 Hob 当刻有没有连着 desktopd。 */
 export interface DesktopScreensView {
   screens: DesktopScreen[];
   profiles: Record<string, string>;
+  catalog: DesktopScreenMeta[];
   users?: Record<string, DesktopScreenUser[]>;
   connected: boolean;
+  maxScreens?: number;
+  capabilities?: string[];
 }
-export type DesktopTestResult = { ok: true; health: { version: string; display: { width: number; height: number }; screens: DesktopScreen[] } } | { ok: false; error: string };
+
+export interface JobDesktopConfig {
+  mode: "primary" | "ephemeral" | "named";
+  screenId?: string;
+  loginIsolation?: DesktopLoginIsolation;
+  proxy?: DesktopScreenProxyInfo;
+  timezone?: string;
+  lang?: string;
+  destroyedAt?: Iso;
+}
+
+export type DesktopTestResult =
+  | {
+      ok: true;
+      health: {
+        version: string;
+        display: { width: number; height: number };
+        screens: DesktopScreen[];
+        maxScreens?: number;
+        capabilities?: string[];
+      };
+    }
+  | { ok: false; error: string };
 
 export interface SettingsFile {
   revision: number;
@@ -2242,7 +2428,15 @@ export type HobEvent =
   | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
-  | { type: "desktop-screens"; screens: DesktopScreen[]; users?: Record<string, DesktopScreenUser[]>; connected?: boolean }
+  | {
+      type: "desktop-screens";
+      screens: DesktopScreen[];
+      catalog?: DesktopScreenMeta[];
+      users?: Record<string, DesktopScreenUser[]>;
+      connected?: boolean;
+      maxScreens?: number;
+      capabilities?: string[];
+    }
   | ({ type: "page-live" } & PageLive)
   | { type: "assistant"; assistant: AssistantSummary } // 新建或变化
   | { type: "assistant_removed"; id: string }

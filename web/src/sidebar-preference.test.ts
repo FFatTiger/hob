@@ -5,6 +5,12 @@ afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 it("收起右栏退出云桌面展开和页面栈，再展开回到首页", async () => {
   const storage = new Map<string, string>();
   vi.stubGlobal("location", { search: "", hash: "" });
+  vi.stubGlobal("window", {
+    matchMedia: () => ({ matches: false, addEventListener: () => undefined }),
+    innerWidth: 1440,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  });
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
   const store = await import("./store.ts");
   store.showNowWide();
@@ -19,6 +25,12 @@ it("收起右栏退出云桌面展开和页面栈，再展开回到首页", asyn
 it("左栏偏好保存、恢复并保留其他界面偏好", async () => {
   const storage = new Map([["hob.ui", JSON.stringify({ other: 42 })]]);
   vi.stubGlobal("location", { search: "", hash: "" });
+  vi.stubGlobal("window", {
+    matchMedia: () => ({ matches: false, addEventListener: () => undefined }),
+    innerWidth: 1440,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  });
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
   const first = await import("./store.ts");
   expect(first.getState().sideCollapsed).toBe(false);

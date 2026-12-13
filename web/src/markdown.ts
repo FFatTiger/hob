@@ -1,4 +1,5 @@
 // 对话里的 markdown 渲染；原始 HTML 不进入 DOM。
+import { badgeToneName, parseAttrs } from "../../shared/inline-cards.ts";
 import { t } from "../../shared/i18n.ts";
 import { isMentionNameContinuation, isMentionPrefixBoundary } from "../../shared/mention.ts";
 import { Marked } from "marked";
@@ -89,8 +90,61 @@ function hasBareCjk(source: string): boolean {
   return CJK_RE.test(stripped);
 }
 
+const SAFE_IMAGE_SRC = /^https:\/\/\S+$/i;
+
+const BADGE_ATTRS = '(?:\\s+((?:"[^"]*"|\'[^\']*\'|[^<>"\'])*?))?';
+const SELF_CLOSING_BADGE_RE = new RegExp(`^<badge${BADGE_ATTRS}\\s*\\/>`);
+const SELF_CLOSING_BADGE_LINE_RE = new RegExp(`^[ \\t]*(<badge${BADGE_ATTRS}\\s*\\/>)[ \\t]*(?:\\n|$)`);
+const PAIRED_BADGE_RE = new RegExp(`^<badge${BADGE_ATTRS}\\s*>([\\s\\S]*?)<\\/badge>`);
+
+function matchSelfClosingBadge(src: string): { raw: string; text: string; tone: string } | null {
+  const m = SELF_CLOSING_BADGE_RE.exec(src);
+  if (!m) return null;
+  const attrs = parseAttrs(m[1] ?? "");
+  const text = typeof attrs.text === "string" ? attrs.text.trim() : "";
+  if (!text) return null;
+  return { raw: m[0], text, tone: badgeToneName(typeof attrs.tone === "string" ? attrs.tone : undefined) };
+}
+
+function matchPairedBadge(src: string): { raw: string; text: string; tone: string } | null {
+  // 先排除自闭合开头，避免吃掉 <badge text="甲"/> 一直吞到后面的 </badge>
+  if (SELF_CLOSING_BADGE_RE.test(src)) return null;
+  const m = PAIRED_BADGE_RE.exec(src);
+  if (!m) return null;
+  const body = m[2] ?? "";
+  if (/<badge(?=[\s/>])/.test(body)) return null;
+  const attrs = parseAttrs(m[1] ?? "");
+  const text = body.trim() || (typeof attrs.text === "string" ? attrs.text.trim() : "");
+  if (!text) return null;
+  return { raw: m[0], text, tone: badgeToneName(typeof attrs.tone === "string" ? attrs.tone : undefined) };
+}
+
 const markdown = new Marked({
   extensions: [
+    {
+      // 单独一行的自闭合 `<badge text="…"/>` 会被 CommonMark 的 HTML 块规则截走，提前接住按段落里的徽标渲染
+      name: "cardBadgeBlock", level: "block",
+      start(src) { return src.search(/^[ \t]*<badge(?=[\s/>])/m); },
+      tokenizer(src) {
+        const line = SELF_CLOSING_BADGE_LINE_RE.exec(src);
+        if (!line) return;
+        const badge = matchSelfClosingBadge(line[1]!);
+        if (!badge) return;
+        return { type: "cardBadgeBlock", raw: line[0], text: badge.text, tone: badge.tone };
+      },
+      renderer(token) { return `<p><span class="hc-badge hc-badge-${token.tone}">${escapeHtml(String(token.text))}</span></p>\n`; },
+    },
+    {
+      // 卡片里写在行内的 `<badge text="…"/>` 或 `<badge tone="…">词</badge>`：先认自闭合，成对规则不吃自闭合开头
+      name: "cardBadge", level: "inline",
+      start(src) { return src.search(/<badge(?=[\s/>])/); },
+      tokenizer(src) {
+        const badge = matchSelfClosingBadge(src) ?? matchPairedBadge(src);
+        if (!badge) return;
+        return { type: "cardBadge", raw: badge.raw, text: badge.text, tone: badge.tone };
+      },
+      renderer(token) { return `<span class="hc-badge hc-badge-${token.tone}">${escapeHtml(String(token.text))}</span>`; },
+    },
     {
       name: "displayMath", level: "block",
       start(src) { return src.search(/\$\$|\\\[/); },
@@ -120,6 +174,15 @@ const markdown = new Marked({
   ],
   renderer: {
     html(token) { return escapeHtml(token.text ?? ""); },
+    image(token) {
+      const href = (token.href ?? "").trim();
+      if (!SAFE_IMAGE_SRC.test(href)) {
+        const fallback = token.raw || (token.text ? `![${token.text}](${href})` : href);
+        return escapeHtml(fallback);
+      }
+      const title = token.title ? ` title="${escapeHtml(token.title)}"` : "";
+      return `<img src="${escapeHtml(href)}" alt="${escapeHtml(token.text ?? "")}"${title}>`;
+    },
     code(token) {
       const lang = token.lang?.trim().split(/\s+/)[0] ?? "";
       const head = lang ? `<div class="code-head">${escapeHtml(lang)}</div>` : "";

@@ -7,6 +7,7 @@ import { commandSummary } from "../../shared/command.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import type { JobStep } from "../../shared/types.ts";
 import { showPath } from "./text.ts";
+import { desktopActionLabel, desktopScreenshotLabel, desktopWindowLabel } from "./desktop-windows.ts";
 
 /** 沉淀技能那一轮发给任务的话的开头：任务详情里这句显示成「沉淀技能」。 */
 export const SEDIMENT_PROMPT_HEAD = "回顾刚才的过程，看看有没有能复用的做法。这类事以后还会再做的，把做法写成技能";
@@ -67,6 +68,29 @@ export function toolArgs(name: string, raw: Record<string, unknown>, cwd = "", r
   switch (name) {
     case "bash":
       return { command: String(raw.command ?? "") };
+    case "desktop_exec":
+      return {
+        command: String(raw.command ?? ""),
+        ...(raw.cwd !== undefined ? { cwd: String(raw.cwd) } : {}),
+        ...(raw.timeout !== undefined ? { timeout: raw.timeout } : {}),
+      };
+    case "desktop_app": {
+      const envObj = raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
+        ? Object.keys(raw.env as Record<string, unknown>)
+        : undefined;
+      return {
+        ...(raw.action !== undefined ? { action: String(raw.action) } : {}),
+        ...(raw.id !== undefined ? { id: String(raw.id) } : {}),
+        ...(raw.name !== undefined ? { name: String(raw.name) } : {}),
+        ...(raw.command !== undefined ? { command: String(raw.command) } : {}),
+        ...(raw.cwd !== undefined ? { cwd: String(raw.cwd) } : {}),
+        ...(raw.screen_id !== undefined ? { screen_id: String(raw.screen_id) } : {}),
+        ...(raw.autostart !== undefined ? { autostart: raw.autostart } : {}),
+        ...(raw.restart !== undefined ? { restart: raw.restart } : {}),
+        ...(raw.lines !== undefined ? { lines: raw.lines } : {}),
+        ...(envObj && envObj.length ? { envKeys: envObj } : {}),
+      };
+    }
     case "read":
       return {
         path,
@@ -161,6 +185,57 @@ function mcpToolDisplay(name: string, mcpServers: Record<string, string> | undef
   return `${server} · ${tool}`;
 }
 
+function desktopFileTargetName(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim().replace(/[/\\]+$/, "");
+  if (!trimmed) return "";
+  const leaf = trimmed.split(/[/\\]/).filter(Boolean).pop() ?? "";
+  return oneLine(leaf, 60);
+}
+
+/** 识别 desktop_files 工具的活动标签（供任务过程与对话正在做共用）。 */
+export function desktopFilesLabel(args: Record<string, unknown>): string {
+  const action = typeof args.action === "string" ? args.action.trim() : "";
+  switch (action) {
+    case "list":
+      return t("桌面 · 列出文件");
+    case "push": {
+      const name = desktopFileTargetName(args.local_path) || desktopFileTargetName(args.remote_path);
+      return name ? t("桌面 · 上传 {name}", { name }) : t("桌面 · 上传文件");
+    }
+    case "pull": {
+      const name = desktopFileTargetName(args.remote_path) || desktopFileTargetName(args.local_path);
+      return name ? t("桌面 · 拉取 {name}", { name }) : t("桌面 · 拉取文件");
+    }
+    case "delete":
+      return t("桌面 · 删除文件");
+    default:
+      return t("桌面 · 文件操作");
+  }
+}
+
+/** 识别 desktop_screen 工具的活动标签（供任务过程与对话正在做共用）。 */
+export function desktopScreenLabel(args: Record<string, unknown>): string {
+  const action = typeof args.action === "string" ? args.action.trim() : "";
+  switch (action) {
+    case "list":
+      return t("桌面 · 查看屏幕");
+    case "create": {
+      const name = typeof args.name === "string" ? oneLine(args.name, 40) : "";
+      if (name) return t("桌面 · 创建屏幕 {name}", { name });
+      return args.kind === "named" ? t("桌面 · 创建长期屏幕") : t("桌面 · 创建临时屏幕");
+    }
+    case "use":
+      return args.screen_id === "primary" ? t("桌面 · 切回主屏") : t("桌面 · 切换屏幕");
+    case "update":
+      return t("桌面 · 更新屏幕");
+    case "close":
+      return t("桌面 · 关闭屏幕");
+    default:
+      return t("桌面 · 屏幕管理");
+  }
+}
+
 /** 一行中文：「运行 `npm test`」「修改 server/src/jobs.ts」「读取 README.md」。 */
 export function toolTitle(
   name: string,
@@ -198,12 +273,23 @@ export function toolTitle(
     case "browser_press": return t("浏览器 · 按键");
     case "browser_back": return t("浏览器 · 返回");
     case "browser_screenshot": return t("浏览器 · 截图");
-    case "desktop_screenshot": return t("桌面 · 截图");
-    case "desktop_action": {
-      const names: Record<string, string> = { click: "点击", move: "移动", drag: "拖动", type: "输入", key: "按键", scroll: "滚动", wait: "等待" };
-      const first = Array.isArray(args.actions) ? args.actions[0] as { type?: string } | undefined : undefined;
-      return `${t("桌面 · {action}", { action: names[first?.type ?? ""] ?? "操作" })}`;
+    case "desktop_screenshot": return desktopScreenshotLabel(args);
+    case "desktop_exec": return `${t("桌面 · 运行")} ${tick(commandSummary(String(args.command ?? "")))}`;
+    case "desktop_action": return desktopActionLabel(args);
+    case "desktop_window": return desktopWindowLabel(args);
+    case "desktop_app": {
+      const action = typeof args.action === "string" ? args.action : "";
+      const target = oneLine(String(args.name ?? args.id ?? ""), 60);
+      const label = action === "start" ? t("启动桌面应用")
+        : action === "stop" ? t("停止桌面应用")
+        : action === "restart" ? t("重启桌面应用")
+        : action === "remove" ? t("移除桌面应用")
+        : action === "logs" ? t("查看桌面应用日志")
+        : t("查看桌面应用");
+      return target ? t("{label}：{text}", { label, text: target }) : label;
     }
+    case "desktop_files": return desktopFilesLabel(args);
+    case "desktop_screen": return desktopScreenLabel(args);
     case "tool_search": return t("搜索可用工具：{query}", { query: oneLine(String(args.query ?? ""), 60) });
     case "list_mcp_resources": return t("列出 MCP 资源");
     case "list_mcp_resource_templates": return t("列出 MCP 资源模板");

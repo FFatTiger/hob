@@ -11,6 +11,7 @@ import { applyPendingRestore, checkHobRunning, formatHobRunningStartupError } fr
 import { prepareHome } from "./layout.ts";
 import { memoryRegistry } from "./memory/registry.ts";
 import { ensurePlaywrightCli } from "./playwright-cli.ts";
+import { ensureUserToolsDirs } from "./user-tools.ts";
 
 /** 从本机导入时要读的目录（只记路径，不记密钥）。 */
 export interface LocalConfigDirs {
@@ -91,6 +92,12 @@ export function boot(): void {
   // 迁移要在设置引擎目录之前：engine / lore / memory 都在这次搬迁里换位置
   try {
     prepareHome(home);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
+  try {
+    ensureUserToolsDirs(home, process.env);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);

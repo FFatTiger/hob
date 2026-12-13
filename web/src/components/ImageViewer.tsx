@@ -1,17 +1,24 @@
-// 看大图：铺满屏幕。手机双指缩放、单指拖动、双击放大、单击关闭；
+// 看大图：铺满屏幕。手机双指缩放（超出范围有阻力）、单指拖动（拖到边有阻力，松手带着速度滑一段）、双击放大、单击关闭；
 // 电脑滚轮上下看、触控板捏合或 Ctrl/⌘+滚轮缩放、拖动、双击放大、点空白处关闭；底部按钮和 + - 0 键缩放。
+// 动画播到一半再按住，从屏幕上此刻的位置接着跟手，不先跳到起点或终点。
 import { t } from "../../../shared/i18n.ts";
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
 import { Icon } from "../icons.tsx";
+import { VelocityTracker, glideMs, prefersReducedMotion, project, rubberClamp, rubberband, unrubberClamp, unrubberband, type Point } from "../motion.ts";
 
 export type View = { s: number; x: number; y: number };
 export type Size = { w: number; h: number };
-type Point = { x: number; y: number };
 
 /** 铺开时四周留的空。 */
 const GAP = 16;
 /** 两次点击算双击的间隔。 */
 const DOUBLE_TAP_MS = 280;
+/** 松手速度低于这个（px/s）就不滑，只回到范围内。 */
+const MIN_GLIDE = 50;
+/** 没速度时回到范围内用多久；带速度滑过去最短也这么久。 */
+const SETTLE_MS = 300;
+/** 双击和按钮缩放用多久（和 --t-slow 一样）。 */
+const ZOOM_MS = 240;
 
 /** 刚打开时的大小：整张放进屏幕，小图最多放大 2 倍；特别长的图（整页截图）按宽度铺开，从顶上往下看。 */
 export function fitScale(img: Size, area: Size): number {
@@ -30,18 +37,53 @@ export function imageStyle(img: Size, view: View): { width: number; height: numb
 }
 
 /** 放大的上限：原图的 2 倍，或者铺开大小的 4 倍，取大的。 */
-function maxScale(fit: number): number {
+export function maxScale(fit: number): number {
   return Math.max(fit * 4, 2);
+}
+
+/** 这一级缩放下图能放的位置：图比屏幕小的方向只有居中一个位置，比屏幕大的方向不许拖出空白。 */
+function limits(s: number, length: number, room: number): [number, number] {
+  const scaled = length * s;
+  return scaled <= room ? [(room - scaled) / 2, (room - scaled) / 2] : [room - scaled, 0];
 }
 
 /** 图比屏幕小的方向居中，比屏幕大的方向不许拖出空白。 */
 export function clampView(view: View, img: Size, area: Size): View {
   const axis = (pos: number, length: number, room: number) => {
-    const scaled = length * view.s;
-    if (scaled <= room) return (room - scaled) / 2;
-    return Math.min(0, Math.max(room - scaled, pos));
+    const [min, max] = limits(view.s, length, room);
+    return Math.min(max, Math.max(min, pos));
   };
   return { s: view.s, x: axis(view.x, img.w, area.w), y: axis(view.y, img.h, area.h) };
+}
+
+/** 回到范围内：缩放夹在铺开和上限之间，位置夹进边界。松手、按钮、滚轮都停在这儿。 */
+export function settleView(next: View, img: Size, area: Size): View {
+  const fit = fitScale(img, area);
+  return clampView({ ...next, s: Math.min(maxScale(fit), Math.max(fit, next.s)) }, img, area);
+}
+
+/** 手指带着的位置（raw）：界内 1:1，越过边界和缩放范围的部分用橡皮筋，越往外越拖不动。 */
+export function rubberView(raw: View, img: Size, area: Size, fit: number): View {
+  const s = rubberClamp(raw.s, fit, maxScale(fit), fit);
+  const [x0, x1] = limits(s, img.w, area.w);
+  const [y0, y1] = limits(s, img.h, area.h);
+  return { s, x: rubberClamp(raw.x, x0, x1, area.w), y: rubberClamp(raw.y, y0, y1, area.h) };
+}
+
+/** rubberView 的逆：屏幕上显示的是这个，手指其实在哪儿。接着抓一个还没弹回来的图时从这儿起算。 */
+function unrubberView(shown: View, img: Size, area: Size, fit: number): View {
+  const max = maxScale(fit);
+  const [x0, x1] = limits(shown.s, img.w, area.w);
+  const [y0, y1] = limits(shown.s, img.h, area.h);
+  return { s: unrubberClamp(shown.s, fit, max, fit), x: unrubberClamp(shown.x, x0, x1, area.w), y: unrubberClamp(shown.y, y0, y1, area.h) };
+}
+
+/** 屏幕上此刻的位置：过渡播到一半时状态里是终点，这里读到的是中途的值。 */
+function onScreen(el: HTMLImageElement, fallback: View): View {
+  const transform = getComputedStyle(el).transform;
+  if (!transform || transform === "none") return fallback;
+  const m = new DOMMatrix(transform);
+  return { s: m.a, x: m.e, y: m.f };
 }
 
 /** 以屏幕上的 point 为中心缩放到 s。 */
@@ -52,12 +94,18 @@ function zoomAround(view: View, s: number, point: Point): View {
 
 export function ImageViewer({ src, thumb, download, name, onClose }: { src: string; thumb?: string; download?: string; name: string; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
   const [img, setImg] = useState<Size | null>(null);
   const [failed, setFailed] = useState(false);
   const [view, setView] = useState<View | null>(null);
-  const [animate, setAnimate] = useState(false);
+  /** 过渡要多久；null 是不过渡（跟手） */
+  const [animMs, setAnimMs] = useState<number | null>(null);
+  /** 屏幕上现在的位置：松手、再按住时从这儿算，不等 React 把最后一帧渲染出来 */
+  const shown = useRef<View | null>(null);
   const pointers = useRef(new Map<number, Point>());
+  /** 手势：start 是手指按住时图在哪儿（没经过橡皮筋的），from 是按下的点 */
   const gesture = useRef<{ start: View; from: Point; dist: number; moved: boolean; pinched: boolean } | null>(null);
+  const velocity = useRef(new VelocityTracker());
   const lastTap = useRef<{ at: number; point: Point } | null>(null);
   const closeTimer = useRef<number | undefined>(undefined);
   const lastType = useRef("mouse");
@@ -67,37 +115,43 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
   const area = useCallback((): Size => ({ w: box.current?.clientWidth ?? window.innerWidth, h: box.current?.clientHeight ?? window.innerHeight }), []);
   const fit = img ? fitScale(img, area()) : 1;
 
+  /** 把位置画到屏幕上；ms 为 null 时不过渡。 */
+  const show = useCallback((next: View, ms: number | null) => {
+    shown.current = next;
+    setAnimMs(ms);
+    setView(next);
+  }, []);
+
+  const settle = useCallback((next: View, ms: number | null) => {
+    if (!img) return;
+    show(settleView(next, img, area()), ms);
+  }, [img, area, show]);
+
   const reset = useCallback((animated = false) => {
     if (!img) return;
     const a = area();
-    const s = fitScale(img, a);
     // 长图从顶上开始看，其余居中
-    setAnimate(animated);
-    setView(clampView({ s, x: 0, y: 0 }, img, a));
-  }, [img, area]);
+    settle(clampView({ s: fitScale(img, a), x: 0, y: 0 }, img, a), animated ? ZOOM_MS : null);
+  }, [img, area, settle]);
 
   useEffect(() => reset(), [reset]);
 
-  const set = useCallback((next: View, animated: boolean) => {
-    if (!img) return;
-    setAnimate(animated);
-    setView(clampView(next, img, area()));
-  }, [img, area]);
-
   /** 以 point 为中心缩放，大小限制在铺开和上限之间。 */
-  const zoomTo = useCallback((from: View, s: number, point: Point) => zoomAround(from, Math.min(maxScale(fit), Math.max(fit, s)), point), [fit]);
+  const zoomTo = useCallback((from: View, s: number, point: Point) => {
+    settle(zoomAround(from, Math.min(maxScale(fit), Math.max(fit, s)), point), ZOOM_MS);
+  }, [fit, settle]);
 
   /** 双击：没放大就放大到原图大小（至少两倍），放大了就回到铺开。 */
   const toggleAt = useCallback((point: Point) => {
     if (!view || !img) return;
     if (view.s > fit * 1.05) return reset(true);
-    set(zoomTo(view, Math.max(fit * 2, 1), point), true);
-  }, [view, img, fit, reset, set, zoomTo]);
+    zoomTo(view, Math.max(fit * 2, 1), point);
+  }, [view, img, fit, reset, zoomTo]);
 
   const zoomBy = useCallback((factor: number) => {
     if (!view) return;
-    set(zoomTo(view, view.s * factor, { x: area().w / 2, y: area().h / 2 }), true);
-  }, [view, set, area, zoomTo]);
+    zoomTo(view, view.s * factor, { x: area().w / 2, y: area().h / 2 });
+  }, [view, area, zoomTo]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -127,19 +181,20 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      if (!view) return;
+      const now = shown.current;
+      if (!now || !img) return;
       const rect = el.getBoundingClientRect();
       if (event.ctrlKey || event.metaKey) {
         // 触控板捏合在浏览器里就是带 ctrlKey 的滚轮
         const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-        set(zoomTo(view, view.s * Math.exp(-event.deltaY * 0.01), point), false);
+        settle(zoomAround(now, now.s * Math.exp(-event.deltaY * 0.01), point), null);
       } else {
-        set({ s: view.s, x: view.x - event.deltaX, y: view.y - event.deltaY }, false);
+        settle({ s: now.s, x: now.x - event.deltaX, y: now.y - event.deltaY }, null);
       }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [view, set, zoomTo]);
+  }, [img, settle]);
 
   const local = (event: ReactPointerEvent): Point => {
     const rect = box.current!.getBoundingClientRect();
@@ -152,35 +207,41 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
     return { mid: { x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 }, dist: Math.hypot(a!.x - b!.x, a!.y - b!.y) };
   };
 
-  /** 手指数变了：从现在的位置重新算起，不跳。 */
-  const restart = (pinched: boolean) => {
-    if (!view || pointers.current.size === 0) return (gesture.current = null);
+  /** 手指数变了：从屏幕上现在的位置重新算起，不跳。 */
+  const restart = (pinched: boolean, start: View) => {
+    if (!img || pointers.current.size === 0) return (gesture.current = null);
     const moved = gesture.current?.moved ?? false;
+    const raw = unrubberView(start, img, area(), fit);
     if (pointers.current.size >= 2) {
       const { mid, dist } = pair();
-      gesture.current = { start: view, from: mid, dist, moved: true, pinched: true };
+      gesture.current = { start: raw, from: mid, dist, moved: true, pinched: true };
     } else {
-      gesture.current = { start: view, from: [...pointers.current.values()][0]!, dist: 0, moved, pinched };
+      gesture.current = { start: raw, from: [...pointers.current.values()][0]!, dist: 0, moved, pinched };
     }
   };
 
   const onPointerDown = (event: ReactPointerEvent) => {
-    if (!view) return;
+    if (!view || !img) return;
     lastType.current = event.pointerType;
     if (pointers.current.size === 0) downOnImage.current = (event.target as HTMLElement).tagName === "IMG";
+    // 过渡播到一半按住：先把屏幕上的位置读回来写死（关掉过渡），再从这儿跟手
+    const live = image.current ? onScreen(image.current, shown.current ?? view) : shown.current ?? view;
+    show(live, null);
+    velocity.current.reset();
     box.current!.setPointerCapture(event.pointerId);
     pointers.current.set(event.pointerId, local(event));
-    restart(gesture.current?.pinched ?? false);
+    restart(gesture.current?.pinched ?? false, live);
   };
 
   const onPointerMove = (event: ReactPointerEvent) => {
     if (!pointers.current.has(event.pointerId) || !gesture.current || !img) return;
     pointers.current.set(event.pointerId, local(event));
+    velocity.current.add(event.timeStamp, event.clientX, event.clientY);
     const g = gesture.current;
     if (pointers.current.size >= 2) {
       const { mid, dist } = pair();
-      const zoomed = zoomTo(g.start, g.start.s * (dist / g.dist), g.from);
-      set({ s: zoomed.s, x: zoomed.x + mid.x - g.from.x, y: zoomed.y + mid.y - g.from.y }, false);
+      const zoomed = zoomAround(g.start, g.start.s * (dist / g.dist), g.from);
+      show(rubberView({ s: zoomed.s, x: zoomed.x + mid.x - g.from.x, y: zoomed.y + mid.y - g.from.y }, img, area(), fit), null);
       return;
     }
     const point = local(event);
@@ -188,20 +249,33 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
     const dy = point.y - g.from.y;
     if (!g.moved && Math.hypot(dx, dy) < 6) return;
     g.moved = true;
-    set({ s: g.start.s, x: g.start.x + dx, y: g.start.y + dy }, false);
+    show(rubberView({ s: g.start.s, x: g.start.x + dx, y: g.start.y + dy }, img, area(), fit), null);
   };
 
   const onPointerUp = (event: ReactPointerEvent) => {
     if (!pointers.current.delete(event.pointerId)) return;
     const g = gesture.current;
-    if (pointers.current.size > 0) return restart(true);
+    const now = shown.current ?? view;
+    if (!now || !img) return;
+    if (pointers.current.size > 0) return restart(true, now);
     gesture.current = null;
-    if (!g || g.moved || g.pinched || event.type === "pointercancel") return;
+    const v = event.type === "pointercancel" ? null : velocity.current.velocity(event.timeStamp);
+    velocity.current.reset();
+    if (g && (g.moved || g.pinched)) {
+      // 松手：有速度就按投影滑一段再停（终点夹进范围），没速度只回到范围内。减弱动态效果时直接落位。
+      const speed = v ? Math.hypot(v.x, v.y) : 0;
+      const still = prefersReducedMotion();
+      if (v && speed >= MIN_GLIDE && !still) {
+        const target = settleView({ s: now.s, x: now.x + project(v.x), y: now.y + project(v.y) }, img, area());
+        return show(target, glideMs(Math.hypot(target.x - now.x, target.y - now.y), speed, SETTLE_MS));
+      }
+      return settle(now, still ? null : SETTLE_MS);
+    }
     const point = local(event);
     if (event.pointerType === "mouse") {
-      // 电脑：点空白处关闭，点图不动（双击交给 onDoubleClick）
-      if (!downOnImage.current) onClose();
-      return;
+      // 电脑：点空白处关闭，点图不动（双击交给 onDoubleClick）；滑到一半点了一下，接着滑完
+      if (!downOnImage.current) return onClose();
+      return settle(now, SETTLE_MS);
     }
     // 手机：单击关闭，双击放大；单击要等一下看是不是双击
     const last = lastTap.current;
@@ -244,11 +318,12 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
         src={src}
         alt={name}
         draggable={false}
+        ref={image}
         // 没写宽高的 svg 有的浏览器报 0：按 300×150（浏览器的默认尺寸）算
         onLoad={(event) => setImg({ w: event.currentTarget.naturalWidth || 300, h: event.currentTarget.naturalHeight || 150 })}
         onError={() => setFailed(true)}
-        className={animate ? "iv-img iv-anim" : "iv-img"}
-        style={img && view ? imageStyle(img, view) : { visibility: "hidden" }}
+        className="iv-img"
+        style={img && view ? { ...imageStyle(img, view), transition: animMs === null ? undefined : `transform ${animMs}ms var(--ease-in)` } : { visibility: "hidden" }}
       />
       {!img && !failed ? (
         <div className="iv-wait">

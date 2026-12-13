@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { feedSettings } from "../../shared/feed.ts";
 import type { Assistant, FeedWatchKind } from "../../shared/types.ts";
 import { WebSearch } from "../src/search.ts";
+import { createApp } from "../src/http.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
 
 function withFeed(hob: TestHob, feed: Partial<{ enabled: boolean; dailyLimit: number }>): void {
@@ -723,6 +724,123 @@ describe("关注项巡查失败原因", () => {
       hob.close();
       await new Promise<void>((resolve) => dropServer.close(() => resolve()));
       await new Promise<void>((resolve) => notFoundServer.close(() => resolve()));
+    }
+  });
+});
+
+describe("取消关注与防加回", () => {
+  it("删除接口删掉一项，撤销放回原位且巡查状态不丢；不存在时返回 404", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => feedResponse(rss([{ title: "1.0 发布", link: "https://example.test/1", guid: "v1" }]))));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const start = new Date("2026-12-03T12:00:00Z");
+      hob.runtime.feed.setWatch("hob", [
+        { kind: "rss", target: "https://example.test/a.xml", why: "第一项" },
+        { kind: "rss", target: "https://example.test/b.xml", why: "第二项" },
+        { kind: "rss", target: "https://example.test/c.xml", why: "第三项" },
+      ], start);
+      await hob.runtime.feed.patrol(start);
+      const beforeSecond = hob.runtime.feed.watchItems("hob")[1]!;
+      expect(beforeSecond.seen).toEqual(["v1"]);
+      expect(beforeSecond.checkedAt).toBe(start.toISOString());
+
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+
+      const delMissing = await app.request("/api/feed/watch/hob/w-missing", { method: "DELETE", headers: { cookie } });
+      expect(delMissing.status).toBe(404);
+
+      const delRes = await app.request(`/api/feed/watch/hob/${beforeSecond.id}`, { method: "DELETE", headers: { cookie } });
+      expect(delRes.status).toBe(200);
+      const afterDel = await delRes.json() as { groups: { assistantId: string; items: { id: string; target: string }[] }[] };
+      expect(afterDel.groups[0]!.items.map((item) => item.target)).toEqual([
+        "https://example.test/a.xml",
+        "https://example.test/c.xml",
+      ]);
+
+      const restoreRes = await app.request(`/api/feed/watch/hob/${beforeSecond.id}/restore`, { method: "POST", headers: { cookie } });
+      expect(restoreRes.status).toBe(200);
+      const afterRestore = await restoreRes.json() as { groups: { assistantId: string; items: { id: string; target: string }[] }[] };
+      expect(afterRestore.groups[0]!.items.map((item) => item.target)).toEqual([
+        "https://example.test/a.xml",
+        "https://example.test/b.xml",
+        "https://example.test/c.xml",
+      ]);
+      const restoredState = hob.runtime.feed.watchItems("hob")[1]!;
+      expect(restoredState.id).toBe(beforeSecond.id);
+      expect(restoredState.checkedAt).toBe(beforeSecond.checkedAt);
+      expect(restoredState.seen).toEqual(["v1"]);
+      expect(hob.runtime.feed.dismissedWatchTargets("hob")).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("用户取消过的目标 set_watch 再加时拒绝，带上 restore 参数时放行，且按助手隔离", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const base = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...base, id: "dev", name: "开发助手", duty: "代码", primary: false, pinned: false, hidden: false });
+
+      const t1 = new Date("2026-12-03T12:00:00Z"); // 20:00 Asia/Shanghai
+      hob.runtime.feed.setWatch("hob", [
+        { kind: "github", target: "acme/tool", why: "用户之前提过" },
+        { kind: "search", target: "绿道 进度", why: "用户在等规划" },
+      ], t1);
+      const firstId = hob.runtime.feed.watchItems("hob")[0]!.id;
+      const t2 = new Date("2026-12-04T02:00:00Z"); // 2026-12-04 Asia/Shanghai
+      expect(hob.runtime.feed.removeWatchItem("hob", firstId, t2)).toBeDefined();
+
+      // 另一个助手不受影响
+      const otherAssistant = hob.runtime.feed.setWatch("dev", [
+        { kind: "github", target: "acme/tool", why: "开发助手自己需要盯" },
+      ], t2);
+      expect(otherAssistant.ok).toBe(true);
+
+      // set_watch 工具不带 restore 时拒绝
+      const tool = hob.runtime.feed.setWatchTool("hob");
+      const rejected = await tool.execute("w1", {
+        items: [
+          { kind: "search", target: "绿道 进度", why: "用户在等规划" },
+          { kind: "github", target: "ACME/TOOL", why: "重新加回" },
+        ],
+      }, undefined as never, undefined as never, undefined as never) as { content: { text: string }[]; isError?: boolean };
+      expect(rejected.isError).toBe(true);
+      expect(rejected.content[0]!.text).toContain("用户在正在关注页取消过它（2026-12-04）");
+      expect(hob.runtime.feed.watchItems("hob").map((item) => item.target)).toEqual(["绿道 进度"]);
+
+      // 带上 restore 参数时放行并清掉已取消记录
+      const allowed = await tool.execute("w2", {
+        items: [
+          { kind: "search", target: "绿道 进度", why: "用户在等规划" },
+          { kind: "github", target: "acme/tool", why: "用户在对话里明确说重新关注" },
+        ],
+        restore: ["acme/tool"],
+      }, undefined as never, undefined as never, undefined as never) as { content: { text: string }[]; isError?: boolean };
+      expect(allowed.isError).toBeUndefined();
+      expect(hob.runtime.feed.watchItems("hob").map((item) => item.target)).toEqual(["绿道 进度", "acme/tool"]);
+      expect(hob.runtime.feed.dismissedWatchTargets("hob")).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("每日一轮清单事实里列出用户取消过的目标", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const assistant = hob.runtime.store.assistant("hob")!;
+      const t1 = new Date("2026-12-05T04:00:00Z");
+      hob.runtime.feed.setWatch("hob", [{ kind: "github", target: "acme/self-repo", why: "用户自己的项目" }], t1);
+      const id = hob.runtime.feed.watchItems("hob")[0]!.id;
+      hob.runtime.feed.removeWatchItem("hob", id, t1);
+
+      const facts = hob.runtime.feed.factsText(assistant, new Date("2026-12-06T04:00:00Z"));
+      expect(facts).toContain("取消过关注");
+      expect(facts).toContain("[github] acme/self-repo");
+      expect(facts).toContain("2026-12-05");
+    } finally {
+      hob.close();
     }
   });
 });

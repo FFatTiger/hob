@@ -2,7 +2,7 @@
 import { t, tIn } from "../../../shared/i18n.ts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
+import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, FillLoginCandidate, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
 import { attachmentName, isImagePath } from "../../../shared/media.ts";
 import { plainText as plain } from "../../../shared/plain-text.ts";
 import { isRoutineDueNote } from "../../../shared/routine-note.ts";
@@ -15,13 +15,17 @@ import { ImageGenCard } from "./ImageGen.tsx";
 import { Brief } from "./Brief.tsx";
 import { spokenPreview, topicFace } from "../topics.ts";
 import { PhotoStack } from "./PhotoStack.tsx";
+import { HOLD_MS } from "./hold-menu.ts";
 import { ReplyInput } from "./ReplyInput.tsx";
+import { StopJobButton } from "./StopJobButton.tsx";
 import { Avatar } from "../sprites.tsx";
 import { Icon, type IconName } from "../icons.tsx";
 import { VirtualList, type VirtualRow, type VirtualViewportProps } from "./VirtualList.tsx";
 import { fileIcon } from "../file-icons.ts";
-import { flashItem, isFresh, useLeave } from "../motion.ts";
+import { flashItem, isFresh, prefersReducedMotion, useLeave } from "../motion.ts";
 import { copyText } from "../clipboard.ts";
+import { useDesktopScreens } from "../desktop-screens.ts";
+import { desktopCatalogOf } from "../panel-stack.ts";
 import {
   answer,
   createDraft,
@@ -55,18 +59,19 @@ import {
   shallow,
   switchLoginSelf,
   toggleStar,
-  stopJob,
   useAppSelect,
 } from "../store.ts";
 import { fmtDuration, fmtElapsed, fmtList, fmtWhen, isToday, needDivider } from "../util.ts";
 import { jobReason, jobRoundView } from "../steps.ts";
-import { actionsFor, menuPosition, moveSwipe, swipeReply, type SwipeState } from "../message-menu.ts";
+import { actionsFor, menuPosition, moveSwipe, swipeOffset, swipeReply, type SwipeState } from "../message-menu.ts";
 import { DELEGATION_STATUS, JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
 import { membersOf } from "./Groups.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
+import type { CardRecord } from "../../../shared/types.ts";
+import { cardNeedsRecord, cardRecordPlainText, inlineCardRecordMatches, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
 
 /* ---------------- markdown ---------------- */
 
@@ -136,11 +141,13 @@ function isStarredInState(
 
 const Tools = memo(function Tools({
   text,
+  getCopyText,
   itemId,
   menu = false,
   close,
 }: {
   text: string;
+  getCopyText?: () => string;
   itemId: string;
   menu?: boolean;
   close?: () => void;
@@ -159,7 +166,7 @@ const Tools = memo(function Tools({
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const copy = async () => {
-    if (!(await copyText(text))) {
+    if (!(await copyText(getCopyText ? getCopyText() : text))) {
       setNotice(t("复制失败：浏览器不允许写入剪贴板"));
       return;
     }
@@ -393,18 +400,7 @@ const JobCard = memo(function JobCard({ job: current, round, fresh, itemId }: { 
                 {t("补充要求")}
               </button>
             ) : null}
-            {running ? (
-              <button
-                className="hob-btn hob-btn-sm hob-btn-danger-quiet job-stop"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void stopJob(job.id);
-                }}
-              >
-                <Icon name="stop" size={14} />
-                {t("停止")}
-              </button>
-            ) : null}
+            {running ? <StopJobButton jobId={job.id} /> : null}
           </div>
         ) : null}
         {reply.mounted ? (
@@ -594,8 +590,99 @@ function passwordCharacterText(characters: string[]): string {
   return characters.map((character) => ({ lowercase: t("小写字母"), uppercase: t("大写字母"), numbers: t("数字"), symbols: t("符号") }[character] ?? character)).join(t("、"));
 }
 
+function useLoginScreenInfo(approval: Approval): { name: string; isolated: boolean; isolationText?: string } | null {
+  const desktop = useDesktopScreens();
+  const screenId = approval.login?.screenId;
+  if (!screenId) return null;
+  const meta = desktopCatalogOf(desktop).find((item) => item.id === screenId);
+  if (meta?.kind === "primary") return null;
+  if (!meta && desktop.profiles[approval.assistantId] === screenId) return null;
+  const name = meta?.kind === "named"
+    ? (meta.name || meta.id)
+    : meta?.kind === "ephemeral"
+      ? (meta.name ? t("临时 · {name}", { name: meta.name }) : t("临时屏幕"))
+      : screenId.startsWith("ep-")
+        ? t("临时屏幕")
+        : screenId;
+  const isolated = meta?.loginIsolation === "isolated";
+  const isolationText = meta ? (isolated ? t("独立登录") : t("共享登录")) : undefined;
+  return { name, isolated, isolationText };
+}
+
+function candidateHostOf(candidate: FillLoginCandidate): string {
+  for (const entry of candidate.uris) {
+    const uri = typeof entry === "string" ? entry : entry.uri;
+    if (!uri) continue;
+    try { return new URL(uri).host || uri; } catch { return uri; }
+  }
+  return "";
+}
+
+/** 兜底去重：同一个提供者的同一条凭据（provider:id）只留一条，历史已存卡片也能正确显示。 */
+function uniqueFillCandidates(candidates: FillLoginCandidate[]): FillLoginCandidate[] {
+  const seen = new Set<string>();
+  const unique: FillLoginCandidate[] = [];
+  for (const candidate of candidates) {
+    const key = `${candidate.provider}:${candidate.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(candidate);
+  }
+  return unique;
+}
+
+/**
+ * 多个候选账号时每行的主标题和补充说明：
+ * 用户名相同时带出条目名、文件夹和来源；若仍撞行再补保存的网址或条目编号后缀，避免两行一模一样。
+ */
+function formatFillCandidateRows(candidates: FillLoginCandidate[]): Array<{ candidate: FillLoginCandidate; id: string; primary: string; meta: string }> {
+  const userCounts = new Map<string, number>();
+  for (const candidate of candidates) {
+    const key = candidate.username.trim().toLowerCase();
+    userCounts.set(key, (userCounts.get(key) ?? 0) + 1);
+  }
+  const multiProviders = new Set(candidates.map((candidate) => candidate.provider)).size > 1;
+  const rows = candidates.map((candidate) => {
+    const primary = candidate.username.trim() || candidate.name.trim();
+    const sharedUser = (userCounts.get(candidate.username.trim().toLowerCase()) ?? 0) > 1;
+    const name = candidate.name.trim();
+    const folder = candidate.folder?.trim() ?? "";
+    const providerName = candidate.providerName.trim();
+    const parts: string[] = [];
+    if (sharedUser && name && name !== primary) parts.push(name);
+    if (folder) parts.push(folder);
+    if (sharedUser || multiProviders) {
+      if (providerName) parts.push(providerName);
+    }
+    return { candidate, id: `${candidate.provider}:${candidate.id}`, primary, parts };
+  });
+  const signature = (row: { primary: string; parts: string[] }) => `${row.primary}\0${row.parts.join(" · ")}`;
+  const countMap = (list: typeof rows) => {
+    const map = new Map<string, number>();
+    for (const row of list) {
+      const sig = signature(row);
+      map.set(sig, (map.get(sig) ?? 0) + 1);
+    }
+    return map;
+  };
+  const firstCounts = countMap(rows);
+  for (const row of rows) {
+    if ((firstCounts.get(signature(row)) ?? 0) <= 1) continue;
+    const host = candidateHostOf(row.candidate);
+    if (host && !row.parts.includes(host)) row.parts.push(host);
+  }
+  const secondCounts = countMap(rows);
+  for (const row of rows) {
+    if ((secondCounts.get(signature(row)) ?? 0) <= 1) continue;
+    const shortId = row.candidate.id.trim().slice(0, 6);
+    if (shortId) row.parts.push(`#${shortId}`);
+  }
+  return rows.map(({ candidate, id, primary, parts }) => ({ candidate, id, primary, meta: parts.join(" · ") }));
+}
+
 function FillNewPasswordCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
   const fill = approval.login!.fillNewPassword!;
+  const screenInfo = useLoginScreenInfo(approval);
   const [folder, setFolder] = useState(fill.folder ?? "");
   const pending = approval.status === "pending" && fill.state === "pending";
   const expired = approval.status === "expired";
@@ -614,9 +701,10 @@ function FillNewPasswordCard({ approval, fresh }: { approval: Approval; fresh: b
       </div>
       {approval.detail ? <div className="qs">{approval.detail}</div> : null}
       <div className="qfill-group">
-        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{websiteMatch}</span></div>
-        <div className="qfill-row"><span className="qfill-label">{t("用户名")}</span><span className="qfill-value">{fill.username}</span></div>
-        <div className="qfill-row"><span className="qfill-label">{t("密码")}</span><span className="qfill-value">{t("{provider} 生成", { provider: fill.providerName })}</span><span className="qfill-provider">{t("{length} 位 · {characters}", { length: fill.length, characters: passwordCharacterText(fill.characters) })}</span></div>
+        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><div className="qfill-main"><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{websiteMatch}</span></div></div>
+        {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
+        <div className="qfill-row"><span className="qfill-label">{t("用户名")}</span><div className="qfill-main"><span className="qfill-value">{fill.username}</span></div></div>
+        <div className="qfill-row"><span className="qfill-label">{t("密码")}</span><div className="qfill-main"><span className="qfill-value">{t("{provider} 生成", { provider: fill.providerName })}</span><span className="qfill-provider">{t("{length} 位 · {characters}", { length: fill.length, characters: passwordCharacterText(fill.characters) })}</span></div></div>
         {fill.mode === "register" ? <div className="qfill-row"><span className="qfill-label">{t("存到")}</span><span className="qfill-selectwrap"><select className="qfill-select" disabled={disabled} value={disabled ? (fill.folder ?? "") : folder} onChange={(event) => setFolder(event.target.value)}><option value="">{t("不放进文件夹")}</option>{fill.folders.map((item) => <option key={item} value={item}>{item}</option>)}</select><Icon name="down" size={13} /></span></div> : null}
       </div>
       {fill.state === "failed" ? <div className="qfill-result bad">{fill.result}</div> : done ? <div className="qfill-result"><Icon name="check" size={15} />{fill.result}</div> : fill.state === "rejected" ? <div className="qfill-result">{t("已拒绝")}</div> : null}
@@ -630,25 +718,45 @@ function FillNewPasswordCard({ approval, fresh }: { approval: Approval; fresh: b
 
 function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
   const fill = approval.login!.fillLogin!;
+  const candidates = uniqueFillCandidates(fill.candidates);
+  const screenInfo = useLoginScreenInfo(approval);
   // 先调完所有 hook 再按状态换成自己登录卡：同一张卡点了「我自己登录」会就地换样子，hook 数不能变
-  const [selected, setSelected] = useState(fill.chosenId ?? (fill.candidates.length === 1 ? `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}` : ""));
+  const [selected, setSelected] = useState(fill.chosenId ?? (candidates.length === 1 ? `${candidates[0]!.provider}:${candidates[0]!.id}` : ""));
   if (approval.status !== "answered" && fill.state === "self") return <SelfLoginCard approval={approval} fresh={fresh} />;
-  const chosen = fill.candidates.find((candidate) => `${candidate.provider}:${candidate.id}` === (fill.chosenId ?? selected)) ?? fill.candidates[0];
+  const chosen = candidates.find((candidate) => `${candidate.provider}:${candidate.id}` === (fill.chosenId ?? selected)) ?? candidates[0];
   const pending = approval.status === "pending" && fill.state !== "mismatch";
+  const answered = approval.status === "answered";
   const expired = approval.status === "expired";
   const disabled = approval.status !== "pending";
-  const status = fill.state === "failed" ? fill.result : fill.state === "rejected" ? t("已拒绝") : fill.state === "self" ? t("已选择自己登录") : fill.state === "filled" ? fill.result : undefined;
-  const providerNames = [...new Set(fill.candidates.map((candidate) => candidate.providerName))].join(t("、"));
-  const savedHosts = [...new Set(fill.candidates.flatMap((candidate) => candidate.uris.map((entry) => {
+  const chosenOptionLabel = approval.chosen ? approval.options.find((item) => item.key === approval.chosen)?.label : undefined;
+  const status = fill.state === "failed"
+    ? fill.result
+    : fill.state === "rejected"
+      ? t("已拒绝")
+      : fill.state === "self"
+        ? t("已选择自己登录")
+        : fill.state === "filled"
+          ? (fill.result || (chosenOptionLabel ? t(chosenOptionLabel) : undefined))
+          : answered && chosenOptionLabel
+            ? t(chosenOptionLabel)
+            : undefined;
+  const providerNames = [...new Set(candidates.map((candidate) => candidate.providerName))].join(t("、"));
+  const savedHosts = [...new Set(candidates.flatMap((candidate) => candidate.uris.map((entry) => {
     const uri = typeof entry === "string" ? entry : entry.uri;
     try { return new URL(uri).host || uri; } catch { return uri; }
   })))];
-  const activeCandidateId = expired ? "" : disabled ? (fill.chosenId ?? (fill.candidates.length === 1 ? `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}` : "")) : selected;
-  const chosenSelf = !expired && approval.status === "answered" && fill.state === "self";
-  const chosenKey = !expired && approval.status === "answered" && fill.state !== "self" ? approval.chosen : undefined;
+  const activeCandidateId = expired ? "" : disabled ? (fill.chosenId ?? (candidates.length === 1 ? `${candidates[0]!.provider}:${candidates[0]!.id}` : "")) : selected;
+  const candidateRows = candidates.length > 1 ? formatFillCandidateRows(candidates) : [];
+  const chosenRowMeta = chosen && candidateRows.length
+    ? candidateRows.find((row) => row.id === `${chosen.provider}:${chosen.id}`)?.meta
+    : chosen
+      ? [chosen.providerName, chosen.folder].filter(Boolean).join(" · ")
+      : "";
+  const hasAlwaysOption = !fill.passkey?.register && approval.options.some((option) => option.key === "C" || option.always);
+  const allowAlways = hasAlwaysOption && !screenInfo?.isolated;
   return (
     <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
-      <div className="qfill-source"><Icon name="key" size={16} />{t("Hob · 填写登录")}</div>
+      <div className="qfill-source"><Icon name="key" size={16} />{fill.passkey ? t("Hob · 通行密钥") : t("Hob · 填写登录")}</div>
       <div className="hc-head">
         <div className="qt">{approval.title}</div>
         {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
@@ -657,25 +765,47 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
       {fill.state === "mismatch" ? (
         <>
           <div className="qfill-group">
-            <div className="qfill-row"><span className="qfill-label">{t("当前页面")}</span><span className="qfill-value">{fill.currentHost ?? fill.host}</span><span className="qfill-bad"><Icon name="alert" size={13} />{t("对不上")}</span></div>
-            <div className="qfill-row"><span className="qfill-label">{t("保存的网址")}</span><span className="qfill-value">{savedHosts.join("、")}</span></div>
+            <div className="qfill-row"><span className="qfill-label">{t("当前页面")}</span><div className="qfill-main"><span className="qfill-value">{fill.currentHost ?? fill.host}</span><span className="qfill-bad"><Icon name="alert" size={13} />{t("对不上")}</span></div></div>
+            <div className="qfill-row"><span className="qfill-label">{t("保存的网址")}</span><div className="qfill-main"><span className="qfill-value">{savedHosts.join("、")}</span></div></div>
+            {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
           </div>
           <div className="qfill-hint">{t("登录页的网址和 {provider} 里保存的不一致，可能是仿冒的页面。", { provider: providerNames })}</div>
         </>
       ) : (
         <>
           <div className="qfill-group">
-            <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{t("和保存的网址一致")}</span></div>
-            {chosen && (fill.candidates.length === 1 || (!pending && Boolean(fill.chosenId))) ? <div className="qfill-row"><span className="qfill-label">{t("账号")}</span><span className="qfill-value">{chosen.username}</span><span className="qfill-provider">{chosen.providerName}{chosen.folder ? ` · ${chosen.folder}` : ""}</span></div> : null}
+            <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><div className="qfill-main"><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{t("和保存的网址一致")}</span></div></div>
+            {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
+            {chosen && (candidates.length === 1 || (!pending && Boolean(fill.chosenId))) ? <div className="qfill-row"><span className="qfill-label">{t("账号")}</span><div className="qfill-main"><span className="qfill-value">{chosen.username}</span>{chosenRowMeta ? <span className="qfill-provider">{chosenRowMeta}</span> : null}</div></div> : null}
           </div>
-          {fill.candidates.length > 1 ? <div className="opts qfill-options">{fill.candidates.map((candidate) => { const id = `${candidate.provider}:${candidate.id}`; const active = activeCandidateId === id; return <button className={`opt${active ? " chosen" : ""}`} disabled={!pending} aria-pressed={active} key={id} onClick={() => setSelected(id)}><span className="key">{candidate.username.slice(0, 1).toUpperCase()}</span><span className="olabel">{candidate.username}{candidate.folder ? ` · ${candidate.folder}` : ""}</span>{active ? <span className="ck"><Icon name="check" size={16} /></span> : null}</button>; })}</div> : null}
-          {status ? <div className={`qfill-result${fill.state === "failed" ? " bad" : ""}`}>{fill.state === "failed" ? null : <Icon name="check" size={15} />}{status}</div> : null}
-          <div className="qfoot qacts">
-            <SelfLoginButton approvalId={approval.id} disabled={!pending} chosen={chosenSelf} />
-            <button className={`hob-btn${chosenKey === "A" ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={chosenKey === "A" ? true : undefined} onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{chosenKey === "A" ? <Icon name="check" size={14} /> : null}{t("不允许")}</button>
-            <button className={`hob-btn${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{t("这次允许")}</button>
-            <button className={`hob-btn hob-btn-primary${chosenKey === "C" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "C" ? true : undefined} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{chosenKey === "C" ? <Icon name="check" size={14} /> : null}{t("这个网站以后都允许")}</button>
-          </div>
+          {candidates.length > 1 && !answered ? (
+            <div className="opts qfill-options">
+              {candidateRows.map((row, index) => {
+                const active = activeCandidateId === row.id;
+                return (
+                  <button className={`opt${active ? " chosen" : ""}`} disabled={!pending} aria-pressed={active} key={row.id} onClick={() => setSelected(row.id)}>
+                    <span className="key">{index + 1}</span>
+                    <span className="olabel">
+                      <span className="qfill-opt-user">{row.primary}</span>
+                      {row.meta ? <span className="qfill-opt-meta">{row.meta}</span> : null}
+                    </span>
+                    {active ? <span className="ck"><Icon name="check" size={16} /></span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          {status ? <div className={`qfill-result${fill.state === "failed" ? " bad" : ""}`}>{fill.state === "failed" || fill.state === "rejected" ? null : <Icon name="check" size={15} />}{status}</div> : null}
+          {pending ? (
+            <div className={`qfoot qacts${allowAlways ? " qfill-acts-multi" : !fill.passkey?.register ? " qfill-acts-three" : ""}`}>
+              {/* 添加通行密钥的卡没有「我自己登录」这回事（用户要自己加就在网站上加） */}
+              {fill.passkey?.register ? null : <SelfLoginButton approvalId={approval.id} />}
+              <button className="hob-btn" onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{t("不允许")}</button>
+              <button className={`hob-btn${!allowAlways ? " hob-btn-primary" : ""}`} disabled={!selected} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
+              {/* 添加通行密钥与独立登录屏不支持「以后都允许」 */}
+              {allowAlways ? <button className="hob-btn hob-btn-primary" disabled={!selected} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{t("这个网站以后都允许")}</button> : null}
+            </div>
+          ) : null}
         </>
       )}
     </div>
@@ -684,6 +814,7 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
 
 function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
   const login = approval.login!;
+  const screenInfo = useLoginScreenInfo(approval);
   const pending = approval.status === "pending";
   const done = approval.status === "answered";
   const expired = approval.status === "expired";
@@ -694,11 +825,17 @@ function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) 
         {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
       </div>
       <div className="qs">{t("网站：{site}", { site: login.site })}</div>
+      {screenInfo ? (
+        <div className="qs qlogin-screen">
+          <Icon name={screenInfo.isolated ? "lock" : "monitor"} size={13} />
+          <span>{screenInfo.isolationText ? t("屏幕：{name}（{isolation}）", { name: screenInfo.name, isolation: screenInfo.isolationText }) : t("屏幕：{name}", { name: screenInfo.name })}</span>
+        </div>
+      ) : null}
       <div className="qs">{login.reason}</div>
       {login.capture && login.capture.state !== "dismissed" && (pending || login.capture.state === "saved") ? <LoginCaptureBlock approval={approval} /> : null}
       {done ? <div className="qfill-result"><Icon name="check" size={15} />{t("已完成")}</div> : null}
       <div className="qfoot qacts">
-        <button className={`hob-btn hob-btn-primary${done ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={done ? true : undefined} onClick={() => openLoginDesktop(approval.id, approval.assistantId)}>
+        <button className={`hob-btn hob-btn-primary${done ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={done ? true : undefined} onClick={() => openLoginDesktop(approval.id, approval.assistantId, login.screenId)}>
           <Icon name={done ? "check" : "pointer"} size={14} />{t("去登录")}
         </button>
       </div>
@@ -750,6 +887,7 @@ function LoginCaptureBlock({ approval }: { approval: Approval }) {
 /** 录入卡：密码管理器里没有这个网站的账号，用户在卡上填一次，Hob 存进密码管理器再填进页面。密码只在提交的那一次请求里经过。 */
 function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
   const entry = approval.login!.entry!;
+  const screenInfo = useLoginScreenInfo(approval);
   const [provider, setProvider] = useState(entry.provider ?? entry.providers[0]?.provider ?? "");
   const [username, setUsername] = useState(entry.account ?? "");
   const [password, setPassword] = useState("");
@@ -786,7 +924,8 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
       </div>
       <div className="qs">{t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进{provider}再填进登录页，助手看不到。", { provider: disabled && entry.provider ? savedName : providerName })}</div>
       <div className="qfill-group">
-        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{entry.host}</span></div>
+        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><div className="qfill-main"><span className="qfill-value">{entry.host}</span></div></div>
+        {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
         <form className="qfill-form" onSubmit={(event) => { event.preventDefault(); if (!disabled) void submit(); }}>
           <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-user-${approval.id}`}>{t("用户名")}</label><span className="qfill-inputwrap"><input id={`entry-user-${approval.id}`} className="qfill-input" disabled={disabled} placeholder={t("用户名或邮箱")} value={disabled ? (account ?? username) : username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} /></span></div>
           <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-pass-${approval.id}`}>{t("密码")}</label><span className="qfill-inputwrap"><input id={`entry-pass-${approval.id}`} className="qfill-input" disabled={disabled} placeholder={t("这个网站的密码")} type={!disabled && show ? "text" : "password"} value={disabled ? storedPasswordValue : password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" /><button type="button" className="qfill-toggle" disabled={disabled} aria-label={show ? t("隐藏密码") : t("显示密码")} title={show ? t("隐藏密码") : t("显示密码")} onClick={() => setShow(!show)}><Icon name={show ? "eyeoff" : "eye"} size={15} /></button></span></div>
@@ -1002,6 +1141,59 @@ const CardItem = memo(function CardItem({ cardId, fresh, itemId }: { cardId: str
   return card ? <CardView record={card} fresh={fresh} itemId={itemId} /> : null;
 });
 
+/**
+ * 回复正文里写的一张卡片。交互卡片按服务端记录显示（提交后锁成「已提交」，刷新了也还是）；
+ * 记录还没建好（正在写）、纯展示卡片、或记录来源与当前回复对不上时，直接按解析结果只读显示。
+ */
+const InlineCard = memo(function InlineCard({
+  card,
+  recordId,
+  itemId,
+  cardIndex,
+  digest,
+  closed,
+  interactionBroken,
+  streaming,
+}: {
+  card: CardRecord["card"];
+  recordId: string | null;
+  itemId: string;
+  cardIndex: number;
+  digest: string;
+  closed: boolean;
+  interactionBroken: boolean;
+  streaming: boolean;
+}) {
+  const record = useAppSelect((s) => {
+    if (!recordId || !closed || interactionBroken) return undefined;
+    const candidate = s.cards[recordId];
+    if (!candidate) return undefined;
+    if (candidate.source) {
+      return inlineCardRecordMatches(candidate, { itemId, cardIndex, digest }) ? candidate : undefined;
+    }
+    return cardNeedsRecord(card) ? candidate : undefined;
+  });
+  if (record) return <CardView record={record} fresh={false} bare className="inline-card" />;
+  const live: CardRecord = { id: "inline", owner: { type: "assistant", assistantId: "" }, card, status: "open", createdAt: "" };
+  return <CardView record={live} fresh={false} bare readOnly skeleton={streaming} className="inline-card" />;
+});
+
+/** 助手的一条回复切成几块：文字照旧走表格拆分，正文里的 `<card>` 按顺序画成卡片（气泡 → 卡片 → 气泡）。 */
+function replyParts(text: string, streaming: boolean): { part: { table: boolean; md: string }; card: Extract<ReplySegment, { type: "card" }> | null; cardIndex: number }[] {
+  const { segments } = parseReply(text, { streaming });
+  const out: { part: { table: boolean; md: string }; card: Extract<ReplySegment, { type: "card" }> | null; cardIndex: number }[] = [];
+  let cards = 0;
+  for (const segment of segments) {
+    if (segment.type === "card") {
+      out.push({ part: { table: false, md: "" }, card: segment, cardIndex: cards });
+      cards += 1;
+      continue;
+    }
+    for (const part of splitTables(segment.text)) out.push({ part, card: null, cardIndex: -1 });
+  }
+  return out;
+}
+
 const ItemView = memo(function ItemView({
   item,
   inlineDraftId,
@@ -1037,7 +1229,8 @@ const ItemView = memo(function ItemView({
   // 手机上长按不弹系统菜单；浮起来或在选字的那条放行，系统才能选文字
   const preventMenu = touch ? (event: React.MouseEvent) => { if (!(event.target as Element).closest(".message-lifted, .message-selecting")) event.preventDefault(); } : undefined;
   const startTouch = onTouchStartItem ? (event: React.PointerEvent) => onTouchStartItem(item, event) : undefined;
-  const swipeStyle = swipeDistance ? { transform: `translateX(-${Math.min(64, swipeDistance * 0.8)}px)`, transition: "none" } : undefined;
+  // 左滑回复：64px 之前 1:1 跟手，过了用橡皮筋越拖越沉；减弱动效时气泡不动，只看得到右边的回复图标
+  const swipeStyle = swipeDistance && !prefersReducedMotion() ? { transform: `translateX(-${swipeOffset(swipeDistance, document.documentElement.clientWidth)}px)`, transition: "none" } : undefined;
   const progress = Math.min(1, swipeDistance / 48);
   const swipeIcon = swipeDistance > 0 ? <span className={`swipe-reply${swipeReady ? " ready" : ""}`} style={{ opacity: progress, transform: `scale(${progress})` }}><span className="swipe-reply-inner"><Icon name="reply" size={18} /></span></span> : null;
   const pend = useAppSelect((s) => (item.kind === "user" ? pendingOf(s, pendingKeyOf(s), item.id) : undefined));
@@ -1107,6 +1300,8 @@ const ItemView = memo(function ItemView({
   }
 
   if (item.kind === "assistant") {
+    const hasCards = Boolean(item.streaming) || Boolean(item.cards?.length) || mayHaveInlineCards(item.text);
+    const parts = hasCards ? replyParts(item.text, Boolean(item.streaming)) : splitTables(item.text).map((part) => ({ part, card: null, cardIndex: -1 }));
     return (
       <>
         {item.routine ? (
@@ -1119,21 +1314,31 @@ const ItemView = memo(function ItemView({
         <div className="message-row" data-item-id={item.id} onPointerDown={startTouch} onContextMenu={preventMenu}>
           {swipeIcon}
           <div className={`hov msg${enter}`}>
-          {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；第一块接住滑动回复和菜单定位 */}
-          {splitTables(item.text).map((part, i, parts) =>
-            part.table ? (
-              <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
-                <Markdown text={part.md} />
-              </div>
-            ) : (
-              <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
-                {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
-                <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
-                {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
-              </div>
-            ),
-          )}
-          <Tools text={item.text} itemId={item.id} />
+          {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；正文里的 <card> 按顺序画成卡片；第一块接住滑动回复和菜单定位 */}
+          {parts.map(({ part, card, cardIndex }, i) => card ? (
+            <InlineCard
+              key={`c${i}`}
+              card={card.card}
+              recordId={item.cards?.[cardIndex] ?? null}
+              itemId={item.id}
+              cardIndex={cardIndex}
+              digest={card.digest}
+              closed={card.closed}
+              interactionBroken={card.interactionBroken}
+              streaming={card.streaming}
+            />
+          ) : part.table ? (
+            <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
+              <Markdown text={part.md} />
+            </div>
+          ) : (
+            <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
+              {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
+              <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
+              {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
+            </div>
+          ))}
+          <Tools text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text} getCopyText={() => itemCopyText(item)} itemId={item.id} />
           </div>
         </div>
       </>
@@ -1220,6 +1425,25 @@ function opensGroup(prev: Item | undefined, cur: Item): boolean {
   return (prev.kind === "user") !== (cur.kind === "user") || Boolean(cur.lead);
 }
 
+/** 复制当前消息的文字版：助手消息里的卡片按当前值（open）或定格快照（done）生成，不改写原始历史。 */
+export function itemCopyText(item: Item | GroupItem): string {
+  const st = typeof getState === "function" ? getState() : undefined;
+  if (item.kind === "job") return st?.jobs[item.jobId]?.title ?? "";
+  if (item.kind === "question") return st?.approvals[item.approvalId]?.title ?? "";
+  if (item.kind === "card") {
+    const rec = st?.cards[item.cardId];
+    return rec ? cardRecordPlainText(rec) : "";
+  }
+  if (item.kind === "image") return t("图片");
+  if (item.kind === "file") return item.name;
+  if (item.kind === "assistant") {
+    if (!item.cards?.length && !/<card\b/i.test(item.text)) return item.text;
+    const records = item.cards?.map((id) => (id ? st?.cards[id] : undefined));
+    return replyPlainText(item.text, records);
+  }
+  return "text" in item ? item.text : "";
+}
+
 /**
  * 消息上的指针手势：触屏长按出菜单、左滑回复（桌面上没有这两样，悬停就有工具行）。
  * 单聊的列表和群里的时间线共用这一份。
@@ -1266,10 +1490,7 @@ function useItemGestures() {
       const ready = swipeReply(p.swipe);
       if (ready && !p.ready) navigator.vibrate?.(10);
       p.ready = ready;
-      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        if (ready) { setQuote({ itemId: p.item.id, text: plain(p.text).slice(0, 60) }); focusComposer(); cancel(); }
-        return;
-      }
+      // 减弱动效时气泡不动（ItemView 不写 transform），图标照常显示进度和就绪；引不引用和正常模式一样，松手时才定
       setSwipe({ id: p.item.id, distance: p.swipe.distance, ready });
     };
     const up = (event: PointerEvent) => {
@@ -1308,8 +1529,7 @@ function useItemGestures() {
     if (!anchor || selected === anchor || popupRef.current?.anchor === anchor) return;
     if (press.current) { window.clearTimeout(press.current.timer); press.current.anchor.classList.remove("message-press"); }
     anchor.classList.add("message-press");
-    const st = typeof getState === "function" ? getState() : undefined;
-    const text = item.kind === "job" ? st?.jobs[item.jobId]?.title ?? "" : item.kind === "question" ? st?.approvals[item.approvalId]?.title ?? "" : item.kind === "image" ? t("图片") : item.kind === "file" ? item.name : "text" in item ? item.text : "";
+    const text = itemCopyText(item);
     const { clientX: x, clientY: y, pointerId } = event;
     const timer = window.setTimeout(() => {
       press.current = null;
@@ -1319,7 +1539,7 @@ function useItemGestures() {
       window.clearTimeout(closeTimer.current);
       setClosing(false);
       setPopup({ anchor, item, text, right: item.kind === "user" });
-    }, 400);
+    }, HOLD_MS);
     press.current = { timer, pointerId, item, text, anchor, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
   }, [selected]);
   const selectText = () => {

@@ -3,7 +3,24 @@ import { describe, expect, it, vi } from "vitest";
 import type { Approval, ApprovalQuestion, Draft, Item, JobStatus, SedimentStatus } from "../../../shared/types.ts";
 import { ROUTINE_DUE_TEXT_LEGACY } from "../../../shared/routine-note.ts";
 
-const state = vi.hoisted(() => ({ sediment: undefined as SedimentStatus | undefined, status: "done" as JobStatus, statusReason: undefined as string | undefined, approvals: {} as Record<string, Approval>, drafts: {} as Record<string, Draft> }));
+const state = vi.hoisted(() => ({
+  sediment: undefined as SedimentStatus | undefined,
+  status: "done" as JobStatus,
+  statusReason: undefined as string | undefined,
+  approvals: {} as Record<string, Approval>,
+  drafts: {} as Record<string, Draft>,
+  desktop: {
+    screens: [] as any[],
+    profiles: { hob: "hob" } as Record<string, string>,
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+      { id: "sc-demo", assistantId: "hob", kind: "named", name: "项目演示后台", loginIsolation: "isolated" },
+    ] as any[],
+    users: {} as Record<string, any[]>,
+    connected: true,
+  },
+}));
+vi.mock("../desktop-screens.ts", () => ({ useDesktopScreens: () => state.desktop }));
 
 vi.mock("../store.ts", () => {
   const get = () => ({ assistants: [], approvals: state.approvals, drafts: state.drafts, delegations: {}, livePages: {}, stars: [], sel: "hob", gsel: null, tsel: null, tick: 0, settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } }, jobs: { "t-1": { id: "t-1", title: "测试任务", status: state.status, statusReason: state.statusReason, sediment: state.sediment, assistantId: "hob", createdAt: "2026-01-01T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 } } } });
@@ -233,9 +250,33 @@ describe("对话卡片出处", () => {
     expect(fillLoginFilled).toContain("Hob 从 密码库 取出密码直接填进登录页。");
     expect(fillLoginFilled).toContain("forum.example.net");
     expect(fillLoginFilled).toContain("lin@example.com");
-    expect(fillLoginFilled).toContain("reader@example.net");
     expect(fillLoginFilled).toContain("已登录 · 这次允许");
-    expect(fillLoginFilled).toContain("hc-btn-chosen");
+    expect(fillLoginFilled).not.toContain("reader@example.net");
+    expect(fillLoginFilled).not.toContain("qacts");
+    expect(fillLoginFilled).not.toContain("不允许");
+    expect(fillLoginFilled).not.toContain("我自己登录");
+
+    const fillLoginSameUser = renderApproval({
+      ...fillLoginBase,
+      id: "q-fill-same-user",
+      login: {
+        ...fillLoginBase.login!,
+        fillLogin: {
+          host: "cloud.example.org",
+          state: "pending",
+          candidates: [
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org"] },
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org"] },
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-2", name: "云盘（备用）", username: "13800138000", uris: ["https://cloud.example.org"] },
+          ],
+        },
+      },
+    });
+    expect(fillLoginSameUser).toContain('<span class="key">1</span>');
+    expect(fillLoginSameUser).toContain('<span class="key">2</span>');
+    expect(fillLoginSameUser).not.toContain('<span class="key">3</span>');
+    expect(fillLoginSameUser).toContain("云盘（个人） · Bitwarden");
+    expect(fillLoginSameUser).toContain("云盘（备用） · Bitwarden");
 
     const fillLoginExpired = renderApproval({ ...fillLoginBase, status: "expired" });
     expect(fillLoginExpired).toContain("hc-ended-tag");
@@ -243,6 +284,7 @@ describe("对话卡片出处", () => {
     expect(fillLoginExpired).toContain("forum.example.net");
     expect(fillLoginExpired).toContain("lin@example.com");
     expect(fillLoginExpired).not.toContain("opt chosen");
+    expect(fillLoginExpired).not.toContain("qacts");
 
     const entryBase: Approval = {
       id: "q-entry",
@@ -346,6 +388,41 @@ describe("对话卡片出处", () => {
 
     state.approvals = {};
     vi.unstubAllGlobals();
+  });
+
+  it("通行密钥的卡：登录那张和填密码同一套按钮；添加通行密钥那张只有「不允许」「允许」，没有「以后都允许」和「我自己登录」；来源行写「Hob · 通行密钥」", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    const renderApproval = (approval: Approval) => {
+      state.approvals = { [approval.id]: approval };
+      return renderToStaticMarkup(<ItemList items={[{ kind: "question", id: `i-${approval.id}`, at: "2026-01-01T00:00:00Z", approvalId: approval.id }]} />);
+    };
+    const base: Approval = {
+      id: "q-passkey",
+      assistantId: "hob",
+      title: "用通行密钥登录 photo.example.org",
+      detail: "Hob 从 密码库 取出 photo.example.org 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。",
+      options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }],
+      status: "pending",
+      source: "router",
+      createdAt: "2026-01-01T00:00:00Z",
+      login: { site: "摄影社区", reason: "看约拍贴", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: ["photo.example.org"] }, candidates: [{ provider: "vault", providerName: "密码库", id: "v1", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], hasPasskey: true }] } },
+    };
+    const signIn = renderApproval(base);
+    expect(signIn).toContain("Hob · 通行密钥");
+    expect(signIn).toContain("我自己登录");
+    expect(signIn).toContain("这次允许");
+    expect(signIn).toContain("这个网站以后都允许");
+    const register = renderApproval({
+      ...base,
+      title: "在 photo.example.org 添加通行密钥",
+      options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }],
+      login: { site: "摄影社区", reason: "加一个通行密钥", fillLogin: { ...base.login!.fillLogin!, passkey: { rpIds: [], register: true } } },
+    });
+    expect(register).toContain("不允许");
+    expect(register).toContain(">允许<");
+    expect(register).not.toContain("这次允许");
+    expect(register).not.toContain("以后都允许");
+    expect(register).not.toContain("我自己登录");
   });
 
   it("自己登录卡抓到登录以后多出一块：主机名、用户名、备注和存到哪；已有条目时是更新密码", () => {
@@ -465,6 +542,292 @@ describe("对话卡片出处", () => {
       expect(unbound).not.toContain("工作目录");
     } finally {
       state.drafts = {};
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("独立登录屏的密码、验证码与通行密钥登录卡不渲染「这个网站以后都允许」，未加载屏幕清单时也按服务端可选项隐藏；旧单屏/共享屏保持原样", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    const at = "2026-01-01T00:00:00Z";
+    const origCatalog = state.desktop.catalog;
+    const renderApproval = (approval: Approval) => {
+      state.approvals = { [approval.id]: approval };
+      return renderToStaticMarkup(<ItemList items={[{ kind: "question", id: `i-${approval.id}`, at, approvalId: approval.id }]} />);
+    };
+    try {
+      // 模拟桌面屏幕清单尚未加载：前端必须直接依据服务端 options 隐藏 C，不能等 catalog 加载后再隐藏
+      state.desktop.catalog = [];
+      const isolatedPassword = renderApproval({
+        id: "ap-iso-pw",
+        assistantId: "hob",
+        title: "在 demo.example.org 登录",
+        detail: "Hob 从 密码库 取出密码直接填进登录页，助手看不到。",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "演示后台",
+          reason: "登录测试账号",
+          screenId: "sc-demo",
+          fillLogin: {
+            host: "demo.example.org",
+            state: "pending",
+            candidates: [{ provider: "vault", providerName: "密码库", id: "v1", name: "演示后台", username: "demo@example.org", uris: ["https://demo.example.org"] }],
+          },
+        },
+      });
+      expect(isolatedPassword).toContain("我自己登录");
+      expect(isolatedPassword).toContain("不允许");
+      expect(isolatedPassword).toContain("这次允许");
+      expect(isolatedPassword).toMatch(/hob-btn hob-btn-primary[^>]*>这次允许<\/button>/);
+      expect(isolatedPassword).not.toContain("这个网站以后都允许");
+
+      const isolatedPasskey = renderApproval({
+        id: "ap-iso-pk",
+        assistantId: "hob",
+        title: "用通行密钥登录 demo.example.org",
+        detail: "Hob 从 密码库 取出通行密钥代为验证。",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "演示后台",
+          reason: "通行密钥登录",
+          screenId: "sc-demo",
+          fillLogin: {
+            host: "demo.example.org",
+            state: "pending",
+            passkey: { rpIds: ["demo.example.org"] },
+            candidates: [{ provider: "vault", providerName: "密码库", id: "v1", name: "演示后台", username: "demo@example.org", uris: ["https://demo.example.org"], hasPasskey: true }],
+          },
+        },
+      });
+      expect(isolatedPasskey).toContain("我自己登录");
+      expect(isolatedPasskey).toMatch(/hob-btn hob-btn-primary[^>]*>这次允许<\/button>/);
+      expect(isolatedPasskey).not.toContain("这个网站以后都允许");
+
+      // 恢复屏幕清单：旧挂起卡即便 options 里仍带 C，独立屏也隐藏 C 并让「这次允许」成为主按钮
+      state.desktop.catalog = [
+        ...origCatalog,
+        { id: "ep-shared", assistantId: "hob", kind: "ephemeral", name: "文档核查", loginIsolation: "shared" },
+      ];
+      const legacyIsolated = renderApproval({
+        id: "ap-iso-legacy",
+        assistantId: "hob",
+        title: "在 demo.example.org 登录",
+        detail: "旧挂起卡",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }],
+        status: "pending",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "演示后台",
+          reason: "旧卡",
+          screenId: "sc-demo",
+          fillLogin: {
+            host: "demo.example.org",
+            state: "pending",
+            candidates: [{ provider: "vault", providerName: "密码库", id: "v1", name: "演示后台", username: "demo@example.org", uris: ["https://demo.example.org"] }],
+          },
+        },
+      });
+      expect(legacyIsolated).toContain("项目演示后台");
+      expect(legacyIsolated).toContain("独立登录");
+      expect(legacyIsolated).toMatch(/hob-btn hob-btn-primary[^>]*>这次允许<\/button>/);
+      expect(legacyIsolated).not.toContain("这个网站以后都允许");
+
+      // 共享非主屏与主屏原有行为不变：继续展示「这个网站以后都允许」作为主按钮
+      const sharedHtml = renderApproval({
+        id: "ap-shared-pw",
+        assistantId: "hob",
+        title: "在 forum.example.net 登录",
+        detail: "共享屏登录",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }],
+        status: "pending",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "Example 论坛",
+          reason: "查看私信",
+          screenId: "ep-shared",
+          fillLogin: {
+            host: "forum.example.net",
+            state: "pending",
+            candidates: [{ provider: "vault", providerName: "密码库", id: "v2", name: "Example 论坛", username: "reader@example.net", uris: ["https://forum.example.net"] }],
+          },
+        },
+      });
+      expect(sharedHtml).toContain("临时 · 文档核查");
+      expect(sharedHtml).toContain("共享登录");
+      expect(sharedHtml).toContain("这个网站以后都允许");
+      expect(sharedHtml).toContain("qfill-acts-multi");
+      expect(sharedHtml).toMatch(/hob-btn hob-btn-primary[^>]*>这个网站以后都允许<\/button>/);
+      expect(sharedHtml).not.toMatch(/hob-btn hob-btn-primary[^>]*>这次允许<\/button>/);
+
+      // 独立屏三按钮走 2+1 网格（qfill-acts-three），同时保留候选去重、同用户名区分，以及已答/拒绝/过期状态收起按钮与屏幕标注
+      const dupAccount = { provider: "bitwarden", providerName: "Bitwarden", id: "bw-1", name: "门户（主用）", username: "alex@example.org", uris: ["https://portal.example.org"] };
+      const altAccount = { provider: "bitwarden", providerName: "Bitwarden", id: "bw-2", name: "门户（只读）", username: "alex@example.org", uris: ["https://portal.example.org"] };
+      const isolatedMultiPending = renderApproval({
+        id: "ap-iso-multi-pending",
+        assistantId: "hob",
+        title: "在 portal.example.org 登录",
+        detail: "Hob 从 Bitwarden 取出密码，直接填进登录页，助手看不到。",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "Example 门户",
+          reason: "独立屏多账号区分",
+          screenId: "sc-demo",
+          fillLogin: { host: "portal.example.org", state: "pending", candidates: [dupAccount, dupAccount, altAccount] },
+        },
+      });
+      expect(isolatedMultiPending).toContain("项目演示后台");
+      expect(isolatedMultiPending).toContain("独立登录");
+      expect(isolatedMultiPending).toContain('<span class="key">1</span>');
+      expect(isolatedMultiPending).toContain('<span class="key">2</span>');
+      expect(isolatedMultiPending).not.toContain('<span class="key">3</span>');
+      expect(isolatedMultiPending).toContain("门户（主用） · Bitwarden");
+      expect(isolatedMultiPending).toContain("门户（只读） · Bitwarden");
+      expect(isolatedMultiPending).toContain("qfill-acts-three");
+      expect(isolatedMultiPending).not.toContain("qfill-acts-multi");
+      expect(isolatedMultiPending).not.toContain("这个网站以后都允许");
+      expect(isolatedMultiPending).toContain("我自己登录");
+
+      const isolatedAnswered = renderApproval({
+        id: "ap-iso-answered",
+        assistantId: "hob",
+        title: "在 portal.example.org 登录",
+        detail: "Hob 从 Bitwarden 取出密码，直接填进登录页，助手看不到。",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "answered",
+        chosen: "B",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "Example 门户",
+          reason: "独立屏已答",
+          screenId: "sc-demo",
+          fillLogin: { host: "portal.example.org", state: "filled", chosenId: "bitwarden:bw-2", result: "已登录 · 这次允许", candidates: [dupAccount, altAccount] },
+        },
+      });
+      expect(isolatedAnswered).toContain("项目演示后台");
+      expect(isolatedAnswered).toContain("独立登录");
+      expect(isolatedAnswered).toContain("门户（只读） · Bitwarden");
+      expect(isolatedAnswered).toContain("已登录 · 这次允许");
+      expect(isolatedAnswered).not.toContain("qacts");
+      expect(isolatedAnswered).not.toContain("qfill-options");
+      expect(isolatedAnswered).not.toContain("门户（主用）");
+
+      const isolatedRejected = renderApproval({
+        id: "ap-iso-rejected",
+        assistantId: "hob",
+        title: "在 portal.example.org 登录",
+        detail: "Hob 从 Bitwarden 取出密码，直接填进登录页，助手看不到。",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "answered",
+        chosen: "A",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "Example 门户",
+          reason: "独立屏拒绝",
+          screenId: "sc-demo",
+          fillLogin: { host: "portal.example.org", state: "rejected", result: "已拒绝", candidates: [dupAccount, altAccount] },
+        },
+      });
+      expect(isolatedRejected).toContain("项目演示后台");
+      expect(isolatedRejected).toContain("独立登录");
+      expect(isolatedRejected).toContain("已拒绝");
+      expect(isolatedRejected).not.toContain("qacts");
+      expect(isolatedRejected).not.toContain("qfill-options");
+
+      const isolatedExpired = renderApproval({
+        id: "ap-iso-expired",
+        assistantId: "hob",
+        title: "在 portal.example.org 登录",
+        detail: "Hob 从 Bitwarden 取出密码，直接填进登录页，助手看不到。",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "expired",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "Example 门户",
+          reason: "独立屏过期",
+          screenId: "sc-demo",
+          fillLogin: { host: "portal.example.org", state: "pending", candidates: [dupAccount, altAccount] },
+        },
+      });
+      expect(isolatedExpired).toContain("hc-ended-tag");
+      expect(isolatedExpired).toContain("已结束");
+      expect(isolatedExpired).toContain("项目演示后台");
+      expect(isolatedExpired).toContain("独立登录");
+      expect(isolatedExpired).not.toContain("qacts");
+      expect(isolatedExpired).not.toContain("opt chosen");
+
+      const isolatedSelf = renderApproval({
+        id: "ap-iso-self",
+        assistantId: "hob",
+        title: "在 portal.example.org 登录",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        createdAt: at,
+        login: {
+          site: "portal.example.org",
+          reason: "切到自己登录",
+          screenId: "sc-demo",
+          fillLogin: { host: "portal.example.org", state: "self", candidates: [dupAccount] },
+        },
+      });
+      expect(isolatedSelf).toContain("需要登录：portal.example.org");
+      expect(isolatedSelf).toContain("屏幕：项目演示后台（独立登录）");
+      expect(isolatedSelf).toContain("去登录");
+    } finally {
+      state.desktop.catalog = origCatalog;
+      state.approvals = {};
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("登录审批卡仅在 screenId 指向非主屏时显示屏幕名称与隔离属性", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    const at = "2026-01-01T00:00:00Z";
+    try {
+      state.approvals = {
+        "ap-primary": {
+          id: "ap-primary",
+          assistantId: "hob",
+          title: "需要登录：docs.example.org",
+          options: [{ key: "A", label: "已登录" }],
+          status: "pending",
+          source: "router",
+          createdAt: at,
+          login: { site: "docs.example.org", reason: "查看文档", screenId: "hob" },
+        },
+        "ap-named": {
+          id: "ap-named",
+          assistantId: "hob",
+          title: "需要登录：demo.example.org",
+          options: [{ key: "A", label: "已登录" }],
+          status: "pending",
+          source: "router",
+          createdAt: at,
+          login: { site: "demo.example.org", reason: "登录演示后台", screenId: "sc-demo" },
+        },
+      };
+      const primaryHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q1", at, approvalId: "ap-primary" }]} />);
+      expect(primaryHtml).not.toContain("qlogin-screen");
+      expect(primaryHtml).not.toContain("项目演示后台");
+
+      const namedHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q2", at, approvalId: "ap-named" }]} />);
+      expect(namedHtml).toContain("qlogin-screen");
+      expect(namedHtml).toContain("屏幕：项目演示后台（独立登录）");
+    } finally {
+      state.approvals = {};
       vi.unstubAllGlobals();
     }
   });

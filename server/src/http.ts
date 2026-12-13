@@ -20,6 +20,7 @@ import type {
   ImageKeyView,
   AnswerApprovalBody,
   CardActionRequest,
+  CardValuesRequest,
   FileMeta,
   JobStatus,
   ModelThinkingPatch,
@@ -31,7 +32,8 @@ import type {
   UsagePricePatch,
   UsageRange,
 } from "../../shared/types.ts";
-import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
+import { MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_VALUES_BODY_BYTES } from "./cards.ts";
+import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, saveCardValues, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
 import { installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
@@ -43,7 +45,30 @@ import { setPassword, assistantFilesDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
-import { desktopProfile, desktopScreenUsers, openDesktopBrowser } from "./desktop-tools.ts";
+import { DesktopHttpError } from "./desktop.ts";
+import { desktopScreenUsers, openDesktopBrowserScreen } from "./desktop-tools.ts";
+import {
+  collectStoredDesktopProxySecrets,
+  hasForbiddenProxyCredentialKey,
+  normalizeDesktopProxyCredentials,
+  parseDesktopProxyUrl,
+  redactDesktopProxySecrets,
+  sanitizeDesktopScreenProxyInfo,
+} from "./desktop-proxy.ts";
+import { DesktopScreenError, SCREEN_ID_RE, type UpdateDesktopScreenPatch } from "./desktop-screens.ts";
+import {
+  deleteScreenFile,
+  ensureScreenFilesReady,
+  formatBytes,
+  listScreenFiles,
+  multipartRequestLimitBytes,
+  normalizeDesktopRelPath,
+  openScreenFileDownload,
+  sanitizeUploadFilename,
+  uploadScreenFileStream,
+  type DesktopFileConflictMode,
+  type DesktopFileUploadResult,
+} from "./desktop-files.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
@@ -62,12 +87,14 @@ import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTo
 import { verifyPassword } from "./password.ts";
 import { webhookError } from "./webhooks.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
+import { replyPlainText } from "../../shared/inline-cards.ts";
 import type { WebhookInput, WebhookPatch } from "../../shared/webhooks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_PATH_PREFIX } from "../../shared/webhooks.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readSecrets } from "./secrets.ts";
 import {
   applySettingsPatch,
+  deleteDesktopProxyPreset,
   SettingsActionError,
   testBackupConnection,
   testDesktopConnection,
@@ -78,6 +105,7 @@ import {
   updateBackupSettings,
   updateClaudeSettings,
   updateDesktopSettings,
+  upsertDesktopProxyPreset,
   updateEmbeddingSettings,
   updateGlobalRules,
   updateImageSettings,
@@ -179,6 +207,88 @@ async function readLimitedBody(req: Request, maxBytes: number): Promise<Buffer> 
     throw webhookError(400, "读取请求正文失败");
   } finally {
     reader.releaseLock();
+  }
+}
+
+/**
+ * 边读边控量解析 multipart/form-data 请求：无论有无 Content-Length，
+ * 累计字节一旦超过 maxBytes 立即取消底层流并抛 413，绝不误吞为 400 或无界缓冲。
+ */
+async function readBoundedMultipartFormData(
+  req: Request,
+  contentType: string,
+  maxBytes: number,
+): Promise<FormData> {
+  const source = req.body;
+  if (!source) {
+    throw new DesktopScreenError(400, "bad_multipart", "上传表单格式无效。");
+  }
+  const reader = source.getReader();
+  let released = false;
+  let doneReading = false;
+  let readBytes = 0;
+  let limitError: DesktopScreenError | undefined;
+  const release = () => {
+    if (!released) {
+      released = true;
+      reader.releaseLock();
+    }
+  };
+  const cancelSource = async (reason?: unknown) => {
+    try {
+      await reader.cancel(reason);
+    } catch {
+      // 忽略底层流已关闭或重复取消异常
+    } finally {
+      release();
+    }
+  };
+
+  const limited = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            doneReading = true;
+            controller.close();
+            release();
+            return;
+          }
+          if (!value || value.byteLength === 0) continue;
+          readBytes += value.byteLength;
+          if (readBytes > maxBytes) {
+            limitError = new DesktopScreenError(
+              413,
+              "file_too_large",
+              `表单上传总大小超过单次上传上限（${formatBytes(maxBytes)}），大批量文件请按单个文件顺序提交。`,
+            );
+            await cancelSource(limitError);
+            controller.error(limitError);
+            return;
+          }
+          controller.enqueue(value);
+          return;
+        }
+      } catch (error) {
+        await cancelSource(error);
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      await cancelSource(reason);
+    },
+  });
+
+  try {
+    return await new Response(limited, { headers: { "content-type": contentType } }).formData();
+  } catch (error) {
+    if (!doneReading) {
+      await cancelSource(limitError ?? error);
+    }
+    if (limitError) throw limitError;
+    if (req.signal.aborted) throw error;
+    throw new DesktopScreenError(400, "bad_multipart", "上传表单格式无效。");
   }
 }
 
@@ -317,7 +427,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } while (!item && before);
     if (!item || (item.kind !== "user" && item.kind !== "assistant") || !item.text.trim() || (item.kind === "assistant" && item.streaming)) return c.json({ error: "原消息已不在，或不能收藏" }, 404);
     const speaker = "speaker" in item ? String(item.speaker) : item.kind === "user" ? "user" : assistantTopic ? assistantTopic.assistantId : ref.id;
-    const star = store.saveStar({ conversation: ref, itemId: item.id, speaker, at: item.at, starredAt: new Date().toISOString(), text: item.text });
+    // 助手回复里写的卡片换成文字：收藏的是用户看得到的内容
+    const star = store.saveStar({ conversation: ref, itemId: item.id, speaker, at: item.at, starredAt: new Date().toISOString(), text: item.kind === "assistant" ? replyPlainText(item.text) : item.text });
     bus.emit({ type: "stars" });
     return c.json({ star });
   });
@@ -333,8 +444,18 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   // 首页动态：新的在前；标「不感兴趣」或撤销；看过（点「聊聊」时带 chat: true）
   app.get("/api/feed", (c) => c.json({ posts: runtime.feed.posts() }));
-  // 设置 → 后台功能 → 动态：只读的「正在关注」，按助手分组
+  // 动态页与右栏「正在关注」：按助手分组列出、取消关注与撤销放回原位
   app.get("/api/feed/watch", (c) => c.json(runtime.feed.watchView()));
+  app.delete("/api/feed/watch/:assistantId/:id", (c) => {
+    const result = runtime.feed.removeWatchItem(c.req.param("assistantId"), c.req.param("id"));
+    if (!result) return c.json({ error: "这条关注已不在" }, 404);
+    return c.json(result.view);
+  });
+  app.post("/api/feed/watch/:assistantId/:id/restore", (c) => {
+    const result = runtime.feed.restoreWatchItem(c.req.param("assistantId"), c.req.param("id"));
+    if (!result) return c.json({ error: "这条关注已无法撤销" }, 404);
+    return c.json(result.view);
+  });
   app.post("/api/feed/:id/reaction", async (c) => {
     const body = await c.req.json().catch(() => null) as { reaction?: unknown } | null;
     const reaction = body?.reaction;
@@ -381,19 +502,493 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return settingsErr(c, error);
     }
   });
-  const validScreen = (id: string) => runtime.store.assistants().some((assistant) => desktopProfile(assistant.id) === id);
-  app.get("/api/desktop/screens", (c) => c.json({
-    screens: runtime.desktopEvents.screens,
-    profiles: Object.fromEntries(runtime.store.assistants().map((assistant) => [assistant.id, desktopProfile(assistant.id)])),
-    users: desktopScreenUsers(runtime),
-    connected: runtime.desktopEvents.connected,
-  }));
+  app.get("/api/desktop/proxies", (c) =>
+    c.json({
+      revision: runtime.settings.get().revision,
+      presets: runtime.desktop.proxyPresetViews(),
+    }));
+  app.put("/api/desktop/proxies/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ error: "出口代理预设请求体无效。" }, 400);
+    }
+    const obj = body as Record<string, unknown>;
+    if (obj.revision !== undefined && typeof obj.revision !== "number") {
+      return c.json({ error: "revision 须为数字。" }, 400);
+    }
+    if ("proxyUrl" in obj || "url" in obj) {
+      return c.json({ error: "请使用 protocol、host、port 与可选 username/password 字段，不要传完整 proxyUrl。" }, 400);
+    }
+    try {
+      const result = upsertDesktopProxyPreset(settingsCtx, {
+        id,
+        name: obj.name,
+        protocol: obj.protocol,
+        host: obj.host,
+        port: obj.port,
+        ...(obj.hasAuth !== undefined ? { hasAuth: obj.hasAuth } : {}),
+        ...(obj.username !== undefined ? { username: obj.username } : {}),
+        ...(obj.password !== undefined ? { password: obj.password } : {}),
+        ...(obj.clearCredentials !== undefined ? { clearCredentials: obj.clearCredentials } : {}),
+        ...(obj.defaultTimezone !== undefined ? { defaultTimezone: obj.defaultTimezone } : {}),
+        ...(obj.defaultLang !== undefined ? { defaultLang: obj.defaultLang } : {}),
+        ...(typeof obj.revision === "number" ? { revision: obj.revision } : {}),
+      });
+      return c.json(result);
+    } catch (error) {
+      return settingsErr(c, error);
+    }
+  });
+  app.delete("/api/desktop/proxies/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => ({})) as { force?: unknown };
+    const queryForce = c.req.query("force");
+    const force = queryForce === "1" || queryForce === "true" || body?.force === true;
+    try {
+      const result = deleteDesktopProxyPreset(settingsCtx, id, { force });
+      return c.json({ ok: true, ...result });
+    } catch (error) {
+      return settingsErr(c, error);
+    }
+  });
+  const validScreen = (id: string) => Boolean(runtime.desktopScreens.resolve(id));
+  const desktopErr = (c: Context, error: unknown, fallback: 400 | 404 | 409 | 502 = 502) => {
+    if (error instanceof DesktopScreenError) {
+      return c.json({ error: error.message, code: error.code }, error.status as 400);
+    }
+    if (error instanceof DesktopHttpError) {
+      const passthrough = [400, 403, 404, 409, 429, 503].includes(error.status);
+      const status = passthrough ? error.status : fallback;
+      return c.json(
+        { error: error.detail || error.message, ...(error.code ? { code: error.code } : {}) },
+        status as 400,
+      );
+    }
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, fallback as 400);
+  };
+  const desktopFilesErr = (c: Context, error: unknown, fallback: 400 | 404 | 409 | 502 = 502) => {
+    if (error instanceof DesktopScreenError) {
+      const headers = error.status === 413 || error.status === 507 ? { connection: "close" } : undefined;
+      return c.json({ error: error.message, code: error.code }, error.status as 400, headers);
+    }
+    if (error instanceof DesktopHttpError) {
+      const passthrough = [400, 403, 404, 409, 413, 429, 507].includes(error.status);
+      const status = passthrough ? error.status : fallback;
+      const headers = status === 413 || status === 507 ? { connection: "close" } : undefined;
+      return c.json({ error: error.detail || error.message, ...(error.code ? { code: error.code } : {}) }, status as 400, headers);
+    }
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, fallback as 400);
+  };
+  const decodeHeaderFilename = (raw: string): string => {
+    if (!raw.includes("%")) return raw;
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  };
+  const pickNonEmpty = (...candidates: Array<string | undefined>): string | undefined => {
+    for (const candidate of candidates) {
+      const trimmed = candidate?.trim();
+      if (trimmed) return trimmed;
+    }
+    return undefined;
+  };
+  const filenameFromDisposition = (raw: string | undefined): string | undefined => {
+    if (!raw) return undefined;
+    const extMatch = /(?:^|[;\s])filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\s]+)/i.exec(raw);
+    const extVal = extMatch?.[1] ? decodeHeaderFilename(extMatch[1]).trim() : "";
+    if (extVal) return extVal;
+    const quotedMatch = /(?:^|[;\s])filename\s*=\s*"([^"]*)"/i.exec(raw);
+    if (quotedMatch) {
+      const quotedVal = quotedMatch[1]?.trim() ?? "";
+      return quotedVal || undefined;
+    }
+    const bareMatch = /(?:^|[;\s])filename\s*=\s*([^";\s]+)/i.exec(raw);
+    const bareVal = bareMatch?.[1]?.trim() ?? "";
+    return bareVal || undefined;
+  };
+  app.get("/api/desktop/screens", (c) => {
+    const maxScreens = runtime.desktopScreens.maxScreens();
+    const capabilities = runtime.desktopScreens.capabilities();
+    return c.json({
+      screens: runtime.desktopEvents.screens,
+      profiles: Object.fromEntries(runtime.store.assistants().map((assistant) => [assistant.id, runtime.desktopScreens.primaryScreenId(assistant.id)])),
+      catalog: runtime.desktopScreens.catalog(),
+      users: desktopScreenUsers(runtime),
+      connected: runtime.desktopEvents.connected,
+      ...(maxScreens !== undefined ? { maxScreens } : {}),
+      ...(capabilities !== undefined ? { capabilities } : {}),
+    });
+  });
   app.post("/api/desktop/screens/:id/start", async (c) => {
     const id = c.req.param("id");
-    if (!/^[a-z0-9-]{1,64}$/.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
     if (!validScreen(id)) return c.json({ error: "屏幕不存在。" }, 404);
-    try { await runtime.desktop.request(`/api/screens/${id}/start`, { method: "POST" }); return c.json({ ok: true }); }
-    catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 502); }
+    try { await runtime.desktopScreens.ensureScreenReady(id, "screen"); return c.json({ ok: true }); }
+    catch (error) { return desktopErr(c, error, 502); }
+  });
+  const readJsonObject = async (c: { req: { json(): Promise<unknown> } }): Promise<Record<string, unknown>> => {
+    const parsed = await c.req.json().catch(() => null);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  };
+  app.patch("/api/desktop/screens/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const parsed = await c.req.json().catch(() => null);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "请求体须为 JSON 对象。" }, 400);
+    }
+    const body = parsed as Record<string, unknown>;
+    if ("isolated" in body || "loginIsolation" in body || "ephemeral" in body || "kind" in body || "assistantId" in body) {
+      return c.json({ error: "屏幕类型、归属和登录隔离方式创建后不可修改。" }, 400);
+    }
+    if ("proxyUrl" in body || "proxy_url" in body) {
+      return c.json({ error: "不支持直接传 proxyUrl；请使用 proxyPresetId 或结构化 proxy 字段。" }, 400);
+    }
+
+    const patch: UpdateDesktopScreenPatch = {};
+    let hasAnyField = false;
+
+    if ("name" in body && body.name !== undefined) {
+      if (typeof body.name !== "string") return c.json({ error: "name 须为字符串。" }, 400);
+      patch.name = body.name;
+      hasAnyField = true;
+    }
+    if ("purpose" in body && body.purpose !== undefined) {
+      if (body.purpose !== null && typeof body.purpose !== "string") return c.json({ error: "purpose 须为字符串或 null。" }, 400);
+      patch.purpose = body.purpose;
+      hasAnyField = true;
+    }
+    if ("timezone" in body && body.timezone !== undefined) {
+      if (body.timezone !== null && typeof body.timezone !== "string") return c.json({ error: "timezone 须为字符串或 null。" }, 400);
+      patch.timezone = body.timezone;
+      hasAnyField = true;
+    }
+    if ("lang" in body && body.lang !== undefined) {
+      if (body.lang !== null && typeof body.lang !== "string") return c.json({ error: "lang 须为字符串或 null。" }, 400);
+      patch.lang = body.lang;
+      hasAnyField = true;
+    }
+    const rawPreset = "proxyPresetId" in body ? body.proxyPresetId : ("proxy_preset" in body ? body.proxy_preset : undefined);
+    if (rawPreset !== undefined) {
+      if (rawPreset !== null && typeof rawPreset !== "string") return c.json({ error: "proxyPresetId 须为字符串或 null。" }, 400);
+      patch.proxyPresetId = rawPreset;
+      hasAnyField = true;
+    }
+    if ("proxy" in body && body.proxy !== undefined) {
+      hasAnyField = true;
+      if (body.proxy === null) {
+        patch.proxy = null;
+      } else if (typeof body.proxy === "string") {
+        try {
+          patch.proxy = parseDesktopProxyUrl(body.proxy, { allowCredentials: false }).info;
+        } catch (error) {
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+        }
+      } else if (typeof body.proxy === "object" && !Array.isArray(body.proxy)) {
+        const pObj = body.proxy as Record<string, unknown>;
+        if ("proxyUrl" in pObj || "url" in pObj) {
+          return c.json({ error: "proxy 对象不支持 proxyUrl/url 字段，请分字段填写 protocol、host、port。" }, 400);
+        }
+        const clearCreds = pObj.clearCredentials === true;
+        if (pObj.clearCredentials !== undefined && typeof pObj.clearCredentials !== "boolean") {
+          return c.json({ error: "clearCredentials 须为布尔值。" }, 400);
+        }
+        const hasCredInput = pObj.username !== undefined || pObj.password !== undefined;
+        if (
+          (pObj.username !== undefined && typeof pObj.username !== "string")
+          || (pObj.password !== undefined && typeof pObj.password !== "string")
+        ) {
+          return c.json({ error: "代理用户名和密码须为字符串。" }, 400);
+        }
+        if (clearCreds && hasCredInput) {
+          return c.json({ error: "不能同时清除凭据并传入新的用户名或密码。" }, 400);
+        }
+        let creds: { username: string; password: string } | null | undefined;
+        if (clearCreds) {
+          creds = null;
+        } else if (hasCredInput) {
+          const u = typeof pObj.username === "string" ? pObj.username.trim() : "";
+          const p = typeof pObj.password === "string" ? pObj.password : "";
+          if (u || p) {
+            try {
+              creds = normalizeDesktopProxyCredentials(pObj.username, pObj.password);
+            } catch (error) {
+              return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+            }
+          }
+        }
+        if (pObj.hasAuth === false && creds) {
+          return c.json({ error: "hasAuth 为 false 时不能同时提供代理用户名或密码。" }, 400);
+        }
+        const effectiveHasAuth = clearCreds
+          ? false
+          : creds
+            ? true
+            : pObj.hasAuth === true;
+        try {
+          patch.proxy = sanitizeDesktopScreenProxyInfo({
+            protocol: pObj.protocol,
+            host: pObj.host,
+            port: pObj.port,
+            hasAuth: effectiveHasAuth,
+          });
+        } catch (error) {
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+        }
+        if (creds !== undefined) patch.proxyCredentials = creds;
+      } else {
+        return c.json({ error: "proxy 须为对象、无认证代理地址或 null。" }, 400);
+      }
+    } else if (hasForbiddenProxyCredentialKey(body)) {
+      return c.json({ error: "代理凭据请放在受保护的代理预设配置或 proxy 对象中。" }, 400);
+    }
+
+    if (!hasAnyField) {
+      return c.json({ error: "请至少提供一个要更新的字段（name、purpose、proxyPresetId、proxy、timezone、lang）。" }, 400);
+    }
+
+    try {
+      const result = await runtime.desktopScreens.updateScreen(id, patch);
+      return c.json({
+        ok: true,
+        screen: result.meta,
+        envChanged: result.envChanged,
+        restarted: result.restarted,
+        effectiveTiming: result.effectiveTiming,
+        ...(result.restartError ? { restartError: result.restartError } : {}),
+      });
+    } catch (error) {
+      return desktopErr(c, error, 502);
+    }
+  });
+  app.put("/api/desktop/screens/:id/keep-running", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const body = await readJsonObject(c);
+    if (body.screenId !== undefined && body.screenId !== id) {
+      return c.json({ error: "请求体与路径中的屏幕 ID 不一致。", code: "screen_mismatch" }, 400);
+    }
+    if (typeof body.keepRunning !== "boolean") {
+      return c.json({ error: "keepRunning 须为布尔值。", code: "bad_request" }, 400);
+    }
+    try {
+      const result = await runtime.desktopScreens.setScreenKeepRunning(id, body.keepRunning, c.req.raw.signal);
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof DesktopScreenError) {
+        return c.json({ error: error.message, code: error.code }, error.status as 400);
+      }
+      if (error instanceof DesktopHttpError) {
+        const status = [400, 403, 404, 409, 429].includes(error.status) ? error.status : 502;
+        return c.json({ error: error.detail || error.message, ...(error.code ? { code: error.code } : {}) }, status as 400);
+      }
+      return desktopErr(c, error, 502);
+    }
+  });
+  app.delete("/api/desktop/screens/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const body = await readJsonObject(c);
+    const queryClient = c.req.query("client");
+    const allowReleaseClient = typeof queryClient === "string" && queryClient
+      ? queryClient
+      : typeof body.client === "string" && body.client
+        ? body.client
+        : undefined;
+    try {
+      const result = await runtime.desktopScreens.deleteScreen(id, {
+        allowPrimary: false,
+        ...(allowReleaseClient ? { allowReleaseClient } : {}),
+      });
+      return c.json({ ok: true, remoteDeleted: result.remoteDeleted });
+    } catch (error) {
+      return desktopErr(c, error, 502);
+    }
+  });
+  app.get("/api/desktop/screens/:id/files", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const recursiveRaw = c.req.query("recursive");
+    let recursive = false;
+    if (recursiveRaw !== undefined && recursiveRaw !== "") {
+      if (recursiveRaw === "1" || recursiveRaw === "true") recursive = true;
+      else if (recursiveRaw === "0" || recursiveRaw === "false") recursive = false;
+      else return c.json({ error: "recursive 参数仅支持 true/false/1/0。" }, 400);
+    }
+    const limitRaw = c.req.query("limit");
+    let limit: number | undefined;
+    if (limitRaw !== undefined && limitRaw !== "") {
+      if (!/^\d+$/.test(limitRaw) || Number(limitRaw) < 1) return c.json({ error: "limit 须为正整数。" }, 400);
+      limit = Number(limitRaw);
+    }
+    try {
+      const result = await listScreenFiles(runtime, id, {
+        dir: c.req.query("dir") ?? undefined,
+        prefix: c.req.query("prefix") ?? undefined,
+        recursive,
+        ...(limit !== undefined ? { limit } : {}),
+        signal: c.req.raw.signal,
+      });
+      return c.json(result);
+    } catch (error) {
+      return desktopFilesErr(c, error, 502);
+    }
+  });
+  app.post("/api/desktop/screens/:id/files/upload", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const conflictRaw = c.req.query("conflict") ?? "rename";
+    if (conflictRaw !== "rename" && conflictRaw !== "overwrite" && conflictRaw !== "fail") {
+      return c.json({ error: "conflict 参数仅支持 rename、overwrite 或 fail。" }, 400);
+    }
+    const conflict: DesktopFileConflictMode = conflictRaw;
+    const dirRaw = c.req.query("dir");
+    let uploadDir = "inbox";
+    try {
+      if (dirRaw !== undefined && dirRaw.trim() !== "") {
+        uploadDir = normalizeDesktopRelPath(id, dirRaw, { allowEmpty: false, stripTrailingSlash: true });
+      }
+      const { limits } = await ensureScreenFilesReady(runtime, id, c.req.raw.signal);
+      const rawContentType = c.req.header("content-type") ?? "";
+      const isMultipart = /^multipart\/form-data(?:\s*;|$)/i.test(rawContentType.trim());
+
+      if (isMultipart) {
+        const multipartLimit = multipartRequestLimitBytes(limits);
+        const rawLength = c.req.header("content-length")?.trim();
+        if (rawLength !== undefined && rawLength !== "") {
+          if (!/^\d+$/.test(rawLength)) {
+            await c.req.raw.body?.cancel().catch(() => {});
+            return c.json({ error: "Content-Length 无效。" }, 400);
+          }
+          const totalBytes = Number(rawLength);
+          if (totalBytes > multipartLimit) {
+            await c.req.raw.body?.cancel().catch(() => {});
+            return c.json(
+              {
+                error: `表单上传总大小（${formatBytes(totalBytes)}）超过单次上传上限（${formatBytes(multipartLimit)}），大批量文件请按单个文件顺序提交。`,
+                code: "file_too_large",
+              },
+              413,
+              { connection: "close" },
+            );
+          }
+        }
+        const formData = await readBoundedMultipartFormData(c.req.raw, rawContentType, multipartLimit);
+        const files = [...formData.values()].filter((value): value is File => value instanceof File);
+        if (!files.length) return c.json({ error: "没有收到文件。" }, 400);
+        for (const file of files) {
+          if (file.size > limits.maxFileBytes) {
+            return c.json(
+              {
+                error: `文件「${file.name}」过大（${formatBytes(file.size)}），超过云桌面单文件上限（${formatBytes(limits.maxFileBytes)}）。`,
+                code: "file_too_large",
+              },
+              413,
+              { connection: "close" },
+            );
+          }
+        }
+        const uploaded: DesktopFileUploadResult[] = [];
+        for (const file of files) {
+          const safeName = sanitizeUploadFilename(file.name);
+          const result = await uploadScreenFileStream(
+            runtime,
+            id,
+            `${uploadDir}/${safeName}`,
+            file.size === 0 ? new Uint8Array(0) : (file.stream() as unknown as ReadableStream<Uint8Array>),
+            {
+              conflict,
+              contentLength: file.size,
+              contentType: file.type || "application/octet-stream",
+              signal: c.req.raw.signal,
+            },
+          );
+          uploaded.push(result);
+        }
+        return c.json({ ...uploaded[0]!, file: uploaded[0]!, files: uploaded }, 201);
+      }
+
+      const rawFilename = pickNonEmpty(
+        c.req.query("filename"),
+        c.req.query("name"),
+        c.req.header("x-file-name") ? decodeHeaderFilename(c.req.header("x-file-name")!) : undefined,
+        c.req.header("x-filename") ? decodeHeaderFilename(c.req.header("x-filename")!) : undefined,
+        filenameFromDisposition(c.req.header("content-disposition")),
+      );
+      if (!rawFilename) {
+        await c.req.raw.body?.cancel().catch(() => {});
+        return c.json({ error: "缺少文件名（请通过 filename 查询参数或 X-File-Name 请求头传入）。" }, 400);
+      }
+      const rawLength = c.req.header("content-length")?.trim();
+      let parsedLength: number | undefined;
+      if (rawLength !== undefined && rawLength !== "") {
+        if (!/^\d+$/.test(rawLength)) {
+          await c.req.raw.body?.cancel().catch(() => {});
+          return c.json({ error: "Content-Length 无效。" }, 400);
+        }
+        parsedLength = Number(rawLength);
+        if (parsedLength > limits.maxFileBytes) {
+          await c.req.raw.body?.cancel().catch(() => {});
+          return c.json(
+            {
+              error: `上传文件过大（${formatBytes(parsedLength)}），超过云桌面单文件上限（${formatBytes(limits.maxFileBytes)}）。`,
+              code: "file_too_large",
+            },
+            413,
+            { connection: "close" },
+          );
+        }
+      }
+      const safeName = sanitizeUploadFilename(rawFilename);
+      const uploaded = await uploadScreenFileStream(
+        runtime,
+        id,
+        `${uploadDir}/${safeName}`,
+        c.req.raw.body,
+        {
+          conflict,
+          ...(parsedLength !== undefined ? { contentLength: parsedLength } : {}),
+          contentType: c.req.header("content-type") || "application/octet-stream",
+          signal: c.req.raw.signal,
+        },
+      );
+      return c.json({ ...uploaded, file: uploaded, files: [uploaded] }, 201);
+    } catch (error) {
+      return desktopFilesErr(c, error, 502);
+    }
+  });
+  app.get("/api/desktop/screens/:id/files/download", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const rawPath = c.req.query("path");
+    if (!rawPath || !rawPath.trim()) return c.json({ error: "缺少 path 参数。" }, 400);
+    try {
+      const download = await openScreenFileDownload(runtime, id, rawPath, { signal: c.req.raw.signal });
+      const headers: Record<string, string> = {
+        "content-type": download.contentType,
+        "content-disposition": download.contentDisposition,
+        "x-content-type-options": "nosniff",
+        "cache-control": "private, no-store",
+        "x-desktop-path": download.desktopPathHeader,
+      };
+      if (download.contentLength !== undefined) {
+        headers["content-length"] = download.contentLength;
+      }
+      return new Response(download.response.body, { status: 200, headers });
+    } catch (error) {
+      return desktopFilesErr(c, error, 502);
+    }
+  });
+  app.delete("/api/desktop/screens/:id/files", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const rawPath = c.req.query("path");
+    if (!rawPath || !rawPath.trim()) return c.json({ error: "缺少 path 参数。" }, 400);
+    try {
+      const result = await deleteScreenFile(runtime, id, rawPath, { signal: c.req.raw.signal });
+      return c.json(result);
+    } catch (error) {
+      return desktopFilesErr(c, error, 502);
+    }
   });
   app.get("/api/desktop/control", (c) => {
     const screen = c.req.query("screen") ?? "hob";
@@ -401,34 +996,47 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(runtime.desktopControl.state(c.req.query("client") ?? "", screen));
   });
   app.post("/api/desktop/control", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { client?: string; action?: string; screen?: string };
+    const body = await readJsonObject(c);
+    const client = typeof body.client === "string" ? body.client : "";
+    const action = typeof body.action === "string" ? body.action : "";
     const screen = typeof body.screen === "string" ? body.screen : "hob";
+    if (!validScreen(screen)) return c.json({ error: "屏幕不存在。" }, 404);
     try {
-      if (body.action === "take") {
-        runtime.desktopControl.take(body.client ?? "", screen);
-      } else if (body.action === "release") {
-        runtime.desktopControl.release(body.client ?? "", screen);
-        await runtime.desktop.request(`/api/screens/${screen}/browser/sync`, { method: "POST" });
+      if (action === "take") {
+        runtime.desktopControl.take(client, screen);
+      } else if (action === "release") {
+        runtime.desktopControl.release(client, screen);
+        await runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/browser/sync`, { method: "POST" });
       } else throw new Error("操作无效。");
-      return c.json(runtime.desktopControl.state(body.client ?? "", screen));
+      return c.json(runtime.desktopControl.state(client, screen));
     } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
   });
   app.post("/api/desktop/paste", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { client?: unknown; screen?: unknown; text?: unknown };
+    const body = await readJsonObject(c);
     if (typeof body.client !== "string" || typeof body.screen !== "string" || !validScreen(body.screen) || typeof body.text !== "string" || !body.text || body.text.includes("\0") || new TextEncoder().encode(body.text).length > 512 * 1024) return c.json({ error: "文字或屏幕无效。" }, 400);
     if (!runtime.desktopControl.state(body.client, body.screen).mine) return c.json({ error: "当前设备没有接管云桌面。" }, 403);
     try {
-      await runtime.desktop.request(`/api/screens/${body.screen}/paste`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: body.text }) });
+      await runtime.desktop.request(`/api/screens/${encodeURIComponent(body.screen)}/paste`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: body.text }) });
       return c.json({ ok: true });
     } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 502); }
   });
   // 用户接管时打开同一 profile 的 CDP 浏览器，浏览器和页面在接管期间保持不变。
   app.post("/api/desktop/browser", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { assistantId?: unknown };
-    const id = typeof body.assistantId === "string" ? body.assistantId : "";
-    if (!runtime.store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
-    try { await openDesktopBrowser(runtime, id); return c.json({ ok: true }); }
-    catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 502); }
+    const body = await readJsonObject(c);
+    let screenId = "";
+    if (typeof body.screen === "string" && body.screen.trim()) {
+      const target = body.screen.trim();
+      if (!validScreen(target)) return c.json({ error: "屏幕不存在。" }, 404);
+      screenId = target;
+    } else if (body.screen !== undefined && body.screen !== null && body.screen !== "") {
+      return c.json({ error: "屏幕 id 无效。" }, 400);
+    } else {
+      const id = typeof body.assistantId === "string" ? body.assistantId : "";
+      if (!runtime.store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
+      screenId = runtime.desktopScreens.primaryScreenId(id);
+    }
+    try { await openDesktopBrowserScreen(runtime, screenId); return c.json({ ok: true }); }
+    catch (error) { return desktopErr(c, error, 502); }
   });
   app.post("/api/desktop/test", async (c) => c.json(await testDesktopConnection(settingsCtx)));
 
@@ -593,6 +1201,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return Array.isArray(visibility) && visibility.includes("app") && !visibility.includes("model");
     };
     const credentialRoles = runtime.plugins.credentialRolesForPlugin(id);
+    const supportsPasskeys = credentialRoles.includes("list") && runtime.plugins.supportsPasskeys(id);
     const login = runtime.plugins.loginView(id);
     const providers = runtime.providerPlugins.pluginProvidersView(id);
     const hasDeclaredProviders = (() => {
@@ -606,6 +1215,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return {
       ...view,
       credentialRoles,
+      ...(supportsPasskeys ? { supportsPasskeys: true } : {}),
       ...(login ? { login } : {}),
       ...(avatarSeries.length ? { avatarSeries } : {}),
       skills: runtime.plugins.store.skills(id),
@@ -658,7 +1268,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const service = typeof body.service === "string" ? body.service : undefined;
       const provider = runtime.plugins.credentialProvidersForPlugin(id, "secret").find(item => !service || item.service === service);
       if (!provider) throw new Error("这个插件没有可用的密码读取工具");
-      return c.json(await runtime.plugins.callCredential(provider, { id: body.id }));
+      // 通行密钥的私钥只在 Hob 出示通行密钥时经过内存，界面不看它
+      const { passkeys: _passkeys, ...secret } = await runtime.plugins.callCredential(provider, { id: body.id });
+      return c.json(secret);
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });
   app.post("/api/plugins/:id/logins", async c => {
@@ -1683,12 +2295,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const title = topic ? `${assistant.name} · ${topic.name}` : assistant.name;
     const subtitle = topic ? (topic.closeNote || assistant.duty || undefined) : (assistant.duty || undefined);
     const now = new Date();
-    const content = redactWebhookSecrets(formatConversationMarkdown({
-      title,
-      ...(subtitle ? { subtitle } : {}),
-      exportedAt: formatExportTime(now.toISOString()),
-      messages,
-    }));
+    const content = redactDesktopProxySecrets(
+      redactWebhookSecrets(formatConversationMarkdown({
+        title,
+        ...(subtitle ? { subtitle } : {}),
+        exportedAt: formatExportTime(now.toISOString()),
+        messages,
+      })),
+      collectStoredDesktopProxySecrets(runtime.home),
+    );
     const filename = safeExportFilename(title, formatExportDate(now));
     return c.json({ filename, content });
   });
@@ -2236,12 +2851,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const title = parent ? `${parent.name} · ${group.name}` : group.name;
     const subtitle = parent ? (group.closeNote || parent.purpose || undefined) : (group.purpose || undefined);
     const now = new Date();
-    const content = redactWebhookSecrets(formatConversationMarkdown({
-      title,
-      ...(subtitle ? { subtitle } : {}),
-      exportedAt: formatExportTime(now.toISOString()),
-      messages,
-    }));
+    const content = redactDesktopProxySecrets(
+      redactWebhookSecrets(formatConversationMarkdown({
+        title,
+        ...(subtitle ? { subtitle } : {}),
+        exportedAt: formatExportTime(now.toISOString()),
+        messages,
+      })),
+      collectStoredDesktopProxySecrets(runtime.home),
+    );
     const filename = safeExportFilename(title, formatExportDate(now));
     return c.json({ filename, content });
   });
@@ -2332,8 +2950,48 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.post("/api/cards/:id", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as CardActionRequest;
+    const contentLength = Number(c.req.header("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > MAX_CARD_ACTION_BODY_BYTES) {
+      return c.json({ error: `卡片操作请求不能超过 ${MAX_CARD_ACTION_BODY_BYTES} 字节` }, 413);
+    }
+    let raw: Buffer;
+    try {
+      raw = await readLimitedBody(c.req.raw, MAX_CARD_ACTION_BODY_BYTES);
+    } catch (error) {
+      const status = (error as { status?: number })?.status === 413 ? 413 : 400;
+      const message = error instanceof Error ? error.message : "读取请求正文失败";
+      return c.json({ error: message }, status as 400 | 413);
+    }
+    let body: CardActionRequest;
+    try {
+      body = (raw.length ? JSON.parse(raw.toString("utf8")) : {}) as CardActionRequest;
+    } catch {
+      return c.json({ error: "卡片操作请求不是有效的 JSON" }, 400);
+    }
     const result = await answerCard(runtime, c.req.param("id"), body);
+    return c.json(result.body as Record<string, unknown>, result.status as 200);
+  });
+
+  app.patch("/api/cards/:id/values", async (c) => {
+    const contentLength = Number(c.req.header("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > MAX_CARD_VALUES_BODY_BYTES) {
+      return c.json({ error: `卡片存值请求不能超过 ${MAX_CARD_VALUES_BODY_BYTES} 字节` }, 413);
+    }
+    let raw: Buffer;
+    try {
+      raw = await readLimitedBody(c.req.raw, MAX_CARD_VALUES_BODY_BYTES);
+    } catch (error) {
+      const status = (error as { status?: number })?.status === 413 ? 413 : 400;
+      const message = error instanceof Error ? error.message : "读取请求正文失败";
+      return c.json({ error: message }, status as 400 | 413);
+    }
+    let body: CardValuesRequest;
+    try {
+      body = (raw.length ? JSON.parse(raw.toString("utf8")) : {}) as CardValuesRequest;
+    } catch {
+      return c.json({ error: "卡片存值请求不是有效的 JSON" }, 400);
+    }
+    const result = saveCardValues(runtime, c.req.param("id"), body);
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });
 

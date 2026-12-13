@@ -8,7 +8,16 @@ const state = vi.hoisted(() => ({
   steps: undefined as JobStep[] | undefined,
   keepWork: undefined as boolean | undefined,
   workCleaned: undefined as Job["workCleaned"],
+  desktop: undefined as Job["desktop"],
+  screensSnapshot: {
+    screens: [] as any[],
+    profiles: { hob: "hob" } as Record<string, string>,
+    catalog: [{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }] as any[],
+    users: {} as Record<string, any[]>,
+    connected: true,
+  },
 }));
+vi.mock("../desktop-screens.ts", () => ({ useDesktopScreens: () => state.screensSnapshot }));
 vi.mock("../store.ts", () => {
   const get = () => ({
     page: "main", panelStack: [{ kind: "job", id: "t-1" }],
@@ -19,6 +28,7 @@ vi.mock("../store.ts", () => {
         createdAt: "2026-11-04T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 }, activity: [],
         ...(state.keepWork !== undefined ? { keepWork: state.keepWork } : {}),
         ...(state.workCleaned ? { workCleaned: state.workCleaned } : {}),
+        ...(state.desktop ? { desktop: state.desktop } : {}),
       },
     },
     steps: { "t-1": state.steps }, assistants: [], groups: [], locale: "zh-CN", worklog: null,
@@ -106,5 +116,50 @@ describe("任务详情回复", () => {
     expect(diskHtml).toContain("工作目录已在 11月12日 清理（磁盘空间不够）");
     expect(diskHtml).not.toContain("保留工作目录");
     state.workCleaned = undefined;
+  });
+
+  it("仅非主屏任务展示屏幕标签，存活屏幕显示查看桌面、已销毁临时屏隐藏查看桌面", () => {
+    state.status = "done";
+    state.steps = [{ id: "b1", kind: "tool", at: "2026-11-04T00:01:00Z", name: "browser_open", title: "打开页面" }];
+    // 主屏任务：不展示屏幕标签，照旧显示查看桌面
+    state.desktop = { mode: "primary" };
+    const primaryHtml = renderToStaticMarkup(<JobOverlay />);
+    expect(primaryHtml).not.toContain("jd-desktop-tag");
+    expect(primaryHtml).toContain("查看桌面");
+
+    // 存活临时屏任务：显示临时屏幕标签与查看桌面
+    state.screensSnapshot = {
+      screens: [{ id: "ep-1", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, ephemeral: true }],
+      profiles: { hob: "hob" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        { id: "ep-1", assistantId: "hob", kind: "ephemeral", name: "访客检查", loginIsolation: "isolated" },
+        { id: "sc-demo", assistantId: "hob", kind: "named", name: "项目演示后台", loginIsolation: "isolated" },
+      ],
+      users: {},
+      connected: true,
+    };
+    state.status = "running";
+    state.desktop = { mode: "ephemeral", screenId: "ep-1", loginIsolation: "isolated" };
+    const liveEphemeralHtml = renderToStaticMarkup(<JobOverlay />);
+    expect(liveEphemeralHtml).toContain("临时屏幕 · 独立登录");
+    expect(liveEphemeralHtml).not.toContain("已销毁");
+    expect(liveEphemeralHtml).toContain("查看桌面");
+
+    // 已销毁临时屏任务：显示「已销毁」标签且不展示「查看桌面」
+    state.status = "done";
+    state.desktop = { mode: "ephemeral", screenId: "ep-old", loginIsolation: "isolated", destroyedAt: "2026-11-04T00:10:00Z" };
+    const destroyedHtml = renderToStaticMarkup(<JobOverlay />);
+    expect(destroyedHtml).toContain("临时屏幕 · 独立登录（已销毁）");
+    expect(destroyedHtml).not.toContain("查看桌面");
+
+    // 存活长期屏任务：显示长期屏幕名称与独立登录，并显示查看桌面
+    state.desktop = { mode: "named", screenId: "sc-demo", loginIsolation: "isolated" };
+    const namedHtml = renderToStaticMarkup(<JobOverlay />);
+    expect(namedHtml).toContain("长期屏幕 · 项目演示后台 · 独立登录");
+    expect(namedHtml).toContain("查看桌面");
+
+    state.desktop = undefined;
+    state.steps = undefined;
   });
 });

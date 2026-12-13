@@ -68,6 +68,7 @@ const I = {
   retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
   term: '<path d="m5 16 5-4-5-4M12 17h7"/>',
   dl: '<path d="M12 4v11M7.5 11.5 12 16l4.5-4.5"/><path d="M5 20h14"/>',
+  upload: '<path d="M12 16V5M7.5 9.5 12 5l4.5 4.5"/><path d="M5 20h14"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
   pointer: '<path d="m5 3 6.5 17 2.3-7.2L21 10.5Z"/>',
@@ -86,6 +87,10 @@ const I = {
 } as const;
 
 export type IconName = keyof typeof I;
+
+export function isIconName(name: string): name is IconName {
+  return Object.prototype.hasOwnProperty.call(I, name);
+}
 
 /** 同一套图标的字符串形式：给 innerHTML 拼出来的地方（markdown 代码块的复制按钮）用。 */
 export function iconSvg(name: IconName, size = 16): string {

@@ -41,6 +41,7 @@ import {
 } from "../http-utils.ts";
 import {
   parseLocalMemoryEntries,
+  readLegacyConvertedHashMap,
   readLocalMemoryEntries,
   type ParsedLocalMemoryEntry,
 } from "./local.ts";
@@ -191,6 +192,27 @@ export function isLocalEntryMigrated(
   return records.some((item) => item.hash === hash && (!baseUrl || !item.baseUrl || item.baseUrl === baseUrl));
 }
 
+function findMatchingMigratedRecord(
+  records: readonly MigratedRecord[],
+  hash: string,
+  baseUrl: string | null,
+  legacyConvertedMap?: ReadonlyMap<string, ReadonlySet<string>>,
+): { record: MigratedRecord; matchedViaLegacy: boolean } | undefined {
+  const direct = records.find(
+    (item) => item.hash === hash && (!baseUrl || !item.baseUrl || item.baseUrl === baseUrl),
+  );
+  if (direct) return { record: direct, matchedViaLegacy: false };
+  const legacyHashes = legacyConvertedMap?.get(hash);
+  if (!legacyHashes || legacyHashes.size === 0) return undefined;
+  for (const legacyHash of legacyHashes) {
+    const legacy = records.find(
+      (item) => item.hash === legacyHash && (!baseUrl || !item.baseUrl || item.baseUrl === baseUrl),
+    );
+    if (legacy) return { record: legacy, matchedViaLegacy: true };
+  }
+  return undefined;
+}
+
 /**
  * 迁入开始前的记账前置检查：远端 kioku_create 一旦成功，本地必须能立即把哈希记进 migrated-local.json，
  * 否则下次迁入会把同一条记忆再创建一遍，文档承诺的幂等迁入就失效。所以符号链接 / 不可写的标记存储
@@ -232,9 +254,12 @@ export function inspectLocalMemory(home: string, baseUrl: string | null = null):
     return { hasEntries: false, entryCount: 0, migratedCount: 0, remainingCount: 0 };
   }
   const migrated = readMigratedLocalFile(home);
+  const legacyConvertedMap = readLegacyConvertedHashMap(home);
   let migratedCount = 0;
   for (const entry of entries) {
-    if (isLocalEntryMigrated(migrated.items, entry.hash, baseUrl)) migratedCount += 1;
+    if (findMatchingMigratedRecord(migrated.items, entry.hash, baseUrl, legacyConvertedMap)) {
+      migratedCount += 1;
+    }
   }
   const remainingCount = Math.max(0, entries.length - migratedCount);
   return {
@@ -1944,10 +1969,35 @@ export class KiokuService {
 
     const entries = readLocalMemoryEntries(this.home);
     const migrated = prepareMigratedLocalStore(this.home);
+    const legacyConvertedMap = readLegacyConvertedHashMap(this.home);
     let imported = 0;
     let skipped = 0;
     let failed = 0;
     const errors: string[] = [];
+
+    // 先把当前 Kioku 目标已导入过的旧格式哈希映射到转换后的新条目哈希并持久化，
+    // 保证每个 Kioku 目标在格式升级后保持幂等（不重复调用 kioku_create），且清理备份后仍不丢历史。
+    let backfilledCount = 0;
+    for (const entry of entries) {
+      const matched = findMatchingMigratedRecord(migrated.items, entry.hash, resolved.baseUrl, legacyConvertedMap);
+      if (matched?.matchedViaLegacy) {
+        migrated.items.push({
+          hash: entry.hash,
+          migratedAt: matched.record.migratedAt || new Date(this.now()).toISOString(),
+          baseUrl: resolved.baseUrl,
+        });
+        backfilledCount += 1;
+      }
+    }
+    if (backfilledCount > 0) {
+      try {
+        writeSecureJsonAtomic(kiokuDir(this.home), "migrated-local.json", migrated, "Kioku");
+      } catch (error) {
+        migrated.items.splice(migrated.items.length - backfilledCount, backfilledCount);
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`本地迁移标记无法记账（${detail}），已取消导入且没有调用远端。`);
+      }
+    }
 
     for (const entry of entries) {
       if (isLocalEntryMigrated(migrated.items, entry.hash, resolved.baseUrl)) {

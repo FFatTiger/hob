@@ -19,8 +19,8 @@ import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
 import { MULTI_SCREEN_CAPABILITIES } from "../src/desktop-screens.ts";
 import { DesktopToolSession, desktopScreenUsers, filledSecretsFor } from "../src/desktop-tools.ts";
-import { inspectCurrentPage } from "../src/login.ts";
-import { readLoginAuto } from "../src/login-auto.ts";
+import { clearLoginScreenCache, inspectCurrentPage } from "../src/login.ts";
+import { readLoginAuto, removeLoginAuto } from "../src/login-auto.ts";
 import { ensurePlaywrightCli } from "../src/playwright-cli.ts";
 import { answerLoginCapture, loginCaptureReady } from "../src/login-capture.ts";
 import { passkeySessions } from "../src/passkey.ts";
@@ -1385,6 +1385,36 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     }
     await goto("http://passkey.example.org/logout");
   }, 90_000);
+
+  it("已签名但网站拒绝本次登录，审批结果不得宣称已经登录", async () => {
+    // 同套件前面的成功场景可能已批准复用。这里要测一次新的确认和对应卡片。
+    clearLoginScreenCache(hob.runtime, "hob");
+    removeLoginAuto(hob.home, "vault", "passkey.example.org", "lin@example.com");
+    await goto("http://passkey.example.org/logout");
+    let rejected = false;
+    const url = "http://passkey.example.org/login";
+    await page.route(url, async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      rejected = true;
+      return route.fulfill({ status: 401, json: { ok: false, reason: "验证请求已失效" } });
+    });
+    try {
+      await login({ site: "passkey.example.org", passkey: true });
+      const card = pending().at(-1)!;
+      expect(card?.login?.fillLogin?.passkey).toBeTruthy();
+      const { event } = await approve({ key: "B" });
+      if (!rejected && passkeySessions(hob.runtime).length) await page.click("#signin");
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("登录失败") === true, undefined, { timeout: 5000 });
+      await waitFor(() => passkeySessions(hob.runtime).length === 0, 10_000);
+      expect(rejected).toBe(true);
+      const result = hob.runtime.store.approval(card.id)?.login?.fillLogin?.result;
+      expect(result).toBeTruthy();
+      expect([event, result].join(" ")).not.toMatch(/已用通行密钥登录|已登录成功|网站验证通过|成功登录|登录成功/);
+      expectNoSecrets();
+    } finally {
+      await page.unroute(url);
+    }
+  }, 40_000);
 
   it("整个过程里密码没有进 HOB_HOME、事件、日志，假密码库之外的文件里也没有", () => {
     secrets.push(...vault().items.map((item) => item.login.password));

@@ -857,7 +857,7 @@ export async function applyBrowserPermissions(
   }
 }
 
-/** 通过 CDP Fetch.enable({ handleAuthRequests: true }) 探测目标 URL 的 HTTP 认证挑战（探测完立即取消认证，不卡住页面）。 */
+/** 通过 CDP Fetch.enable({ handleAuthRequests: true }) 探测目标 URL 的 HTTP 认证挑战（探测完立即取消认证，不阻塞页面）。 */
 export async function probeHttpAuthChallenge(
   runtime: HobRuntime,
   assistantId: string,

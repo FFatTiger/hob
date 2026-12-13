@@ -21,11 +21,11 @@ Hob 功能与设置手册目录。找到对应主题后用 read 读同目录 `re
 - **记忆**：本地、Kioku、Lore 与关闭、共享与自动提取、导入记忆 —— `references/memory.md`
 - **知识库**：管理、上传分类、绑定助手与向量检索 —— `references/knowledge.md`
 - **联网搜索与图像生成**：多服务商搜索抓取、兼容接口生图与测试 —— `references/search-and-image.md`
-- **云桌面与填写登录**：部署接管、多屏与保持运行、代理与区域、文件、窗口、命令与软件、登录与通行密钥 —— `references/desktop-and-login.md`
+- **云桌面与填写登录**：接管、多屏与保持运行、代理区域、文件窗口、命令软件、登录与原生弹窗 —— `references/desktop-and-login.md`
 - **插件与市场**：安装搜索、自定义 MCP、服务商插件登录、多套配置与市场源 —— `references/plugins-and-market.md`
 - **应用**：长期服务与网页应用、状态日志、访问控制与四种对外地址 —— `references/apps.md`
 - **动态与主动联系**：动态页、关注清单、主动联系与安静时段、后台开关与花费 —— `references/feed-and-proactive.md`
 - **外观与头像**：主题、配色、界面样式与语言、头像系列与设计导出 —— `references/appearance.md`
-- **通知与主屏幕**：本机推送、已订阅设备、权限恢复、iPhone 主屏幕与刷新 —— `references/notifications-and-pwa.md`
-- **消耗、清理与备份**：token 与花费、单价、存储清理、四种备份与恢复 —— `references/usage-storage-backup.md`
-- **通用设置、密码与更新**：时区、网络代理、个人信息、改密码与更新 Hob —— `references/general-auth-about.md`
+- **通知与主屏幕**：本机推送、已订阅设备、权限恢复、iPhone 刷新 —— `references/notifications-and-pwa.md`
+- **消耗、清理与备份**：token 花费、单价、存储清理、四种备份与恢复 —— `references/usage-storage-backup.md`
+- **通用设置、密码与更新**：时区、代理、个人信息、改密与更新 —— `references/general-auth-about.md`

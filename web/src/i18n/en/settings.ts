@@ -727,4 +727,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "留空则沿用默认语言": "Leave blank to use default language",
   "屏幕当前处于空闲运行态，保存后将自动重启使新环境生效（保留浏览器登录态）。": "This screen is running and idle. Saving restarts it automatically to apply changes while preserving browser sign-in state.",
   "屏幕当前未启动，保存后将在下次启动时生效。": "This screen is stopped. Changes will apply on next start.",
+  "其他人正在接管云桌面，未完成交还。": "Someone else is in control of the cloud desktop; handback was not completed.",
+  "交还云桌面失败，请重试。": "Couldn't hand back the cloud desktop. Try again.",
+  "云桌面连接已断开，未完成交还，请确认后重试。": "Cloud desktop disconnected before handback completed. Check the connection and try again.",
 };

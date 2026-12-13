@@ -739,8 +739,19 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   // 登录卡点了「去登录」：右栏展开成对应屏幕，就地接管，「完成」就是登完
   if (focus && login) {
     const loginScreen = login.screenId ?? desktop.profiles[login.assistantId] ?? login.assistantId;
+    const loginApprovalId = login.approvalId;
     return <div className="focus-desktop focus-login">
-      <Suspense fallback={null}><DesktopScreen key={`${login.approvalId}:${loginScreen}`} embedded initialScreen={loginScreen} takeOver onDone={finishLoginDesktop} onClose={closeLoginDesktop} /></Suspense>
+      <Suspense fallback={null}>
+        <DesktopScreen
+          key={`${loginApprovalId}:${loginScreen}`}
+          embedded
+          initialScreen={loginScreen}
+          takeOver
+          loginApprovalId={loginApprovalId}
+          onDone={() => finishLoginDesktop(loginApprovalId, loginScreen)}
+          onClose={() => closeLoginDesktop(loginApprovalId)}
+        />
+      </Suspense>
     </div>;
   }
 

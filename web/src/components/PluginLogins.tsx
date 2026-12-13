@@ -141,7 +141,12 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
       timers.current.push(displayTimer);
       if (copy) {
         if (await copyText(value.password)) {
-          showNotice(t("已复制，30 秒后清空"));
+          // 普通 HTTP 下无法比对剪贴板内容，不能盲目覆盖后来复制的文字。
+          if (!navigator.clipboard?.readText || !navigator.clipboard.writeText) {
+            showNotice(t("已复制，请在用完后手动清空剪贴板。"));
+            return;
+          }
+          showNotice(t("已复制，30 秒后尝试清空"));
           const timer = window.setTimeout(async () => {
             try {
               if (navigator.clipboard?.readText && await navigator.clipboard.readText() === value.password) await navigator.clipboard.writeText("");

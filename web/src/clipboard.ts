@@ -15,14 +15,23 @@ function findFallbackContainer(active: Element | null): Element | null {
 }
 
 function copyViaExecCommand(text: string): boolean {
-  if (typeof document === "undefined" || typeof document.createElement !== "function" || typeof document.execCommand !== "function") {
+  if (!text || typeof document === "undefined" || typeof document.createElement !== "function" || typeof document.execCommand !== "function") {
     return false;
   }
   const active = document.activeElement ?? null;
   const container = findFallbackContainer(active);
   if (!container) return false;
 
+  // 输入框的选择独立于文档 Range。弹窗夺回焦点时，浏览器可能折叠它。
+  const field = active?.tagName === "INPUT" || active?.tagName === "TEXTAREA" ? active as HTMLInputElement | HTMLTextAreaElement : null;
+  const fieldRange = field && field.selectionStart !== null && field.selectionEnd !== null
+    ? { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection ?? undefined }
+    : null;
   const selection = document.getSelection?.() ?? null;
+  // Range 不记录拖选方向，单选区额外保存起点和终点。
+  const endpoints = selection?.rangeCount === 1 && selection.anchorNode && selection.focusNode
+    ? { anchor: selection.anchorNode, start: selection.anchorOffset, focus: selection.focusNode, end: selection.focusOffset }
+    : null;
   const savedRanges: Range[] = [];
   if (selection && selection.rangeCount > 0) {
     for (let i = 0; i < selection.rangeCount; i += 1) {
@@ -59,8 +68,11 @@ function copyViaExecCommand(text: string): boolean {
   try {
     container.appendChild(area);
     area.focus?.({ preventScroll: true });
+    // 弹窗可能抢回焦点；此时 copy 仍可能返回 true，实际复制的是旧选区。
+    if (document.activeElement !== area) return false;
     area.select?.();
     area.setSelectionRange?.(0, area.value.length);
+    if (document.activeElement !== area || area.selectionStart !== 0 || area.selectionEnd !== area.value.length) return false;
     return Boolean(document.execCommand("copy"));
   } catch {
     return false;
@@ -68,8 +80,12 @@ function copyViaExecCommand(text: string): boolean {
     area.remove?.();
     if (selection) {
       try {
-        selection.removeAllRanges();
-        for (const range of savedRanges) selection.addRange(range);
+        if (endpoints && selection.setBaseAndExtent) {
+          selection.setBaseAndExtent(endpoints.anchor, endpoints.start, endpoints.focus, endpoints.end);
+        } else {
+          selection.removeAllRanges();
+          for (const range of savedRanges) selection.addRange(range);
+        }
       } catch {
         // 选区节点已卸载时跳过恢复
       }
@@ -77,6 +93,7 @@ function copyViaExecCommand(text: string): boolean {
     if (active && "focus" in active && typeof (active as HTMLElement).focus === "function") {
       try {
         (active as HTMLElement).focus({ preventScroll: true });
+        if (field && fieldRange) field.setSelectionRange(fieldRange.start, fieldRange.end, fieldRange.direction);
       } catch {
         // 忽略不可聚焦的原元素
       }

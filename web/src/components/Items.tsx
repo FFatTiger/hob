@@ -820,29 +820,37 @@ function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) 
   const login = approval.login!;
   const screenInfo = useLoginScreenInfo(approval);
   const pending = approval.status === "pending";
-  const done = approval.status === "answered";
   const expired = approval.status === "expired";
-  return (
-    <div className={`b q qlogin${!pending ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
-      <div className="hc-head">
-        <div className="qt">{approval.title}</div>
-        {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
+  const capture = login.capture && login.capture.state !== "dismissed" && (pending || login.capture.state === "saved");
+  const site = login.fillLogin?.host || login.entry?.host || login.site;
+  const purpose = login.reason?.trim();
+  const title = t("需要登录：{site}", { site });
+  const detail = !login.fillLogin && !login.entry && approval.detail !== purpose && approval.detail !== title ? approval.detail : undefined;
+  if (!pending && !capture) {
+    return (
+      <div className={`b q qlogin qhandoff qhandoff-done hc-disabled${fresh ? " enter" : ""}`}>
+        <span className={expired ? "hc-ended-tag" : "qhandoff-done-state"}>{expired ? t("已结束") : t("已交还")}</span>
+        <span className="qhandoff-done-text">{site}{purpose && purpose !== site ? ` · ${purpose}` : ""}</span>
       </div>
-      <div className="qs">{t("网站：{site}", { site: login.site })}</div>
+    );
+  }
+  return (
+    <div className={`b q qlogin qhandoff${!pending ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
+      <div className="qt">{title}</div>
+      {purpose && purpose !== title && purpose !== site ? <div className="qs">{purpose}</div> : null}
+      {detail ? <div className="qs">{detail}</div> : null}
       {screenInfo ? (
         <div className="qs qlogin-screen">
           <Icon name={screenInfo.isolated ? "lock" : "monitor"} size={13} />
           <span>{screenInfo.isolationText ? t("屏幕：{name}（{isolation}）", { name: screenInfo.name, isolation: screenInfo.isolationText }) : t("屏幕：{name}", { name: screenInfo.name })}</span>
         </div>
       ) : null}
-      <div className="qs">{login.reason}</div>
-      {login.capture && login.capture.state !== "dismissed" && (pending || login.capture.state === "saved") ? <LoginCaptureBlock approval={approval} /> : null}
-      {done ? <div className="qfill-result"><Icon name="check" size={15} />{t("已完成")}</div> : null}
-      <div className="qfoot qacts">
-        <button className={`hob-btn hob-btn-primary${done ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={done ? true : undefined} onClick={() => openLoginDesktop(approval.id, approval.assistantId, login.screenId)}>
-          <Icon name={done ? "check" : "pointer"} size={14} />{t("去登录")}
+      {capture ? <LoginCaptureBlock approval={approval} /> : null}
+      {pending ? (
+        <button className="qhandoff-bar" onClick={() => openLoginDesktop(approval.id, approval.assistantId, login.screenId)}>
+          <Icon name="pointer" size={14} />{t("在浏览器打开")}
         </button>
-      </div>
+      ) : <div className="qfill-result">{t("已交还")}</div>}
     </div>
   );
 }

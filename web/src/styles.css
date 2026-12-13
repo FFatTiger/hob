@@ -2277,6 +2277,17 @@ svg.i {
 .qfill-result svg { flex: none; }
 .qlogin-screen { display: flex; align-items: center; gap: var(--sp-2); color: var(--text2); }
 .qlogin-screen svg { flex: none; color: var(--text3); }
+/* 「在浏览器打开」：和任务卡一样宽，上面一句要做的事，按钮放在最下面一行；做完收成一行灰字 */
+.b.q.qhandoff { width: var(--card-w); max-width: 100%; overflow-wrap: anywhere; padding: var(--sp-6) var(--sp-7); }
+.mmsgs .b.q.qhandoff:not(.qhandoff-done) { width: 88%; }
+.b.q.qhandoff:has(> .qhandoff-bar) { padding-bottom: 0; overflow: hidden; }
+.qhandoff-bar { display: flex; min-height: 44px; align-items: center; justify-content: center; gap: var(--sp-3); width: calc(100% + 2 * var(--sp-7)); margin: var(--sp-5) calc(-1 * var(--sp-7)) 0; padding: var(--sp-4) var(--sp-7); border: 0; background: color-mix(in srgb, var(--text) var(--tint-2), transparent); color: var(--text); font: inherit; font-size: var(--fs-base); font-weight: 500; cursor: pointer; }
+.qhandoff-bar > svg { flex: none; }
+@media (hover: hover) { .qhandoff-bar:hover { background: color-mix(in srgb, var(--text) var(--tint-3), transparent); } }
+.b.q.qhandoff.qhandoff-done { display: inline-flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-5); color: var(--text2); font-size: var(--fs-sm); }
+.qhandoff-done-state { flex: none; }
+.qhandoff-done-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qhandoff-bar:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 .qfill .qacts .hob-btn:not(.hob-btn-primary) { background: var(--card); }
 /* 文字按钮（效果图 .btn.ghost）：批准卡、录入卡的「我自己登录」，放按钮行最左边；手机上放不下就换行 */
 @media (hover: hover) {

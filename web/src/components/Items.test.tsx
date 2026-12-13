@@ -383,8 +383,7 @@ describe("对话卡片出处", () => {
     expect(loginCardExpired).toContain("已结束");
     expect(loginCardExpired).toContain("sso.example.org");
     expect(loginCardExpired).toContain("需要扫码登录");
-    expect(loginCardExpired).toContain("去登录");
-    expect(loginCardExpired).toMatch(/<button[^>]*disabled=""[^>]*>.*?去登录<\/button>/);
+    expect(loginCardExpired).not.toContain("<button");
 
     state.approvals = {};
     vi.unstubAllGlobals();
@@ -785,7 +784,7 @@ describe("对话卡片出处", () => {
       });
       expect(isolatedSelf).toContain("需要登录：portal.example.org");
       expect(isolatedSelf).toContain("屏幕：项目演示后台（独立登录）");
-      expect(isolatedSelf).toContain("去登录");
+      expect(isolatedSelf).toContain("在浏览器打开");
     } finally {
       state.desktop.catalog = origCatalog;
       state.approvals = {};
@@ -820,6 +819,8 @@ describe("对话卡片出处", () => {
         },
       };
       const primaryHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q1", at, approvalId: "ap-primary" }]} />);
+      expect(primaryHtml).toContain("docs.example.org");
+      expect(primaryHtml).toContain("在浏览器打开");
       expect(primaryHtml).not.toContain("qlogin-screen");
       expect(primaryHtml).not.toContain("项目演示后台");
 

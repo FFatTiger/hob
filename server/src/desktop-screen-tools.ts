@@ -176,13 +176,11 @@ function formatAssistantSwitchableScreensHint(
  * 解析并校验 start_job 工具的 desktop 参数（仅做形状与组合校验；归属与镜像能力由 validateStartJobDesktopConfig 校验）。
  */
 export function parseStartJobDesktopOption(raw: unknown): { config?: StartJobDesktopInput } | { error: string } {
-  if (raw === undefined || raw === null) return { config: undefined };
-  if (typeof raw !== "object" || Array.isArray(raw)) {
+  if (raw === undefined) return { config: undefined };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { error: "desktop 必须是对象，可包含 mode、screen_id、isolated、proxy_preset、proxy、timezone、lang。" };
   }
-  // 有的模型把每个可选字段都填上空值（""、null）：空值等于没填，不当成传了一个非法值
-  const obj = Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== null && !(typeof value === "string" && !value.trim())));
-  if (!Object.keys(obj).length) return { config: undefined };
+  const obj = raw as Record<string, unknown>;
   if (hasForbiddenProxyCredentialKey(obj)) {
     return { error: INLINE_PROXY_CREDENTIALS_ERROR };
   }
@@ -688,23 +686,23 @@ const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
   name: Type.Optional(Type.String({
     description: "create 时使用（长期屏幕必填 1–40 字，临时屏幕可选）；update 时可选更新长期屏幕名称。",
   })),
-  purpose: Type.Optional(Type.String({
-    description: "create/update 时可选，一句话说明屏幕用途（≤120 字）；update 传空字符串可清除。",
+  purpose: Type.Optional(Type.Union([Type.String(), Type.Null()], {
+    description: "create/update 时可选，一句话说明屏幕用途（≤120 字）；update 传 null 可清除。",
   })),
   isolated: Type.Optional(Type.Boolean({
     description: "create 时可选，默认 false（共享登录）；true 为独立登录（跳过双向 Cookie 同步）。配置代理时自动启用独立登录且不能设 false。登录隔离属性创建后不可修改。",
   })),
-  proxy_preset: Type.Optional(Type.String({
-    description: "create/update 时可选：引用「设置 → 云桌面」中已配置的命名出口代理预设 ID（仅独立登录屏可用）；update 传空字符串 \"\" 可清除代理改回直连。不可与 proxy 同时传入。",
+  proxy_preset: Type.Optional(Type.Union([Type.String(), Type.Null()], {
+    description: "create/update 时可选：引用「设置 → 云桌面」中已配置的命名出口代理预设 ID（仅独立登录屏可用）；update 传 null 可清除代理改回直连。不可与 proxy 同时传入。",
   })),
-  proxy: Type.Optional(Type.String({
-    description: "create/update 时可选：无认证出口代理地址（http://、https://、socks5://、socks5h://，仅独立登录屏可用）；严禁在参数中传用户名或密码（带认证代理请用 proxy_preset）；update 传空字符串 \"\" 可清除代理改回直连。",
+  proxy: Type.Optional(Type.Union([Type.String(), Type.Null()], {
+    description: "create/update 时可选：无认证出口代理地址（http://、https://、socks5://、socks5h://，仅独立登录屏可用）；严禁在参数中传用户名或密码（带认证代理请用 proxy_preset）；update 传 null 可清除代理改回直连。",
   })),
-  timezone: Type.Optional(Type.String({
-    description: "create/update 时可选：单屏 IANA 时区覆盖（如 Asia/Tokyo、America/New_York）；update 传空字符串 \"\" 可清除回退全局时区。",
+  timezone: Type.Optional(Type.Union([Type.String(), Type.Null()], {
+    description: "create/update 时可选：单屏 IANA 时区覆盖（如 Asia/Tokyo、America/New_York）；update 传 null 可清除回退全局时区。",
   })),
-  lang: Type.Optional(Type.String({
-    description: "create/update 时可选：单屏 BCP 47 语言覆盖（如 ja-JP、en-US）；update 传空字符串 \"\" 可清除回退默认语言。",
+  lang: Type.Optional(Type.Union([Type.String(), Type.Null()], {
+    description: "create/update 时可选：单屏 BCP 47 语言覆盖（如 ja-JP、en-US）；update 传 null 可清除回退默认语言。",
   })),
   switch: Type.Optional(Type.Boolean({
     description: "create 时可选，默认 true（创建后立即切换到该屏）；传 false 仅创建不切换。",
@@ -960,7 +958,7 @@ export function buildRouterDesktopScreenTool(
               hasAny = true;
             }
             if (input.purpose !== undefined) {
-              if (input.purpose !== null && typeof input.purpose !== "string") return fail("purpose 必须是字符串或空字符串。");
+              if (input.purpose !== null && typeof input.purpose !== "string") return fail("purpose 必须是字符串；要清除就传 null。");
               patch.purpose = input.purpose === null ? null : input.purpose;
               hasAny = true;
             }

@@ -245,7 +245,7 @@ export async function generateSaveAndFill(
         for (const index of targets) await fillInputAt(page, current, index, password);
         // 页面上现在有这些密码：助手的浏览器命令（快照、读值）输出里要把它们抹掉
         rememberFilledSecret(runtime, screenId ?? assistantId, password, oldPassword);
-      });
+      }, approval.pageUrl || approval.origin || approval.host);
     } finally {
       await session.dispose();
     }

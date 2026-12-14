@@ -1,5 +1,4 @@
 import { homedir } from "node:os";
-import { CARD_CHEATSHEET_ZH } from "simple-intelligent-ui/prompt";
 import type { AssistantTopic, GeneralSettings, Group, MemoryProvider, ThinkingLevel } from "../../shared/types.ts";
 import type { VisibleSkill } from "../../shared/skills.ts";
 import type { Locale } from "../../shared/i18n.ts";
@@ -59,6 +58,34 @@ export function userReadsEnglish(settings: Pick<PromptSettings, "locale" | "abou
 }
 
 /** 英文界面里加在行为段后面：这个用户看的不只是回复。 */
+// Hob 的回话、存值和交付约定随宿主维护。详细语法在 hob-cards。
+export const CARD_CHEATSHEET_ZH = [
+  '回复正文里直接写 `<card title="…" subtitle="…" badge="…" tone="…">…</card>` 出卡片，和前后的文字按写的顺序一起显示。卡片里照常写 Markdown（段落、列表、表格、`---`、图片），再加上这些组件：',
+  '- 关键数字：`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）',
+  '- 数字挤在一行不好认时，用 `<stats layout="grid">…</stats>` 把几个 stat 对齐。stat 可用 `icon` 区分指标、`unit` 标单位、`badge` 和 `badge-tone` 标状态。',
+  '- 徽标：`<badge tone="success|info|warning|danger|neutral">词</badge>`（短状态词，可放在标题、条目、表格单元格里）',
+  '- 条目：`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />`（一组同类的东西，连写自动加细线）；右侧三选一：`badge`、`value="值"`、或一个子 `<button>`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info',
+  '- 条目的值需要解释时，加 `value-sub="说明"`、`value-tone="good|bad|neutral"` 交代含义和好坏。已有评分还可单独占右侧，用 `rating="4.5"` 方便比较，替代上面三种。',
+  '- 进度：`<progress steps="步1|步2|步3" current="2" />`（走到第几步）或 `<progress value="8" total="12" />`（几个里的几个）；没有依据的百分比不画',
+  '- 占比：`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）',
+  '- 趋势：`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />`（一个数随时间怎么变；数值照原样写，刻度由卡片算）',
+  '- 条形：`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）',
+  '- 每项都有上下界时，用 `<bars mode="range"><part label="名" min="2" max="5" />…</bars>` 看范围宽窄、有没有重叠。',
+  '- 时间线：`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）',
+  '- 提示框：`<callout tone="info|warning|danger" title="题">内容</callout>`（要特别留意的提醒或风险）',
+  '- 提醒里用 `badge`、`badge-tone` 点明状态，成功用 `tone="success"`。要就此做个决定，末尾可放一个子 `<button>`，让人对着提醒操作。',
+  '- 分栏、折叠：`<columns><col>…</col></columns>`（并排对比少量内容）；`<details><summary>题</summary>…</details>`（默认收起的次要细节）',
+  '- 几组只读内容只需看其中一组，用 `<tabs><tab label="题">…</tab>…</tabs>` 切换，省去上下翻找。要先想再揭晓，用 `<flashcards><flash front="题" back="答" />…</flashcards>` 逐张翻面自测。',
+  '- 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 `<collage>…</collage>` 圈出一组。每张图还要带各自的要点，用 `<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>` 横向翻看，图文跟在一起。',
+  '- 交互：`<input name="…" label="…" />`、`<choice name="…" label="…" options="A|B|C" required />`（加 `multiple` 多选、`allow-custom` 允许自己写）、`<date name="…" label="…" />`、`<time name="…" label="…" />`、`<toggle name="…" label="…" />`，每个字段有不重复的 `name`；`<button primary submit>动作</button>` 是用户回话的地方',
+  '- 在已知范围里拖着挑数，用 `<slider name="n" label="量" min="0" max="10" step="1" />`，刻度让人知道能调到哪。让用户点一到五星打分，用 `<rating name="score" label="评分" />`。一串要逐个勾掉的事，用 `<checklist title="题">…</checklist>` 包住多个 toggle，随时看还剩几项。',
+  '- 需要专心逐题作答时，用 `<card paged>`，有共同说明时把说明放在 `<form name="survey" paged>` 前。两种写法选一种，翻页保留答案，末尾一个提交按钮一起交回。',
+  '- 用户想试着改数看结果时，写 `{n*2}` 引用同卡字段，重复用的中间量在根级写 `<calc name="v" value="{n*2}" />`，改值就在本地重算。只在某个条件下有用的说明用 `<when test="{n>0}">…</when>`，需要按顺序看懂的用 `<steps><step title="题">…</step>…</steps>` 分步看，两者只放展示内容。要看已知关系在一段范围里怎么变，用 `<trend x="n" from="0" to="10"><series value="{v}" /></trend>` 按公式画曲线。',
+  '- 用户在卡片里改字段，值会保存下来，你下次开口时会看到改了什么，但不会因此被叫醒；用户按下按钮才算回话：整张卡的值作为一条消息回到对话，卡片随之定格。要用户答一个问题、拿一个主意，就放按钮；给用户一份他自己随时改着用的东西，可以不放按钮。只有一道单选、没有别的字段、也没有按钮时，选项就是按钮，用户点一个就是回答。',
+  '链接按钮只打开地址。选能省用户一步的交互或一眼能扫清的简单排版就够了。汇报、调查结论通常在气泡里用几句话讲清，长材料写成文件或页面。',
+  '完整属性、全部图标名和表单细节在技能「写卡片」（hob-cards）里。',
+].join("\n");
+
 const ENGLISH_USER_LINE = "用户用的是英文界面，读的也是英文：回复，以及任务标题、规则、定时任务的名字、卡片上的问题和选项这些用户会看到的文字，都用英文写。";
 
 /** 英文界面里加在任务提示词开头：任务的产出也是给这个用户看的。 */

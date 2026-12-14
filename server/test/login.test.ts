@@ -65,7 +65,7 @@ describe("通行密钥页：存了通行密钥、插件开了「使用通行密�
     const hob = makeHob();
     try {
       const prepared = await decideLogin(makeRuntime(hob), "hob", "passkey.example.org", undefined, page("https://passkey.example.org/login"), {action:"passkey"});
-      expect(prepared).toMatchObject({kind:"message",text:expect.stringContaining("使用通行密钥")});
+      expect(prepared).toMatchObject({kind:"self",detail:expect.stringContaining("使用通行密钥")});
     } finally { hob.close(); }
   });
 
@@ -98,7 +98,7 @@ describe("通行密钥页：存了通行密钥、插件开了「使用通行密�
       if (implicit.kind !== "message") throw new Error("unreachable");
       expect(implicit.text).toContain("check_action");
       const explicit = await decideLogin(makeRuntime(hob, { usesPasskeys: true, logins: [logins[1]] }), "hob", "passkey.example.org", undefined, page("https://passkey.example.org/login"), { action:"passkey" });
-      expect(explicit).toMatchObject({kind:"message",text:expect.stringContaining("通行密钥")});
+      expect(explicit).toMatchObject({kind:"self",detail:expect.stringContaining("通行密钥")});
     } finally { hob.close(); }
   });
 
@@ -434,7 +434,7 @@ describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob
     const hob = makeHob();
     try {
       const prepared = await decideLogin(makeRuntime(hob), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"), {action:"totp"});
-      expect(prepared).toMatchObject({kind:"message",text:expect.stringContaining("代填两步验证码")});
+      expect(prepared).toMatchObject({kind:"self",detail:expect.stringContaining("代填两步验证码")});
       expect(JSON.stringify(prepared)).not.toContain(TOTP);
     } finally { hob.close(); }
   });
@@ -453,9 +453,9 @@ describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob
     const hob = makeHob();
     try {
       const noSecret = await decideLogin(makeRuntime(hob, { fillsTotp: true, logins: [logins[1]] }), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"), {action:"totp"});
-      expect(noSecret).toMatchObject({kind:"message",text:expect.stringContaining("没有存两步验证密钥")});
+      expect(noSecret).toMatchObject({kind:"self",detail:expect.stringContaining("没有存两步验证密钥")});
       const none = await decideLogin(makeRuntime(hob, { fillsTotp: true, logins: [] }), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"), {action:"totp"});
-      expect(none).toMatchObject({kind:"message",text:expect.stringContaining("没有保存")});
+      expect(none).toMatchObject({kind:"self",detail:expect.stringContaining("没有保存")});
       const mismatch = await decideLogin(makeRuntime(hob, { fillsTotp: true }), "hob", "bank.example.org", undefined, otpPage("http://bank-example.net.verify-login.io/verify"), {action:"totp"});
       expect(mismatch.kind).toBe("mismatch");
     } finally { hob.close(); }

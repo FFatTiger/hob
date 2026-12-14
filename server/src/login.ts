@@ -91,7 +91,7 @@ export type LoginPreparation =
   | { kind: "mismatch"; text: string; approval: FillLoginApproval }
   | { kind: "approval"; approval: FillLoginApproval; title: string; detail: string; totp?: boolean; passkey?: boolean; isolated?: boolean }
   | { kind: "entry"; approval: LoginEntryApproval; title: string; detail: string }
-  | { kind: "self"; title: string; note?: string; why?: string; detail?: string; endTurn?: string };
+  | { kind: "self"; title: string; note?: string; detail?: string };
 
 export type LoginCredentials = { username: string; password: string; totp?: string };
 export type FillLoginResult = {
@@ -442,6 +442,7 @@ export async function decideLogin(
   const query = await querySiteCredentials(runtime,assistantId,site,account,info,{...queryBase,intent:passkey?"passkey":totp?"totp":"password"});
   target.assertScreenUnchanged?.();
   if (query.requestedProviderFailure) return {kind:"failed",text:summarizeRequestedProviderFailure(query.requestedProviderFailure,query.alternativeProviders)};
+  const handoff = (detail: string): LoginPreparation => ({ kind: "self", title: selfTitle(siteHost), detail });
   const {candidates,matched} = query;
   if (!matched.length) {
     if (candidates.length) return { kind:"mismatch",text:"没有填写：当前页面和保存的网址对不上，可能是仿冒的页面。",
@@ -449,7 +450,7 @@ export async function decideLogin(
     if (query.hasUnavailableProviders || query.completeness === "unknown") return {kind:"failed",text:summarizeQueryFailure(siteHost,query)};
     const disabled = secretDisabledQueriedProviders(query);
     if (disabled.length) return {kind:"failed",text:disabled.join("、")+" 的凭据读取工具已关闭。"};
-    if (passkey || totp) return {kind:"message",text:"这个网站没有保存的登录，请检查其他登录方式。"};
+    if (passkey || totp) return handoff(t("密码管理器里没有保存这个网站的登录，请在云桌面里完成验证。"));
   const providers = entryProviders(runtime, assistantId, options.providerId);
   if (providers.length) {
     const entryTarget = withTargetKind(info.targetBinding, "password");
@@ -461,8 +462,21 @@ export async function decideLogin(
     (!withPassword || canUseForPasswordLogin(c)) && (!totp || canUseForTotpLogin(c,runtime)));
   if (!ready.length) {
     const disabled = matched.filter(c=>c.capabilities?.canSecret === false);
-    const why = disabled.length ? "凭据读取工具已关闭" : passkey ? (matched.some(c=>c.hasPasskey) ? "未开启「使用通行密钥」或密钥不适用" : "没有存通行密钥") : totp ? (matched.some(c=>c.hasTotp) ? "未开启「代填两步验证码」或缺少密码" : "没有存两步验证密钥") : "没有可用的密码";
-    return {kind:"message",text:appendUnavailableNote(providerNamesOf(matched)+"："+why+"。检查插件设置和其他登录方式。",query)};
+    const names = providerNamesOf(matched);
+    if (!disabled.length && (passkey || totp)) {
+      const detail = matched.map(c => {
+        const provider = c.providerName;
+        if (passkey) return c.hasPasskey
+          ? t("{provider} 存有通行密钥，但未开启「插件 → {provider} → 使用通行密钥」。", { provider })
+          : t("{provider} 没有存通行密钥。", { provider });
+        if (!c.hasTotp) return t("{provider} 没有存两步验证密钥。", { provider });
+        if (!runtime.plugins.fillsTotp(c.provider)) return t("{provider} 存有两步验证密钥，但未开启「插件 → {provider} → 代填两步验证码」。", { provider });
+        return t("{provider} 的这条登录没有可用的密码。", { provider });
+      });
+      return handoff(appendUnavailableNote([...new Set(detail)].join("") + t("请在云桌面里完成验证。"), query));
+    }
+    const why = disabled.length ? "凭据读取工具已关闭" : "没有可用的密码";
+    return {kind:"message",text:appendUnavailableNote(names+"："+why+"。检查插件设置和其他登录方式。",query)};
   }
   const binding = withTargetKind(info.targetBinding,passkey?"passkey":totp?withPassword?"password_totp":"totp":"password");
   const auto = approvedCandidates(runtime,screenId,ready,info,passkey?"passkey":totp?"totp":"password",target);
@@ -1107,21 +1121,13 @@ export function loginCard(
       endTurn: `密码管理器里没有 ${prepared.approval.host} 的账号，已请用户在卡片上填写，这一轮先到这里；用户填好后 Hob 会存进密码管理器、填进页面并告诉你。`,
     };
   }
-  if (prepared.why) {
-    return {
-      title: prepared.title,
-      detail: prepared.detail ?? reason,
-      options: [{ key: "A", label: "已登录" }],
-      login: { site: loginSiteLabel(site), reason, ...screen },
-      endTurn: prepared.endTurn ?? `${prepared.why}已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。`,
-    };
-  }
   return {
     title: prepared.title,
-    detail: reason,
+    detail: prepared.detail ?? reason,
     options: [{ key: "A", label: "已登录" }],
     login: { site: loginSiteLabel(site), reason, ...screen },
-    endTurn: `已请用户在云桌面里自己登录 ${site}${prepared.note ? `（${prepared.note}）` : ""}，这一轮先到这里；用户登录完会告诉你。`,
+    endTurn: prepared.detail ? `${prepared.detail}已出卡请用户本人处理，这一轮先到这里；用户完成后会告诉你。`
+      : `已请用户在云桌面里自己登录 ${site}${prepared.note ? `（${prepared.note}）` : ""}，这一轮先到这里；用户登录完会告诉你。`,
   };
 }
 

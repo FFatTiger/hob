@@ -651,7 +651,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const secretCalls = fixtureCalls().filter((name) => name === "credentials_secret").length;
     const result = await login({ action: "totp", site: "bank.example.org" }, "帮我看看银行卡余额");
     expect(result.text).toContain("没有保存");
-    expect(pending()).toHaveLength(0);
+    expect(pending().at(-1)?.detail).toContain("没有保存这个网站的登录");
+    await approve({key:"A"});
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
   });
@@ -671,7 +672,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     // 开关关着：自己登录卡，回模型的那句写明存了密钥、哪个插件没开、开关在哪；不取密钥
     const off = await login({ action: "totp", site: "bank.example.org" }, "帮我看看银行卡余额");
     expect(off.text).toContain("代填两步验证码");
-    expect(pending()).toHaveLength(0);
+    expect(pending().at(-1)?.detail).toContain("插件 → 测试密码库 → 代填两步验证码");
+    await approve({key:"A"});
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
 
@@ -737,7 +739,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await goto("http://bank.example.org/verify");
     const result = await login({ action: "totp", site: "bank.example.org", account: "lin.alt" }, "帮我看看银行卡余额");
     expect(result.text).toContain("没有存两步验证密钥");
-    expect(pending()).toHaveLength(0);
+    expect(pending().at(-1)?.detail).toContain("没有存两步验证密钥");
+    await approve({key:"A"});
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
   });
 
@@ -1251,7 +1254,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       await goto("http://passkey.example.org/login");
       const off = await login({ action: "passkey", site: "passkey.example.org" }, "帮我看看钥匙站");
       expect(off.text).toContain("使用通行密钥");
-      expect(pending()).toHaveLength(0);
+      expect(pending().at(-1)?.detail).toContain("插件 → 测试密码库 → 使用通行密钥");
+      await approve({key:"A"});
       expect(passkeySessions(hob.runtime)).toHaveLength(0);
       expect(await getIsAnswered()).toBe(false);
     } finally { hob.runtime.plugins.store.patch("vault", { usePasskeys: true }); }

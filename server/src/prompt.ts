@@ -57,7 +57,6 @@ export function userReadsEnglish(settings: Pick<PromptSettings, "locale" | "abou
   return settings.locale === "en" && !settings.aboutYou.language.trim();
 }
 
-/** 英文界面里加在行为段后面：这个用户看的不只是回复。 */
 // Hob 的回话、存值和交付约定随宿主维护。详细语法在 hob-cards。
 export const CARD_CHEATSHEET_ZH = [
   '回复正文里直接写 `<card title="…" subtitle="…" badge="…" tone="…">…</card>` 出卡片，和前后的文字按写的顺序一起显示。卡片里照常写 Markdown（段落、列表、表格、`---`、图片），再加上这些组件：',
@@ -86,6 +85,7 @@ export const CARD_CHEATSHEET_ZH = [
   '完整属性、全部图标名和表单细节在技能「写卡片」（hob-cards）里。',
 ].join("\n");
 
+/** 英文界面里加在行为段后面：这个用户看的不只是回复。 */
 const ENGLISH_USER_LINE = "用户用的是英文界面，读的也是英文：回复，以及任务标题、规则、定时任务的名字、卡片上的问题和选项这些用户会看到的文字，都用英文写。";
 
 /** 英文界面里加在任务提示词开头：任务的产出也是给这个用户看的。 */

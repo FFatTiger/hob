@@ -10698,7 +10698,8 @@ main.home { align-items: flex-start; }
   }
 }
 .mmsgs .hov:has(> .hc),
-.mmsgs .gblock-main .hov:has(> .hc) {
+.mmsgs .gblock-main .hov:has(> .hc),
+.mmsgs [data-item-id]:has(> .hc) {
   width: 100%;
   max-width: 100%;
 }

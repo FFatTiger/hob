@@ -16,7 +16,8 @@ const INLINE_CARDS_SOURCE = fileURLToPath(new URL("../../node_modules/simple-int
 /** 解析器按标签登记属性，包含只在容器内解析的子标签。 */
 function parserTags(source: string): string[] {
   const attrs = source.match(/const KNOWN_ATTRS = \{([\s\S]*?)\n\};/)![1]!;
-  return [...attrs.matchAll(/(\w+): new Set\(/g)].map(m => m[1]!);
+  // option 在 choice 内解析，没有独立的属性表。
+  return [...attrs.matchAll(/(\w+): new Set\(/g), ...source.matchAll(/open\?\.name === "(option)"/g)].map(m => m[1]!);
 }
 
 /** 技能正文里用 `<标签` 讲到的组件 */

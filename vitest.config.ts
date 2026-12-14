@@ -77,6 +77,8 @@ export default defineConfig({
           isolate: true,
           include: [
             ...ISOLATED_SERVER_TESTS,
+            "packages/simple-intelligent-ui/test/**/*.test.ts",
+            "packages/simple-intelligent-ui/test/**/*.test.tsx",
             "web/test/**/*.test.ts",
             "web/src/**/*.test.ts",
             "web/src/**/*.test.tsx",

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { rubberband } from "../motion.ts";
-import { clampView, fitScale, maxScale, rubberView, settleView } from "./ImageViewer.tsx";
+import { clampView, fitScale, maxScale, rubberView, settleView, swipeStep } from "./ImageViewer.tsx";
+
+it("横滑看距离和松手速度，短拖或反向甩回不翻页", () => {
+  expect(swipeStep(-110, 0, 400)).toBe(1);
+  expect(swipeStep(22, 700, 400)).toBe(-1);
+  expect(swipeStep(-40, 0, 400)).toBe(0);
+  expect(swipeStep(150, -650, 400)).toBe(0);
+});
 
 const area = { w: 1000, h: 800 };
 const img = { w: 960, h: 640 };

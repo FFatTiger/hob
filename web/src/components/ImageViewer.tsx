@@ -2,7 +2,7 @@
 // 电脑滚轮上下看、触控板捏合或 Ctrl/⌘+滚轮缩放、拖动、双击放大、点空白处关闭；底部按钮和 + - 0 键缩放。
 // 动画播到一半再按住，从屏幕上此刻的位置接着跟手，不先跳到起点或终点。
 import { t } from "../../../shared/i18n.ts";
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
 import { Icon } from "../icons.tsx";
 import { VelocityTracker, glideMs, prefersReducedMotion, project, rubberClamp, rubberband, unrubberClamp, unrubberband, type Point } from "../motion.ts";
 
@@ -92,7 +92,49 @@ function zoomAround(view: View, s: number, point: Point): View {
   return { s, x: point.x - (point.x - view.x) * ratio, y: point.y - (point.y - view.y) * ratio };
 }
 
-export function ImageViewer({ src, thumb, download, name, onClose }: { src: string; thumb?: string; download?: string; name: string; onClose: () => void }) {
+export type ViewerSource = { src: string; thumb?: string; download?: string; name: string };
+
+/** 慢拖过四分之一屏，或短促地甩向一侧。反向甩回、取消和越界交给原页回弹。 */
+export function swipeStep(dx: number, vx: number, width: number) {
+  if (Math.abs(vx) >= 500) return dx * vx > 0 && Math.abs(dx) >= 12 ? -Math.sign(dx) : 0;
+  return Math.abs(dx) >= width / 4 ? -Math.sign(dx) : 0;
+}
+
+export function ImageViewer({ images, initial = 0, onClose }: { images: ViewerSource[]; initial?: number; onClose: () => void }) {
+  const [index, setIndex] = useState(initial);
+  const [drag, setDrag] = useState<number | null>(null);
+  const { name, download } = images[index]!;
+  const count = images.length;
+  const turn = useCallback((step: number) => {
+    setDrag(null);
+    setIndex(i => Math.max(0, Math.min(count - 1, i + step)));
+  }, [count]);
+
+  // 相邻两页的原图在屏幕外就位，翻页时沿用同一个 img，不重新等加载。
+  return <div className="iv" role="dialog" aria-label={name}>
+    {[-1, 0, 1].map(offset => {
+      const i = index + offset;
+      const source = images[i];
+      return source && <ImagePage key={i} source={source} offset={offset} index={index} count={count}
+        drag={drag} setDrag={setDrag} turn={turn} onClose={onClose} />;
+    })}
+    {count > 1 ? <>
+      <button className="iv-nav prev" title={t("上一张")} aria-label={t("上一张")} disabled={index === 0} onClick={() => turn(-1)}><Icon name="left" size={22} /></button>
+      <button className="iv-nav next" title={t("下一张")} aria-label={t("下一张")} disabled={index === count - 1} onClick={() => turn(1)}><Icon name="chev" size={22} /></button>
+      <span className="iv-count" aria-live="polite">{index + 1} / {count}</span>
+    </> : null}
+    <div className="iv-top">
+      {download ? <a title={t("下载")} aria-label={t("下载")} href={download} download={name}><Icon name="dl" size={19} /></a> : null}
+      <button title={t("关闭")} aria-label={t("关闭")} onClick={onClose}><Icon name="close" size={20} /></button>
+    </div>
+  </div>;
+}
+
+function ImagePage({ source: { src, thumb, name }, offset, index, count, drag, setDrag, turn, onClose }: {
+  source: ViewerSource; offset: number; index: number; count: number;
+  drag: number | null; setDrag: (dx: number | null) => void; turn: (step: number) => void; onClose: () => void;
+}) {
+  const active = offset === 0;
   const box = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const [img, setImg] = useState<Size | null>(null);
@@ -104,7 +146,7 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
   const shown = useRef<View | null>(null);
   const pointers = useRef(new Map<number, Point>());
   /** 手势：start 是手指按住时图在哪儿（没经过橡皮筋的），from 是按下的点 */
-  const gesture = useRef<{ start: View; from: Point; dist: number; moved: boolean; pinched: boolean } | null>(null);
+  const gesture = useRef<{ start: View; from: Point; dist: number; moved: boolean; pinched: boolean; swipe?: number } | null>(null);
   const velocity = useRef(new VelocityTracker());
   const lastTap = useRef<{ at: number; point: Point } | null>(null);
   const closeTimer = useRef<number | undefined>(undefined);
@@ -134,7 +176,14 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
     settle(clampView({ s: fitScale(img, a), x: 0, y: 0 }, img, a), animated ? ZOOM_MS : null);
   }, [img, area, settle]);
 
-  useEffect(() => reset(), [reset]);
+  useLayoutEffect(() => {
+    reset();
+    if (!active) {
+      pointers.current.clear();
+      gesture.current = lastTap.current = null;
+      window.clearTimeout(closeTimer.current);
+    }
+  }, [reset, active]);
 
   /** 以 point 为中心缩放，大小限制在铺开和上限之间。 */
   const zoomTo = useCallback((from: View, s: number, point: Point) => {
@@ -154,8 +203,11 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
   }, [view, area, zoomTo]);
 
   useEffect(() => {
+    if (!active) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
+      else if (count > 1 && event.key === "ArrowLeft") turn(-1);
+      else if (count > 1 && event.key === "ArrowRight") turn(1);
       else if (event.key === "+" || event.key === "=") zoomBy(1.5);
       else if (event.key === "-") zoomBy(1 / 1.5);
       else if (event.key === "0") reset(true);
@@ -165,7 +217,7 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, zoomBy, reset]);
+  }, [active, count, turn, onClose, zoomBy, reset]);
 
   useEffect(() => {
     const onResize = () => reset();
@@ -197,7 +249,7 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
   }, [img, settle]);
 
   const local = (event: ReactPointerEvent): Point => {
-    const rect = box.current!.getBoundingClientRect();
+    const rect = box.current!.parentElement!.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   };
 
@@ -222,6 +274,7 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
 
   const onPointerDown = (event: ReactPointerEvent) => {
     if (!view || !img) return;
+    if (gesture.current?.swipe !== undefined) setDrag(null);
     lastType.current = event.pointerType;
     if (pointers.current.size === 0) downOnImage.current = (event.target as HTMLElement).tagName === "IMG";
     // 过渡播到一半按住：先把屏幕上的位置读回来写死（关掉过渡），再从这儿跟手
@@ -248,7 +301,16 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
     const dx = point.x - g.from.x;
     const dy = point.y - g.from.y;
     if (!g.moved && Math.hypot(dx, dy) < 6) return;
+    // 第一次移动锁定方向。长图仍可竖向看，捏合后留下的单指继续平移。
+    if (!g.moved && count > 1 && event.pointerType === "touch" && !g.pinched && g.start.s <= fit * 1.0001 && Math.abs(dx) > Math.abs(dy)) {
+      g.swipe = 0;
+    }
     g.moved = true;
+    if (g.swipe !== undefined) {
+      g.swipe = dx;
+      const edge = dx > 0 ? index === 0 : index === count - 1;
+      return setDrag(edge ? rubberband(dx, area().w) : dx);
+    }
     show(rubberView({ s: g.start.s, x: g.start.x + dx, y: g.start.y + dy }, img, area(), fit), null);
   };
 
@@ -261,6 +323,7 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
     gesture.current = null;
     const v = event.type === "pointercancel" ? null : velocity.current.velocity(event.timeStamp);
     velocity.current.reset();
+    if (g?.swipe !== undefined) return turn(event.type === "pointercancel" ? 0 : swipeStep(g.swipe, v?.x ?? 0, area().w));
     if (g && (g.moved || g.pinched)) {
       // 松手：有速度就按投影滑一段再停（终点夹进范围），没速度只回到范围内。减弱动态效果时直接落位。
       const speed = v ? Math.hypot(v.x, v.y) : 0;
@@ -304,9 +367,9 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
 
   return (
     <div
-      className="iv"
-      role="dialog"
-      aria-label={name}
+      className="iv-page"
+      inert={!active}
+      style={{ transform: `translateX(calc(${offset * 100}% + ${drag ?? 0}px))`, transition: drag === null ? undefined : "none" }}
       ref={box}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -322,7 +385,7 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
         // 没写宽高的 svg 有的浏览器报 0：按 300×150（浏览器的默认尺寸）算
         onLoad={(event) => setImg({ w: event.currentTarget.naturalWidth || 300, h: event.currentTarget.naturalHeight || 150 })}
         onError={() => setFailed(true)}
-        className="iv-img"
+        className={active ? "iv-img" : "iv-preload"}
         style={img && view ? { ...imageStyle(img, view), transition: animMs === null ? undefined : `transform ${animMs}ms var(--ease-in)` } : { visibility: "hidden" }}
       />
       {!img && !failed ? (
@@ -332,11 +395,7 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
         </div>
       ) : null}
       {failed ? <div className="iv-wait"><span className="iv-error">{t("图片加载失败")}</span></div> : null}
-      <div className="iv-top" onPointerDown={stop} onPointerUp={stop} onDoubleClick={stop}>
-        {download ? <a title={t("下载")} aria-label={t("下载")} href={download} download={name}><Icon name="dl" size={19} /></a> : null}
-        <button title={t("关闭")} aria-label={t("关闭")} onClick={onClose}><Icon name="close" size={20} /></button>
-      </div>
-      {img && view ? (
+      {active && img && view ? (
         <div className="iv-bar" onPointerDown={stop} onPointerUp={stop} onDoubleClick={stop}>
           <button title={t("缩小")} aria-label={t("缩小")} disabled={view.s <= fit * 1.001} onClick={() => zoomBy(1 / 1.5)}><Icon name="minus" size={18} /></button>
           <button className="iv-pct" title={t("铺满屏幕")} onClick={() => reset(true)}>{percent}%</button>

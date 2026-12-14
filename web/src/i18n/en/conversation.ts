@@ -550,6 +550,8 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "自动换行": "Enable wrapping",
   "（只显示前 1000 行）": " (first 1,000 lines only)",
   "缩小": "Zoom out",
+  "上一张": "Previous image",
+  "下一张": "Next image",
   "铺满屏幕": "Fit to screen",
   "这份资料已经删除": "This source has been deleted",
   "无法打开资料：{error}": "Couldn't open source: {error}",

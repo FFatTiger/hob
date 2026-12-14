@@ -1,9 +1,11 @@
 import { useCallback, useState } from "react";
-import { t, tIn } from "../../../shared/i18n.ts";
+import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import type { CardActionRequest, CardElement, CardRecord } from "../../../shared/types.ts";
 import {
   CardView as BaseCardView,
+  DEFAULT_CARD_MESSAGES,
   SHARE_COLORS,
+  ZH_CARD_MESSAGES,
   type CardActionOutcome,
   type CardMarkdownProps,
   type CardValuesOutcome,
@@ -166,7 +168,7 @@ export function CardView({
       onAction={handleAction}
       renderMarkdown={renderHobMarkdown}
       renderIcon={renderHobIcon}
-      t={t}
+      messages={currentLocale() === "en" ? DEFAULT_CARD_MESSAGES : ZH_CARD_MESSAGES}
     />
   );
 

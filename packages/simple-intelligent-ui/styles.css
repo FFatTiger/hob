@@ -1226,8 +1226,8 @@
   .hc .hc-column .hc-actions .hob-btn { width: auto; flex: 1; }
 }
 
-/* Coarse-pointer touch target expansion (44px minimum hit area without inflating visual chips/switches) */
-@media (pointer: coarse) {
+/* Coarse-pointer / narrow-screen touch target expansion (44px minimum hit area without inflating visual chips/switches) */
+@media (pointer: coarse), (max-width: 767px) {
   .hc .hc-table-switch,
   .hc .hc-options .hob-chip {
     position: relative;

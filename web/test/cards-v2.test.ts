@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Page } from "playwright-core";
 import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 import { CARDS_V2_ENTRIES } from "../src/mock-cards-v2.ts";
-import { validateCard } from "../../server/src/cards.ts";
+import { validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
 import { createApp } from "../../server/src/http.ts";
 import { attachWebSockets } from "../../server/src/main.ts";
 import { makeHob, text, waitFor } from "../../server/test/helpers.ts";

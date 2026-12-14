@@ -24,6 +24,7 @@ import { stabilizeMemorySnapshot } from "./memory/providers/local.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { stripEmptyToolArgs } from "./tool-args.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
+import { repeatFailureGuard, type RepeatFailureLog } from "./tool-repeat.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
 import { protectedFileTools } from "./write-protection.ts";
@@ -506,6 +507,8 @@ export class PiHost {
       ...(options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
       ...strictTools(options.customTools ?? []),
     ];
+    // 本轮里每个失败调用的记录（工具名 + 清理后的参数）；新的一轮从零计
+    const repeatFailures: RepeatFailureLog = new Map();
     const { session } = await createAgentSession({
       cwd: options.cwd,
       agentDir: this.engineDir,
@@ -518,6 +521,9 @@ export class PiHost {
       tools: [...options.tools, ...memoryTools],
       customTools: toolFailureText(customTools),
     });
+    session.subscribe((event) => {
+      if (event.type === "agent_start") repeatFailures.clear();
+    });
     const stall = options.stall;
     const agentState = session.agent.state;
     const descriptor = Object.getOwnPropertyDescriptor(agentState, "tools")!;
@@ -525,7 +531,8 @@ export class PiHost {
       ...descriptor,
       set(tools) {
         const cleaned = stripEmptyToolArgs(tools);
-        descriptor.set!.call(agentState, stall ? limitToolCalls(cleaned, stall.milliseconds) : cleaned);
+        const limited = stall ? limitToolCalls(cleaned, stall.milliseconds) : cleaned;
+        descriptor.set!.call(agentState, repeatFailureGuard(limited, repeatFailures));
       },
     });
     agentState.tools = agentState.tools;

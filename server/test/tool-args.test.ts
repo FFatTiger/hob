@@ -206,4 +206,36 @@ describe("stripEmptyOptionalArgs / stripEmptyToolArgs", () => {
       hob.close();
     }
   });
+
+  it("end-to-end in PiHost session: the same failing call is blocked after 3 identical failures in one round, and a new round starts from zero", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.faux.setResponses([
+        call("read", { path: "" }),
+        call("read", { path: "" }),
+        call("read", { path: "" }),
+        call("read", { path: "" }),
+        text("停下来问用户"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "重复失败" });
+      await hob.runtime.router.waitIdle("hob");
+
+      const reads = toolResults(join(hob.home, "assistants", "hob", "router.jsonl")).filter((r) => r.name === "read");
+      expect(reads).toHaveLength(4);
+      expect(reads[0]!.text).not.toContain("本轮已经失败");
+      expect(reads[3]!.isError).toBe(true);
+      expect(reads[3]!.text).toContain("本轮已经失败 3 次");
+
+      // 新的一轮：同样的调用从零计起，照常执行（仍然报错，但不再是拦截信息）
+      hob.faux.setResponses([call("read", { path: "" }), text("好")]);
+      await hob.runtime.router.send("hob", { text: "再试一次" });
+      await hob.runtime.router.waitIdle("hob");
+
+      const reads2 = toolResults(join(hob.home, "assistants", "hob", "router.jsonl")).filter((r) => r.name === "read");
+      expect(reads2).toHaveLength(5);
+      expect(reads2[4]!.text).not.toContain("本轮已经失败");
+    } finally {
+      hob.close();
+    }
+  });
 });

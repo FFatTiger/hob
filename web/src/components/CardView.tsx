@@ -10,6 +10,7 @@ import {
   type CardMarkdownProps,
   type CardValuesOutcome,
 } from "simple-intelligent-ui/react";
+import { cardElementChildren } from "simple-intelligent-ui";
 import { answerCard, saveCardValues } from "../store.ts";
 import { ApiError } from "../api.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -17,15 +18,8 @@ import { Icon, isIconName } from "../icons.tsx";
 
 export { SHARE_COLORS };
 
-function cardElementChildren(element: CardElement): CardElement[] {
-  if (element.tag === "form" || element.tag === "collapsible_panel" || element.tag === "interactive_container") return element.elements ?? [];
-  if (element.tag === "column_set") return (element.columns ?? []).flatMap((column) => column.elements ?? []);
-  if (element.tag === "item" && element.button) return [element.button];
-  return [];
-}
-
 function hasPassword(card: CardRecord["card"]): boolean {
-  const visit = (elements: CardElement[]): boolean =>
+  const visit = (elements: readonly CardElement[]): boolean =>
     elements.some((element) => (element.tag === "input" && element.input_type === "password") || visit(cardElementChildren(element)));
   return visit(card.body.elements);
 }

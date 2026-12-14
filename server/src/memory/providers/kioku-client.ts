@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, join } from "node:path";
+import { KIOKU_IMPORT_MAX_CHARS, localMemoryIssueText, type LocalMemoryIssue } from "../../../../shared/local-memory.ts";
 import type { Locale } from "../../../../shared/i18n.ts";
 import type {
   KiokuConnectionInfo,
@@ -40,17 +41,46 @@ import {
   type RemoteBaseUrlCheck,
 } from "../http-utils.ts";
 import {
+  LOCAL_MEMORY_STREAM_MAX_BYTES,
   parseLocalMemoryEntries,
-  readLocalMemoryEntries,
+  readLegacyConvertedMapping,
+  readLocalMemoryEntriesForMigration,
   type ParsedLocalMemoryEntry,
 } from "./local.ts";
 
 export { clip, parseLocalMemoryEntries, type ParsedLocalMemoryEntry };
 
+// 只存隔离用途的单向摘要。双方能确定账号时，以账号为准（同账号轮换凭据仍可复用历史）。
+interface MigrationScope {
+  credentialScope: string;
+  accountScope?: string;
+}
+
+function migrationScope(config: ResolvedKiokuConfig): MigrationScope {
+  return {
+    credentialScope: sha256(`kioku-import:v1\0${config.baseUrl}\0${config.keyHash}`),
+    accountScope: config.profile?.accountScope,
+  };
+}
+
+function sameScope(record: MigratedRecord, scope?: MigrationScope): boolean {
+  // v1 旧账没有账号标识，保留原先的地址匹配规则。
+  if (!record.scope || !scope) return true;
+  if (record.scope.accountScope && scope.accountScope) return record.scope.accountScope === scope.accountScope;
+  return record.scope.credentialScope === scope.credentialScope;
+}
+
+function validScope(value: unknown): value is MigrationScope {
+  const digest = (v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  return isRecord(value) && digest(value.credentialScope) && (value.accountScope === undefined || digest(value.accountScope));
+}
+
 export interface MigratedRecord {
+  scope?: MigrationScope;
   hash: string;
   migratedAt: string;
   baseUrl?: string;
+  entryKey?: string;
 }
 
 export interface MigratedFile {
@@ -148,10 +178,13 @@ export function readMigratedLocalFile(home: string): MigratedFile {
     const items: MigratedRecord[] = [];
     for (const item of parsed.items) {
       if (!isRecord(item) || typeof item.hash !== "string" || !item.hash) continue;
+      if (item.scope !== undefined && !validScope(item.scope)) continue;
       items.push({
+        ...(item.scope ? { scope: item.scope } : {}),
         hash: item.hash,
         migratedAt: typeof item.migratedAt === "string" ? item.migratedAt : "",
         ...(typeof item.baseUrl === "string" && item.baseUrl ? { baseUrl: item.baseUrl } : {}),
+        ...(typeof item.entryKey === "string" && item.entryKey ? { entryKey: item.entryKey } : {}),
       });
     }
     return { version: 1, items };
@@ -174,21 +207,223 @@ function parseMigratedLocalFileStrict(raw: string): MigratedFile | undefined {
     if (!isRecord(item) || typeof item.hash !== "string" || !item.hash) return undefined;
     if (item.migratedAt !== undefined && typeof item.migratedAt !== "string") return undefined;
     if (item.baseUrl !== undefined && (typeof item.baseUrl !== "string" || !item.baseUrl)) return undefined;
+    if (item.entryKey !== undefined && (typeof item.entryKey !== "string" || !item.entryKey)) return undefined;
+    if (item.scope !== undefined && !validScope(item.scope)) return undefined;
     items.push({
+      ...(item.scope ? { scope: item.scope } : {}),
       hash: item.hash,
       migratedAt: typeof item.migratedAt === "string" ? item.migratedAt : "",
       ...(typeof item.baseUrl === "string" && item.baseUrl ? { baseUrl: item.baseUrl } : {}),
+      ...(typeof item.entryKey === "string" && item.entryKey ? { entryKey: item.entryKey } : {}),
     });
   }
   return { version: 1, items };
+}
+
+function matchesBaseUrl(item: MigratedRecord, baseUrl: string | null): boolean {
+  return !baseUrl || !item.baseUrl || item.baseUrl === baseUrl;
 }
 
 export function isLocalEntryMigrated(
   records: readonly MigratedRecord[],
   hash: string,
   baseUrl: string | null,
+  entryKey?: string,
+  scope?: MigrationScope,
 ): boolean {
-  return records.some((item) => item.hash === hash && (!baseUrl || !item.baseUrl || item.baseUrl === baseUrl));
+  return records.some((item) => item.entryKey === entryKey && item.hash === hash && matchesBaseUrl(item, baseUrl) && sameScope(item, scope));
+}
+
+function isLegacyBackupCandidate(entry: ParsedLocalMemoryEntry): boolean {
+  if (entry.source !== undefined) {
+    return entry.source === "legacy:pi-memory" || entry.source === "pi-memory-legacy";
+  }
+  if (entry.basis !== undefined) {
+    return entry.basis === "imported";
+  }
+  return true;
+}
+
+interface PlannedLocalMemoryItem {
+  entry: ParsedLocalMemoryEntry;
+  entryKey?: string;
+  legacySourceHash?: string;
+  matched?: {
+    record: MigratedRecord;
+    needsBackfill: boolean;
+  };
+}
+
+interface LocalMemoryMigrationPlan {
+  items: PlannedLocalMemoryItem[];
+  incomplete: boolean;
+  incompleteCode?: LocalMemoryIssue;
+}
+
+/**
+ * 构建按目标（baseUrl）与来源记录（entryKey / legacySourceHash）精确隔离的本地迁移计划：
+ * - 以有界分块流式完整读取 MEMORY.md 与旧版备份（不因 2 MB 阈值静默丢弃映射或截断尾部新记录）；
+ * - 相同内容片段属于不同笔记时，各自保留独立 entryKey（优先 `id:<m:id>`，无 ID 时按出现序号区分），
+ *   并在匹配旧版备份时按 `(section, hash)` 有序队列 1-to-1 绑定到各自来源旧记录；
+ * - 任一输入读取不完整时明确标出 `incomplete: true`，阻止静默展示「已全部导入」或错误迁移。
+ */
+function buildLocalMemoryMigrationPlan(
+  home: string,
+  records: readonly MigratedRecord[],
+  baseUrl: string | null,
+  maxBytes = LOCAL_MEMORY_STREAM_MAX_BYTES,
+  scope?: MigrationScope,
+): LocalMemoryMigrationPlan {
+  const readResult = readLocalMemoryEntriesForMigration(home, maxBytes);
+  if (readResult.incomplete) {
+    return {
+      items: [],
+      incomplete: true,
+      incompleteCode: readResult.incompleteCode,
+    };
+  }
+  const entries = readResult.entries;
+  if (!entries.length) {
+    return { items: [], incomplete: false };
+  }
+
+  const legacyMapping = readLegacyConvertedMapping(home, maxBytes);
+  if (legacyMapping.incompleteCode) {
+    return {
+      items: [],
+      incomplete: true,
+      incompleteCode: legacyMapping.incompleteCode,
+    };
+  }
+
+  // 1. 为每条源记录分配稳定的 entryKey（区分分属不同笔记的相同片段）与有序 legacySourceHash
+  const seenIds = new Map<string, number>();
+  const seenUnidentifiedHashes = new Map<string, number>();
+  const sectionQueueCursors = new Map<string, number>();
+
+  const items: PlannedLocalMemoryItem[] = entries.map((entry) => {
+    let entryKey: string | undefined;
+    if (entry.entryId) {
+      const count = seenIds.get(entry.entryId) ?? 0;
+      seenIds.set(entry.entryId, count + 1);
+      entryKey = count === 0 ? `id:${entry.entryId}` : `id:${entry.entryId}#${count}`;
+    } else {
+      const count = seenUnidentifiedHashes.get(entry.hash) ?? 0;
+      seenUnidentifiedHashes.set(entry.hash, count + 1);
+      entryKey = count === 0 ? undefined : `occ:${count}:${entry.hash}`;
+    }
+
+    let legacySourceHash: string | undefined;
+    if (legacyMapping.bySectionAndHash.size > 0 && isLegacyBackupCandidate(entry)) {
+      const key = `${entry.section ?? ""}\0${entry.hash}`;
+      const queue = legacyMapping.bySectionAndHash.get(key);
+      if (queue) {
+        const cursor = sectionQueueCursors.get(key) ?? 0;
+        if (cursor < queue.length) {
+          legacySourceHash = queue[cursor]!;
+          sectionQueueCursors.set(key, cursor + 1);
+        }
+      }
+    }
+
+    return {
+      entry,
+      ...(entryKey !== undefined ? { entryKey } : {}),
+      ...(legacySourceHash !== undefined ? { legacySourceHash } : {}),
+    };
+  });
+
+  // 2. 按目标地址过滤已迁记录并索引
+  const versionsByEntryKey = new Map<string, Map<string, MigratedRecord>>();
+  const unkeyedByHash = new Map<string, MigratedRecord[]>();
+  const legacySourceRecords = new Map<string, MigratedRecord>();
+
+  for (const rec of records) {
+    if (!matchesBaseUrl(rec, baseUrl) || !sameScope(rec, scope)) continue;
+    if (rec.entryKey !== undefined) {
+      let versions = versionsByEntryKey.get(rec.entryKey);
+      if (!versions) {
+        versions = new Map();
+        versionsByEntryKey.set(rec.entryKey, versions);
+      }
+      versions.set(rec.hash, rec);
+      if (!rec.entryKey.startsWith("id:") && !legacySourceRecords.has(rec.hash)) {
+        legacySourceRecords.set(rec.hash, rec);
+      }
+    } else {
+      let bucket = unkeyedByHash.get(rec.hash);
+      if (!bucket) {
+        bucket = [];
+        unkeyedByHash.set(rec.hash, bucket);
+      }
+      bucket.push(rec);
+      if (!legacySourceRecords.has(rec.hash)) {
+        legacySourceRecords.set(rec.hash, rec);
+      }
+    }
+  }
+
+  const unkeyedConsumed = new Map<string, number>();
+  const consumeUnkeyed = (hash: string): MigratedRecord | undefined => {
+    const bucket = unkeyedByHash.get(hash);
+    if (!bucket) return undefined;
+    const idx = unkeyedConsumed.get(hash) ?? 0;
+    if (idx >= bucket.length) return undefined;
+    unkeyedConsumed.set(hash, idx + 1);
+    return bucket[idx];
+  };
+
+  // Pass A：已知来源只匹配该目标下导入过的正文版本。改过正文不能借用别条旧记忆的哈希。
+  const withoutKeyHistory: PlannedLocalMemoryItem[] = [];
+  for (const item of items) {
+    const versions = item.entryKey === undefined ? undefined : versionsByEntryKey.get(item.entryKey);
+    if (!versions) {
+      withoutKeyHistory.push(item);
+      continue;
+    }
+    const rec = versions.get(item.entry.hash);
+    if (rec) item.matched = { record: rec, needsBackfill: false };
+  }
+
+  // Pass B：按有序旧版备份映射匹配转换前已导入的来源旧记录
+  for (const item of withoutKeyHistory) {
+    if (!item.legacySourceHash) continue;
+    const rec = legacySourceRecords.get(item.legacySourceHash);
+    if (!rec) continue;
+    item.matched = { record: rec, needsBackfill: true };
+    if (item.legacySourceHash === item.entry.hash && rec.entryKey === undefined) {
+      consumeUnkeyed(item.entry.hash);
+    }
+  }
+
+  // Pass C：按未加键哈希 1-to-1 匹配（兼容转换前旧文件以及备份被删除后的单行旧记录）
+  for (const item of withoutKeyHistory) {
+    if (item.matched) continue;
+    if (item.entryKey === undefined) {
+      const rec = consumeUnkeyed(item.entry.hash);
+      if (rec) item.matched = { record: rec, needsBackfill: false };
+      continue;
+    }
+    if (item.entryKey.startsWith("id:") && !item.legacySourceHash && isLegacyBackupCandidate(item.entry)) {
+      const rec = consumeUnkeyed(item.entry.hash);
+      if (rec) item.matched = { record: rec, needsBackfill: true };
+    }
+  }
+
+  // 旧目标可能已按整段导入。缺少备份时无法从拆分片段反推原哈希，不能贸然重发。
+  if (
+    legacyMapping.missingLegacyBackup &&
+    legacySourceRecords.size > 0 &&
+    withoutKeyHistory.some(({ matched, entry }) => !matched && isLegacyBackupCandidate(entry))
+  ) {
+    return { items, incomplete: true, incompleteCode: "backup_missing" };
+  }
+
+  // 先完成历史匹配，再整批预检。不能只提交正文前缀，却按全文哈希记账。
+  if (items.some(({ matched, entry }) => !matched && entry.content.length > KIOKU_IMPORT_MAX_CHARS)) {
+    return { items, incomplete: true, incompleteCode: "entry_too_large" };
+  }
+  return { items, incomplete: false };
 }
 
 /**
@@ -226,22 +461,34 @@ export function prepareMigratedLocalStore(home: string): MigratedFile {
 }
 
 /** 仅检查 HOB_HOME/system/memory/MEMORY.md，并结合 system/kioku/migrated-local.json 统计迁移进度。 */
-export function inspectLocalMemory(home: string, baseUrl: string | null = null): LocalMemorySummary {
-  const entries = readLocalMemoryEntries(home);
-  if (!entries.length) {
-    return { hasEntries: false, entryCount: 0, migratedCount: 0, remainingCount: 0 };
-  }
+export function inspectLocalMemory(
+  home: string,
+  baseUrl: string | null = null,
+  options: { maxBytes?: number } = {},
+): LocalMemorySummary {
+  const current = resolveKiokuConfig(home);
+  const scope = current.configured && current.baseUrl === baseUrl ? migrationScope(current) : undefined;
+  return localMemorySummary(home, baseUrl, scope, options.maxBytes);
+}
+
+function localMemorySummary(home: string, baseUrl: string | null, scope?: MigrationScope, maxBytes?: number): LocalMemorySummary {
   const migrated = readMigratedLocalFile(home);
+  const plan = buildLocalMemoryMigrationPlan(home, migrated.items, baseUrl, maxBytes, scope);
   let migratedCount = 0;
-  for (const entry of entries) {
-    if (isLocalEntryMigrated(migrated.items, entry.hash, baseUrl)) migratedCount += 1;
+  for (const item of plan.items) {
+    if (item.matched) migratedCount += 1;
   }
-  const remainingCount = Math.max(0, entries.length - migratedCount);
+  const remainingCount = Math.max(0, plan.items.length - migratedCount);
   return {
-    hasEntries: entries.length > 0,
-    entryCount: entries.length,
+    hasEntries: plan.incomplete || plan.items.length > 0,
+    entryCount: plan.items.length,
     migratedCount,
     remainingCount,
+    ...(plan.incomplete ? {
+      incomplete: true,
+      incompleteCode: plan.incompleteCode,
+      incompleteReason: localMemoryIssueText(plan.incompleteCode),
+    } : {}),
   };
 }
 
@@ -305,6 +552,7 @@ const TRIVIAL_SEP = "[\\s,.!?;:~'\"`()\\[\\]{}，。！？；：、～…·—\\
 const TRIVIAL_TEXT_RE = new RegExp(`^${TRIVIAL_UNIT}(?:${TRIVIAL_SEP}${TRIVIAL_UNIT}){0,3}$`, "i");
 
 export interface KiokuServerProfile {
+  accountScope?: string;
   baseUrl: string;
   keyHash: string;
   serverVersion?: string;
@@ -461,6 +709,7 @@ function parseStoredProfile(raw: unknown, baseUrl: string, keyHash: string): Kio
   return {
     baseUrl,
     keyHash,
+    ...(typeof raw.account_scope === "string" && /^[a-f0-9]{64}$/.test(raw.account_scope) ? { accountScope: raw.account_scope } : {}),
     ...(typeof raw.server_version === "string" && raw.server_version ? { serverVersion: raw.server_version } : {}),
     ...(typeof raw.key_name === "string" && raw.key_name ? { keyName: raw.key_name } : {}),
     ...(typeof raw.key_prefix === "string" && raw.key_prefix ? { keyPrefix: raw.key_prefix } : {}),
@@ -477,6 +726,7 @@ function serializeProfile(profile: KiokuServerProfile): Record<string, unknown> 
   return {
     base_url: profile.baseUrl,
     key_hash: profile.keyHash,
+    ...(profile.accountScope ? { account_scope: profile.accountScope } : {}),
     ...(profile.serverVersion ? { server_version: profile.serverVersion } : {}),
     ...(profile.keyName ? { key_name: profile.keyName } : {}),
     ...(profile.keyPrefix ? { key_prefix: profile.keyPrefix } : {}),
@@ -584,7 +834,18 @@ function resolveKiokuConfig(home: string, env: NodeJS.ProcessEnv = process.env):
 
 /** 生效的 Kioku 连接信息（绝不带明文 API Key）。 */
 export function kiokuConnection(home: string, env: NodeJS.ProcessEnv = process.env): KiokuConnectionInfo {
+  return connectionInfo(resolveKiokuConfig(home, env));
+}
+
+/** 同一快照生成设置页的连接和进度，避免跨账号拼接。 */
+export function kiokuMemoryConfig(home: string, env: NodeJS.ProcessEnv) {
   const resolved = resolveKiokuConfig(home, env);
+  const kioku = connectionInfo(resolved);
+  const localMemory = localMemorySummary(home, kioku.baseUrl, resolved.configured ? migrationScope(resolved) : undefined);
+  return { kioku, localMemory };
+}
+
+function connectionInfo(resolved: ResolvedKiokuConfig): KiokuConnectionInfo {
   const profile = resolved.profile;
   return {
     configured: resolved.configured,
@@ -804,7 +1065,10 @@ export async function probeKioku(
   const pendingDreamCount =
     typeof rawDream === "number" && Number.isInteger(rawDream) && rawDream >= 0 ? rawDream : undefined;
 
+  // 仅信任明确的账号 ID，显示名、密钥名和前缀都不能用来归并不同凭据的迁移历史。
+  const accountId = nonEmpty(whoData.accountId) ?? (isRecord(whoData.account) ? nonEmpty(whoData.account.id) : undefined);
   const profile: KiokuServerProfile = {
+    ...(accountId ? { accountScope: sha256(`kioku-account:v1\0${urlCheck.baseUrl}\0${accountId}`) } : {}),
     baseUrl: urlCheck.baseUrl,
     keyHash: sha256(apiKey),
     ...(serverVersion ? { serverVersion } : {}),
@@ -1801,8 +2065,8 @@ export class KiokuService {
     params: Record<string, unknown>,
     timeoutMs: number,
     signal?: AbortSignal,
+    resolved = resolveKiokuConfig(this.home, this.env),
   ): Promise<unknown> {
-    const resolved = resolveKiokuConfig(this.home, this.env);
     if (!resolved.configured || !resolved.baseUrl || !resolved.apiKey) {
       throw new Error("Kioku 尚未配置完成。");
     }
@@ -1904,11 +2168,21 @@ export class KiokuService {
     args: Record<string, unknown> = {},
     signal?: AbortSignal,
   ): Promise<{ text: string; isError: boolean }> {
+    return this.callResolvedTool(resolveKiokuConfig(this.home, this.env), name, args, signal);
+  }
+
+  private async callResolvedTool(
+    resolved: ResolvedKiokuConfig,
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; isError: boolean }> {
     const result = await this.mcpCall(
       "tools/call",
       { name, arguments: args },
       KIOKU_MCP_CALL_TIMEOUT_MS,
       signal,
+      resolved,
     );
     const blocks = isRecord(result) && Array.isArray(result.content) ? result.content : [];
     const text = blocks
@@ -1942,22 +2216,62 @@ export class KiokuService {
       throw new Error("当前 Kioku API Key 没有写入权限，无法导入本地记忆。");
     }
 
-    const entries = readLocalMemoryEntries(this.home);
+    // 只用批次开始时的连接发送和记账。重新读取的配置只用于决定能否继续。
+    const scope = migrationScope(resolved);
+    const configurationChanged = () => {
+      const current = resolveKiokuConfig(this.home, this.env);
+      return !current.configured || current.source !== resolved.source || current.baseUrl !== resolved.baseUrl ||
+        current.apiKey !== resolved.apiKey || current.profile?.canWrite === false ||
+        current.profile?.accountScope !== resolved.profile?.accountScope;
+    };
     const migrated = prepareMigratedLocalStore(this.home);
+    const plan = buildLocalMemoryMigrationPlan(this.home, migrated.items, resolved.baseUrl, undefined, scope);
+    if (plan.incomplete) {
+      throw new Error(localMemoryIssueText(plan.incompleteCode));
+    }
+
     let imported = 0;
-    let skipped = 0;
+    const skipped = plan.items.filter((item) => item.matched).length;
+    let stopped = false;
     let failed = 0;
     const errors: string[] = [];
 
-    for (const entry of entries) {
-      if (isLocalEntryMigrated(migrated.items, entry.hash, resolved.baseUrl)) {
-        skipped += 1;
-        continue;
+    // 先把当前 Kioku 目标已导入过的来源记录映射为精确的 entryKey 并持久化，
+    // 保证每个 Kioku 目标在格式升级后保持幂等（不重复调用 kioku_create），且不误伤同文本的新笔记或其它旧笔记。
+    let backfilledCount = 0;
+    for (const item of plan.items) {
+      if (item.matched?.needsBackfill) {
+        migrated.items.push({
+          hash: item.entry.hash,
+          ...(item.entryKey !== undefined ? { entryKey: item.entryKey } : {}),
+          migratedAt: item.matched.record.migratedAt || new Date(this.now()).toISOString(),
+          baseUrl: resolved.baseUrl,
+          scope,
+        });
+        backfilledCount += 1;
       }
+    }
+    if (backfilledCount > 0) {
       try {
-        const res = await this.callMcpTool("kioku_create", {
+        writeSecureJsonAtomic(kiokuDir(this.home), "migrated-local.json", migrated, "Kioku");
+      } catch (error) {
+        migrated.items.splice(migrated.items.length - backfilledCount, backfilledCount);
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`本地迁移标记无法记账（${detail}），已取消导入且没有调用远端。`);
+      }
+    }
+
+    for (const item of plan.items) {
+      if (item.matched) continue;
+      if (configurationChanged()) {
+        stopped = true;
+        break;
+      }
+      const { entry } = item;
+      try {
+        const res = await this.callResolvedTool(resolved, "kioku_create", {
           title: clip(entry.title, 80),
-          content: clip(entry.content, 50_000),
+          content: entry.content,
           change_summary: entry.stamp ? `从 Hob 本地记忆导入 (${entry.stamp})` : "从 Hob 本地记忆导入",
         });
         if (res.isError) {
@@ -1968,8 +2282,10 @@ export class KiokuService {
         }
         migrated.items.push({
           hash: entry.hash,
+          ...(item.entryKey !== undefined ? { entryKey: item.entryKey } : {}),
           migratedAt: new Date(this.now()).toISOString(),
           baseUrl: resolved.baseUrl,
+          scope,
         });
         try {
           writeSecureJsonAtomic(kiokuDir(this.home), "migrated-local.json", migrated, "Kioku");
@@ -1989,13 +2305,20 @@ export class KiokuService {
       }
     }
 
+    // 最后一条在途时也可能换了连接。已确认的响应仍记给原目标，不把原目标进度应用到新连接。
+    const localMemory = localMemorySummary(this.home, resolved.baseUrl, scope);
+    stopped ||= configurationChanged();
     return {
-      total: entries.length,
+      total: plan.items.length,
+      ...(stopped ? {
+        stopReason: "configuration_changed" as const,
+        unattempted: plan.items.length - imported - failed - skipped,
+      } : {}),
       imported,
       skipped,
       failed,
       errors,
-      localMemory: inspectLocalMemory(this.home, resolved.baseUrl),
+      localMemory,
     };
   }
 }

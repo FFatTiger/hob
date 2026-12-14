@@ -12,6 +12,7 @@ import {
 import { t } from "../../shared/i18n.ts";
 import { spriteEyes } from "../../shared/sprites.ts";
 import type { SpriteId } from "../../shared/types.ts";
+import { appUrl } from "./base-url.ts";
 
 export interface AvatarSeriesContextValue {
   series: AvatarSeries;
@@ -207,7 +208,7 @@ export function Avatar({
       style={vars as CSSProperties}
     >
       {rendered.kind === "image" ? (
-        <img className={`av-img${imageMotion ? ` av-img-motion av-img-${imageMotion}` : ""}`} src={rendered.src} alt="" draggable={false} />
+        <img className={`av-img${imageMotion ? ` av-img-motion av-img-${imageMotion}` : ""}`} src={appUrl(rendered.src)} alt="" draggable={false} />
       ) : rendered.kind === "pixel" ? (
         split && split.eyes.length > 0 ? (
           <>

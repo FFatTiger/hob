@@ -10,6 +10,7 @@ import { faceById } from "../../../shared/faces.ts";
 import { parseSprite } from "../../../shared/sprites.ts";
 import { t } from "../../../shared/i18n.ts";
 import { Icon } from "../icons.tsx";
+import { appUrl } from "../base-url.ts";
 import { Avatar } from "../sprites.tsx";
 import { closeSub, designAvatarSeries, fileUrl, openAvatarSeries, saveSettings, setSection, useApp } from "../store.ts";
 import { GenCard, latestRun, PendingAvatar } from "./SeriesDetail.tsx";
@@ -34,7 +35,7 @@ function Step({ line, children }: { line: string; children?: ReactNode }) {
 
 /** 参考图：刚上传的是文件路径；开始设计后拷进了系列目录，存的是 /api/avatars/… 地址，直接用。 */
 function refSrc(path: string): string {
-  return path.startsWith("/api/") ? path : fileUrl(path, { thumb: true });
+  return /^\/?api\//.test(path) ? appUrl(path) : fileUrl(path, { thumb: true });
 }
 
 /** 进度四步：准备、选角、定基准、画其余的。当前这一步高亮。 */

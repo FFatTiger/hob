@@ -305,6 +305,14 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.webhooks = new WebhookManagerImpl({
     home: options.home,
     file: join(systemDir(options.home), "webhooks.json"),
+    baseUrl: (requestBase) => {
+      const configured = URL.parse((options.env ?? process.env).HOB_WEBHOOK_BASE_URL?.trim() ?? "");
+      if (configured && (configured.protocol === "http:" || configured.protocol === "https:")) {
+        return `${configured.origin}${configured.pathname}`;
+      }
+      // 工具没有当前请求，跟随最近一次已登录的访问。没有访问记录时才用监听地址。
+      return requestBase ?? (runtime.apps.hobOrigin ? runtime.apps.hobBase() : `http://${options.config.host}:${options.config.port}`);
+    },
     // 起任务走 Hob 现有的 job 机制；投消息就用 Hob 现有的会话时间线，不另造执行器
     deliver: async (trigger, event, text, opts) => deliverWebhook(runtime, trigger, event, text, opts),
     assistantExists: (assistantId) => Boolean(runtime.store.assistant(assistantId)),

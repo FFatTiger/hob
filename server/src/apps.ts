@@ -85,6 +85,32 @@ export interface HobOrigin {
   proto: string;
   host: string;
   viaProxy: boolean;
+  /** 反向代理子路径前缀（如 "/assistant-app"，不带末尾斜杠）；根路径部署时省略。 */
+  prefix?: string;
+}
+
+/** 从反向代理的 X-Forwarded-Prefix 头提取合法的子路径前缀（如 "/assistant-app"），根路径或无效值返回 ""。 */
+export function forwardedPrefix(header: string | null | undefined): string {
+  const raw = header?.split(",")[0]?.trim() ?? "";
+  if (!raw || !raw.startsWith("/")) return "";
+  const trimmed = raw.replace(/\/+$/, "");
+  if (!trimmed || trimmed.includes("..") || trimmed.includes("//") || !/^\/[A-Za-z0-9._~/-]*$/.test(trimmed)) return "";
+  return trimmed;
+}
+
+/** Hob 取代理覆盖的外部主机。独立应用由 Host 分流，不能跟着 Hob 的域名走。 */
+export function requestOrigin(request: Request, mode: "same" | "origin" = "same"): URL | undefined {
+  const url = new URL(request.url);
+  const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const protocol = forwarded === "https" || forwarded === "http" ? `${forwarded}:` : url.protocol;
+  const external = mode === "same" ? request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() : undefined;
+  const direct = request.headers.get("host") ?? (mode === "origin" ? url.host : undefined);
+  for (const host of [external, direct]) {
+    if (!host || !/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?$/i.test(host)) continue;
+    const parsed = URL.parse(`${protocol}//${host}`);
+    if (parsed) return parsed;
+  }
+  return undefined;
 }
 
 export interface AppAddress {
@@ -292,9 +318,14 @@ export class AppHost {
     return { url: `${this.origin?.proto ?? "http"}://${hostname}:${this.appsPort}/${rec.id}/` };
   }
 
-  /** Hob 自己的地址（协议加主机名），没有请求过就用本机地址。 */
-  hobBase(): string {
+  /** Hob 自己的源（协议加主机名，不含路径），用于比对浏览器 Origin 头。 */
+  hobOriginUrl(): string {
     return this.origin ? `${this.origin.proto}://${this.origin.host}` : `http://127.0.0.1:${this.hobPort}`;
+  }
+
+  /** Hob 自己的对外基地址（协议、主机名，以及反代子路径前缀），没有请求过就用本机地址。 */
+  hobBase(): string {
+    return `${this.hobOriginUrl()}${this.origin?.prefix ?? ""}`;
   }
 
   /** 设置 → 应用 要显示的东西：现在的方式、端口、对外地址、探测地址。只读，改在启动配置里改。 */
@@ -315,12 +346,13 @@ export class AppHost {
     };
   }
 
-  /** 记下用户这次打开 Hob 用的协议和主机名：有反代带的 X-Forwarded-Host / X-Forwarded-Proto 就用它们。 */
+  /** 记下用户这次打开 Hob 用的协议、主机名与子路径前缀：有反代带的 X-Forwarded-* 头就用它们。 */
   recordOrigin(request: Request): void {
-    const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host");
-    if (!host) return;
-    const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-    this.origin = { proto: forwarded || new URL(request.url).protocol.slice(0, -1), host, viaProxy: forwarded === "https" };
+    const origin = requestOrigin(request);
+    if (!origin) return;
+    const viaProxy = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() === "https";
+    const prefix = forwardedPrefix(request.headers.get("x-forwarded-prefix"));
+    this.origin = { proto: origin.protocol.slice(0, -1), host: origin.host, viaProxy, ...(prefix ? { prefix } : {}) };
   }
 
   get hobOrigin(): HobOrigin | undefined { return this.origin; }

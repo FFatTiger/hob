@@ -267,8 +267,21 @@ describe("MemoryRegistry 与可扩展适配器架构", () => {
   });
 
   it("transcript.toolStep 与 activityLabel 自动识别内置及动态注册的记忆工具并标记 toolCategory", () => {
-    // 内置三家记忆工具全部标为 toolCategory: "memory"，普通工具与 MCP 工具不标
-    expect(toolStep({ id: "s1", name: "memory_read", args: {} }).toolCategory).toBe("memory");
+    // 内置三家记忆工具全部标为 toolCategory: "memory"，普通工具、scratchpad 与 MCP 工具不标
+    for (const name of [
+      "memory_search",
+      "memory_list",
+      "memory_get",
+      "memory_history",
+      "memory_write",
+      "memory_log",
+      "memory_update",
+      "memory_forget",
+      "memory_store",
+    ]) {
+      expect(toolStep({ id: `s-${name}`, name, args: {} }).toolCategory, name).toBe("memory");
+    }
+    expect(toolStep({ id: "s-scratch", name: "scratchpad", args: {} }).toolCategory).toBeUndefined();
     expect(toolStep({ id: "s2", name: "lore_search", args: { query: "规则" } }).toolCategory).toBe("memory");
     expect(toolStep({ id: "s3", name: "kioku_get", args: { id: "abc" } }).toolCategory).toBe("memory");
     expect(toolStep({ id: "s4", name: "bash", args: { command: "ls" } }).toolCategory).toBeUndefined();

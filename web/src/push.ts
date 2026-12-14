@@ -2,6 +2,7 @@ import { t } from "../../shared/i18n.ts";
 // 浏览器这边的推送：VAPID 公钥转字节、订阅 / 退订、设备名、收起已经读过的通知。纯函数单独拿出来方便测。
 import { targetOfPushUrl } from "../../shared/push-target.ts";
 import type { PushSubscriptionJson } from "../../shared/types.ts";
+import { hobRegistration } from "./pwa.ts";
 
 export const PUSH_PROMPT_DISMISSED = "hob.push-prompt-dismissed";
 
@@ -96,8 +97,8 @@ export function subscriptionJson(subscription: PushSubscription): PushSubscripti
 /** 这台设备现在的订阅（没有就是 null）。 */
 export async function currentSubscription(): Promise<PushSubscription | null> {
   if (!pushSupported()) return null;
-  const registration = await navigator.serviceWorker.getRegistration();
-  return (await registration?.pushManager.getSubscription()) ?? null;
+  const registration = await hobRegistration();
+  return (await registration?.pushManager.getSubscription().catch(() => null)) ?? null;
 }
 
 /** 通知中心里已经显示的通知（Notification 够用的一部分）。 */
@@ -124,18 +125,8 @@ export function closeReadNotifications(
   return closed;
 }
 
-/** 页面在浏览器里注册的那份 service worker；不支持或没注册就是 null。 */
-async function currentRegistration(): Promise<ServiceWorkerRegistration | null> {
-  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
-  try {
-    return (await navigator.serviceWorker.getRegistration()) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 async function shownNotifications(): Promise<ShownNotification[]> {
-  const registration = await currentRegistration();
+  const registration = await hobRegistration();
   if (!registration?.getNotifications) return [];
   try {
     return await registration.getNotifications();
@@ -170,7 +161,7 @@ export async function subscribePush(publicKey: string): Promise<{ subscription: 
     }
   }
   if (permission !== "granted") return { error: t("浏览器未授予通知权限") };
-  const registration = await navigator.serviceWorker.getRegistration();
+  const registration = await hobRegistration();
   if (!registration) return { error: t("离线页面尚未就绪，请刷新后重试") };
   const key = base64ToBytes(publicKey);
   let subscription = await registration.pushManager.getSubscription();

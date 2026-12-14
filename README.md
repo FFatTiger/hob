@@ -90,7 +90,7 @@ Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gm
 - **Models**: built-in providers such as Anthropic, OpenAI, Google, DeepSeek and OpenRouter only need an API key; any OpenAI- or Anthropic-compatible endpoint works too. npm and source installs can also use your local Claude Code subscription, and provider plugins in the marketplace cover existing subscriptions and accounts.
 - **Knowledge bases**: organize and preview files, bind them to assistants and follow citations back to the source; with an embedding model you get hybrid search, including PDF text.
 - **Web search**: OpenAI Responses API, SearXNG, Exa, Tavily, Brave, Serper, Jina, Firecrawl, Perplexity, You.com and Ollama.
-- **Memory**: stored locally, in Kioku (native HTTP/MCP integration with browser device sign-in, deployment environment takeover, and idempotent migration from local `MEMORY.md`), or in [Lore](https://github.com/FFatTiger/lore).
+- **Memory**: stored locally via `@tea-agent/pi-agent-memory` (local-only Markdown store with SQLite FTS5 keyword search, per-turn automatic recall into user context, and one-time legacy `pi-memory` migration), in Kioku (native HTTP/MCP integration with browser device sign-in, deployment environment takeover, and idempotent migration from local `MEMORY.md`), or in [Lore](https://github.com/FFatTiger/lore).
 - **Pages and images**: assistants can present comparisons and research as pages in the side panel, and generate or edit images through an OpenAI-compatible image API.
 - **Passwords**: a built-in local vault, or Bitwarden. When a site needs a login, Hob checks the address and, once you approve, fills the username and password into the cloud desktop page itself; a new site takes one entry on a card, and a password you type yourself on the desktop can be saved for next time.
 - **Project folders**: give a group, topic or assistant a project folder when you create it. Work there starts in that folder and reads the project's `AGENTS.md`; jobs run in it, or in a subfolder such as a worktree so several can work in parallel.
@@ -173,6 +173,30 @@ Hob is a single Node process, and all of its data lives in `HOB_HOME` (`~/.hob` 
   ```
   Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/FFatTiger/hob/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
 - **Command line**: `hob status` shows what your assistants are doing, pending approvals and apps (`--watch` keeps it live, `--format waybar` feeds a status bar, `--notify` sends desktop notifications on Linux); `hob doctor` checks Node, the data directory and local tools. `hob --help` lists every command and the common environment variables. A systemd user unit template is in `deploy/hob.service`.
+
+### Serve Hob under a reverse proxy subpath
+
+The same build works at `/` or under a prefix. For `https://console.example/hob/`, add `map $http_upgrade $hob_connection { default upgrade; '' ''; }` to the Nginx `http` block and these locations to the HTTPS `server` block for that host.
+
+```nginx
+location = /hob { return 308 /hob/$is_args$args; }
+location ^~ /hob/ {
+    proxy_pass http://127.0.0.1:30148/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Prefix /hob;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $hob_connection;
+    proxy_buffering off;
+}
+```
+
+- The 308 adds the trailing slash and keeps the query. The browser retains the `#` route. The final `/` on `proxy_pass` strips the prefix exactly once, so `/hob/api/events` reaches `/api/events`.
+- Preserve the public Host including any non-default port. Have the trusted proxy overwrite the forwarded headers above. Omit the prefix header at `/`. Use only `[A-Za-z0-9._~/-]` in the prefix and avoid `..`, `//`, `%` and non-ASCII characters. If you set `HOB_WEBHOOK_BASE_URL`, include the prefix, as in `https://console.example/hob`.
+- Allow WebSocket upgrades and preserve Origin for `api/events/ws` and `api/desktop/vnc`. Disable buffering for SSE at `api/events`. PWA and push require HTTPS. Only share an origin with trusted sites. Paths do not isolate tenants' cookies or browser storage.
 
 ## Configuration
 

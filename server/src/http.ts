@@ -85,6 +85,7 @@ import { embeddingKey } from "./embedding.ts";
 import { groupDefaultModelPick, groupModelPick } from "./models.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { verifyPassword } from "./password.ts";
+import { forwardedPrefix, requestOrigin } from "./apps.ts";
 import { webhookError } from "./webhooks.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { replyPlainText } from "simple-intelligent-ui";
@@ -312,32 +313,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   // ponytail: 每次取文件都扫一遍 job.json（几十上百个），慢了再缓存
   const workDirs = () => [...new Set([...store.jobs().flatMap((job) => (job.cwd ? [job.cwd] : [])), ...allowedWorkspaceDirs(store)])];
 
-  // 入站地址该写哪个主机：HOB_WEBHOOK_BASE_URL 配了就用它（反代到公网时用），
-  // 否则跟着浏览器打开 Hob 用的地址走（X-Forwarded-Host 优先，严格校验协议并用 URL 提取规范 origin）。
+  // 管理接口跟随本次请求的外部地址。固定公网地址与助手工具在同一处处理。
   const webhookBase = (c: Context): string => {
-    const fallback = `http://${config.host}:${config.port}`;
-    const configured = process.env.HOB_WEBHOOK_BASE_URL?.trim();
-    if (configured) {
-      try {
-        const parsed = new URL(configured);
-        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-          return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
-        }
-      } catch {
-        // 无效配置退回下方推导
-      }
-    }
-    const rawProto = (c.req.header("x-forwarded-proto")?.split(",")[0]?.trim() || new URL(c.req.url).protocol.replace(":", "")).toLowerCase();
-    const proto = rawProto === "http" || rawProto === "https" ? rawProto : "http";
-    const host = (c.req.header("x-forwarded-host")?.split(",")[0]?.trim() || c.req.header("host") || `${config.host}:${config.port}`).trim();
-    if (!/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?$/i.test(host)) return fallback;
-    try {
-      const parsed = new URL(`${proto}://${host}`);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return fallback;
-      return parsed.origin;
-    } catch {
-      return fallback;
-    }
+    const origin = requestOrigin(c.req.raw);
+    const prefix = forwardedPrefix(c.req.header("x-forwarded-prefix"));
+    return runtime.webhooks.baseUrl(origin ? `${origin.origin}${prefix}` : `http://${config.host}:${config.port}`);
   };
   // 发送方给的去重 id：几个常见的头都认；都没带就让引擎自己生成
   const deliveryIdOf = (c: Context): string | undefined =>
@@ -1685,13 +1665,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json(await runtime.providerPlugins.installCli(c.req.param("id"), c.req.param("providerId")));
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });
+  const pluginCallbackUrl = (c: Context, origin: string) => `${origin}${forwardedPrefix(c.req.header("x-forwarded-prefix"))}/api/plugins/oauth/callback`;
   app.get("/api/plugins/:id/services/:service/oauth", c => {
     try {
       const target = runtime.plugins.oauthTarget(c.req.param("id"), c.req.param("service"));
       const browser = c.req.header("origin") ?? c.req.header("referer") ?? c.req.url;
       const parsed = new URL(browser);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("浏览器地址无效");
-      return c.json({ callbackUrl: `${parsed.origin}/api/plugins/oauth/callback`, declared: Object.keys(target.config).length > 0 });
+      return c.json({ callbackUrl: pluginCallbackUrl(c, parsed.origin), declared: Object.keys(target.config).length > 0 });
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });
   app.post("/api/plugins/:id/services/:service/oauth", async c => {
@@ -1701,7 +1682,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (!origin) throw new Error("缺少浏览器 Origin，无法确定回调地址");
       const parsed = new URL(origin);
       if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin !== origin) throw new Error("浏览器 Origin 无效");
-      const callbackUrl = `${parsed.origin}/api/plugins/oauth/callback`;
+      const callbackUrl = pluginCallbackUrl(c, parsed.origin);
       return c.json({ ...(await startPluginOAuth(target, callbackUrl)), callbackUrl });
     } catch (error) {
       const id = c.req.param("id");

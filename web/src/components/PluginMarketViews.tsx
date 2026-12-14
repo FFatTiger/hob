@@ -3,6 +3,7 @@ import { DEFAULT_APP_ICON, appIconTint } from "../../../shared/app-icons.ts";
 import { t } from "../../../shared/i18n.ts";
 import type { AppConfigFieldView, AssistantSummary, CatalogAppItem, PluginCatalogView, PluginInstallProgress, ProviderHostStatusView } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
+import { appUrl } from "../base-url.ts";
 import { PresetAppIcon } from "./AppIcon.tsx";
 import { Select } from "./Select.tsx";
 import { FileField } from "./PluginDetail.tsx";
@@ -344,7 +345,7 @@ export function PluginInstallView({
 export function AppMarketIcon({ item }: { item: CatalogAppItem }) {
   const [failed, setFailed] = useState(false);
   const src = item.manifest?.icon
-    ? `/api/market/apps/${encodeURIComponent(item.id)}/icon?source=${encodeURIComponent(item.source)}`
+    ? appUrl(`api/market/apps/${encodeURIComponent(item.id)}/icon?source=${encodeURIComponent(item.source)}`)
     : "";
   if (src && !failed) {
     return (

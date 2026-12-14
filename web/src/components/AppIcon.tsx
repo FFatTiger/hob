@@ -3,6 +3,7 @@
 import { APP_ICON_PRESETS, APP_ICON_TINTS, DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../../shared/app-icons.ts";
 import type { AppIconPresetName, AppIconTint } from "../../../shared/app-icons.ts";
 import type { AppSummary } from "../../../shared/types.ts";
+import { appUrl } from "../base-url.ts";
 
 /** 一个预设图标方块；名字或底色认不出来时退回通用的「应用」和按它挑的颜色。 */
 export function PresetAppIcon({ name, color, size = 36, className = "" }: { name: AppIconPresetName; color: AppIconTint; size?: number; className?: string }) {
@@ -31,7 +32,7 @@ export function AppIcon({ app, size = 36, className = "" }: { app: AppSummary; s
     const style = { "--app-icon-size": `${size}px` } as React.CSSProperties;
     return (
       <span className={`app-icon has-img${className ? ` ${className}` : ""}`} style={style}>
-        <img src={icon.url} alt="" loading="lazy" draggable={false} />
+        <img src={appUrl(icon.url)} alt="" loading="lazy" draggable={false} />
       </span>
     );
   }

@@ -1,5 +1,6 @@
 // 真实客户端：REST 路由见 docs/architecture.md，事件契约见 shared/types.ts。
 import { t } from "../../shared/i18n.ts";
+import { appUrl, wsUrl } from "./base-url.ts";
 import type {
   ConversationRef,
   StarRequest,
@@ -245,7 +246,7 @@ export class ApiError extends Error {
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, { credentials: "same-origin", ...init });
+    res = await fetch(appUrl(path), { credentials: "same-origin", ...init });
   } catch (e) {
     throw new ApiError(0, t("无法连接 Hob：{error}", { error: e instanceof Error ? e.message : String(e) }));
   }
@@ -599,104 +600,104 @@ export const realApi: HobApi = {
       if (value === undefined || value === "" || value === false) continue;
       params.set(key, value === true ? "1" : String(value));
     }
-    return req<KnowledgePage>(`/api/knowledge?${params}`);
+    return req<KnowledgePage>(`api/knowledge?${params}`);
   },
-  knowledgeEntry: (id, chunk) => req<KnowledgeEntryView>(`/api/knowledge/entries/${encodeURIComponent(id)}${chunk !== undefined ? `?chunk=${chunk}` : ""}`),
-  reindexKnowledge: (id) => req<{ ok: true }>(`/api/knowledge/collections/${encodeURIComponent(id)}/reindex`, { method: "POST" }),
-  embeddingKey: () => req<EmbeddingKeyView>("/api/knowledge/embedding"),
-  putEmbedding: (revision, embedding, apiKey) => req<EmbeddingSettingsSaved>("/api/knowledge/embedding", json({ revision, embedding, ...(apiKey ? { apiKey } : {}) }, "PUT")),
-  embeddingTest: (body) => req<EmbeddingTestResult>("/api/knowledge/embedding/test", json(body)),
-  createKnowledgeCollection: (name) => req<{ collection: KnowledgeCollection }>("/api/knowledge/collections", json({ name })).then((result) => result.collection),
-  renameKnowledgeCollection: (id, name) => req<{ collection: KnowledgeCollection }>(`/api/knowledge/collections/${encodeURIComponent(id)}`, json({ name }, "PATCH")).then((result) => result.collection),
-  deleteKnowledgeCollection: (id) => req<{ deleted: number }>(`/api/knowledge/collections/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  patchKnowledgeEntry: (id, patch) => req<{ entry: KnowledgeEntry }>(`/api/knowledge/entries/${encodeURIComponent(id)}`, json(patch, "PATCH")).then((result) => result.entry),
-  deleteKnowledgeEntry: (id) => req<{ ok: true }>(`/api/knowledge/entries/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  knowledgeEntry: (id, chunk) => req<KnowledgeEntryView>(`api/knowledge/entries/${encodeURIComponent(id)}${chunk !== undefined ? `?chunk=${chunk}` : ""}`),
+  reindexKnowledge: (id) => req<{ ok: true }>(`api/knowledge/collections/${encodeURIComponent(id)}/reindex`, { method: "POST" }),
+  embeddingKey: () => req<EmbeddingKeyView>("api/knowledge/embedding"),
+  putEmbedding: (revision, embedding, apiKey) => req<EmbeddingSettingsSaved>("api/knowledge/embedding", json({ revision, embedding, ...(apiKey ? { apiKey } : {}) }, "PUT")),
+  embeddingTest: (body) => req<EmbeddingTestResult>("api/knowledge/embedding/test", json(body)),
+  createKnowledgeCollection: (name) => req<{ collection: KnowledgeCollection }>("api/knowledge/collections", json({ name })).then((result) => result.collection),
+  renameKnowledgeCollection: (id, name) => req<{ collection: KnowledgeCollection }>(`api/knowledge/collections/${encodeURIComponent(id)}`, json({ name }, "PATCH")).then((result) => result.collection),
+  deleteKnowledgeCollection: (id) => req<{ deleted: number }>(`api/knowledge/collections/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  patchKnowledgeEntry: (id, patch) => req<{ entry: KnowledgeEntry }>(`api/knowledge/entries/${encodeURIComponent(id)}`, json(patch, "PATCH")).then((result) => result.entry),
+  deleteKnowledgeEntry: (id) => req<{ ok: true }>(`api/knowledge/entries/${encodeURIComponent(id)}`, { method: "DELETE" }),
   uploadKnowledge: (collection, files) => {
     const form = new FormData();
     for (const file of files) form.append("files", file);
-    return req<{ entries: KnowledgeEntry[] }>(`/api/knowledge/upload?collection=${encodeURIComponent(collection)}`, { method: "POST", body: form });
+    return req<{ entries: KnowledgeEntry[] }>(`api/knowledge/upload?collection=${encodeURIComponent(collection)}`, { method: "POST", body: form });
   },
-  me: () => req<void>("/api/me"),
-  login: (password) => req<void>("/api/login", json({ password })),
-  logout: () => req<void>("/api/logout", { method: "POST" }),
-  bootstrap: () => req<Bootstrap>("/api/bootstrap"),
-  settings: () => req<SettingsFile>("/api/settings"),
-  rules: () => req<{ rules: Rule[] }>("/api/rules"),
-  saveRules: (rules) => req<{ rules: Rule[] }>("/api/rules", json({ rules }, "PUT")),
-  models: () => req<ModelsView>("/api/models"),
-  putSettings: (revision, patch) => req<SettingsFile>("/api/settings", json({ revision, patch }, "PUT")),
-  providers: () => req<ProvidersView>("/api/providers"),
-  claude: () => req<ClaudeCodeView>("/api/claude"),
-  saveClaude: (revision, claude) => req<ClaudeCodeView>("/api/claude", json({ revision, claude }, "PUT")),
+  me: () => req<void>("api/me"),
+  login: (password) => req<void>("api/login", json({ password })),
+  logout: () => req<void>("api/logout", { method: "POST" }),
+  bootstrap: () => req<Bootstrap>("api/bootstrap"),
+  settings: () => req<SettingsFile>("api/settings"),
+  rules: () => req<{ rules: Rule[] }>("api/rules"),
+  saveRules: (rules) => req<{ rules: Rule[] }>("api/rules", json({ rules }, "PUT")),
+  models: () => req<ModelsView>("api/models"),
+  putSettings: (revision, patch) => req<SettingsFile>("api/settings", json({ revision, patch }, "PUT")),
+  providers: () => req<ProvidersView>("api/providers"),
+  claude: () => req<ClaudeCodeView>("api/claude"),
+  saveClaude: (revision, claude) => req<ClaudeCodeView>("api/claude", json({ revision, claude }, "PUT")),
   stars: (conversation) =>
     req<{ stars: StarredMessage[] }>(
       conversation
-        ? `/api/stars?kind=${encodeURIComponent(conversation.kind)}&id=${encodeURIComponent(conversation.id)}`
-        : "/api/stars",
+        ? `api/stars?kind=${encodeURIComponent(conversation.kind)}&id=${encodeURIComponent(conversation.id)}`
+        : "api/stars",
     ),
-  addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
-  deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
-  feed: () => req<{ posts: FeedPost[] }>("/api/feed"),
-  feedWatch: () => req<FeedWatchView>("/api/feed/watch"),
+  addStar: (body) => req<{ star: StarredMessage }>("api/stars", json(body)),
+  deleteStar: (body) => req<{ ok: true }>("api/stars", json(body, "DELETE")),
+  feed: () => req<{ posts: FeedPost[] }>("api/feed"),
+  feedWatch: () => req<FeedWatchView>("api/feed/watch"),
   unwatchFeed: (assistantId, itemId) =>
-    req<FeedWatchView>(`/api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
+    req<FeedWatchView>(`api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
   restoreWatchFeed: (assistantId, itemId) =>
-    req<FeedWatchView>(`/api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}/restore`, { method: "POST" }),
-  feedReaction: (id, reaction) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
-  feedSeen: (id, chat) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
-  apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
-  appsSettings: () => req<AppsSettings>("/api/apps/settings"),
-  appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),
-  appStats: (id) => req<AppStats>(`/api/apps/${encodeURIComponent(id)}/stats`),
-  controlApp: (id, action) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
-  setAppAccess: (id, access) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/access`, json({ access }, "PUT")),
-  appKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key`),
-  resetAppKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key/reset`, { method: "POST" }),
-  setAppAutostart: (id, on) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/autostart`, json({ autostart: on }, "PUT")),
-  setAppIcon: (id, form) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/icon`, { method: "POST", body: form }),
-  installMarketApp: (body) => req<{ app: AppSummary; error?: string }>("/api/apps/install", json(body)),
-  updateMarketApp: (id, body) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/update`, json(body ?? {})),
-  rollbackMarketApp: (id) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
-  publishApp: (id, body) => req<{ job: Job }>(`/api/apps/${encodeURIComponent(id)}/publish`, json(body)),
-  deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
-  putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),
-  putThinking: (body) => req<ModelThinkingSaved>("/api/models/thinking", json(body, "PUT")),
-  deleteProvider: (id) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  testProvider: (body) => req<void>("/api/providers/test", json(body)),
-  discoverProvider: (body) => req<DiscoveredModels>("/api/providers/discover", json(body)),
-  providersImport: () => req<ProviderImportView>("/api/providers/import"),
-  importProviders: (ids) => req<ProvidersView>("/api/providers/import", json({ ids })),
-  assistantSkills: (id) => req<AssistantSkill[]>(`/api/assistants/${encodeURIComponent(id)}/skills`),
-  patchAssistantSkill: (id, name, enabled) => req<AssistantSkill>(`/api/assistants/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }) }),
-  rollbackAssistantSkill: (id, name) => req<AssistantSkill>(`/api/assistants/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
-  deleteAssistantSkill: (id, name) => req<{ ok: true }>(`/api/assistants/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
-  sedimentJob: (id) => req<{ ok: true }>(`/api/jobs/${encodeURIComponent(id)}/sediment`, { method: "POST" }),
-  skills: () => req<SkillsView>("/api/skills"),
-  skillsImport: (source) => req<SkillImportView>(`/api/skills/import/${source}`),
-  importSkills: (source: SkillImportSource, ids: string[], overwrite: boolean) => req<SkillImportResult>(`/api/skills/import/${source}`, json({ ids, overwrite })),
-  deleteSkill: (id) => req<void>(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  rollbackGeneralSkill: (name) => req<AssistantSkill>(`/api/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
-  desktop: () => req<DesktopView>("/api/desktop"),
-  desktopProxyPresets: () => req<DesktopProxyPresetsView>("/api/desktop/proxies"),
+    req<FeedWatchView>(`api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}/restore`, { method: "POST" }),
+  feedReaction: (id, reaction) => req<{ post: FeedPost }>(`api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
+  feedSeen: (id, chat) => req<{ post: FeedPost }>(`api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
+  apps: () => req<{ apps: AppSummary[] }>("api/apps"),
+  appsSettings: () => req<AppsSettings>("api/apps/settings"),
+  appLog: (id) => req<{ lines: AppLogLine[] }>(`api/apps/${encodeURIComponent(id)}/log`),
+  appStats: (id) => req<AppStats>(`api/apps/${encodeURIComponent(id)}/stats`),
+  controlApp: (id, action) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+  setAppAccess: (id, access) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/access`, json({ access }, "PUT")),
+  appKey: (id) => req<{ key: string; url?: string }>(`api/apps/${encodeURIComponent(id)}/key`),
+  resetAppKey: (id) => req<{ key: string; url?: string }>(`api/apps/${encodeURIComponent(id)}/key/reset`, { method: "POST" }),
+  setAppAutostart: (id, on) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/autostart`, json({ autostart: on }, "PUT")),
+  setAppIcon: (id, form) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/icon`, { method: "POST", body: form }),
+  installMarketApp: (body) => req<{ app: AppSummary; error?: string }>("api/apps/install", json(body)),
+  updateMarketApp: (id, body) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/update`, json(body ?? {})),
+  rollbackMarketApp: (id) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+  publishApp: (id, body) => req<{ job: Job }>(`api/apps/${encodeURIComponent(id)}/publish`, json(body)),
+  deleteApp: (id) => req<{ ok: true }>(`api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  searchHistory: (query) => req<HistorySearchResult>(`api/history/search?query=${encodeURIComponent(query)}`),
+  putProvider: (id, body) => req<ProvidersView>(`api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),
+  putThinking: (body) => req<ModelThinkingSaved>("api/models/thinking", json(body, "PUT")),
+  deleteProvider: (id) => req<ProvidersView>(`api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testProvider: (body) => req<void>("api/providers/test", json(body)),
+  discoverProvider: (body) => req<DiscoveredModels>("api/providers/discover", json(body)),
+  providersImport: () => req<ProviderImportView>("api/providers/import"),
+  importProviders: (ids) => req<ProvidersView>("api/providers/import", json({ ids })),
+  assistantSkills: (id) => req<AssistantSkill[]>(`api/assistants/${encodeURIComponent(id)}/skills`),
+  patchAssistantSkill: (id, name, enabled) => req<AssistantSkill>(`api/assistants/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }) }),
+  rollbackAssistantSkill: (id, name) => req<AssistantSkill>(`api/assistants/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
+  deleteAssistantSkill: (id, name) => req<{ ok: true }>(`api/assistants/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  sedimentJob: (id) => req<{ ok: true }>(`api/jobs/${encodeURIComponent(id)}/sediment`, { method: "POST" }),
+  skills: () => req<SkillsView>("api/skills"),
+  skillsImport: (source) => req<SkillImportView>(`api/skills/import/${source}`),
+  importSkills: (source: SkillImportSource, ids: string[], overwrite: boolean) => req<SkillImportResult>(`api/skills/import/${source}`, json({ ids, overwrite })),
+  deleteSkill: (id) => req<void>(`api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  rollbackGeneralSkill: (name) => req<AssistantSkill>(`api/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
+  desktop: () => req<DesktopView>("api/desktop"),
+  desktopProxyPresets: () => req<DesktopProxyPresetsView>("api/desktop/proxies"),
   saveDesktopProxyPreset: (id, body) =>
-    req<SaveDesktopProxyPresetResult>(`/api/desktop/proxies/${encodeURIComponent(id)}`, json(body, "PUT")),
+    req<SaveDesktopProxyPresetResult>(`api/desktop/proxies/${encodeURIComponent(id)}`, json(body, "PUT")),
   deleteDesktopProxyPreset: (id, options) =>
     req<DeleteDesktopProxyPresetResult>(
-      `/api/desktop/proxies/${encodeURIComponent(id)}${options?.force ? "?force=1" : ""}`,
+      `api/desktop/proxies/${encodeURIComponent(id)}${options?.force ? "?force=1" : ""}`,
       { method: "DELETE" },
     ),
-  desktopScreens: () => req<DesktopScreensView>("/api/desktop/screens"),
+  desktopScreens: () => req<DesktopScreensView>("api/desktop/screens"),
   updateDesktopScreen: (id, body) =>
-    req<UpdateDesktopScreenResult>(`/api/desktop/screens/${encodeURIComponent(id)}`, json(body, "PATCH")),
+    req<UpdateDesktopScreenResult>(`api/desktop/screens/${encodeURIComponent(id)}`, json(body, "PATCH")),
   deleteDesktopScreen: (id, client) =>
     req<{ ok: true; remoteDeleted: boolean }>(
-      `/api/desktop/screens/${encodeURIComponent(id)}${client ? `?client=${encodeURIComponent(client)}` : ""}`,
+      `api/desktop/screens/${encodeURIComponent(id)}${client ? `?client=${encodeURIComponent(client)}` : ""}`,
       { method: "DELETE" },
     ),
   setDesktopScreenKeepRunning: (screenId, keepRunning) =>
     req<DesktopScreenKeepRunningResult>(
-      `/api/desktop/screens/${encodeURIComponent(screenId)}/keep-running`,
+      `api/desktop/screens/${encodeURIComponent(screenId)}/keep-running`,
       json({ screenId, keepRunning }, "PUT"),
     ),
   desktopScreenFiles: (screenId, opts = {}) => {
@@ -707,7 +708,7 @@ export const realApi: HobApi = {
     if (opts.limit !== undefined) params.set("limit", String(opts.limit));
     const qs = params.toString();
     return req<DesktopScreenFileList>(
-      `/api/desktop/screens/${encodeURIComponent(screenId)}/files${qs ? `?${qs}` : ""}`,
+      `api/desktop/screens/${encodeURIComponent(screenId)}/files${qs ? `?${qs}` : ""}`,
       opts.signal ? { signal: opts.signal } : undefined,
     );
   },
@@ -721,7 +722,7 @@ export const realApi: HobApi = {
       ? rawType
       : "application/octet-stream";
     return req<DesktopScreenFileUploadResult>(
-      `/api/desktop/screens/${encodeURIComponent(screenId)}/files/upload?${params.toString()}`,
+      `api/desktop/screens/${encodeURIComponent(screenId)}/files/upload?${params.toString()}`,
       {
         method: "POST",
         headers: { "content-type": contentType },
@@ -731,27 +732,27 @@ export const realApi: HobApi = {
     );
   },
   desktopScreenFileDownloadUrl: (screenId, relPath) =>
-    `/api/desktop/screens/${encodeURIComponent(screenId)}/files/download?path=${encodeURIComponent(relPath)}`,
+    appUrl(`api/desktop/screens/${encodeURIComponent(screenId)}/files/download?path=${encodeURIComponent(relPath)}`),
   deleteDesktopScreenFile: (screenId, relPath) =>
     req<{ deleted: boolean }>(
-      `/api/desktop/screens/${encodeURIComponent(screenId)}/files?path=${encodeURIComponent(relPath)}`,
+      `api/desktop/screens/${encodeURIComponent(screenId)}/files?path=${encodeURIComponent(relPath)}`,
       { method: "DELETE" },
     ),
-  saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
-  testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
-  backup: () => req<BackupView>("/api/backup"),
-  saveBackup: (body) => req<BackupView>("/api/backup", json(body, "PUT")),
-  testBackup: (body) => req<BackupTestResult>("/api/backup/test", json(body ?? {})),
-  runBackup: () => req<{ ok: boolean; archiveName?: string; size?: number; deleted?: string[]; error?: string; view: BackupView }>("/api/backup/run", { method: "POST" }),
+  saveDesktop: (body) => req<DesktopView>("api/desktop", json(body, "PUT")),
+  testDesktop: () => req<DesktopTestResult>("api/desktop/test", json({})),
+  backup: () => req<BackupView>("api/backup"),
+  saveBackup: (body) => req<BackupView>("api/backup", json(body, "PUT")),
+  testBackup: (body) => req<BackupTestResult>("api/backup/test", json(body ?? {})),
+  runBackup: () => req<{ ok: boolean; archiveName?: string; size?: number; deleted?: string[]; error?: string; view: BackupView }>("api/backup/run", { method: "POST" }),
   backupRecoveryKit: async () => {
-    const res = await fetch("/api/backup/recovery-kit", { credentials: "same-origin" });
+    const res = await fetch(appUrl("api/backup/recovery-kit"), { credentials: "same-origin" });
     if (!res.ok) throw new ApiError(res.status, await res.text());
     return await res.text();
   },
-  backupArchives: () => req<{ archives: BackupArchiveInfo[] }>("/api/backup/archives"),
-  inspectBackupArchive: (archiveName, password) => req<BackupInspectResult>("/api/backup/inspect", json({ archiveName, ...(password ? { password } : {}) })),
-  restoreBackup: (body) => req<{ pending: BackupPendingRestore; preRestoreArchiveName?: string; view: BackupView }>("/api/backup/restore", json(body)),
-  cancelBackupRestore: () => req<{ view: BackupView }>("/api/backup/restore", { method: "DELETE" }),
+  backupArchives: () => req<{ archives: BackupArchiveInfo[] }>("api/backup/archives"),
+  inspectBackupArchive: (archiveName, password) => req<BackupInspectResult>("api/backup/inspect", json({ archiveName, ...(password ? { password } : {}) })),
+  restoreBackup: (body) => req<{ pending: BackupPendingRestore; preRestoreArchiveName?: string; view: BackupView }>("api/backup/restore", json(body)),
+  cancelBackupRestore: () => req<{ view: BackupView }>("api/backup/restore", { method: "DELETE" }),
   openDesktopBrowser: (target) => {
     const body = typeof target === "string"
       ? { assistantId: target }
@@ -759,196 +760,196 @@ export const realApi: HobApi = {
           ...(target.screen ? { screen: target.screen } : { assistantId: target.assistantId }),
           ...(target.url ? { url: target.url } : {}),
         };
-    return req<{ ok: true }>("/api/desktop/browser", json(body));
+    return req<{ ok: true }>("api/desktop/browser", json(body));
   },
-  plugins: () => req<PluginsView>("/api/plugins"),
-  pluginCatalog: () => req<PluginCatalogView>("/api/plugins/catalog"),
-  installPlugin: (id, source) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/install`, json({ source })),
-  addPluginSource: (url) => req<import("../../shared/types.ts").PluginSourceView>("/api/plugins/sources", json({ url })),
-  deletePluginSource: (id) => req<{ ok: true }>(`/api/plugins/sources/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  refreshPluginSources: () => req<{ ok: true }>("/api/plugins/sources/refresh", { method: "POST" }),
-  updatePlugin: (id) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/update`, json({})),
-  patchPlugin: (id, patch) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}`, json(patch, "PATCH")),
-  savePluginConfig: (id, values) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/config`, json({ values }, "PUT")),
-  addPluginProfile: (id, name) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/profiles`, json({ name }, "POST")),
-  updatePluginProfile: (id, profileId, name) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/profiles/${encodeURIComponent(profileId)}`, json({ name }, "PATCH")),
-  deletePluginProfile: (id, profileId) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" }),
-  savePluginProfileConfig: (id, profileId, values) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/profiles/${encodeURIComponent(profileId)}/config`, json({ values }, "PUT")),
-  deletePlugin: (id) => req<{ ok: true }>(`/api/plugins/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  addCustomPlugin: (id, server) => req<PluginView>("/api/plugins/custom", json({ id, server })),
-  startPluginOAuth: (id, service) => req<{ callbackUrl: string; authorizationUrl?: string; authorized?: boolean }>(`/api/plugins/${encodeURIComponent(id)}/services/${encodeURIComponent(service)}/oauth`, json({})),
-  disconnectPluginOAuth: (id, service) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/services/${encodeURIComponent(service)}/oauth`, { method: "DELETE" }),
-  pluginLoginStatus: (id, service) => req<PluginToolLoginStatus>(`/api/plugins/${encodeURIComponent(id)}/login/status${service ? `?service=${encodeURIComponent(service)}` : ""}`),
-  startPluginToolLogin: (id, service) => req<PluginToolLoginStartResult>(`/api/plugins/${encodeURIComponent(id)}/login/start`, json(service ? { service } : {})),
-  pollPluginToolLogin: (id, service) => req<PluginToolLoginPollResult>(`/api/plugins/${encodeURIComponent(id)}/login/poll`, json(service ? { service } : {})),
-  logoutPluginToolLogin: (id, service) => req<{ ok: true; status?: PluginToolLoginStatus }>(`/api/plugins/${encodeURIComponent(id)}/login/logout`, json(service ? { service } : {})),
-  removePluginLoginAuto: (id, host, username) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/login-auto`, json({ host, username }, "DELETE")),
-  pluginLogins: (id, service) => req<PluginLoginsView>(`/api/plugins/${encodeURIComponent(id)}/logins${service ? `?service=${encodeURIComponent(service)}` : ""}`),
-  pluginLoginSecret: (id, loginId, service) => req<{ username: string; password: string; totp?: string; notes?: string }>(`/api/plugins/${encodeURIComponent(id)}/logins/secret`, json({ id: loginId, ...(service ? { service } : {}) })),
-  savePluginLogin: (id, body) => req<{ id: string; folder?: string }>(`/api/plugins/${encodeURIComponent(id)}/logins`, json(body)),
-  deletePluginLogin: (id, loginId, service) => req<{ ok: true }>(`/api/plugins/${encodeURIComponent(id)}/logins/${encodeURIComponent(loginId)}${service ? `?service=${encodeURIComponent(service)}` : ""}`, { method: "DELETE" }),
-  pluginProviderHost: () => req<ProviderHostStatusView>("/api/plugins/provider-host"),
-  approvePlugin: (id) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/approve`, json({})),
-  pluginProviders: (id, load) => req<{ providers: PluginProviderView[]; providerHost: ProviderHostStatusView }>(`/api/plugins/${encodeURIComponent(id)}/providers${load ? "?load=1" : ""}`),
-  refreshPluginModels: (id, providerId, accountId) => req<{ models: PluginProviderModelView[]; plugin: PluginView }>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/models/refresh`, json(accountId ? { accountId } : {})),
-  setPluginModelOverride: (id, providerId, body) => req<{ providers: PluginProviderView[] }>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/model`, json(body, "PUT")),
-  pluginProviderUsage: (id, providerId, accountId) => req<PluginProviderUsageView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/usage${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ""}`),
-  setPluginActiveAccount: (id, providerId, accountId) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/accounts/active`, json({ accountId })),
-  deletePluginAccount: (id, providerId, accountId) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" }),
-  pluginAuthPrompt: (id, providerId, body) => req<{ prompt?: PluginAuthPromptView | null; hasAuthorize?: boolean; error?: string | null }>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/prompt`, json(body)),
-  pluginAuthApiKey: (id, providerId, body) => req<{ accountId: string; models: PluginProviderModelView[]; modelsError?: string; plugin: PluginView }>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/api-key`, json(body)),
-  pluginAuthStart: (id, providerId, body) => req<PluginSignInSessionView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/start`, json(body)),
-  pluginAuthSession: (id, providerId, sessionId) => req<PluginSignInSessionView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/session/${encodeURIComponent(sessionId)}`),
-  pluginAuthPaste: (id, providerId, body) => req<PluginSignInSessionView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/paste`, json(body)),
-  pluginAuthCode: (id, providerId, body) => req<PluginSignInSessionView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/code`, json(body)),
-  pluginAuthCancel: (id, providerId, sessionId) => req<PluginSignInSessionView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/cancel`, json({ sessionId })),
-  pluginProviderCli: (id, providerId) => req<PluginCliStatusView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/cli`),
-  installPluginProviderCli: (id, providerId) => req<PluginCliStatusView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/cli/install`, json({})),
-  search: () => req<SearchView>("/api/search"),
-  putSearch: (revision, providers, keys) => req<SettingsFile>("/api/search", json({ revision, providers, keys }, "PUT")),
-  testSearch: (name, baseUrl, apiKey, extra) => req<{ ok: boolean; count?: number; error?: string }>("/api/search/test", json({
+  plugins: () => req<PluginsView>("api/plugins"),
+  pluginCatalog: () => req<PluginCatalogView>("api/plugins/catalog"),
+  installPlugin: (id, source) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/install`, json({ source })),
+  addPluginSource: (url) => req<import("../../shared/types.ts").PluginSourceView>("api/plugins/sources", json({ url })),
+  deletePluginSource: (id) => req<{ ok: true }>(`api/plugins/sources/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  refreshPluginSources: () => req<{ ok: true }>("api/plugins/sources/refresh", { method: "POST" }),
+  updatePlugin: (id) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/update`, json({})),
+  patchPlugin: (id, patch) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}`, json(patch, "PATCH")),
+  savePluginConfig: (id, values) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/config`, json({ values }, "PUT")),
+  addPluginProfile: (id, name) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/profiles`, json({ name }, "POST")),
+  updatePluginProfile: (id, profileId, name) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/profiles/${encodeURIComponent(profileId)}`, json({ name }, "PATCH")),
+  deletePluginProfile: (id, profileId) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" }),
+  savePluginProfileConfig: (id, profileId, values) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/profiles/${encodeURIComponent(profileId)}/config`, json({ values }, "PUT")),
+  deletePlugin: (id) => req<{ ok: true }>(`api/plugins/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  addCustomPlugin: (id, server) => req<PluginView>("api/plugins/custom", json({ id, server })),
+  startPluginOAuth: (id, service) => req<{ callbackUrl: string; authorizationUrl?: string; authorized?: boolean }>(`api/plugins/${encodeURIComponent(id)}/services/${encodeURIComponent(service)}/oauth`, json({})),
+  disconnectPluginOAuth: (id, service) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/services/${encodeURIComponent(service)}/oauth`, { method: "DELETE" }),
+  pluginLoginStatus: (id, service) => req<PluginToolLoginStatus>(`api/plugins/${encodeURIComponent(id)}/login/status${service ? `?service=${encodeURIComponent(service)}` : ""}`),
+  startPluginToolLogin: (id, service) => req<PluginToolLoginStartResult>(`api/plugins/${encodeURIComponent(id)}/login/start`, json(service ? { service } : {})),
+  pollPluginToolLogin: (id, service) => req<PluginToolLoginPollResult>(`api/plugins/${encodeURIComponent(id)}/login/poll`, json(service ? { service } : {})),
+  logoutPluginToolLogin: (id, service) => req<{ ok: true; status?: PluginToolLoginStatus }>(`api/plugins/${encodeURIComponent(id)}/login/logout`, json(service ? { service } : {})),
+  removePluginLoginAuto: (id, host, username) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/login-auto`, json({ host, username }, "DELETE")),
+  pluginLogins: (id, service) => req<PluginLoginsView>(`api/plugins/${encodeURIComponent(id)}/logins${service ? `?service=${encodeURIComponent(service)}` : ""}`),
+  pluginLoginSecret: (id, loginId, service) => req<{ username: string; password: string; totp?: string; notes?: string }>(`api/plugins/${encodeURIComponent(id)}/logins/secret`, json({ id: loginId, ...(service ? { service } : {}) })),
+  savePluginLogin: (id, body) => req<{ id: string; folder?: string }>(`api/plugins/${encodeURIComponent(id)}/logins`, json(body)),
+  deletePluginLogin: (id, loginId, service) => req<{ ok: true }>(`api/plugins/${encodeURIComponent(id)}/logins/${encodeURIComponent(loginId)}${service ? `?service=${encodeURIComponent(service)}` : ""}`, { method: "DELETE" }),
+  pluginProviderHost: () => req<ProviderHostStatusView>("api/plugins/provider-host"),
+  approvePlugin: (id) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/approve`, json({})),
+  pluginProviders: (id, load) => req<{ providers: PluginProviderView[]; providerHost: ProviderHostStatusView }>(`api/plugins/${encodeURIComponent(id)}/providers${load ? "?load=1" : ""}`),
+  refreshPluginModels: (id, providerId, accountId) => req<{ models: PluginProviderModelView[]; plugin: PluginView }>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/models/refresh`, json(accountId ? { accountId } : {})),
+  setPluginModelOverride: (id, providerId, body) => req<{ providers: PluginProviderView[] }>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/model`, json(body, "PUT")),
+  pluginProviderUsage: (id, providerId, accountId) => req<PluginProviderUsageView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/usage${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ""}`),
+  setPluginActiveAccount: (id, providerId, accountId) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/accounts/active`, json({ accountId })),
+  deletePluginAccount: (id, providerId, accountId) => req<PluginView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" }),
+  pluginAuthPrompt: (id, providerId, body) => req<{ prompt?: PluginAuthPromptView | null; hasAuthorize?: boolean; error?: string | null }>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/prompt`, json(body)),
+  pluginAuthApiKey: (id, providerId, body) => req<{ accountId: string; models: PluginProviderModelView[]; modelsError?: string; plugin: PluginView }>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/api-key`, json(body)),
+  pluginAuthStart: (id, providerId, body) => req<PluginSignInSessionView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/start`, json(body)),
+  pluginAuthSession: (id, providerId, sessionId) => req<PluginSignInSessionView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/session/${encodeURIComponent(sessionId)}`),
+  pluginAuthPaste: (id, providerId, body) => req<PluginSignInSessionView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/paste`, json(body)),
+  pluginAuthCode: (id, providerId, body) => req<PluginSignInSessionView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/code`, json(body)),
+  pluginAuthCancel: (id, providerId, sessionId) => req<PluginSignInSessionView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/cancel`, json({ sessionId })),
+  pluginProviderCli: (id, providerId) => req<PluginCliStatusView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/cli`),
+  installPluginProviderCli: (id, providerId) => req<PluginCliStatusView>(`api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/cli/install`, json({})),
+  search: () => req<SearchView>("api/search"),
+  putSearch: (revision, providers, keys) => req<SettingsFile>("api/search", json({ revision, providers, keys }, "PUT")),
+  testSearch: (name, baseUrl, apiKey, extra) => req<{ ok: boolean; count?: number; error?: string }>("api/search/test", json({
     name,
     baseUrl,
     apiKey,
     ...(extra?.providerId !== undefined ? { providerId: extra.providerId } : {}),
     ...(extra?.model !== undefined ? { model: extra.model } : {}),
   })),
-  imageKey: () => req<ImageKeyView>("/api/image"),
+  imageKey: () => req<ImageKeyView>("api/image"),
   putImage: (revision, image, apiKey) =>
-    req<ImageSettingsSaved>("/api/image", json({ revision, image, ...(apiKey ? { apiKey } : {}) }, "PUT")),
-  imageTest: (body) => req<ImageTestResult>("/api/image/test", json(body)),
-  changePassword: (old, next) => req<void>("/api/password", json({ old, new: next })),
-  about: () => req<AboutInfo>("/api/about"),
-  usage: (range) => req<UsageView>(`/api/usage${range ? `?range=${encodeURIComponent(range)}` : ""}`),
-  putUsagePrice: (body) => req<UsagePriceSaved>("/api/usage/price", json(body, "PUT")),
-  memory: () => req<MemoryConfig>("/api/memory"),
-  putMemory: (revision, provider) => req<MemoryConfig>("/api/memory", json({ revision, provider }, "PUT")),
-  putLore: (body) => req<MemoryConfig>("/api/memory/lore", json(body, "PUT")),
-  loreTest: (body) => req<LoreTestResult>("/api/memory/lore-test", json(body)),
-  loreImport: () => req<LoreImportView>("/api/memory/lore/import"),
-  importLore: () => req<MemoryConfig>("/api/memory/lore/import", { method: "POST" }),
-  putKioku: (body) => req<MemoryConfig>("/api/memory/kioku", json(body, "PUT")),
-  kiokuTest: (body) => req<KiokuTestResult>("/api/memory/kioku-test", json(body)),
-  startKiokuDeviceAuth: (body) => req<KiokuDeviceStartResult>("/api/memory/kioku/device/start", json(body)),
-  pollKiokuDeviceAuth: (id) => req<KiokuDevicePollResult>(`/api/memory/kioku/device/${encodeURIComponent(id)}`),
-  cancelKiokuDeviceAuth: (id) => req<{ ok: true }>(`/api/memory/kioku/device/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
-  kiokuImport: () => req<KiokuImportView>("/api/memory/kioku/import"),
-  importKioku: (profile) => req<MemoryConfig>("/api/memory/kioku/import", json(profile ? { profile } : {})),
-  migrateLocalMemoryToKioku: () => req<LocalMemoryMigrateResult>("/api/memory/kioku/migrate-local", { method: "POST" }),
+    req<ImageSettingsSaved>("api/image", json({ revision, image, ...(apiKey ? { apiKey } : {}) }, "PUT")),
+  imageTest: (body) => req<ImageTestResult>("api/image/test", json(body)),
+  changePassword: (old, next) => req<void>("api/password", json({ old, new: next })),
+  about: () => req<AboutInfo>("api/about"),
+  usage: (range) => req<UsageView>(`api/usage${range ? `?range=${encodeURIComponent(range)}` : ""}`),
+  putUsagePrice: (body) => req<UsagePriceSaved>("api/usage/price", json(body, "PUT")),
+  memory: () => req<MemoryConfig>("api/memory"),
+  putMemory: (revision, provider) => req<MemoryConfig>("api/memory", json({ revision, provider }, "PUT")),
+  putLore: (body) => req<MemoryConfig>("api/memory/lore", json(body, "PUT")),
+  loreTest: (body) => req<LoreTestResult>("api/memory/lore-test", json(body)),
+  loreImport: () => req<LoreImportView>("api/memory/lore/import"),
+  importLore: () => req<MemoryConfig>("api/memory/lore/import", { method: "POST" }),
+  putKioku: (body) => req<MemoryConfig>("api/memory/kioku", json(body, "PUT")),
+  kiokuTest: (body) => req<KiokuTestResult>("api/memory/kioku-test", json(body)),
+  startKiokuDeviceAuth: (body) => req<KiokuDeviceStartResult>("api/memory/kioku/device/start", json(body)),
+  pollKiokuDeviceAuth: (id) => req<KiokuDevicePollResult>(`api/memory/kioku/device/${encodeURIComponent(id)}`),
+  cancelKiokuDeviceAuth: (id) => req<{ ok: true }>(`api/memory/kioku/device/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  kiokuImport: () => req<KiokuImportView>("api/memory/kioku/import"),
+  importKioku: (profile) => req<MemoryConfig>("api/memory/kioku/import", json(profile ? { profile } : {})),
+  migrateLocalMemoryToKioku: () => req<LocalMemoryMigrateResult>("api/memory/kioku/migrate-local", { method: "POST" }),
   items: (assistantId, query) =>
-    req<ItemsPage>(itemsQueryUrl(`/api/assistants/${encodeURIComponent(assistantId)}/items`, query)),
+    req<ItemsPage>(itemsQueryUrl(`api/assistants/${encodeURIComponent(assistantId)}/items`, query)),
   exportAssistant: (assistantId, topicId) =>
     req<ExportedMarkdown>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/export${
+      `api/assistants/${encodeURIComponent(assistantId)}/export${
         topicId ? `?topicId=${encodeURIComponent(topicId)}` : ""
       }`,
     ),
-  profile: (assistantId) => req<Profile>(`/api/assistants/${encodeURIComponent(assistantId)}/profile`),
+  profile: (assistantId) => req<Profile>(`api/assistants/${encodeURIComponent(assistantId)}/profile`),
   sendMessage: (assistantId, body) =>
-    req<{ item: Item }>(`/api/assistants/${encodeURIComponent(assistantId)}/messages`, json(body)),
+    req<{ item: Item }>(`api/assistants/${encodeURIComponent(assistantId)}/messages`, json(body)),
   stopAssistant: (assistantId) =>
-    req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/stop`, { method: "POST" }),
+    req<void>(`api/assistants/${encodeURIComponent(assistantId)}/stop`, { method: "POST" }),
   markRead: (assistantId) =>
-    req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/read`, { method: "POST" }),
+    req<void>(`api/assistants/${encodeURIComponent(assistantId)}/read`, { method: "POST" }),
   assistantTopics: (assistantId) =>
-    req<AssistantTopicSummary[]>(`/api/assistants/${encodeURIComponent(assistantId)}/topics`),
+    req<AssistantTopicSummary[]>(`api/assistants/${encodeURIComponent(assistantId)}/topics`),
   createAssistantTopic: (assistantId, body) =>
     req<{ topic: AssistantTopicSummary; item?: Item }>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics`,
       json(body),
     ),
   renameAssistantTopic: (assistantId, topicId, title) =>
     req<AssistantTopicSummary>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}`,
       json({ title }, "PATCH"),
     ),
   closeAssistantTopic: (assistantId, topicId, body) =>
     req<AssistantTopicSummary>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/close`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/close`,
       json(body ?? {}),
     ),
   reopenAssistantTopic: (assistantId, topicId) =>
     req<AssistantTopicSummary>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/reopen`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/reopen`,
       { method: "POST" },
     ),
   assistantTopicItems: (assistantId, topicId, query) =>
-    req<ItemsPage>(itemsQueryUrl(`/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/items`, query)),
+    req<ItemsPage>(itemsQueryUrl(`api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/items`, query)),
   sendAssistantTopicMessage: (assistantId, topicId, body) =>
     req<{ item: Item }>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/messages`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/messages`,
       json(body),
     ),
   readAssistantTopic: (assistantId, topicId) =>
     req<void>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/read`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/read`,
       { method: "POST" },
     ),
   stopAssistantTopic: (assistantId, topicId) =>
     req<void>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/stop`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/stop`,
       { method: "POST" },
     ),
   enableAssistantTopics: (assistantId) =>
-    req<AssistantSummary>(`/api/assistants/${encodeURIComponent(assistantId)}/topic-mode`, { method: "POST" }),
+    req<AssistantSummary>(`api/assistants/${encodeURIComponent(assistantId)}/topic-mode`, { method: "POST" }),
   assistantTopicConfig: (assistantId, topicId) =>
     req<TopicConfigView>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/config`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/config`,
     ),
   patchAssistantTopicConfig: (assistantId, topicId, patch) =>
     req<TopicConfigView>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/config`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/config`,
       json(patch, "PATCH"),
     ),
   addAssistantTopicRule: (assistantId, topicId, body) =>
     req<{ ok: true; rule: Rule }>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/rules`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/rules`,
       json(body),
     ),
   updateAssistantTopicRule: (assistantId, topicId, ruleId, patch) =>
     req<{ ok: true; rule: Rule }>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/rules/${encodeURIComponent(ruleId)}`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/rules/${encodeURIComponent(ruleId)}`,
       json(patch, "PUT"),
     ),
   deleteAssistantTopicRule: (assistantId, topicId, ruleId) =>
     req<void>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/rules/${encodeURIComponent(ruleId)}`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/rules/${encodeURIComponent(ruleId)}`,
       { method: "DELETE" },
     ),
   resetAssistantTopicRule: (assistantId, topicId, ruleId) =>
     req<void>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/rules/${encodeURIComponent(ruleId)}/reset`,
+      `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/rules/${encodeURIComponent(ruleId)}/reset`,
       { method: "POST" },
     ),
   patchAssistant: (assistantId, patch) =>
-    req<{ rule?: Rule }>(`/api/assistants/${encodeURIComponent(assistantId)}`, {
+    req<{ rule?: Rule }>(`api/assistants/${encodeURIComponent(assistantId)}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
     }),
   archiveAssistant: (assistantId) =>
-    req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/archive`, { method: "POST" }),
+    req<void>(`api/assistants/${encodeURIComponent(assistantId)}/archive`, { method: "POST" }),
   writeAssistantLook: (assistantId, rewrite) =>
-    req<{ assistant: AssistantSummary; written: boolean; error?: string }>(`/api/assistants/${encodeURIComponent(assistantId)}/look`, json({ rewrite })),
-  deleteFace: (faceId) => req<{ ok: true; faces: Face[] }>(`/api/faces/${encodeURIComponent(faceId)}`, { method: "DELETE" }),
-  createAvatarFace: (assistantId) => req<{ faces: Face[]; assistant: AssistantSummary; error?: string }>("/api/faces", json({ assistantId })),
-  avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
-  avatarNoticeDismiss: () => req<{ ok: true }>("/api/avatar-series/notice", json({})),
+    req<{ assistant: AssistantSummary; written: boolean; error?: string }>(`api/assistants/${encodeURIComponent(assistantId)}/look`, json({ rewrite })),
+  deleteFace: (faceId) => req<{ ok: true; faces: Face[] }>(`api/faces/${encodeURIComponent(faceId)}`, { method: "DELETE" }),
+  createAvatarFace: (assistantId) => req<{ faces: Face[]; assistant: AssistantSummary; error?: string }>("api/faces", json({ assistantId })),
+  avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
+  avatarNoticeDismiss: () => req<{ ok: true }>("api/avatar-series/notice", json({})),
   /** 自己设计一整套系列：开始 / 存选角表 / 重新选角 / 定基准 / 重画 / 画其余的 / 启用；删掉整套。都返回整份头像视图。 */
-  avatarDesignStart: (input: AvatarDesignInput) => req<AvatarGenView>("/api/avatar-series/design", json(input)),
-  avatarDesignRoles: (id, roles) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/roles`, json({ roles })),
-  avatarDesignCast: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/cast`, json({})),
-  avatarDesignRecast: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/recast`, json({})),
-  avatarDesignBase: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/base`, json({})),
-  avatarDesignConfirmBase: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/base/confirm`, json({})),
-  avatarDesignRedraw: (id, target) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/redraw`, json(target)),
-  avatarDesignGenerate: (id, face, regenerate) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate`, json({ face, ...(regenerate ? { regenerate: true } : {}) })),
-  avatarDesignGenerateAll: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate-all`, json({})),
-  avatarDesignFinish: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/finish`, json({})),
-  deleteAvatarSeries: (id) => req<AvatarGenView>(`/api/avatar-series/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  avatarDesignStart: (input: AvatarDesignInput) => req<AvatarGenView>("api/avatar-series/design", json(input)),
+  avatarDesignRoles: (id, roles) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/roles`, json({ roles })),
+  avatarDesignCast: (id) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/cast`, json({})),
+  avatarDesignRecast: (id) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/recast`, json({})),
+  avatarDesignBase: (id) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/base`, json({})),
+  avatarDesignConfirmBase: (id) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/base/confirm`, json({})),
+  avatarDesignRedraw: (id, target) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/redraw`, json(target)),
+  avatarDesignGenerate: (id, face, regenerate) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/generate`, json({ face, ...(regenerate ? { regenerate: true } : {}) })),
+  avatarDesignGenerateAll: (id) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/generate-all`, json({})),
+  avatarDesignFinish: (id) => req<AvatarGenView>(`api/avatar-series/design/${encodeURIComponent(id)}/finish`, json({})),
+  deleteAvatarSeries: (id) => req<AvatarGenView>(`api/avatar-series/${encodeURIComponent(id)}`, { method: "DELETE" }),
   /** 自己设计的系列导出成插件 zip */
   exportAvatarSeries: async (id) => {
-    const response = await fetch(`/api/avatar-series/${encodeURIComponent(id)}/export`, { credentials: "same-origin" });
+    const response = await fetch(appUrl(`api/avatar-series/${encodeURIComponent(id)}/export`), { credentials: "same-origin" });
     if (!response.ok) {
       const body = (await response.json().catch(() => ({}))) as { error?: string };
       throw new ApiError(response.status, body.error ?? t("导出失败"));
@@ -960,57 +961,57 @@ export const realApi: HobApi = {
   installPluginZip: (file) => {
     const form = new FormData();
     form.append("file", file);
-    return req<PluginView>("/api/plugins/upload", { method: "POST", body: form });
+    return req<PluginView>("api/plugins/upload", { method: "POST", body: form });
   },
   deleteRule: (assistantId, ruleId) =>
-    req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {
+    req<void>(`api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {
       method: "DELETE",
     }),
-  retryDelegation: (id) => req<void>(`/api/delegations/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+  retryDelegation: (id) => req<void>(`api/delegations/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   answerApproval: (approvalId, answer) =>
-    req<{ ok?: boolean; approval?: Approval; message?: string } | void>(`/api/approvals/${encodeURIComponent(approvalId)}`, json(answer)),
+    req<{ ok?: boolean; approval?: Approval; message?: string } | void>(`api/approvals/${encodeURIComponent(approvalId)}`, json(answer)),
   answerLoginCapture: (approvalId, answer) =>
-    req<{ approval?: import("../../shared/types.ts").Approval }>(`/api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
+    req<{ approval?: import("../../shared/types.ts").Approval }>(`api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
   answerCard: (cardId, action) =>
-    req<{ card?: import("../../shared/cards.ts").CardRecord }>(`/api/cards/${encodeURIComponent(cardId)}`, json(action)),
+    req<{ card?: import("../../shared/cards.ts").CardRecord }>(`api/cards/${encodeURIComponent(cardId)}`, json(action)),
   saveCardValues: (cardId, values, options) =>
     req<{ card?: import("../../shared/cards.ts").CardRecord }>(
-      `/api/cards/${encodeURIComponent(cardId)}/values`,
+      `api/cards/${encodeURIComponent(cardId)}/values`,
       {
         ...json({ values, ...(options?.clientId ? { clientId: options.clientId } : {}) }, "PATCH"),
         ...(options?.keepalive ? { keepalive: true } : {}),
       },
     ),
   createDraft: (draftId, options) =>
-    req<void>(`/api/drafts/${encodeURIComponent(draftId)}/create`, options ? json(options) : { method: "POST" }),
+    req<void>(`api/drafts/${encodeURIComponent(draftId)}/create`, options ? json(options) : { method: "POST" }),
   dismissDraft: (draftId) =>
-    req<void>(`/api/drafts/${encodeURIComponent(draftId)}/dismiss`, { method: "POST" }),
-  createRoutine: (body) => req<{ routine: Routine }>("/api/routines", json(body)),
+    req<void>(`api/drafts/${encodeURIComponent(draftId)}/dismiss`, { method: "POST" }),
+  createRoutine: (body) => req<{ routine: Routine }>("api/routines", json(body)),
   patchRoutine: (routineId, patch) =>
-    req<void>(`/api/routines/${encodeURIComponent(routineId)}`, {
+    req<void>(`api/routines/${encodeURIComponent(routineId)}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
     }),
   deleteRoutine: (routineId) =>
-    req<void>(`/api/routines/${encodeURIComponent(routineId)}`, { method: "DELETE" }),
+    req<void>(`api/routines/${encodeURIComponent(routineId)}`, { method: "DELETE" }),
   runRoutine: (routineId) =>
-    req<RoutineTick | undefined>(`/api/routines/${encodeURIComponent(routineId)}/run`, { method: "POST" }),
-  webhooks: () => req<WebhooksView>("/api/webhooks"),
-  createWebhook: (body) => req<WebhookCredential>("/api/webhooks", json(body)),
-  patchWebhook: (id, patch) => req<{ webhook: WebhookView; credential?: WebhookCredential }>(`/api/webhooks/${encodeURIComponent(id)}`, json(patch, "PATCH")),
-  deleteWebhook: (id) => req<void>(`/api/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  rotateWebhookSecret: (id) => req<WebhookCredential>(`/api/webhooks/${encodeURIComponent(id)}/rotate`, { method: "POST" }),
-  testWebhook: (id) => req<{ receipt?: WebhookReceipt; runId?: string }>(`/api/webhooks/${encodeURIComponent(id)}/test`, { method: "POST" }),
+    req<RoutineTick | undefined>(`api/routines/${encodeURIComponent(routineId)}/run`, { method: "POST" }),
+  webhooks: () => req<WebhooksView>("api/webhooks"),
+  createWebhook: (body) => req<WebhookCredential>("api/webhooks", json(body)),
+  patchWebhook: (id, patch) => req<{ webhook: WebhookView; credential?: WebhookCredential }>(`api/webhooks/${encodeURIComponent(id)}`, json(patch, "PATCH")),
+  deleteWebhook: (id) => req<void>(`api/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  rotateWebhookSecret: (id) => req<WebhookCredential>(`api/webhooks/${encodeURIComponent(id)}/rotate`, { method: "POST" }),
+  testWebhook: (id) => req<{ receipt?: WebhookReceipt; runId?: string }>(`api/webhooks/${encodeURIComponent(id)}/test`, { method: "POST" }),
   patchWebhookAssistantLimit: (assistantId, maxPendingRuns) =>
-    req<AssistantWebhookLimitResult>(`/api/webhooks/assistants/${encodeURIComponent(assistantId)}`, json({ maxPendingRuns }, "PATCH")),
-  replyJob: (jobId, text) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/reply`, json({ text })),
-  stopJob: (jobId) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
-  setJobKeepWork: (jobId, keepWork) => req<{ job: Job }>(`/api/jobs/${encodeURIComponent(jobId)}/keep-work`, json({ keepWork }, "PUT")),
-  storage: () => req<{ stats: StorageStats | null; refreshing: boolean }>("/api/storage"),
-  refreshStorage: () => req<{ stats: StorageStats }>("/api/storage/refresh", { method: "POST" }),
-  runCleanup: () => req<{ result: CleanupRunResult; stats: StorageStats | null }>("/api/storage/cleanup", { method: "POST" }),
-  transcript: (jobId) => req<JobTranscript>(`/api/jobs/${encodeURIComponent(jobId)}/transcript`),
+    req<AssistantWebhookLimitResult>(`api/webhooks/assistants/${encodeURIComponent(assistantId)}`, json({ maxPendingRuns }, "PATCH")),
+  replyJob: (jobId, text) => req<void>(`api/jobs/${encodeURIComponent(jobId)}/reply`, json({ text })),
+  stopJob: (jobId) => req<void>(`api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
+  setJobKeepWork: (jobId, keepWork) => req<{ job: Job }>(`api/jobs/${encodeURIComponent(jobId)}/keep-work`, json({ keepWork }, "PUT")),
+  storage: () => req<{ stats: StorageStats | null; refreshing: boolean }>("api/storage"),
+  refreshStorage: () => req<{ stats: StorageStats }>("api/storage/refresh", { method: "POST" }),
+  runCleanup: () => req<{ result: CleanupRunResult; stats: StorageStats | null }>("api/storage/cleanup", { method: "POST" }),
+  transcript: (jobId) => req<JobTranscript>(`api/jobs/${encodeURIComponent(jobId)}/transcript`),
   jobs: (query = {}) => {
     const params = new URLSearchParams();
     if (query.assistantId) params.set("assistantId", query.assistantId);
@@ -1021,63 +1022,62 @@ export const realApi: HobApi = {
     if (query.before) params.set("before", query.before);
     if (query.limit) params.set("limit", String(query.limit));
     const qs = params.toString();
-    return req<JobsPage>(`/api/jobs${qs ? `?${qs}` : ""}`);
+    return req<JobsPage>(`api/jobs${qs ? `?${qs}` : ""}`);
   },
   upload: async (file, target) => {
     const form = new FormData();
     form.append("file", file);
     const query = target.groupId ? `groupId=${encodeURIComponent(target.groupId)}` : `assistantId=${encodeURIComponent(target.assistantId ?? "")}`;
-    const out = await req<{ file: { path: string } }>(`/api/uploads?${query}`, { method: "POST", body: form });
+    const out = await req<{ file: { path: string } }>(`api/uploads?${query}`, { method: "POST", body: form });
     if (!out.file?.path) throw new Error(t("上传响应缺少文件路径"));
     return out.file.path;
   },
-  groupProfile: (id) => req<GroupProfile>(`/api/groups/${encodeURIComponent(id)}/profile`),
-  groupSkills: (id) => req<AssistantSkill[]>(`/api/groups/${encodeURIComponent(id)}/skills`),
-  patchGroupSkill: (id, name, enabled) => req<AssistantSkill>(`/api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, json({ enabled }, "PATCH")),
-  rollbackGroupSkill: (id, name) => req<AssistantSkill>(`/api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
-  deleteGroupSkill: (id, name) => req<{ ok: true }>(`/api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
-  deleteGroupRule: (id, ruleId) => req<void>(`/api/groups/${encodeURIComponent(id)}/rules/${encodeURIComponent(ruleId)}`, { method: "DELETE" }),
-  resetGroupRule: (id, ruleId) => req<void>(`/api/groups/${encodeURIComponent(id)}/rules/${encodeURIComponent(ruleId)}/reset`, { method: "POST" }),
-  groups: () => req<GroupSummary[]>("/api/groups"),
-  createGroup: (body) => req<Group>("/api/groups", json(body)),
-  patchGroup: (groupId, patch) => req<Group>(`/api/groups/${encodeURIComponent(groupId)}`, json(patch, "PATCH")),
-  patchGroupMemberModels: (groupId, assistantId, patch) => req<Group>(`/api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(assistantId)}/models`, json(patch, "PATCH")),
-  archiveGroup: (groupId) => req<void>(`/api/groups/${encodeURIComponent(groupId)}/archive`, { method: "POST" }),
-  createTopic: (groupId, body) => req<Group>(`/api/groups/${encodeURIComponent(groupId)}/topics`, json(body)),
-  closeTopic: (topicId, body) => req<Group>(`/api/groups/${encodeURIComponent(topicId)}/close`, json(body ?? {})),
-  reopenTopic: (topicId) => req<Group>(`/api/groups/${encodeURIComponent(topicId)}/reopen`, { method: "POST" }),
+  groupProfile: (id) => req<GroupProfile>(`api/groups/${encodeURIComponent(id)}/profile`),
+  groupSkills: (id) => req<AssistantSkill[]>(`api/groups/${encodeURIComponent(id)}/skills`),
+  patchGroupSkill: (id, name, enabled) => req<AssistantSkill>(`api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, json({ enabled }, "PATCH")),
+  rollbackGroupSkill: (id, name) => req<AssistantSkill>(`api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
+  deleteGroupSkill: (id, name) => req<{ ok: true }>(`api/groups/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  deleteGroupRule: (id, ruleId) => req<void>(`api/groups/${encodeURIComponent(id)}/rules/${encodeURIComponent(ruleId)}`, { method: "DELETE" }),
+  resetGroupRule: (id, ruleId) => req<void>(`api/groups/${encodeURIComponent(id)}/rules/${encodeURIComponent(ruleId)}/reset`, { method: "POST" }),
+  groups: () => req<GroupSummary[]>("api/groups"),
+  createGroup: (body) => req<Group>("api/groups", json(body)),
+  patchGroup: (groupId, patch) => req<Group>(`api/groups/${encodeURIComponent(groupId)}`, json(patch, "PATCH")),
+  patchGroupMemberModels: (groupId, assistantId, patch) => req<Group>(`api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(assistantId)}/models`, json(patch, "PATCH")),
+  archiveGroup: (groupId) => req<void>(`api/groups/${encodeURIComponent(groupId)}/archive`, { method: "POST" }),
+  createTopic: (groupId, body) => req<Group>(`api/groups/${encodeURIComponent(groupId)}/topics`, json(body)),
+  closeTopic: (topicId, body) => req<Group>(`api/groups/${encodeURIComponent(topicId)}/close`, json(body ?? {})),
+  reopenTopic: (topicId) => req<Group>(`api/groups/${encodeURIComponent(topicId)}/reopen`, { method: "POST" }),
   groupItems: (groupId, query) =>
-    req<GroupItemsPage>(itemsQueryUrl(`/api/groups/${encodeURIComponent(groupId)}/items`, query)),
-  exportGroup: (groupId) => req<ExportedMarkdown>(`/api/groups/${encodeURIComponent(groupId)}/export`),
+    req<GroupItemsPage>(itemsQueryUrl(`api/groups/${encodeURIComponent(groupId)}/items`, query)),
+  exportGroup: (groupId) => req<ExportedMarkdown>(`api/groups/${encodeURIComponent(groupId)}/export`),
   sendGroupMessage: (groupId, body) =>
-    req<{ item: GroupItem }>(`/api/groups/${encodeURIComponent(groupId)}/messages`, json(body)),
-  markGroupRead: (groupId) => req<void>(`/api/groups/${encodeURIComponent(groupId)}/read`, { method: "POST" }),
-  stopGroup: (groupId) => req<void>(`/api/groups/${encodeURIComponent(groupId)}/stop`, { method: "POST" }),
+    req<{ item: GroupItem }>(`api/groups/${encodeURIComponent(groupId)}/messages`, json(body)),
+  markGroupRead: (groupId) => req<void>(`api/groups/${encodeURIComponent(groupId)}/read`, { method: "POST" }),
+  stopGroup: (groupId) => req<void>(`api/groups/${encodeURIComponent(groupId)}/stop`, { method: "POST" }),
   fileUrl: (path, opts) =>
-    `/api/files?path=${encodeURIComponent(path)}${opts?.inline ? "&inline=1" : ""}${opts?.truncate ? "&truncate=1" : ""}${opts?.thumb ? "&thumb=1" : ""}`,
-  fileMeta: (path) => req<FileMeta>(`/api/files/meta?path=${encodeURIComponent(path)}`),
-  jobFiles: (jobId, path) => req<JobFilesView>(`/api/jobs/${encodeURIComponent(jobId)}/files${path ? `?path=${encodeURIComponent(path)}` : ""}`),
-  push: () => req<PushView>("/api/push"),
+    appUrl(`api/files?path=${encodeURIComponent(path)}${opts?.inline ? "&inline=1" : ""}${opts?.truncate ? "&truncate=1" : ""}${opts?.thumb ? "&thumb=1" : ""}`),
+  fileMeta: (path) => req<FileMeta>(`api/files/meta?path=${encodeURIComponent(path)}`),
+  jobFiles: (jobId, path) => req<JobFilesView>(`api/jobs/${encodeURIComponent(jobId)}/files${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+  push: () => req<PushView>("api/push"),
   // 服务端回 { device, push }：取 push 那份视图
   subscribePush: (subscription, label) =>
-    req<{ push: PushView }>("/api/push/subscribe", json({ subscription, label })).then((r) => r.push),
+    req<{ push: PushView }>("api/push/subscribe", json({ subscription, label })).then((r) => r.push),
   unsubscribePush: (endpoint) =>
-    req<PushView>("/api/push/subscribe", {
+    req<PushView>("api/push/subscribe", {
       method: "DELETE",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ endpoint }),
     }),
   testPush: (endpoint) =>
-    req<{ sent: number; removed: number; error?: string }>("/api/push/test", json(endpoint ? { endpoint } : {})),
+    req<{ sent: number; removed: number; error?: string }>("api/push/test", json(endpoint ? { endpoint } : {})),
   visibility: (clientId, visible, target, opts) =>
-    req<void>("/api/visibility", {
+    req<void>("api/visibility", {
       ...json({ clientId, visible, target }),
       ...(opts?.keepalive ? { keepalive: true } : {}),
     }),
   events: ({ onEvent, onOpen, onReconnect, onDown }, clientId) => {
     const query = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${protocol}//${location.host}/api/events/ws${query}`;
+    const url = wsUrl(`api/events/ws${query}`);
     let closed = false;
     let wasDown = false;
     let opened = false;
@@ -1118,7 +1118,7 @@ export const realApi: HobApi = {
     const connectSse = () => {
       if (closed) return;
       useSse = true;
-      const es = new EventSource(`/api/events${query}`);
+      const es = new EventSource(appUrl(`api/events${query}`));
       sse = es;
       es.onmessage = (e) => {
         if (!closed && sse === es) deliver(e.data);

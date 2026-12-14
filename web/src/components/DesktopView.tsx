@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { createPortal } from "react-dom";
 import RFB from "@novnc/novnc";
 import { Icon, type IconName } from "../icons.tsx";
+import { appUrl } from "../base-url.ts";
 import { copyText } from "../clipboard.ts";
 import { droppedFiles, isFileDrag } from "../dropped-files.ts";
 import { desktopMockScene } from "../mock.ts";
@@ -40,7 +41,7 @@ type FileBanner =
   | { kind: "done"; count: number; name: string; desktopPath: string; copyValue: string }
   | { kind: "error"; message: string; uploadedCount?: number; desktopPath?: string; copyValue?: string };
 
-const MOCK_SHOT = "/mock/desktop.jpg";
+const MOCK_SHOT = "mock/desktop.jpg";
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const DRAG_IDLE_MS = 1500;
 const BANNER_DISMISS_MS = 14_000;
@@ -100,7 +101,7 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
   return (
     <>
       <div className="desktop-canvas" ref={target} />
-      {MOCK ? <img className="desktop-shot" src={MOCK_SHOT} alt="" /> : null}
+      {MOCK ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
       {phase === "ready" ? null : <div className="now-msg">{phase === "connecting" ? t("正在连接云桌面…") : t("云桌面连接已断开，正在重连…")}</div>}
     </>
   );
@@ -479,7 +480,7 @@ export function DesktopView({
   };
 
   async function refreshControlState(targetScreen: string, expectedGen: number): Promise<Control | null> {
-    const res = await fetch(`/api/desktop/control?client=${encodeURIComponent(id)}&screen=${encodeURIComponent(targetScreen)}`);
+    const res = await fetch(appUrl(`api/desktop/control?client=${encodeURIComponent(id)}&screen=${encodeURIComponent(targetScreen)}`));
     if (!res.ok) throw new Error(t("无法读取接管状态。"));
     const next = (await res.json()) as Control;
     if (finishingRef.current?.screen === targetScreen && next.taken && !next.mine) {
@@ -523,7 +524,7 @@ export function DesktopView({
         mine.current = false;
       };
     }
-    const release = () => fetch("/api/desktop/control", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen, action: "release" }) }).catch(() => undefined);
+    const release = () => fetch(appUrl("api/desktop/control"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen, action: "release" }) }).catch(() => undefined);
     const refresh = () => refreshControlState(screen, gen);
     const unsubEvents = subscribeEvents((value) => {
       if (value.type === "desktop-control" && value.screen === screen) {
@@ -600,7 +601,7 @@ export function DesktopView({
   async function send(action: "take" | "release", targetScreen = screen, expectedGen = sessionGen.current): Promise<Control> {
     if (action === "release") releasingScreensRef.current.add(targetScreen);
     try {
-      const res = await fetch("/api/desktop/control", {
+      const res = await fetch(appUrl("api/desktop/control"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ client: id, screen: targetScreen, action }),
@@ -616,7 +617,7 @@ export function DesktopView({
         ownedScreenRef.current = next.mine ? targetScreen : (ownedScreenRef.current === targetScreen ? null : ownedScreenRef.current);
         setControl(next);
       } else if (action === "take" && next.mine) {
-        void fetch("/api/desktop/control", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen: targetScreen, action: "release" }) }).catch(() => undefined);
+        void fetch(appUrl("api/desktop/control"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen: targetScreen, action: "release" }) }).catch(() => undefined);
       }
       return next;
     } finally {
@@ -778,7 +779,7 @@ export function DesktopView({
     pressed.current.clear();
     const targetScreen = currentScreen.current;
     enqueueInput(async () => {
-      const res = await fetch("/api/desktop/paste", {
+      const res = await fetch(appUrl("api/desktop/paste"), {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ client: id, screen: targetScreen, text }),
       });
@@ -1331,7 +1332,7 @@ export function DesktopView({
                 event.currentTarget.value = "";
               }}
             /> : null}
-            {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={MOCK_SHOT} alt="" /> : null}
+            {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
             {vanished ? (
               <div className="desktop-msg desktop-vanished" role="status">
                 <Icon name="info" size={22} />

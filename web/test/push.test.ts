@@ -5,6 +5,7 @@ import {
   closeReadNotifications,
   closeReadShownNotifications,
   closeShownNotificationsOf,
+  currentSubscription,
   deviceLabel,
   isInChatView,
   pushSupportIssue,
@@ -154,6 +155,56 @@ describe("deviceLabel", () => {
   });
 });
 
+describe("推送只使用当前部署的 SW", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  function browser(scope: string) {
+    vi.stubEnv("BASE_URL", "./");
+    const getSubscription = vi.fn(async (): Promise<PushSubscription | null> => null);
+    const getNotifications = vi.fn(async () => []);
+    const registration = { scope, active: {}, getNotifications, pushManager: { getSubscription } };
+    vi.stubGlobal("location", { href: "https://hob.example/a/index.html", search: "", hash: "" });
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration: async () => registration } });
+    vi.stubGlobal("window", { isSecureContext: true, PushManager: {}, Notification: {}, matchMedia: () => ({ matches: false, addEventListener() {} }) });
+    vi.stubGlobal("Notification", { permission: "granted" });
+    return { getSubscription, getNotifications };
+  }
+
+  it("没有本路径的注册时不读写父站推送和通知", async () => {
+    const parent = browser("https://hob.example/");
+    await currentSubscription();
+    await closeReadShownNotifications(() => false);
+    await closeShownNotificationsOf("group:g1");
+    expect(await subscribePush("APv_EA")).toEqual({ error: "离线页面尚未就绪，请刷新后重试" });
+    expect(parent.getSubscription).not.toHaveBeenCalled();
+    expect(parent.getNotifications).not.toHaveBeenCalled();
+  });
+
+  it("本机没有订阅或退订失败时不删设备、不向其他设备发测试推送", async () => {
+    const own = browser("https://hob.example/a/");
+    const { disconnectPush, sendTestPush } = await import("../src/store.ts");
+    const { realApi } = await import("../src/api.ts");
+    const view = { devices: [{ endpoint: "other" }] } as never;
+    vi.spyOn(realApi, "push").mockResolvedValue(view);
+    const remove = vi.spyOn(realApi, "unsubscribePush").mockResolvedValue(view);
+    const send = vi.spyOn(realApi, "testPush").mockResolvedValue({ sent: 1, removed: 0 });
+    expect((await disconnectPush()).ok).toBe(false);
+    expect((await sendTestPush()).ok).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    const unsubscribe = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(true);
+    own.getSubscription.mockResolvedValue({ endpoint: "own", unsubscribe } as unknown as PushSubscription);
+    expect((await disconnectPush()).ok).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    expect((await disconnectPush()).ok).toBe(true);
+    expect(remove).toHaveBeenCalledExactlyOnceWith("own");
+  });
+});
+
 describe("通知中心里已经读完的对话", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -189,8 +240,9 @@ describe("通知中心里已经读完的对话", () => {
   it("打开一个对话时只收掉这个对话的通知", async () => {
     const same = notification("/#/group/g1");
     const other = notification("/#/group/g2");
+    vi.stubGlobal("location", { href: "https://hob.example/" });
     vi.stubGlobal("navigator", {
-      serviceWorker: { getRegistration: async () => ({ getNotifications: async () => [same, other] }) },
+      serviceWorker: { getRegistration: async () => ({ scope: "https://hob.example/", active: {}, getNotifications: async () => [same, other] }) },
     });
     await closeShownNotificationsOf("group:g1");
     expect(same.close).toHaveBeenCalledTimes(1);

@@ -151,6 +151,54 @@ describe("应用的地址方式（路由）", () => {
     expect(await inside!.text()).toBe("<h1>hi</h1>");
   });
 
+  it.each(["", "/a/b"])("同源应用在 %s 下补尾斜杠、去密钥、填密钥和回跳都使用外部地址", async (prefix) => {
+    hob.runtime.config.apps.sameOrigin = true;
+    const rec = await staticSite("site", { access: "key" });
+    const origin = "https://console.example:8443";
+    const headers = { host: "internal:31877", "x-forwarded-host": "console.example:8443, proxy", "x-forwarded-proto": "https", "x-forwarded-prefix": prefix };
+    const request = (path: string) => serve(get(`${HOB}${path}`, headers), "hob");
+    hob.runtime.apps.recordOrigin(get(HOB, headers));
+    const base = `${origin}${prefix}/apps/site/`;
+    expect(hob.runtime.apps.address(rec).url).toBe(base);
+    const slash = await request("/apps/site?view=day");
+    expect(slash!.status).toBe(302);
+    expect(slash!.headers.get("location")).toBe(`${prefix}/apps/site/?view=day`);
+    expect(slash!.headers.get("cache-control")).toBe("no-store");
+    expect((await request("/apps/unknown"))!.status).toBe(404);
+    const shared = await request(`/apps/site/?view=day&hob_key=${rec.key}`);
+    expect(new URL(shared!.headers.get("location")!, origin).href).toBe(`${base}?view=day`);
+    expect(shared!.headers.get("set-cookie")?.includes(`Path=${prefix}/apps/site/;`)).toBe(true);
+    const login = new URL((await request("/apps/site/?view=day"))!.headers.get("location")!, origin);
+    expect(login.origin + login.pathname).toBe(`${base}.hob/key`);
+    expect(login.searchParams.get("next")).toBe(`${base}?view=day`);
+    const posted = await serve(postKey("/apps/site/.hob/key", { key: rec.key!, next: `${base}?view=day` }, headers), "hob");
+    expect(posted!.headers.get("location")).toBe(`${base}?view=day`);
+  });
+
+  it.each(["", "/a/b"])("%s 下独立域应用保留自己的 Host，Hob 登录的 next 使用外部主机", async (prefix) => {
+    hob.runtime.config.apps.url = "https://apps.example";
+    await staticSite("site");
+    const headers = { host: "internal:31877", "x-forwarded-host": "console.example:8443, proxy", "x-forwarded-proto": "https", "x-forwarded-prefix": prefix };
+    const base = `https://console.example:8443${prefix}`;
+    hob.runtime.apps.recordOrigin(get(HOB, headers));
+    const site = "https://apps.example/site/?view=day";
+    const denied = await serve(get(`${HOB}/site/?view=day`, { ...headers, host: "apps.example" }), "hob");
+    const path = `/apps-auth?app=site&next=${encodeURIComponent(site)}`;
+    expect(denied!.headers.get("location")).toBe(base + path);
+    const login = await serve(get(HOB + path, headers), "hob");
+    expect(login!.headers.get("location")).toBe(`${prefix}/?next=${encodeURIComponent(base + path)}`);
+    const granted = await serve(get(HOB + path, { ...headers, cookie: await hobCookie() }), "hob");
+    const finish = await serve(get(granted!.headers.get("location")!), "hob");
+    expect(finish!.headers.get("location")).toBe(site);
+  });
+
+  it("无效的转发主机回退 Host，合法的 IPv6 和非默认端口可用", () => {
+    for (const [external, expected] of [["bad/host", "internal:31877"], ["bad:99999", "internal:31877"], ["[::1]:8443", "[::1]:8443"]]) {
+      hob.runtime.apps.recordOrigin(get(HOB, { host: "internal:31877", "x-forwarded-host": external!, "x-forwarded-proto": "https" }));
+      expect(hob.runtime.apps.hobBase()).toBe(`https://${expected}`);
+    }
+  });
+
   it("地址算法：没配 apps.url 时直连端口；反代后面（X-Forwarded-Proto: https）说明原因，不猜", async () => {
     await staticSite("site");
     expect(hob.runtime.apps.address(hob.runtime.apps.get("site")!)).toEqual({ url: `${APPS}/site/` });

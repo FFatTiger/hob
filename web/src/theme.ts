@@ -1,4 +1,5 @@
 import type { Theme } from "../../shared/types.ts";
+import { appUrl } from "./base-url.ts";
 
 /**
  * 手机布局：取窗口宽度和屏幕宽度里小的那个。iPhone 主屏应用冷启动时 innerWidth 偶尔还是 980 这类默认值，
@@ -30,8 +31,8 @@ export function statusSurface(page: StatusPage, narrow: boolean): "bg" | "side" 
   return page.page === "settings" || page.page === "knowledge" || page.page === "apps" || page.page === "feed" ? "bg" : "side";
 }
 
-const LIGHT_MANIFEST = "/manifest.webmanifest?v=4";
-const DARK_MANIFEST = "/manifest-dark.webmanifest?v=4";
+const LIGHT_MANIFEST = "manifest.webmanifest?v=4";
+const DARK_MANIFEST = "manifest-dark.webmanifest?v=4";
 
 /**
  * 装到主屏后，iOS 画启动屏和状态栏用的是 manifest 里的 background_color / theme_color。
@@ -39,7 +40,7 @@ const DARK_MANIFEST = "/manifest-dark.webmanifest?v=4";
  * 这里在主题真正确定下来后再对一次（服务端保存的主题可能和本地缓存不一致）。
  */
 export function updateManifest(dark: boolean) {
-  document.getElementById("manifest")?.setAttribute("href", dark ? DARK_MANIFEST : LIGHT_MANIFEST);
+  document.getElementById("manifest")?.setAttribute("href", appUrl(dark ? DARK_MANIFEST : LIGHT_MANIFEST));
 }
 
 let statusKey = "";

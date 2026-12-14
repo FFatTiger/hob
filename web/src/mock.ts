@@ -1,4 +1,5 @@
 // 浏览器内的假后端：只有 URL 带 ?mock=1 时才会用它。数据照 docs/design/v2 的 6 张效果图。
+import { appUrl } from "./base-url.ts";
 import type {
   Approval,
   ApprovalQuestion,
@@ -1065,7 +1066,7 @@ function hobTaskActivity(L: Say): Job["activity"] {
  * 规整后的网格在 mock-avatar-gen-art.ts（用同一套规整脚本从这些图算出来的）。
  */
 function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSummary[]): AvatarGenView {
-  const img = (file: string) => ({ path: `/mock/avatar-gen/${file}.png`, width: 1024, height: 1024 });
+  const img = (file: string) => ({ path: `mock/avatar-gen/${file}.png`, width: 1024, height: 1024 });
   /** 一个助手在这一套里指向的头像：演示数据里的生成图都按它带上 face。 */
   const faceOf = (assistantId: string) => parseSprite(assistants.find((entry) => entry.id === assistantId)?.sprite ?? "")?.face ?? assistantId;
   /** 演示用的选角行：长什么样、动作、带不带标志物。 */
@@ -1175,7 +1176,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   const robotById = (owner: string) => robotCharacters.find((entry) => entry.face === faceOf(owner))!;
 
   /** 像素角色的出图预览（放大 12 倍的 png，演示目录里就是真实跑出来的那张）。 */
-  const robotImage = (id: string) => ({ path: `/mock/design-297/robot/${id}.png`, width: 432, height: 432 });
+  const robotImage = (id: string) => ({ path: `mock/design-297/robot/${id}.png`, width: 432, height: 432 });
   /** 规整后的结果：直接从真实网格数据算。 */
   const robotResult = (entry: GeneratedAvatarCharacter): PixelAvatarResult => {
     const c = entry.character as PixelAvatarCharacter;
@@ -1240,7 +1241,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
     const c = ANIMALS_CAST.characters.find((entry) => entry.id === id)!;
     return { id: c.id, name: c.name, nameEn: c.nameEn, keywords: c.keywords, src };
   };
-  const flat = (id: string) => `/avatars/animals-flat/${id}.webp`;
+  const flat = (id: string) => `avatars/animals-flat/${id}.webp`;
   const WATERCOLOR: AvatarSeries = {
     id: "user-wca012", name: "水彩动物（演示）", kind: "image", hob: ANIMALS_CAST.hob, supportsProps: false, cast: ANIMALS_CAST.id, origin: { source: "user" },
     design: { status: "ready", description: "水彩绘本的感觉，柔和一点，纸张纹理", refs: [], createdAt: at(60 * 24 * 3) },
@@ -1280,7 +1281,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   const say: Say = (zh, english) => (englishDemo(scene) ? english : zh);
   const castRoles = CAST_ROLES.map((role, index) => ({ ...role, name: say(role.name, CAST_ROLE_NAMES_EN[index]!) }));
   // 每个角色一张演示图：297 那套真实生成的圆脸机器人（像素网格），和描述、画风、全家福是同一套东西
-  const CAST_ROBOT_IMAGES = ["/mock/design-297/robot/gen-w17r1o.png", "/mock/design-297/robot/gen-aslr1i.png", "/mock/design-297/robot/gen-26ikcy.png", "/mock/design-297/robot/gen-nhlk9b.png"];
+  const CAST_ROBOT_IMAGES = ["mock/design-297/robot/gen-w17r1o.png", "mock/design-297/robot/gen-aslr1i.png", "mock/design-297/robot/gen-26ikcy.png", "mock/design-297/robot/gen-nhlk9b.png"];
   const castStyle = avatarStyleById("pixel")!;
   const castSeriesId = "user-cast302";
   const castEntries = castRoles.map((role, index) => ({
@@ -1302,7 +1303,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
     status,
     step: status === "running" ? "image" : undefined,
     role,
-    attempts: [{ n: 1, image: { path: "/mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 }, result: { kind: "image", src: castEntryImage(characterId) } }],
+    attempts: [{ n: 1, image: { path: "mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 }, result: { kind: "image", src: castEntryImage(characterId) } }],
     ...(status === "done" ? { characterId } : {}),
     auto: true,
     startedAt: at(startedAgo),
@@ -4735,7 +4736,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     {
       id: "feed-fish", assistantId: "hob", at: minsAgo(95), unread: true, starred: true,
       text: L("上次说想学剁椒鱼头：剁椒先用油炒香再铺上去，蒸的时候盘底垫两根筷子，水汽从边上走，鱼肉不容易散。", "You wanted to try steamed fish with chopped chilies: fry the chilies in oil before spreading them on, and rest the fish on two chopsticks so the steam escapes and the flesh stays whole."),
-      image: "/mock/photo.jpg",
+      image: "mock/photo.jpg",
     },
     {
       id: "feed-retrieval", assistantId: "bird", at: minsAgo(3 * 60),
@@ -6352,7 +6353,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       db.avatars.runs = [run, ...db.avatars.runs];
       emit({ type: "avatar-gen", run: clone(run) });
       const art = Object.values(MOCK_GEN_ART)[index % 3]!;
-      const image = { path: "/mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 };
+      const image = { path: "mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 };
       const steps: Partial<AvatarGenRun>[] = [
         { attempts: [{ n: 1, image }], step: "normalize" },
         { attempts: [{ n: 1, image, result: art }], step: "check" },
@@ -9140,7 +9141,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return path;
     },
     fileUrl: (path, opts) =>
-      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? "/mock/readme-page.html" : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? path : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
+      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? appUrl("mock/readme-page.html") : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? appUrl(path) : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
     fileMeta: async (path) => {
       const name = path.split("/").pop() ?? path;
       const dot = name.lastIndexOf(".");

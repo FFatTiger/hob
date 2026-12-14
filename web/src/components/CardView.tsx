@@ -13,6 +13,7 @@ import {
 import { cardElementChildren } from "simple-intelligent-ui";
 import { answerCard, openEmbeddedImage, saveCardValues } from "../store.ts";
 import { ApiError } from "../api.ts";
+import { appUrl } from "../base-url.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Icon, isIconName } from "../icons.tsx";
 
@@ -28,7 +29,7 @@ function hasPassword(card: CardRecord["card"]): boolean {
 function PluginIcon({ pluginId }: { pluginId: string }) {
   const [failed, setFailed] = useState(false);
   if (failed) return <Icon name="plugin" size={16} />;
-  return <img src={`/api/plugins/${encodeURIComponent(pluginId)}/icon`} alt="" width={16} height={16} onError={() => setFailed(true)} />;
+  return <img src={appUrl(`api/plugins/${encodeURIComponent(pluginId)}/icon`)} alt="" width={16} height={16} onError={() => setFailed(true)} />;
 }
 
 /**

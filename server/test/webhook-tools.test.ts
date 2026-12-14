@@ -36,6 +36,29 @@ function said(result: { content?: Array<{ type: string; text?: string }> }): str
 }
 
 describe("Webhook 助手工具：权限与安全边界", () => {
+  it("创建和查看地址跟随最后记录的外部路径，显式配置优先，缺省使用监听地址", async () => {
+    const env = { HOB_WEBHOOK_BASE_URL: "file:///invalid" };
+    const hob = makeHob({ port: 31234 }, { env });
+    cleanups.push(() => hob.close());
+    const { apps, webhooks } = hob.runtime;
+    const tools = buildWebhookTools(hob.runtime, "hob", undefined, {
+      turnOrigin: () => ({ userInitiated: true, externalDriven: false }),
+    });
+    expect(webhooks.baseUrl()).toBe("http://127.0.0.1:31234");
+    const record = (prefix: string) => apps.recordOrigin(new Request("http://internal/", { headers: {
+      host: "internal", "x-forwarded-host": "console.example:8443", "x-forwarded-proto": "https", "x-forwarded-prefix": prefix,
+    } }));
+    record("/a/b/");
+    const created = await tools.find(t => t.name === "create_webhook")!.execute("create", { name: "demo" } as never, undefined, undefined, {} as never);
+    const hook = webhooks.list()[0]!;
+    expect(said(created).includes(`https://console.example:8443/a/b${hook.endpointPath}`)).toBe(true);
+    record("/sibling");
+    expect(webhooks.baseUrl()).toBe("https://console.example:8443/sibling");
+    env.HOB_WEBHOOK_BASE_URL = "https://public.example/hooks///?q=1#hash";
+    const shown = await tools.find(t => t.name === "show_webhook")!.execute("show", { webhookId: hook.id, includeSecret: true } as never, undefined, undefined, {} as never);
+    expect(said(shown).includes(`https://public.example/hooks${hook.endpointPath}`)).toBe(true);
+  });
+
   it("主助手单聊带 assistantId 可代管其他助手；普通助手只能操作自己的 Webhook", async () => {
     const hob = makeHob();
     cleanups.push(() => hob.close());

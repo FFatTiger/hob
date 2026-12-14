@@ -93,7 +93,14 @@ function compareContinuation(prev: CapturedRequest, next: CapturedRequest) {
   };
 }
 
-async function startCaptureVendor(captured: CapturedRequest[]): Promise<{ server: Server; url: string; close: () => Promise<void> }> {
+type VendorReply =
+  | { kind: "text"; text: string }
+  | { kind: "tool_use"; id: string; name: string; input: Record<string, unknown> };
+
+async function startCaptureVendor(
+  captured: CapturedRequest[],
+  scriptedReplies: VendorReply[] = [],
+): Promise<{ server: Server; url: string; close: () => Promise<void> }> {
   let replyIndex = 0;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -120,16 +127,25 @@ async function startCaptureVendor(captured: CapturedRequest[]): Promise<{ server
         const body = raw ? JSON.parse(raw) : {};
         captured.push({ headers: { ...req.headers }, body });
         replyIndex++;
-        const replyText = `第 ${replyIndex} 轮已收到。`;
+        const next = scriptedReplies.shift();
         res.writeHead(200, { "content-type": "text/event-stream" });
-        const events = [
-          { type: "message_start", message: { id: `msg_${replyIndex}`, type: "message", role: "assistant", content: [], model: "fake-neon", stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } },
-          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: replyText } },
-          { type: "content_block_stop", index: 0 },
-          { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 8 } },
-          { type: "message_stop" },
-        ];
+        const events = next?.kind === "tool_use"
+          ? [
+              { type: "message_start", message: { id: `msg_${replyIndex}`, type: "message", role: "assistant", content: [], model: "fake-neon", stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } },
+              { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: next.id, name: next.name, input: {} } },
+              { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(next.input) } },
+              { type: "content_block_stop", index: 0 },
+              { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 16 } },
+              { type: "message_stop" },
+            ]
+          : [
+              { type: "message_start", message: { id: `msg_${replyIndex}`, type: "message", role: "assistant", content: [], model: "fake-neon", stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } },
+              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+              { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: next?.text ?? `第 ${replyIndex} 轮已收到。` } },
+              { type: "content_block_stop", index: 0 },
+              { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 8 } },
+              { type: "message_stop" },
+            ];
         for (const ev of events) res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
         res.end();
         return;
@@ -250,26 +266,48 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
   const savedEnv = {
     PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
     PI_MEMORY_DIR: process.env.PI_MEMORY_DIR,
+    PI_MEMORY_BACKEND: process.env.PI_MEMORY_BACKEND,
+    PI_MEMORY_RECALL_INJECT: process.env.PI_MEMORY_RECALL_INJECT,
+    PI_MEMORY_WATCH: process.env.PI_MEMORY_WATCH,
+    PI_MEMORY_IMPORT_LEGACY: process.env.PI_MEMORY_IMPORT_LEGACY,
+    PI_MEMORY_AUTO_CAPTURE: process.env.PI_MEMORY_AUTO_CAPTURE,
+    PI_MEMORY_AUTO_DREAM: process.env.PI_MEMORY_AUTO_DREAM,
+    PI_MEMORY_EPISODE_TTL_DAYS: process.env.PI_MEMORY_EPISODE_TTL_DAYS,
+    PI_MEMORY_EPISODE_AUTO_CLEANUP: process.env.PI_MEMORY_EPISODE_AUTO_CLEANUP,
+    PI_MEMORY_LONG_TERM_EXPIRY: process.env.PI_MEMORY_LONG_TERM_EXPIRY,
+    PI_MEMORY_EMBEDDING_BASE_URL: process.env.PI_MEMORY_EMBEDDING_BASE_URL,
+    PI_MEMORY_EMBEDDING_MODEL: process.env.PI_MEMORY_EMBEDDING_MODEL,
+    PI_MEMORY_EMBEDDING_API_KEY: process.env.PI_MEMORY_EMBEDDING_API_KEY,
+    PI_MEMORY_EMBEDDING_TIMEOUT_MS: process.env.PI_MEMORY_EMBEDDING_TIMEOUT_MS,
+    PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL: process.env.PI_MEMORY_CAPTURE_EXTRACTOR_BASE_URL,
+    PI_MEMORY_CAPTURE_EXTRACTOR_MODEL: process.env.PI_MEMORY_CAPTURE_EXTRACTOR_MODEL,
+    PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV: process.env.PI_MEMORY_CAPTURE_EXTRACTOR_API_KEY_ENV,
+    PI_MEMORY_CAPTURE_EXTRACTOR_TIMEOUT_MS: process.env.PI_MEMORY_CAPTURE_EXTRACTOR_TIMEOUT_MS,
+    MEM0_API_KEY: process.env.MEM0_API_KEY,
+    MEM0_ORG_ID: process.env.MEM0_ORG_ID,
+    MEM0_PROJECT_ID: process.env.MEM0_PROJECT_ID,
+    MEM0_OSS_BASE_URL: process.env.MEM0_OSS_BASE_URL,
+    MEM0_OSS_API_KEY: process.env.MEM0_OSS_API_KEY,
     LORE_HOME: process.env.LORE_HOME,
-    PI_MEMORY_EXIT_SUMMARY: process.env.PI_MEMORY_EXIT_SUMMARY,
   };
 
   let home = "";
   let vendor!: Awaited<ReturnType<typeof startCaptureVendor>>;
   let runtime!: HobRuntime;
   const captured: CapturedRequest[] = [];
-  const memoryEntry = "<!-- 2026-11-24 06:02:18 [01a20d38] -->\nUser prefers concise summary tables.";
+  const scriptedReplies: VendorReply[] = [];
+  const memoryFact = "User prefers concise summary tables.";
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "hob-plugin-cache-"));
     applyEngineEnv(process.env, home);
 
-    // 写入长期记忆，确保本地记忆插件 pi-memory 在每轮真实注入 ## Memory 快照
+    // 写入长期记忆，确保本地记忆插件 @tea-agent/pi-agent-memory 在每轮真实注入长期记忆段落
     const memDir = join(home, "system", "memory");
     mkdirSync(memDir, { recursive: true });
-    writeFileSync(join(memDir, "MEMORY.md"), `${memoryEntry}\n`);
+    writeFileSync(join(memDir, "MEMORY.md"), `# Memory\n\n## Preferences\n- ${memoryFact}\n`);
 
-    vendor = await startCaptureVendor(captured);
+    vendor = await startCaptureVendor(captured, scriptedReplies);
     writeFakeAnthropicPlugin({
       home,
       pluginId: "fake-cache",
@@ -332,7 +370,7 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     }
   });
 
-  it("单聊连续三轮与 releaseSessions() 重开后，body.system、首条消息与历史前缀均稳定", async () => {
+  it("单聊连续三轮与 releaseSessions() 重开后记忆未变时 body.system 无时间戳抖动；记忆变更后下一轮自动更新", async () => {
     const start = captured.length;
     await runtime.router.send("hob", { text: "第一轮：看下本周计划" });
     await runtime.router.waitIdle("hob", 20_000);
@@ -343,26 +381,46 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     await runtime.router.send("hob", { text: "第三轮：顺便记一下截止时间" });
     await runtime.router.waitIdle("hob", 20_000);
 
-    // 跨过秒级边界再释放重开，验证 pi-memory 重建快照不会改变 body.system
+    // 跨过秒级边界再释放重开，验证 @tea-agent/pi-agent-memory 在记忆未变化时不会产生时间戳抖动
     await new Promise((resolve) => setTimeout(resolve, 1100));
     runtime.router.releaseSessions();
 
     await runtime.router.send("hob", { text: "第四轮：重开会话后继续刚才的话题" });
     await runtime.router.waitIdle("hob", 20_000);
 
-    const turns = captured.slice(start);
-    expect(turns).toHaveLength(4);
+    // 在同一会话内通过 memory_write 写入新记忆，验证新插件无会话内快照冻结，下一轮自动注入最新记忆
+    const updatedFact = "User prefers dark mode for dashboards.";
+    scriptedReplies.push(
+      {
+        kind: "tool_use",
+        id: "toolu_mem_write_1",
+        name: "memory_write",
+        input: { section: "Preferences", content: updatedFact, mode: "append" },
+      },
+      { kind: "text", text: "已经记下你的深色模式偏好。" },
+    );
+    await runtime.router.send("hob", { text: "第五轮：记住我偏好深色模式看板" });
+    await runtime.router.waitIdle("hob", 20_000);
 
-    // 确认 pi-memory 确实注入了记忆且去掉了会变的快照原因/时间戳及英文说明，保留了正文条目时间标记
+    // 第六轮不改记忆，应看到第五轮写入的新记忆；第七轮继续不改记忆，应与第六轮字节稳定
+    await runtime.router.send("hob", { text: "第六轮：继续确认一下界面偏好" });
+    await runtime.router.waitIdle("hob", 20_000);
+
+    await runtime.router.send("hob", { text: "第七轮：再聊一句不改记忆的话" });
+    await runtime.router.waitIdle("hob", 20_000);
+
+    // turns[0..3] 为前四轮，turns[4..5] 为第五轮（tool_use + 最终回复），turns[6] 为第六轮，turns[7] 为第七轮
+    const turns = captured.slice(start);
+    expect(turns).toHaveLength(8);
+
+    // 确认 @tea-agent/pi-agent-memory 注入了长期记忆且无动态快照时间戳头
     const sys1 = extractSystemText(turns[0].body.system);
-    expect(sys1).toContain("## Memory");
-    expect(sys1).not.toContain("Use memory_search");
-    expect(sys1).not.toContain("The following memory files have been loaded");
-    expect(sys1).toContain(memoryEntry);
+    expect(sys1).toContain("## Long-term Memory");
+    expect(sys1).toContain(memoryFact);
     expect(sys1).not.toMatch(/Snapshot [^\n.]* at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
 
-    // 连续 1->2、2->3 以及 releaseSessions() 重开后的 3->4 均满足同一对话延续
-    for (let i = 0; i < turns.length - 1; i++) {
+    // 记忆未变化时，连续 1->2、2->3 以及 releaseSessions() 重开后的 3->4 均满足同一对话延续（无时间戳抖动）
+    for (let i = 0; i < 3; i++) {
       const cmp = compareContinuation(turns[i], turns[i + 1]);
       expect(cmp, `turn ${i + 1} -> ${i + 2}`).toMatchObject({
         sameSystem: true,
@@ -371,6 +429,24 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
         isHistoryPrefix: true,
       });
     }
+
+    // 记忆变化后的第六轮：每轮注入随记忆变化更新
+    const sys6 = extractSystemText(turns[6].body.system);
+    expect(sys6).toContain(memoryFact);
+    expect(sys6).toContain(updatedFact);
+    expect(compareContinuation(turns[3], turns[6])).toMatchObject({
+      sameSystem: false,
+      sameFirstMessage: true,
+      isHistoryPrefix: true,
+    });
+
+    // 记忆更新后再次保持不变：第六轮 -> 第七轮恢复字节稳定（无时间戳抖动）
+    expect(compareContinuation(turns[6], turns[7])).toMatchObject({
+      sameSystem: true,
+      sameFirstMessage: true,
+      sameConversationKey: true,
+      isHistoryPrefix: true,
+    });
   }, 30_000);
 
   it("群主综合会话在别的话题有新发言与待办变化后保持稳定；开新话题后 system 变化（对照）", async () => {
@@ -445,6 +521,167 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
       sameFirstMessage: true,
       isHistoryPrefix: true,
     });
+  }, 30_000);
+
+  it("本地记忆存在每日日志与 >2KB MEMORY.md 时，多轮不同查询下动态召回仅注入用户上下文，body.system 保持字节稳定", async () => {
+    const memDir = join(home, "system", "memory");
+    const formatDate = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const today = new Date();
+    const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+    const todayStr = formatDate(today);
+    const yesterdayStr = formatDate(yesterday);
+
+    const largeMemoryLines = [
+      "# Memory",
+      "",
+      "## Preferences",
+      `- ${memoryFact} <!-- m:id=mem_core00000001;c=${todayStr};status=active -->`,
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `- Preference item ${i + 1}: keep technical design documents concise with explicit rollback steps and benchmark tables for review round ${i + 1}. <!-- m:id=mem_pref000000${String(i).padStart(2, "0")};c=${todayStr};status=active -->`,
+      ),
+      "",
+      "## Architecture Decisions",
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `- Decision record ${i + 1}: isolate background job workers with bounded memory limits, structured JSON audit logs, and deterministic retry policy #${i + 1}. <!-- m:id=mem_arch000000${String(i).padStart(2, "0")};c=${todayStr};status=active -->`,
+      ),
+      "",
+      "## Deployment Runbooks",
+      `- Canary rollout checksum health endpoint verification runbook requires double-checking release artifact signatures and verifying CANARY-ANSWER-TOKEN-ALPHA before promoting traffic. <!-- m:id=mem_dep000000001;c=${yesterdayStr};status=active -->`,
+      `- PostgreSQL WAL archive retention backup recovery runbook requires validating continuous basebackup checkpoints under PG-ARCHIVE-TOKEN-BETA policy with 14-day point-in-time recovery windows. <!-- m:id=mem_dep000000002;c=${yesterdayStr};status=active -->`,
+      `- Redis sentinel failover quorum cluster topology runbook requires verifying automatic leader election stability under REDIS-QUORUM-TOKEN-GAMMA set to 2 out of 3 sentinel nodes across separate racks. <!-- m:id=mem_dep000000003;c=${yesterdayStr};status=active -->`,
+      ...Array.from(
+        { length: 12 },
+        (_, i) =>
+          `- Routine deployment checklist item ${i + 1}: confirm staging smoke metrics, TLS certificate expiry margins, and alert routing silence windows for batch ${i + 1}. <!-- m:id=mem_dep0000001${String(i).padStart(2, "0")};c=${todayStr};status=active -->`,
+      ),
+      "",
+    ];
+    const largeMemory = largeMemoryLines.join("\n");
+    expect(Buffer.byteLength(largeMemory, "utf8")).toBeGreaterThan(2048);
+
+    const answerMarkers = [
+      "CANARY-ANSWER-TOKEN-ALPHA",
+      "PG-ARCHIVE-TOKEN-BETA",
+      "REDIS-QUORUM-TOKEN-GAMMA",
+      "DAILY-YESTERDAY-MARKER-OOM",
+      "DAILY-TODAY-MARKER-GQL",
+    ] as const;
+
+    writeFileSync(join(memDir, "MEMORY.md"), largeMemory);
+    writeFileSync(
+      join(memDir, `${yesterdayStr}.md`),
+      `# ${yesterdayStr}\n\n- Investigated Kubernetes worker OOM incident caused by unbounded cache buffer (marker DAILY-YESTERDAY-MARKER-OOM).\n`,
+    );
+    writeFileSync(
+      join(memDir, `${todayStr}.md`),
+      `# ${todayStr}\n\n- Reviewed GraphQL upstream gateway timeout mitigation plan (marker DAILY-TODAY-MARKER-GQL).\n`,
+    );
+
+    const heavyAssistant: Assistant = {
+      ...runtime.store.assistant("hob")!,
+      id: "local-large-cache",
+      name: "架构顾问",
+      duty: "系统设计与发布评审",
+      primary: false,
+      pinned: false,
+      sprite: "page",
+    };
+    runtime.store.saveAssistant(heavyAssistant);
+    runtime.router.releaseSessions();
+
+    const start = captured.length;
+    // 用户提问只含查询主题词，绝不包含答案标记，确保下面断言命中真正注入的 recall 消息而非原提问
+    const prompts = [
+      "第一轮：帮我核对 canary rollout checksum health endpoint 的发布检查步骤",
+      "第二轮：回顾一下昨天 Kubernetes worker OOM cache buffer 的根因",
+      "第三轮：确认 PostgreSQL WAL archive retention 和 Redis sentinel failover quorum 约定",
+      "第四轮：结合今天 GraphQL upstream gateway timeout 给个下一步建议",
+    ];
+    for (const promptText of prompts) {
+      for (const marker of answerMarkers) {
+        expect(promptText).not.toContain(marker);
+      }
+      await runtime.router.send("local-large-cache", { text: promptText });
+      await runtime.router.waitIdle("local-large-cache", 20_000);
+    }
+
+    const turns = captured.slice(start);
+    expect(turns).toHaveLength(prompts.length);
+
+    // systemPrompt 含静态核心，绝不含动态 recall 或每日日志段落
+    const sys0 = extractSystemText(turns[0]!.body.system);
+    expect(sys0).toContain("## Long-term Memory");
+    expect(sys0).not.toContain("<!-- pi-memory-recall -->");
+    expect(sys0).not.toContain("## Recent Context");
+    for (const marker of answerMarkers) {
+      expect(sys0).not.toContain(marker);
+    }
+
+    // 仅检查每轮新注入的 recall/recent-context 消息（剥离用户提问块），确认 PI_MEMORY_RECALL_INJECT=user 真实注入答案标记
+    const extractTextBlocks = (content: unknown): string[] => {
+      if (typeof content === "string") return [content];
+      if (!Array.isArray(content)) return [];
+      return content
+        .filter((b): b is { text?: unknown } => Boolean(b) && typeof b === "object")
+        .map((b) => (typeof b.text === "string" ? b.text : ""))
+        .filter(Boolean);
+    };
+    const isRecallBlock = (block: string) =>
+      block.includes("<!-- pi-memory-recall -->") || block.includes("## Recent Context");
+
+    const newlyInjectedRecallByTurn: string[] = [];
+    for (let i = 0; i < turns.length; i++) {
+      const prevLen = i === 0 ? 0 : (turns[i - 1]!.body.messages?.length ?? 0);
+      const addedMessages = (turns[i]!.body.messages ?? []).slice(prevLen);
+      const recallBlocks: string[] = [];
+      for (const msg of addedMessages) {
+        if (msg.role !== "user") continue;
+        for (const block of extractTextBlocks(msg.content)) {
+          if (isRecallBlock(block)) {
+            recallBlocks.push(block);
+          } else {
+            // 非 recall 的用户提问块绝不能包含任何答案标记
+            for (const marker of answerMarkers) {
+              expect(block).not.toContain(marker);
+            }
+          }
+        }
+      }
+      newlyInjectedRecallByTurn.push(recallBlocks.join("\n"));
+    }
+
+    // 第 1 轮注入的 recall 消息应命中 canary rollout 答案标记以及首轮 Recent Context（今日/昨日日志标记）
+    expect(newlyInjectedRecallByTurn[0]).toContain("<!-- pi-memory-recall -->");
+    expect(newlyInjectedRecallByTurn[0]).toContain("CANARY-ANSWER-TOKEN-ALPHA");
+    expect(newlyInjectedRecallByTurn[0]).toContain("## Recent Context");
+    expect(newlyInjectedRecallByTurn[0]).toContain("DAILY-YESTERDAY-MARKER-OOM");
+    expect(newlyInjectedRecallByTurn[0]).toContain("DAILY-TODAY-MARKER-GQL");
+    // 第 2/3/4 轮注入的 recall 消息分别命中对应查询的答案标记（答案标记不在用户提问、也不在 systemPrompt 中）
+    expect(newlyInjectedRecallByTurn[1]).toContain("DAILY-YESTERDAY-MARKER-OOM");
+    expect(newlyInjectedRecallByTurn[2]).toContain("PG-ARCHIVE-TOKEN-BETA");
+    expect(newlyInjectedRecallByTurn[2]).toContain("REDIS-QUORUM-TOKEN-GAMMA");
+    expect(newlyInjectedRecallByTurn[3]).toContain("DAILY-TODAY-MARKER-GQL");
+    // 0.1.4 recent context 去重：未变化的每日日志段落不应在后续轮次重复追加
+    for (let i = 1; i < turns.length; i++) {
+      expect(newlyInjectedRecallByTurn[i]).not.toContain("## Recent Context");
+    }
+
+    // 4 轮不同查询之间 body.system 严格字节一致，缓存键与历史前缀完全稳定
+    for (let i = 0; i < turns.length - 1; i++) {
+      const cmp = compareContinuation(turns[i]!, turns[i + 1]!);
+      expect(cmp, `large local memory turn ${i + 1} -> ${i + 2}`).toMatchObject({
+        sameSystem: true,
+        sameTools: true,
+        sameFirstMessage: true,
+        sameConversationKey: true,
+        isHistoryPrefix: true,
+      });
+    }
   }, 30_000);
 
   it("Kioku 模式下多轮与 releaseSessions() 重开后 body.system 字节一致，episodes 仅首轮注入用户消息不进 system", async () => {

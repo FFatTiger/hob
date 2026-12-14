@@ -121,7 +121,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
       command: Type.Optional(Type.String({ description: "在 dir 里启动它的命令；只有静态网页时不填" })),
       web: Type.Optional(Type.Boolean({ description: "有没有网页" })),
       access: Type.Optional(Type.Union([Type.Literal("private"), Type.Literal("key"), Type.Literal("public")], { description: ACCESS_DESCRIPTION })),
-      autostart: Type.Optional(Type.Boolean({ description: "Hob 重启后要不要自动把它拉起来，默认要。用户只是偶尔打开用一下、平时不用一直开着的，填 false" })),
+      autostart: Type.Optional(Type.Boolean({ default: true, description: "Hob 重启后要不要自动把它拉起来，默认要。用户只是偶尔打开用一下、平时不用一直开着的，填 false" })),
       icon: Type.Optional(Type.String({ description: ICON_DESCRIPTION })),
       app: Type.Optional(Type.String({ description: "已有应用的 id：按新参数重启它" })),
     }),

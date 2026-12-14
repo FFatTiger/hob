@@ -229,8 +229,8 @@ const desktopFilesParams = Type.Object({
   dir: Type.Optional(Type.String({ description: "仅 list 可选：downloads、inbox 或相对子目录；不填默认列出 downloads/ 与 inbox/ 下的文件。" })),
   local_path: Type.Optional(Type.String({ description: "本机文件路径（相对路径按当前工作目录解析）。push 必填；pull 不填默认保存到 <工作目录>/desktop-downloads/<原文件名>。" })),
   remote_path: Type.Optional(Type.String({ description: "云桌面文件区相对路径（如 downloads/export.csv、inbox/doc.pdf），也支持本屏绝对路径 /data/files/<当前屏幕>/...。pull/delete 必填；push 不填默认落入 inbox/<原文件名>。" })),
-  overwrite: Type.Optional(Type.Boolean({ description: "默认 false（同名冲突自动追加 -2、-3 后缀避免覆盖）；显式传 true 才覆盖。" })),
-  allow_incomplete: Type.Optional(Type.Boolean({ description: "仅 pull 可选：默认 false，遇到 .crdownload/.part/.tmp 临时下载文件时提醒稍后再确认；确需拉取时传 true。" })),
+  overwrite: Type.Optional(Type.Boolean({ default: false, description: "默认 false（同名冲突自动追加 -2、-3 后缀避免覆盖）；显式传 true 才覆盖。" })),
+  allow_incomplete: Type.Optional(Type.Boolean({ default: false, description: "仅 pull 可选：默认 false，遇到 .crdownload/.part/.tmp 临时下载文件时提醒稍后再确认；确需拉取时传 true。" })),
 });
 
 /**
@@ -1181,11 +1181,11 @@ export class DesktopToolSession {
         cwd: Type.Optional(Type.String({ description: "容器内工作目录（绝对路径），默认 /data/home。" })),
         env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "附加环境变量（禁止 DESKTOP_* / HOB_* / PATH）。" })),
         screen_id: Type.Optional(Type.String({ description: "本助手名下的目标屏幕 ID；不填默认当前绑定屏幕，list 不填时列出本助手全部屏幕的应用。" })),
-        autostart: Type.Optional(Type.Boolean({ description: "容器重启后是否自动拉起，默认 true；临时屏（ephemeral）禁止为 true。" })),
+        autostart: Type.Optional(Type.Boolean({ default: true, description: "容器重启后是否自动拉起，默认 true；临时屏（ephemeral）禁止为 true。" })),
         restart: Type.Optional(
           Type.Union(
             [Type.Literal("on-failure"), Type.Literal("always"), Type.Literal("never")],
-            { description: "异常退出重启策略：on-failure（默认）、always 或 never。" },
+            { default: "on-failure", description: "异常退出重启策略：on-failure（默认）、always 或 never。" },
           ),
         ),
         lines: Type.Optional(Type.Integer({ minimum: 0, maximum: 200, description: "logs 查看最近日志行数，默认 50，上限 200。" })),

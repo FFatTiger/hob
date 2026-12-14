@@ -90,6 +90,30 @@ describe("stripEmptyOptionalArgs / stripEmptyToolArgs", () => {
     expect(droppedNested).toEqual({ reqStr: "ok" });
   });
 
+  it("treats optional values equal to the schema default as not given, keeps required and non-default values", () => {
+    const schema = Type.Object({
+      reqBool: Type.Boolean(),
+      optOff: Type.Optional(Type.Boolean({ default: false })),
+      optOn: Type.Optional(Type.Boolean({ default: true })),
+      optEnum: Type.Optional(Type.Union([Type.Literal("a"), Type.Literal("b")], { default: "a" })),
+      optObj: Type.Optional(Type.Object({ inner: Type.Optional(Type.String({ default: "d" })) })),
+    });
+
+    // 填了默认值的可选字段当没填；嵌套对象里全是默认值时整个对象也没填；必填字段保留
+    const cleaned = stripEmptyOptionalArgs({
+      reqBool: false,
+      optOff: false,
+      optOn: true,
+      optEnum: "a",
+      optObj: { inner: "d" },
+    }, schema);
+    expect(cleaned).toEqual({ reqBool: false });
+
+    // 不等于默认值的照常保留
+    const kept = stripEmptyOptionalArgs({ reqBool: true, optOff: true, optOn: false, optEnum: "b", optObj: { inner: "x" } }, schema);
+    expect(kept).toEqual({ reqBool: true, optOff: true, optOn: false, optEnum: "b", optObj: { inner: "x" } });
+  });
+
   it("preserves strictTools rejection of unknown fields and composes existing prepareArguments", () => {
     const hob = makeHob();
     try {

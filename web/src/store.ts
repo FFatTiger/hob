@@ -1,6 +1,7 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
+import { settingsAskPrompt } from "./settings-nav.ts";
 import { mergeCardList, mergeCardRecord } from "./card-merge.ts";
 import { homeLayout, sessionEndedMark, type HomeLayout } from "./home.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
@@ -102,6 +103,7 @@ import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
 import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage } from "./outbox.ts";
 import { isImagePath } from "../../shared/media.ts";
+import { collectImages, fileImage, isPreviewImage, type ImageGroup } from "./image-group.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
@@ -305,7 +307,7 @@ export interface State {
   /** 桌面左栏在首页列表：选中群或开启多话题助手时左栏换成二级页，点返回又回到首页 */
   sideHome: boolean;
   panelStack: PanelPage[];
-  viewer: { path: string; name: string } | null; // 全屏看图
+  viewer: ImageGroup | null; // 全屏看图
   livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
   worklog: WorklogState | null;
@@ -325,6 +327,7 @@ export interface State {
   composerDrafts: Map<string, ComposerDraft>; // 和发件箱共用会话键，只在当前页面保留
   pending: Record<string, PendingMessage[]>; // 发件箱：点了发送还没被服务端那条顶替的消息
   nonce: number; // 让输入框重新聚焦／重新量高度
+  focusComposerNonce?: number; // 显式调用 focusComposer 时的序号，切进刚挂载的对话也能聚焦
   mobile: MobilePage;
   mtab: MobileTab; // 手机根页显示哪个标签（mobile 是 list 时）
   sheet: boolean; // 手机上右栏内容的全屏页
@@ -591,6 +594,7 @@ function initial(): State {
     composerDrafts: new Map(),
     pending: {},
     nonce: 0,
+    focusComposerNonce: 0,
     mobile: "list",
     mtab: initialTab(),
     sheet: false,
@@ -2604,6 +2608,7 @@ export async function selectGroup(id: string, nav = true, keepStack = false, for
     ...(s.scrollTarget && s.scrollTarget.key !== `group:${id}` ? { scrollTarget: null } : {}),
     ...(s.gsel !== id && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: (opensTopics ? "topics" : "chat") as MobilePage, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    focusComposerNonce: 0,
     ...CLEAR_APP_STATE,
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
@@ -2642,7 +2647,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, focusComposerNonce: 0, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -2775,6 +2780,7 @@ export async function select(id: string, nav = true, keepStack = false, forceCha
     ...(s.scrollTarget && s.scrollTarget.key !== id ? { scrollTarget: null } : {}),
     ...(previous !== id && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: (opensTopics ? "topics" : "chat") as MobilePage, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    focusComposerNonce: 0,
     ...CLEAR_APP_STATE,
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
@@ -2808,6 +2814,7 @@ export async function openAssistantTopic(aid: string, tid: string, nav = true, k
     ...(s.scrollTarget && s.scrollTarget.key !== nextKey ? { scrollTarget: null } : {}),
     ...(previous !== nextKey && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: "chat" as const, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    focusComposerNonce: 0,
     ...CLEAR_APP_STATE,
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
@@ -2839,6 +2846,7 @@ export function openNewAssistantTopic(aid: string) {
     mobile: "chat" as const,
     sheet: false,
     scrollTarget: null,
+    focusComposerNonce: 0,
     ...CLEAR_APP_STATE,
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
@@ -3598,20 +3606,78 @@ export async function saveLoginCapture(approvalId: string, input: import("../../
 }
 
 /**
- * 登录卡的「去登录」：电脑上把右栏展开成这块屏幕就地接管，左边对话还在；手机上全屏。
- * 同时把这个助手的浏览器拉起来、提到最前（浏览器可能已被空闲回收），用户一进去看到的就是要登录的页面。
+ * 「在浏览器打开」交接卡（含自己登录卡）：电脑上把右栏展开成这块屏幕就地接管，左边对话还在；手机上全屏。
+ * 同时把这个屏幕的浏览器拉起来、提到最前（若带网址则打开该页），用户一进去看到的就是要处理的页面。
  */
-export function openLoginDesktop(approvalId: string, assistantId: string, screenId?: string) {
+export function openLoginDesktop(approvalId: string, assistantId: string, screenId?: string, url?: string) {
   if (!isNarrow()) { closePanelPages(); showNowWide(); }
   set({ desktopLogin: { approvalId, assistantId, ...(screenId ? { screenId } : {}) } });
-  api.openDesktopBrowser(screenId ? { screen: screenId } : { assistantId }).catch((e) => set({ notice: t("没能打开云桌面里的浏览器：{error}", { error: errText(e) }) }));
+  api.openDesktopBrowser({
+    ...(screenId ? { screen: screenId } : { assistantId }),
+    ...(url ? { url } : {}),
+  }).catch((e) => set({ notice: t("没能打开云桌面里的浏览器：{error}", { error: errText(e) }) }));
 }
 
-/** 登录视图里点「完成」：用户登完了，卡答「已登录」。 */
-export function finishLoginDesktop() {
+const finishingLoginApprovals = new Set<string>();
+
+export type LoginDesktopFinishResult = { ok: true } | { ok: false; error?: string };
+
+/** 核对登录视图当前仍绑定在指定的待答登录卡上（未被关闭、过期或替换为新卡）。 */
+export function isLoginDesktopPending(
+  s: Pick<State, "desktopLogin" | "approvals">,
+  approvalId: string,
+  expectedScreenId?: string,
+): boolean {
+  const login = s.desktopLogin;
+  if (!login || login.approvalId !== approvalId) return false;
+  if (expectedScreenId && login.screenId && login.screenId !== expectedScreenId) return false;
+  return s.approvals[approvalId]?.status === "pending";
+}
+
+/**
+ * 登录视图确认交还并完成浏览器同步后调用：
+ * 仅在当前仍绑定原待答卡时答该卡一次；不提前标记已答、不误答新卡，成功后再关闭原登录视图。
+ */
+export async function finishLoginDesktop(
+  expectedApprovalId?: string,
+  expectedScreenId?: string,
+): Promise<LoginDesktopFinishResult> {
   const login = state.desktopLogin;
-  closeLoginDesktop();
-  if (login && state.approvals[login.approvalId]?.status === "pending") void answer(login.approvalId, { key: "A" });
+  const targetId = expectedApprovalId ?? login?.approvalId;
+  if (!targetId || !isLoginDesktopPending(state, targetId, expectedScreenId)) {
+    if (targetId && state.desktopLogin?.approvalId === targetId && state.approvals[targetId]?.status !== "pending") {
+      closeLoginDesktop(targetId);
+    }
+    return { ok: false };
+  }
+  if (finishingLoginApprovals.has(targetId)) return { ok: false };
+  finishingLoginApprovals.add(targetId);
+  try {
+    const res = await api.answerApproval(targetId, { key: "A" });
+    if (res && typeof res === "object") {
+      if (res.approval) set((s) => ({ approvals: { ...s.approvals, [targetId]: res.approval! } }));
+      if (res.message) set({ notice: res.message });
+    } else if (state.approvals[targetId]?.status === "pending") {
+      set((s) => {
+        const current = s.approvals[targetId];
+        if (!current || current.status !== "pending") return {};
+        return {
+          approvals: {
+            ...s.approvals,
+            [targetId]: { ...current, status: "answered", chosen: "A" },
+          },
+        };
+      });
+    }
+    closeLoginDesktop(targetId);
+    return { ok: true };
+  } catch (e) {
+    const message = t("提交失败：{error}", { error: errText(e) });
+    set({ notice: message });
+    return { ok: false, error: message };
+  } finally {
+    finishingLoginApprovals.delete(targetId);
+  }
 }
 
 /** 电脑上点过「去登录」、卡还挂着、右栏展开着：右栏放这块屏幕的登录视图。 */
@@ -3620,7 +3686,9 @@ export function panelLogin(s: Pick<State, "desktopLogin" | "approvals" | "nowWid
   return login && s.nowWide && !s.collapsed && s.approvals[login.approvalId]?.status === "pending" ? login : null;
 }
 
-export function closeLoginDesktop() {
+export function closeLoginDesktop(expectedApprovalId?: string) {
+  if (expectedApprovalId !== undefined && state.desktopLogin?.approvalId !== expectedApprovalId) return;
+  if (!state.desktopLogin) return;
   set({ desktopLogin: null });
 }
 
@@ -4478,7 +4546,8 @@ function applyJobsPage(page: JobsPage, assistantId: string | null, status: JobSt
 }
 
 export function focusComposer() {
-  set({ nonce: state.nonce + 1, mobile: "chat", sheet: false });
+  const next = state.nonce + 1;
+  set({ nonce: next, focusComposerNonce: next, mobile: "chat", sheet: false });
 }
 
 /** 新建助手：进主助手的对话，输入框写好开头（助手由主助手按对话创建）。 */
@@ -4487,6 +4556,25 @@ export function newAssistant() {
   if (!primary) return;
   void select(primary.id);
   setText(t("我想创建一个专属助手，负责："));
+  focusComposer();
+}
+
+/** 从设置页直达主助手一对一主对话，预填引导语并聚焦输入框（不自动发送）。 */
+export function askPrimaryToAdjustSettings(options?: { section?: SettingsSection | null; query?: string }) {
+  const primary = state.assistants.find((a) => a.primary);
+  if (!primary) return;
+  const prompt = settingsAskPrompt(options);
+  set({
+    section: null,
+    sub: null,
+    settingsAnchor: null,
+    settingsReturn: null,
+    settingsOrigin: null,
+    panelStack: [],
+    viewer: null,
+  });
+  void openAssistantMain(primary.id);
+  setText(prompt);
   focusComposer();
 }
 
@@ -5499,12 +5587,12 @@ export function setMobile(page: MobilePage) {
 /** 手机上从对话返回：群和开启多话题的助手先回话题列表，单聊回首页。 */
 export function leaveChat() {
   const multi = Boolean(state.sel && state.assistants.find((a) => a.id === state.sel)?.topics);
-  set({ mobile: state.gsel || multi ? "topics" : "list", newTopic: null, newTopicBusy: false, newTopicError: null });
+  set({ mobile: state.gsel || multi ? "topics" : "list", newTopic: null, newTopicBusy: false, newTopicError: null, focusComposerNonce: 0 });
 }
 
 /** 手机上从话题列表返回首页。 */
 export function leaveTopicList() {
-  set({ mobile: "list", gsel: null, sel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true });
+  set({ mobile: "list", gsel: null, sel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, focusComposerNonce: 0 });
 }
 
 /** 电脑竖栏「动态」：整页（像应用页那样不带对话列表）。手机上动态是底部标签里的一页，不进 page。 */
@@ -5637,10 +5725,15 @@ export function loadJobFiles(jobId: string, path?: string): Promise<JobFilesView
 }
 
 /** 打开文件预览（盖在最上层；点 esc 或背景关闭）。 */
-export function openFilePreview(path: string, title?: string, location?: { find?: string; page?: number }) {
-  // 图片（含 svg）直接全屏看，不进侧栏预览
-  if (isImagePath(path) || path.toLowerCase().endsWith(".svg")) return set({ viewer: { path, name: title ?? path.split("/").pop() ?? path } });
-  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "file", path, full: false, ...(title ? { title } : {}), ...location }) }));
+export function openFilePreview(path: string, title?: string, location?: { find?: string; page?: number; origin?: HTMLElement }) {
+  const { origin, ...position } = location ?? {};
+  if (isPreviewImage(path)) return set({ viewer: collectImages(fileImage(path, title), origin, state.cards) });
+  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "file", path, full: false, ...(title ? { title } : {}), ...position }) }));
+}
+
+export function openEmbeddedImage(img: HTMLImageElement) {
+  const path = img.getAttribute("src");
+  if (path) set({ viewer: collectImages({ path, name: img.alt || t("图片"), external: true }, img, state.cards) });
 }
 
 export function closeImageViewer() {

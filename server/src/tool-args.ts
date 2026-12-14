@@ -38,6 +38,13 @@ function schemaAllowsNull(rawSchema: unknown, root: JsonSchema, seen = new Set<u
   return false;
 }
 
+/** 值与 schema 声明的 default 是否相同：基础值直接比较，对象/数组按 JSON 结构比较。 */
+function sameAsDefault(value: unknown, defaultValue: unknown): boolean {
+  if (value === defaultValue) return true;
+  if (value === null || defaultValue === null || typeof value !== "object" || typeof defaultValue !== "object") return false;
+  return JSON.stringify(value) === JSON.stringify(defaultValue);
+}
+
 interface ObjectSchemaShape {
   properties: Record<string, unknown>;
   required: Set<string>;
@@ -162,6 +169,12 @@ function stripValue(value: unknown, schema: unknown, root: JsonSchema): unknown 
         changed = true;
         continue;
       }
+      // 可选字段填了 schema 声明的默认值，等价于没填（模型常把所有可选参数都填满）
+      const resolvedProp = isPlainObject(propSchema) ? resolveRef(propSchema, root, new Set()) : undefined;
+      if (resolvedProp && Object.hasOwn(resolvedProp, "default") && sameAsDefault(rawVal, resolvedProp.default)) {
+        changed = true;
+        continue;
+      }
     }
     const cleaned = stripValue(rawVal, propSchema, root);
     if (cleaned !== rawVal) changed = true;
@@ -176,7 +189,8 @@ function stripValue(value: unknown, schema: unknown, root: JsonSchema): unknown 
 }
 
 /**
- * 按工具的参数 JSON Schema 去掉可选字段里的空字符串 `""` 和 `null`（嵌套对象与数组元素内同理）：
+ * 按工具的参数 JSON Schema 去掉可选字段里的空值（嵌套对象与数组元素内同理）：
+ * - 空字符串 `""`、schema 不允许的 `null`、以及等于 schema 声明的 `default` 的值都当没填；
  * - 必填字段原样保留，空值照旧触发校验或工具自身报错；
  * - schema 显式允许 `null` 的字段保留 `null`（如 `check: null` 去掉检查）；
  * - 空数组 `[]` 原样保留；未声明的未知字段原样保留，不掩盖严格参数校验。
@@ -186,7 +200,7 @@ export function stripEmptyOptionalArgs(args: unknown, schema: unknown): unknown 
   return stripValue(args, schema, schema);
 }
 
-/** 给工具包一层 prepareArguments：在引擎校验参数之前先去掉可选字段里的空字符串和 null。 */
+/** 给工具包一层 prepareArguments：在引擎校验参数之前先去掉可选字段里的空值（空字符串、不允许的 null、等于 schema 默认值的值）。 */
 export function stripEmptyToolArgs<T extends ToolDefinition<any, any>>(tools: T[]): T[] {
   return tools.map((tool) => {
     const prevPrepare = tool.prepareArguments;

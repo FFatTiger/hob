@@ -1,5 +1,5 @@
 // 对话里的 markdown 渲染；原始 HTML 不进入 DOM。
-import { badgeToneName, parseAttrs } from "../../shared/inline-cards.ts";
+import { badgeToneName, parseAttrs } from "simple-intelligent-ui";
 import { t } from "../../shared/i18n.ts";
 import { isMentionNameContinuation, isMentionPrefixBoundary } from "../../shared/mention.ts";
 import { Marked } from "marked";
@@ -90,7 +90,18 @@ function hasBareCjk(source: string): boolean {
   return CJK_RE.test(stripped);
 }
 
-const SAFE_IMAGE_SRC = /^https:\/\/\S+$/i;
+export const SAFE_IMAGE_SRC = /^https:\/\/\S+$/i;
+
+/** 和渲染共用分词与地址白名单，代码块里的图片语法不参与翻页。 */
+export function markdownImages(text: string) {
+  const images: { path: string; name: string; external: true }[] = [];
+  if (text.includes("![")) markdown.walkTokens(markdown.lexer(text), (token) => {
+    if (token.type === "image" && SAFE_IMAGE_SRC.test(token.href.trim())) {
+      images.push({ path: token.href.trim(), name: token.text || t("图片"), external: true });
+    }
+  });
+  return images;
+}
 
 const BADGE_ATTRS = '(?:\\s+((?:"[^"]*"|\'[^\']*\'|[^<>"\'])*?))?';
 const SELF_CLOSING_BADGE_RE = new RegExp(`^<badge${BADGE_ATTRS}\\s*\\/>`);

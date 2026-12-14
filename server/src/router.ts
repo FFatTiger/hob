@@ -47,9 +47,8 @@ import { nowBlock } from "./now.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
 
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
-import { cardInteractive, cardSummary, cardTitle, prepareCardActions, validateCard } from "./cards.ts";
-import { cardFieldLabel, formatBoundedCardValue, formatCardFieldValue } from "./actions.ts";
-import { cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, mayHaveInlineCards, parseReply, recoverInlineCards, replyPlainText, type ReplySegment } from "../../shared/inline-cards.ts";
+import { cardCalculations, cardFieldLabel, formatBoundedCardValue, formatCardFieldValue } from "./actions.ts";
+import { cardInteractive, cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, cardSummary, cardTitle, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, mayHaveInlineCards, parseReply, prepareCardActions, recoverInlineCards, replyPlainText, validateCard, type ReplySegment } from "simple-intelligent-ui";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
@@ -240,7 +239,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
 const GROUP_TOOL_NAMES = new Set([
   "read", "bash", "desktop_exec", "desktop_app", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
   "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "desktop_files", "desktop_screen",
-  "desktop_window", "desktop_screenshot", "desktop_action",
+  "desktop_window", "desktop_screenshot", "desktop_action", "desktop_browser_ui",
   "open_topic", "close_topic", "report_back",
 ]);
 
@@ -2101,10 +2100,10 @@ export class RouterManager {
     if (!screens.length) return;
     const pendingLoginScreens = new Set<string>();
     for (const approval of this.runtime.store.approvals()) {
-      if (approval.status !== "pending" || !approval.login || approval.source !== "router") continue;
+      if (approval.status !== "pending" || (!approval.login && !approval.browserHandoff) || approval.source !== "router") continue;
       if (approval.assistantId !== assistantId) continue;
       if (sessionKey(approval.assistantId, placeOf(approval)) !== key) continue;
-      pendingLoginScreens.add(approval.login.screenId ?? this.runtime.desktopScreens.primaryScreenId(approval.assistantId));
+      pendingLoginScreens.add(approval.browserHandoff?.screenId ?? approval.login?.screenId ?? this.runtime.desktopScreens.primaryScreenId(approval.assistantId));
     }
     for (const meta of screens) {
       if (pendingLoginScreens.has(meta.id)) continue;
@@ -2594,6 +2593,7 @@ export class RouterManager {
         }
         return `  - ${label}（${fieldName}）= ${bounded.text}（${clock(at)}）`;
       });
+      for (const result of cardCalculations(card, values)) fieldLines.push(`  ${result}`);
       lines.push(`- 卡片「${title}」（${card.id}）：\n${fieldLines.join("\n")}`);
       seen.push({ cardId: card.id, seenAt: maxAt });
     }

@@ -199,9 +199,9 @@ export function buildWebhookTools(
       parameters: Type.Object({
         name: Type.String({ description: "Webhook 名称，如「手机脚本结束」" }),
         instruction: Type.Optional(Type.String({ description: "收到投递后要做的事（留空则让助手自行判断）" })),
-        delivery: Type.Optional(Type.Union([Type.Literal("job"), Type.Literal("message")], { description: "收到后做什么：job 起后台任务（默认），message 往对话投一条消息" })),
-        auth: Type.Optional(Type.Union([Type.Literal("bearer"), Type.Literal("hmac")], { description: "鉴权方式：bearer（默认）或 hmac" })),
-        enabled: Type.Optional(Type.Boolean({ description: "是否立即启用，默认 true" })),
+        delivery: Type.Optional(Type.Union([Type.Literal("job"), Type.Literal("message")], { default: "job", description: "收到后做什么：job 起后台任务（默认），message 往对话投一条消息" })),
+        auth: Type.Optional(Type.Union([Type.Literal("bearer"), Type.Literal("hmac")], { default: "bearer", description: "鉴权方式：bearer（默认）或 hmac" })),
+        enabled: Type.Optional(Type.Boolean({ default: true, description: "是否立即启用，默认 true" })),
         eventTypes: Type.Optional(Type.Array(Type.String(), { description: "可选，只收这些事件类型" })),
         payloadFilter: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "可选，正文字段精确过滤（点号写路径）" })),
         maxPendingRuns: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_PENDING_RUNS_LIMIT, description: `可选，单条同时没做完的任务上限（1–${MAX_PENDING_RUNS_LIMIT}，默认 ${DEFAULT_MAX_PENDING_RUNS}）` })),

@@ -1,5 +1,5 @@
 // 中间一栏：头部 + 消息区 + 输入框。
-import { currentLocale, t } from "../../../shared/i18n.ts";
+import { t } from "../../../shared/i18n.ts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AssistantSummary, AssistantTopicSummary, GroupItem, GroupSummary, Item, RouterActivity, TodoItem } from "../../../shared/types.ts";
@@ -8,7 +8,7 @@ import { localPath } from "../outbox.ts";
 import { pastedFiles } from "../pasted-files.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Icon } from "../icons.tsx";
-import { fmtWhen } from "../util.ts";
+import { fmtWhen, sendName } from "../util.ts";
 import { Avatar } from "../sprites.tsx";
 import { hasConfiguredChatModel } from "../home.ts";
 import { applyMention, filterMembers, groupSuggestionPrefix, isImeCompositionEvent, mentionAt, stepPick } from "../mention.ts";
@@ -52,6 +52,7 @@ import {
   chatItems,
   composerDraft,
   loadOlderItems,
+  openEmbeddedImage,
   openFilePreview,
   photoUrl,
   retryLoadGroupItems,
@@ -64,6 +65,7 @@ import { flashItem, useLeave } from "../motion.ts";
 import { isStreamingTail } from "../merge.ts";
 import { afterScroll, centerScrollTop, expectAfterResize, STICK_GAP } from "../stick.ts";
 import { GroupItemList, ItemList } from "./Items.tsx";
+import { conversations } from "../image-group.ts";
 import { GroupCluster, membersOf } from "./Groups.tsx";
 import { ClosedTopic } from "./Topics.tsx";
 import { TodoStrip, type RunningJob } from "./Todos.tsx";
@@ -619,16 +621,7 @@ function openLine(g: { createdBy?: string; createdAt: string }, assistants: Assi
   return `${who} · ${fmtWhen(g.createdAt)}`;
 }
 
-/**
- * 名字嵌进中文句子：中文名直接连着写，英文名和前后的汉字之间留一个空格（「给 Hob 发消息」「给服务器发消息」）。
- * tail=false：后面紧跟标点或句子结束，不留后空格。
- */
-export function sendName(name: string, tail = true): string {
-  // 中英文之间补空格是中文排版的规矩，英文句子里的空格由译文自己带
-  if (currentLocale() === "en") return name;
-  const latin = (c: string | undefined) => Boolean(c && /[A-Za-z0-9]/.test(c));
-  return `${latin(name[0]) ? " " : ""}${name}${tail && latin(name.at(-1)) ? " " : ""}`;
-}
+export { sendName };
 
 /** 当前对话整体的版本号：换了助手或重新拉了对话就变，用来判断该不该平滑滚动。 */
 function chatKey(sel: string | null, gen: number | undefined): string {
@@ -688,7 +681,15 @@ const ConversationBody = memo(function ConversationBody({
   const ready = useAppSelect((s) => hasConfiguredChatModel(s.settings?.settings?.models));
   const failed = Boolean(!loaded && error);
   return <>
-    <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty || failed ? " mid" : ""}`}>
+    <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty || failed ? " mid" : ""}`}
+      data-image-group="" ref={el => { if (el) conversations.set(el, items); }}
+      onClickCapture={event => {
+        // 在卡片自己的链接和交互容器之前接住图片，不触发提交。
+        if (event.target instanceof HTMLImageElement && event.target.matches("[data-markdown] img")) {
+          event.preventDefault(); event.stopPropagation();
+          openEmbeddedImage(event.target);
+        }
+      }}>
       {g?.parentId ? <div className="topic-open-line">{openLine(g, assistants)}</div> : topic ? <div className="topic-open-line">{openLine(topic, assistants, true)}</div> : null}
       {!isNewTopic ? <OlderStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {failed ? (
@@ -897,7 +898,7 @@ const ComposerTodoStrip = memo(function ComposerTodoStrip({ items, jobs, busy }:
 
 /** 输入框上方的待办和附件都在这里排成一列。 */
 export const Composer = memo(function Composer({ variant = "desktop", todos, jobs: propJobs }: { variant?: "desktop"; todos?: TodoItem[]; jobs?: RunningJob[] } | { variant: "mobile"; todos?: TodoItem[]; jobs?: RunningJob[] }) {
-  const { draft, a, g, topic, owner, assistants, nonce, newTopic, newTopicBusy, speakingCount } = useAppSelect((s) => {
+  const { draft, a, g, topic, owner, assistants, nonce, focusComposerNonce, newTopic, newTopicBusy, speakingCount } = useAppSelect((s) => {
     const g = groupById(s, s.gsel);
     const a = s.assistants.find((x) => x.id === s.sel);
     const topic = !g && !s.newTopic && s.sel && s.tsel ? (s.assistantTopics ?? []).find((t) => t.id === s.tsel && t.assistantId === s.sel) : undefined;
@@ -910,6 +911,7 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
       owner,
       assistants: g ? s.assistants : EMPTY_ASSISTANTS,
       nonce: s.nonce,
+      focusComposerNonce: s.focusComposerNonce ?? 0,
       newTopic: Boolean(s.newTopic),
       newTopicBusy: s.newTopicBusy,
       speakingCount: g ? groupSpeaking(s, g).length : 0,
@@ -968,11 +970,24 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
   }, [draft.text, nonce, variant]);
 
-  // 只在挂载以后 nonce 变了才聚焦（点引用回复、发出消息这类）；刚进入对话时 nonce 早就不是 0，直接聚焦会在手机上弹出输入法
+  // 显式调用 focusComposer()（如新建助手、从设置页引导对话）时，即使输入框刚挂载也要聚焦并把光标放到末尾；
+  // 普通切进对话（手机点进列表）不触发聚焦，避免无故弹出输入法。
   const mountedNonce = useRef(nonce);
+  const focusedRequest = useRef(0);
   useEffect(() => {
-    if (nonce !== mountedNonce.current) ta.current?.focus();
-  }, [nonce]);
+    const requested = focusComposerNonce > 0 && focusComposerNonce === nonce && focusedRequest.current !== focusComposerNonce;
+    if (!requested && nonce === mountedNonce.current) return;
+    mountedNonce.current = nonce;
+    if (requested) focusedRequest.current = focusComposerNonce;
+    const el = ta.current;
+    if (!el) return;
+    el.focus();
+    if (requested) {
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+      setCaret(end);
+    }
+  }, [nonce, focusComposerNonce]);
 
   // 截图直接粘进输入框：和「加文件」一样进附件流程，后台开始上传
   const onPaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
@@ -1012,13 +1027,13 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
       ) : null}
       {/* 附件：图片是带 × 的缩略图，其他文件是一张小卡（图标 + 名字），和 Telegram 一样 */}
       {draft.attachments.length ? (
-        <div className="comp-files">
+        <div className="comp-files" data-image-group="">
           {draft.attachments.map((att) => {
             const path = att.path ?? localPath(att);
             const state = att.status === "uploading" ? " uploading" : att.status === "failed" ? " failed" : "";
             return isImagePath(att.name) ? (
               <span className={`comp-thumb${state}`} key={att.id}>
-                <img src={photoUrl(path)} alt={att.name} role="button" tabIndex={0} title={t("查看")} onClick={() => openFilePreview(path, att.name)} onKeyDown={(e) => { if (e.key === "Enter") openFilePreview(path, att.name); }} />
+                <img src={photoUrl(path)} alt={att.name} role="button" tabIndex={0} title={t("查看")} data-image-path={path} data-image-name={att.name} onClick={e => openFilePreview(path, att.name, { origin: e.currentTarget })} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.click(); }} />
                 {att.status === "uploading" ? <span className="att-spin"><Icon name="spin" size={18} w={2.2} className="spin" /></span> : null}
                 {att.status === "failed" ? <span className="att-bad">!</span> : null}
                 <button onClick={() => removeAttachment(att.id)} title={t("移除")} aria-label={t("移除")}>

@@ -24,7 +24,7 @@ export interface RunApproveOptions {
 }
 
 function isSimpleChoiceApproval(approval: Approval): boolean {
-  return !approval.login && !approval.questions?.length && !approval.appRelease && approval.options.length > 0;
+  return !approval.login && !approval.browserHandoff && !approval.questions?.length && !approval.appRelease && approval.options.length > 0;
 }
 
 function formatApprovalCard(
@@ -38,7 +38,9 @@ function formatApprovalCard(
     `${s.accent(`${index}.`)} ${s.bold(approval.title)} ${s.dim(`[${assistantName} · ${approval.id}]`)}`,
   ];
   if (approval.detail) lines.push(`   ${s.muted(approval.detail)}`);
-  if (approval.login) {
+  if (approval.browserHandoff) {
+    lines.push(`   ${s.muted(`浏览器交接卡（${approval.browserHandoff.task}），请在浏览器中完成。`)}`);
+  } else if (approval.login) {
     lines.push(`   ${s.muted(`登录确认卡（${approval.login.site}），请在浏览器中完成。`)}`);
   } else if (approval.questions?.length) {
     lines.push(`   ${s.muted(`包含 ${approval.questions.length} 个问题的表单卡，请在浏览器中填写提交。`)}`);

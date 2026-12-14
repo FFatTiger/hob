@@ -119,7 +119,7 @@ function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defau
   return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
 }
 import { currentLocale } from "../../shared/i18n.ts";
-import { cardIsQuickChoice, cardNeedsRecord, parseReply } from "../../shared/inline-cards.ts";
+import { cardIsQuickChoice, cardNeedsRecord, parseReply } from "simple-intelligent-ui";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
@@ -141,7 +141,7 @@ import { CHARTS_SCENES } from "./mock-cards-charts.ts";
 import { CARD_SHOWCASE_DATA, SHOWCASE_MODEL_LABELS, type ShowcaseModelKey } from "./mock-card-showcase.ts";
 import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
-const mockUpdate: UpdateCheck = { status: "available", latest: "1.29.0" };
+const mockUpdate: UpdateCheck = { status: "available", latest: "1.30.0" };
 
 /** 演示里「让模型写」会给每个助手选的标志物（现编，换不同领域）；主助手没有标志物，不走这里。 */
 const MOCK_LOOKS: Record<string, string> = {
@@ -194,7 +194,7 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
@@ -213,6 +213,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "share-ring" | "share-ring-dark" | "share-bar" | "share-bar-dark"
   | "share-edge-many" | "share-edge-long" | "share-edge-dominant"
   // 417：趋势、条形、时间线、关键数字的小走势线（浅色、深色、边界情况）
+  | "charts-calc" | "charts-survey" | "charts-pack" | "charts-review" | "charts-ranges"
   | "charts-trend" | "charts-trend-dark" | "charts-trend-columns" | "charts-trend-columns-dark"
   | "charts-bars" | "charts-bars-dark" | "charts-timeline" | "charts-timeline-dark"
   | "charts-stat" | "charts-stat-dark" | "charts-stat-mixed"
@@ -247,6 +248,11 @@ export const SCENE_UI: Record<
   "share-edge-many": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "share-edge-long": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "share-edge-dominant": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-calc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-survey": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-pack": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-review": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-ranges": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-trend": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-trend-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "charts-trend-columns": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
@@ -313,6 +319,7 @@ export const SCENE_UI: Record<
   "readme-mobile-chat": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-mobile-todos": { sel: null, gsel: "t-readme", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   image: { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "image-viewer": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "act-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "act-think": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "act-tool": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -735,7 +742,7 @@ export function desktopMockKeepDelayMs(): number {
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.28.0",
+  version: "1.29.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
   maxScreens: 6,
@@ -2206,9 +2213,11 @@ cp now.txt "$seen"`,
     // 票 257 的三张登录卡：两个候选账号的批准卡、两个提供者的录入卡、自己登录卡；卡上点「我自己登录」会就地换样子
     const candidate = (provider: string, providerName: string, id: string, username: string, folder?: string) => ({ provider, providerName, id, name: "Example 论坛", username, uris: ["https://forum.example.net"], ...(folder ? { folder } : {}) });
     const base = { assistantId: "hob", options: [{ key: "A" as const, label: "不允许" }, { key: "B" as const, label: "这次允许" }, { key: "C" as const, label: "这个网站以后都允许", always: true }], status: "pending" as const, source: "router" as const, createdAt: minsAgo(3) };
-    approvals["ap-login-approve"] = { ...base, id: "ap-login-approve", title: "在 forum.example.net 登录", detail: "Hob 从 密码库、Bitwarden 取出密码，直接填进登录页，助手看不到。", login: { site: "Example 论坛", reason: "查看新私信", fillLogin: { host: "forum.example.net", state: "pending", candidates: [candidate("vault", "密码库", "v1", "lin@example.com"), candidate("bitwarden", "Bitwarden", "b1", "reader@example.net", "读书账号")] } } };
-    approvals["ap-login-entry"] = { ...base, id: "ap-login-entry", title: "在 wiki.example.org 登录", detail: "密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进密码库再填进登录页，助手看不到。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "Example 百科", reason: "查看收藏", entry: { host: "wiki.example.org", state: "pending", providers: [{ provider: "vault", providerName: "密码库" }, { provider: "bitwarden", providerName: "Bitwarden" }] } } };
-    approvals["ap-login-self"] = { ...base, id: "ap-login-self", title: "需要登录：chat.example.org", detail: "这个网站只能用第三方账号登录", options: [{ key: "A", label: "已登录" }], recommended: "A", login: { site: "chat.example.org", reason: "这个网站只能用第三方账号登录" } };
+    approvals["ap-login-approve"] = { ...base, id: "ap-login-approve", title: "在 forum.example.net 登录", detail: "Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。", login: { site: "Example 论坛", reason: "查看新私信", fillLogin: { host: "forum.example.net", scope: { methods: ["password", "totp"], autoSubmit: true }, state: "pending", candidates: [candidate("vault", "密码库", "v1", "lin@example.com"), { ...candidate("bitwarden", "Bitwarden", "b1", "reader@example.net", "读书账号"), hasTotp: true, capabilities: { canSecret: true, canSave: true, fillTotp: true, usePasskeys: false, supportsPasskeys: false } }] } } };
+    approvals["ap-login-entry"] = { ...base, id: "ap-login-entry", title: "在 wiki.example.org 登录", detail: "密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进密码库再填进登录页，助手看不到。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "Example 百科", reason: "查看收藏", entry: { host: "wiki.example.org", scope: { methods: ["password"], autoSubmit: true }, state: "pending", providers: [{ provider: "vault", providerName: "密码库" }, { provider: "bitwarden", providerName: "Bitwarden" }] } } };
+    approvals["ap-login-self"] = { ...base, id: "ap-login-self", title: "需要登录：chat.example.org", detail: "请扫码确认本次登录，完成后我会继续查看未读消息。", options: [{ key: "A", label: "已登录" }], recommended: "A", login: { site: "chat.example.org", reason: "请扫码确认本次登录，完成后我会继续查看未读消息。" } };
+    approvals["ap-handoff-check"] = { ...base, id: "ap-handoff-check", title: "在浏览器打开", detail: "拖动滑块完成 shop.example.com 的验证", options: [{ key: "A", label: "已完成" }], recommended: "A", browserHandoff: { task: "拖动滑块完成 shop.example.com 的验证", url: "https://shop.example.com/verify" } };
+    approvals["ap-handoff-done"] = { ...base, id: "ap-handoff-done", status: "answered", chosen: "A", answeredAt: minsAgo(3), title: "在浏览器打开", detail: "在 calendar.example.org 点「允许通知」", options: [{ key: "A", label: "已完成" }], recommended: "A", browserHandoff: { task: "在 calendar.example.org 点「允许通知」", url: "https://calendar.example.org" } };
     // 400：用通行密钥登录的批准卡、给账号添加通行密钥的批准卡（没有「以后都允许」、没有「我自己登录」）
     const photo = { provider: "vault", providerName: "密码库", id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], hasPasskey: true, rpIds: ["photo.example.org"] };
     approvals["ap-login-passkey"] = { ...base, id: "ap-login-passkey", title: "用通行密钥登录 photo.example.org", detail: "Hob 从 密码库 取出 photo.example.org 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", login: { site: "摄影社区", reason: "看最新的约拍贴", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: ["photo.example.org"] }, candidates: [photo] } } };
@@ -2259,7 +2268,9 @@ cp now.txt "$seen"`,
       { kind: "user", id: "lc-1", at: minsAgo(5), text: "去 Example 论坛看看有没有新私信" },
       { kind: "question", id: "lc-2", at: minsAgo(4), approvalId: "ap-login-approve" },
       { kind: "question", id: "lc-3", at: minsAgo(3), approvalId: "ap-login-entry" },
+      { kind: "question", id: "lc-4d", at: minsAgo(3), approvalId: "ap-handoff-done" },
       { kind: "question", id: "lc-4", at: minsAgo(2), approvalId: "ap-login-self" },
+      { kind: "question", id: "lc-4c", at: minsAgo(2), approvalId: "ap-handoff-check" },
       { kind: "user", id: "lc-5u", at: minsAgo(1), text: "登录摄影社区看看最新的约拍贴" },
       { kind: "question", id: "lc-5", at: minsAgo(1), approvalId: "ap-login-passkey" },
       { kind: "question", id: "lc-6", at: minsAgo(1), approvalId: "ap-add-passkey" },
@@ -3279,6 +3290,22 @@ cp now.txt "$seen"`,
   }
 
   const cards: Record<string, CardRecord> = {};
+  if (scene === "image-viewer") {
+    items.hob = [
+      { kind: "user", id: "folio-music", at: minsAgo(4), text: "把不同主题的配图放在一起看看。", files: ["/mock/avatar-gen/music-1-pass.png"] },
+      { kind: "file", id: "folio-food", at: minsAgo(3), path: "/mock/photo.jpg", name: "美食摄影.jpg" },
+      { kind: "file", id: "folio-desktop", at: minsAgo(2), path: "/mock/desktop.jpg", name: "桌面布局.jpg" },
+      { kind: "image", id: "folio-fitness", at: minsAgo(1), startedAt: minsAgo(2), status: "done", prompt: "运动主题头像", path: "/mock/avatar-gen/fitness-2-pass.png" },
+    ];
+    // 浏览器测试拦截外链请求，截图用的场景只加载本地图片。
+    if (new URLSearchParams(globalThis.location?.search).has("external")) {
+      cards.folio = {
+        id: "folio", owner: { type: "assistant", assistantId: "hob" }, status: "open", createdAt: minsAgo(0),
+        card: { schema: "2.0", header: { title: "植物图鉴" }, body: { elements: [{ tag: "img", alt: "蕨叶", src: "https://example.org/fern" }] } },
+      };
+      items.hob.push(asst("folio-sky", minsAgo(0), "![星轨](https://example.org/stars)"), { kind: "card", id: "folio-card", at: minsAgo(0), cardId: "folio" });
+    }
+  }
   if (scene === "cards-demo") {
     const variant = new URLSearchParams(globalThis.location?.search ?? "").get("card") ?? "plugin";
     const now = new Date().toISOString();
@@ -3509,9 +3536,16 @@ cp now.txt "$seen"`,
     for (const key of Object.keys(jobs)) delete jobs[key];
     for (const key of Object.keys(approvals)) delete approvals[key];
     for (const key of Object.keys(delegations)) delete delegations[key];
+    const ids = parseReply(chartsEntry.reply).segments.flatMap(segment => {
+      if (segment.type !== "card") return [];
+      if (!cardNeedsRecord(segment.card)) return [null];
+      const id = `mock-${scene}-${Object.keys(cards).length}`;
+      cards[id] = { id, owner: { type: "assistant", assistantId: "hob" }, card: segment.card, status: "open", createdAt: minsAgo(5) };
+      return [id];
+    });
     items.hob = [
       { kind: "user", id: `${scene}-u`, at: minsAgo(6), text: chartsEntry.user },
-      { kind: "assistant", id: `${scene}-a`, at: minsAgo(5), text: chartsEntry.reply },
+      { kind: "assistant", id: `${scene}-a`, at: minsAgo(5), text: chartsEntry.reply, cards: ids },
     ];
   }
 
@@ -4680,7 +4714,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -5883,7 +5917,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       createdAt: minsAgo(2),
       login: {
         site: "demo.example.org",
-        reason: "在隔离的演示后台屏幕里登录演示账号，避免影响主屏登录态",
+        reason: "登录 demo.example.org 的演示账号",
         screenId: "sc-demo01",
       },
     };

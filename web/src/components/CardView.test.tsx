@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, CardRecord } from "../../../shared/types.ts";
-import { parseReply } from "../../../shared/inline-cards.ts";
+import { parseReply } from "simple-intelligent-ui";
 
 vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => ({ ok: true })), saveCardValues: vi.fn(async () => ({ ok: true })) }));
 
@@ -53,8 +53,8 @@ describe("CardView", () => {
     ] } } } } fresh={false} itemId="item-card" />);
     expect(html).toContain("hc-select-button"); // display: dropdown 画成下拉
     expect(html).toContain("hc-options"); // 不写 display、选项少：画成小块
-    expect(html).toMatch(/class="hc-column" style="flex:1"/);
-    expect(html).toMatch(/class="hc-column" style="flex:5"/);
+    expect(html).toMatch(/class="hc-column" style="--_siu-weight:1"/);
+    expect(html).toMatch(/class="hc-column" style="--_siu-weight:5"/);
     // 「生成」在输入框外面并排，带骰子图标
     expect(html).toMatch(/<\/span><button type="button" class="hc-generate"/);
     expect(html).toContain("hc-input-row");
@@ -66,11 +66,11 @@ describe("CardView", () => {
     expect(html).not.toContain("hc-source");
   });
 
-  it("keeps plugin controls enabled after an unavailable callback", () => {
+  it("explains why unavailable plugin cards cannot reply while preserving the form", () => {
     const unavailable: CardRecord = { ...record, feedback: { unavailable: "密码箱 现在用不了" } };
     const html = renderToStaticMarkup(<CardView record={unavailable} fresh={false} itemId="item-card" />);
-    expect(html).toContain("密码箱 现在用不了");
-    expect(html).not.toContain('disabled=""');
+    expect(html.match(/密码箱 现在用不了/g)).toHaveLength(1);
+    expect(html).toMatch(/<button[^>]*class="hob-btn[^>]*disabled=""/);
   });
   it("disables plugin controls while the callback is in progress", () => {
     const processing: CardRecord = { ...record, processing: true };
@@ -159,7 +159,7 @@ describe("CardView", () => {
     expect(html).toMatch(/<button[^>]*class="hob-chip on"[^>]*disabled=""[^>]*>.*?生产<\/button>/);
     expect(html).toMatch(/<button[^>]*class="hob-chip on"[^>]*disabled=""[^>]*>.*?通知<\/button>/);
     expect(html).not.toContain('type="submit"');
-    expect(html).toMatch(/<button type="button" class="hob-btn hob-btn-danger" disabled="">拒绝<\/button>/);
+    expect(html).toMatch(/<button type="button" class="hob-btn hob-btn-danger"[^>]*disabled="">拒绝<\/button>/);
   });
 
   it("keeps body and unselected options with an ended tag on expired/retired cards", () => {
@@ -273,8 +273,8 @@ describe("CardView", () => {
     };
     const answered = renderToStaticMarkup(<CardView record={approvalToCardRecord({ ...base, status: "answered", chosen: "B" })} fresh={false} bare />);
     expect(answered).toContain("清理后会释放 <strong>4 GB</strong> 空间。");
-    expect(answered).toMatch(/<button[^>]*class="hob-btn hob-btn-primary" disabled="">清理<\/button>/);
-    expect(answered).toMatch(/<button[^>]*class="hob-btn hc-btn-chosen" disabled=""[^>]*>.*?保留<\/button>/);
+    expect(answered).toMatch(/<button[^>]*class="hob-btn hob-btn-primary"[^>]*disabled="">清理<\/button>/);
+    expect(answered).toMatch(/<button[^>]*class="hob-btn hc-btn-chosen"[^>]*disabled=""[^>]*>.*?保留<\/button>/);
 
     const expired = renderToStaticMarkup(<CardView record={approvalToCardRecord({ ...base, status: "expired" })} fresh={false} bare />);
     expect(expired).toContain("清理后会释放 <strong>4 GB</strong> 空间。");
@@ -435,7 +435,7 @@ describe("CardView", () => {
       },
     };
     const html = renderToStaticMarkup(<CardView record={docCard} fresh={false} bare />);
-    expect(html).toContain('<div class="qt">兼容性评估</div>');
+    expect(html).toMatch(/<div class="qt"[^>]*>兼容性评估<\/div>/);
     expect(html).toContain('<div class="qs">重点核对了 <strong>产物体积</strong>、<code>v4.0</code> 入口与 <a target="_blank" rel="noreferrer" href="https://example.org/guide">迁移说明</a> &lt;script&gt;alert(1)&lt;/script&gt;</div>');
     expect(html).not.toContain("**产物体积**");
     expect(html).toContain('<div class="hc-md"><h3>第一节</h3>');
@@ -445,10 +445,10 @@ describe("CardView", () => {
     expect(html).toContain('</table></div></div><div class="hc-md"><h3>第二节</h3>');
     expect(html).toContain("</p>\n<h3>第三节</h3>\n<p>段落后正文。</p>");
 
-    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
-    expect(css).toContain(".hc > .qs + .hc-elements { margin-top: var(--sp-8); }");
-    expect(css).toContain("margin: var(--sp-8) 0 var(--sp-3);");
-    expect(css).toContain(".hc-elements > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: var(--sp-4); }");
+    const css = readFileSync(new URL("../../../node_modules/simple-intelligent-ui/styles.css", import.meta.url), "utf8");
+    expect(css).toContain(".hc > .qs + .hc-elements { margin-top: var(--_siu-sp-8); }");
+    expect(css).toContain("margin: var(--_siu-sp-8) 0 var(--_siu-sp-3);");
+    expect(css).toContain(".hc .hc-elements > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: var(--_siu-sp-4); }");
   });
 
   it("renders request_secret card in open, saved, and cancelled states", () => {
@@ -604,15 +604,15 @@ describe("CardView", () => {
       },
     };
     const html = renderToStaticMarkup(<CardView record={mixedCard} fresh={false} bare />);
-    expect(html).toContain('<td>5.6 kg <span class="hc-badge hc-badge-warning">建议控食</span></td>');
-    expect(html).toContain('<td><span class="hc-badge hc-badge-danger">下月到期</span></td>');
+    expect(html).toContain('<td>5.6 kg <span class="hc-badge hc-badge-warning" data-siu-part="badge">建议控食</span></td>');
+    expect(html).toContain('<td><span class="hc-badge hc-badge-danger" data-siu-part="badge">下月到期</span></td>');
     // 「10.4 元/个」这种带单位的数也算数字列：右对齐、不折成两行
     expect(html).toContain('<td class="num"><span>10.4 元/个</span></td>');
 
     // 手机上分栏上下排；行组里的分栏是一行「标签 + 内容」，不被竖向排掉
-    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
-    expect(css).toContain(".hc-columns { flex-direction: column; gap: var(--sp-7); }");
-    expect(css).toContain(".hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; gap: var(--sp-4); }");
+    const css = readFileSync(new URL("../../../node_modules/simple-intelligent-ui/styles.css", import.meta.url), "utf8");
+    expect(css).toContain(".hc .hc-columns { flex-direction: column; gap: var(--_siu-sp-7); }");
+    expect(css).toContain(".hc .hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; gap: var(--_siu-sp-4); }");
   });
 
   it("renders radio option rows with only left radio dot (no right checkmark) and deduplicates identical checker label", () => {
@@ -764,7 +764,7 @@ describe("CardView", () => {
         bare
       />,
     );
-    expect(html.match(/68%/g)?.length).toBe(2); // 1 in title attr, 1 in visible pct-main (no duplicate val-sub)
+    expect(html.match(/68%/g)?.length).toBe(1); // tooltip is rendered on demand
     expect(html).not.toContain("hc-share-val-sub");
   });
 
@@ -886,8 +886,8 @@ describe("CardView", () => {
       />,
     );
     expect(html).not.toContain("<img");
-    expect(html).toContain("![示例](http://example.org/p.png)");
-    expect(html).toContain('<span class="hc-badge hc-badge-neutral">甲</span> 和 <span class="hc-badge hc-badge-neutral">乙</span>');
-    expect(html).toContain('<span class="hc-badge hc-badge-success">丙</span> 和 <span class="hc-badge hc-badge-danger">丁</span>');
+    expect(html).toContain("示例");
+    expect(html).toContain('<span class="hc-badge hc-badge-neutral" data-siu-part="badge">甲</span> 和 <span class="hc-badge hc-badge-neutral" data-siu-part="badge">乙</span>');
+    expect(html).toContain('<span class="hc-badge hc-badge-success" data-siu-part="badge">丙</span> 和 <span class="hc-badge hc-badge-danger" data-siu-part="badge">丁</span>');
   });
 });

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { parseReply, classifyCard, cardHasActionButtons, cardIsInteractive, cardIsLive, cardIsQuickChoice, cardNeedsRecord } from "../../shared/inline-cards.ts";
+import { parseReply, classifyCard, cardHasActionButtons, cardIsInteractive, cardIsLive, cardIsQuickChoice, cardNeedsRecord } from "simple-intelligent-ui";
 import { deriveItems } from "../src/router.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 

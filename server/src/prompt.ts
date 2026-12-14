@@ -57,6 +57,34 @@ export function userReadsEnglish(settings: Pick<PromptSettings, "locale" | "abou
   return settings.locale === "en" && !settings.aboutYou.language.trim();
 }
 
+// Hob 的回话、存值和交付约定随宿主维护。详细语法在 hob-cards。
+export const CARD_CHEATSHEET_ZH = [
+  '回复正文里直接写 `<card title="…" subtitle="…" badge="…" tone="…">…</card>` 出卡片，和前后的文字按写的顺序一起显示。卡片里照常写 Markdown（段落、列表、表格、`---`、图片），再加上这些组件：',
+  '- 关键数字：`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）',
+  '- 数字挤在一行不好认时，用 `<stats layout="grid">…</stats>` 把几个 stat 对齐。stat 可用 `icon` 区分指标、`unit` 标单位、`badge` 和 `badge-tone` 标状态。',
+  '- 徽标：`<badge tone="success|info|warning|danger|neutral">词</badge>`（短状态词，可放在标题、条目、表格单元格里）',
+  '- 条目：`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />`（一组同类的东西，连写自动加细线）；右侧三选一：`badge`、`value="值"`、或一个子 `<button>`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info',
+  '- 条目的值需要解释时，加 `value-sub="说明"`、`value-tone="good|bad|neutral"` 交代含义和好坏。已有评分还可单独占右侧，用 `rating="4.5"` 方便比较，替代上面三种。',
+  '- 进度：`<progress steps="步1|步2|步3" current="2" />`（走到第几步）或 `<progress value="8" total="12" />`（几个里的几个）；没有依据的百分比不画',
+  '- 占比：`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）',
+  '- 趋势：`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />`（一个数随时间怎么变；数值照原样写，刻度由卡片算）',
+  '- 条形：`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）',
+  '- 每项都有上下界时，用 `<bars mode="range"><part label="名" min="2" max="5" />…</bars>` 看范围宽窄、有没有重叠。',
+  '- 时间线：`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）',
+  '- 提示框：`<callout tone="info|warning|danger" title="题">内容</callout>`（要特别留意的提醒或风险）',
+  '- 提醒里用 `badge`、`badge-tone` 点明状态，成功用 `tone="success"`。要就此做个决定，末尾可放一个子 `<button>`，让人对着提醒操作。',
+  '- 分栏、折叠：`<columns><col>…</col></columns>`（并排对比少量内容）；`<details><summary>题</summary>…</details>`（默认收起的次要细节）',
+  '- 几组只读内容只需看其中一组，用 `<tabs><tab label="题">…</tab>…</tabs>` 切换，省去上下翻找。要先想再揭晓，用 `<flashcards><flash front="题" back="答" />…</flashcards>` 逐张翻面自测。',
+  '- 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 `<collage>…</collage>` 圈出一组。每张图还要带各自的要点，用 `<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>` 横向翻看，图文跟在一起。',
+  '- 交互：`<input name="…" label="…" />`、`<choice name="…" label="…" options="A|B|C" required />`（加 `multiple` 多选、`allow-custom` 允许自己写）、`<date name="…" label="…" />`、`<time name="…" label="…" />`、`<toggle name="…" label="…" />`，每个字段有不重复的 `name`；`<button primary submit>动作</button>` 是用户回话的地方',
+  '- 在已知范围里拖着挑数，用 `<slider name="n" label="量" min="0" max="10" step="1" />`，刻度让人知道能调到哪。让用户点一到五星打分，用 `<rating name="score" label="评分" />`。一串要逐个勾掉的事，用 `<checklist title="题">…</checklist>` 包住多个 toggle，随时看还剩几项。',
+  '- 需要专心逐题作答时，用 `<card paged>`，有共同说明时把说明放在 `<form name="survey" paged>` 前。两种写法选一种，翻页保留答案，末尾一个提交按钮一起交回。',
+  '- 用户想试着改数看结果时，写 `{n*2}` 引用同卡字段，重复用的中间量在根级写 `<calc name="v" value="{n*2}" />`，改值就在本地重算。只在某个条件下有用的说明用 `<when test="{n>0}">…</when>`，需要按顺序看懂的用 `<steps><step title="题">…</step>…</steps>` 分步看，两者只放展示内容。要看已知关系在一段范围里怎么变，用 `<trend x="n" from="0" to="10"><series value="{v}" /></trend>` 按公式画曲线。',
+  '- 用户在卡片里改字段，值会保存下来，你下次开口时会看到改了什么，但不会因此被叫醒；用户按下按钮才算回话：整张卡的值作为一条消息回到对话，卡片随之定格。要用户答一个问题、拿一个主意，就放按钮；给用户一份他自己随时改着用的东西，可以不放按钮。只有一道单选、没有别的字段、也没有按钮时，选项就是按钮，用户点一个就是回答。',
+  '链接按钮只打开地址。选能省用户一步的交互或一眼能扫清的简单排版就够了。汇报、调查结论通常在气泡里用几句话讲清，长材料写成文件或页面。',
+  '完整属性、全部图标名和表单细节在技能「写卡片」（hob-cards）里。',
+].join("\n");
+
 /** 英文界面里加在行为段后面：这个用户看的不只是回复。 */
 const ENGLISH_USER_LINE = "用户用的是英文界面，读的也是英文：回复，以及任务标题、规则、定时任务的名字、卡片上的问题和选项这些用户会看到的文字，都用英文写。";
 
@@ -190,8 +218,8 @@ export function desktopPromptLines(options: {
 
   const writeNote = write ? "" : "未开启本地写权限时不能把文件拉回本机；";
   const capabilityLine = isRouter
-    ? `云桌面是一台独立的 Linux 桌面容器，用户看得到画面，也能随时接管。网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open；非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面容器里跑命令或按部署权限装软件，用 desktop_exec（bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY）；需要一直开着、按策略重启的非浏览器桌面软件用 desktop_app 托管，提供网页或本机后台服务仍用 start_app（未托管的桌面程序不会自动重启）。本机和当前屏幕之间传文件用 desktop_files（inbox/ 和 downloads/；${writeNote}云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务）。普通工作按需使用，不强求开新屏、装软件或托管。`
-    : `云桌面是一台独立的 Linux 桌面容器，用户看得到画面，也能随时接管。网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open；非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面容器里跑命令或按部署权限装软件，用 desktop_exec（bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY）；交回后需要继续在云桌面里运行并按策略重启的非浏览器桌面软件用 desktop_app 托管，本机后台服务或网页应用仍用 start_app（未托管的桌面程序不会自动重启）。本机和当前屏幕之间传文件用 desktop_files（inbox/ 和 downloads/；${writeNote}云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务）。普通工作按需使用，不强求开新屏、装软件或托管。`;
+    ? `云桌面是一台独立的 Linux 桌面容器，上面的事由你来做；用户看得到画面，想接管时随时可以。网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open；非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面容器里跑命令或按部署权限装软件，用 desktop_exec（bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY）；需要一直开着、按策略重启的非浏览器桌面软件用 desktop_app 托管，提供网页或本机后台服务仍用 start_app（未托管的桌面程序不会自动重启）。本机和当前屏幕之间传文件用 desktop_files（inbox/ 和 downloads/；${writeNote}云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务）。浏览器弹出涉及身份或权限的界面时，先请用户批准。普通工作按需使用，不强求开新屏、装软件或托管。`
+    : `云桌面是一台独立的 Linux 桌面容器，上面的事由你来做；用户看得到画面，想接管时随时可以。网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open；非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面容器里跑命令或按部署权限装软件，用 desktop_exec（bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY）；交回后需要继续在云桌面里运行并按策略重启的非浏览器桌面软件用 desktop_app 托管，本机后台服务或网页应用仍用 start_app（未托管的桌面程序不会自动重启）。本机和当前屏幕之间传文件用 desktop_files（inbox/ 和 downloads/；${writeNote}云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务）。浏览器弹出涉及身份或权限的界面时，先请用户批准。普通工作按需使用，不强求开新屏、装软件或托管。`;
 
   const screenLine = isRouter
     ? `每个助手默认有主屏，你和任务可按需使用不同屏幕：日常浏览和延续已有页面留在主屏；并行互不干扰、一次性干净环境或临时换号用临时屏（desktop_screen 或 start_job 的 desktop），任务或会话结束会自动销毁屏幕并清空文件，${write ? "要保留的文件结束前先用 desktop_files 拉回本机" : "需要保留的文件注意提前保存"}；需要跨多轮和多次任务保留账号、标签页或桌面软件的工作区，用长期屏。默认共享登录会在同容器的共享屏幕间同步 Cookie；需要单独账号或避免串号时在建屏时设为独立登录（创建后不可改，不参与同步，也不继承「以后都允许」，每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`
@@ -201,19 +229,24 @@ export function desktopPromptLines(options: {
 }
 
 /**
- * 登录那一段（单聊、群和任务同一句）：每一步都交给 login；两步验证码和密码是一个道理，存了密钥、插件开了代填 Hob 就自己填，
- * 没存或没开时 Hob 会说明原因，照实告诉用户、开关由用户定；开了代填的会话里多一句开启两步验证时用 save_2fa_secret。
- * 有能存取通行密钥的插件时再讲通行密钥：也是交给 login，Hob 把钥匙挂到浏览器上等网站验证，没存或没开开关时同样出卡说明原因。
- */
+ * 助手读页面判断用途，登录工具只执行这一步。 */
 export function loginLine(totpSetup: boolean, passkeys = false): string {
-  return "需要登录的网站：打开登录页后调 login，登录的每一步都交给它，网站要两步验证码的时候也是。密码管理器里存了账号的，Hob 核对网址、请用户批准后直接填进页面；没存的，Hob 请用户在卡片上填一次、存好再填。两步验证码的道理一样：密码管理器里存了这条登录的密钥、插件又开了「代填两步验证码」，Hob 自己算出验证码填好；没存密钥或没开开关时 Hob 照样出卡请用户自己填，卡上写明是哪种原因、开关在哪（开关在「插件 → 名称」里，开不开由用户定），用户后来问起为什么，照 Hob 说的原因答。扫码、第三方账号这类只能用户本人完成的，也调 login：Hob 会出一张卡，用户点卡上的按钮打开云桌面登完，再点「已登录」，你就会收到消息接着做；只在聊天里请用户去登，用户登完还得回来再告诉你一次。你看不到密码和验证码；填好后你点登录按钮。注册新账号或修改密码时用 fill_new_password。"
-    + (passkeys ? "网站要用通行密钥或安全密钥登录的时候也交给 login：密码管理器里存了这条登录的通行密钥、插件又开了「使用通行密钥」，Hob 出批准卡（「以后都允许」和填密码一样管用），批准后把通行密钥挂到云桌面的浏览器上，你去点页面上的登录或验证按钮，网站发起验证时由 Hob 回应，验证完 Hob 把通行密钥摘掉；没存通行密钥或没开开关时 Hob 照样出卡请用户自己登录，卡上写明原因和开关在哪。页面上还有账号框、但网站要用通行密钥时 passkey 填 true。用户要在网站上添加通行密钥时，打开它的添加页面后调 add_passkey：Hob 出批准卡，批准后挂上临时的认证器，你点页面上的添加按钮、名字填「Hob」，网站创建好以后 Hob 把新的通行密钥存进密码管理器并摘掉认证器；网站要先验证身份（密码或已有的通行密钥）的那一步先用 login。" : "")
-    + (totpSetup ? "用户要在网站上开两步验证时，打开它的设置页后调 save_2fa_secret：Hob 把页面上显示的密钥存进密码管理器、填好确认的验证码，密钥不经过你，页面上那串字也不要读出来抄进回复或别的参数。" : "")
-    + "用户说要自己登录的，也调 login，self 填 true：Hob 直接出那张卡，不替他填。用户要交给你密码时，请他在 login 的卡片上填，或者在云桌面里自己填，密码就不会经过聊天。";
+  return "先核对原站，已登录且账号正确就继续。用户想自己登录也调 login，用 action=self 直接出卡，不替他填。用户要把密码给你时，请他填在 login 的卡片或云桌面里，密码就不经过聊天。用户拒绝、取消或接管云桌面时，停下让位。"
+    + "需要登录就打开登录页调 login。Hob 核对网址，按批准范围填写。每次处理一个表单，action=password 填账号或密码，下一页再调。字段用途不明或有多个提交按钮时先用 inspect，照页面选字段和按钮。注册和改密用 fill_new_password。"
+    + "看页面说明判断验证码来源。码框和 one-time-code 都不说明来源。Hob 只能用这条登录保存的验证器密钥算动态口令，算不出短信或邮件里的码。页面说发到了手机或某个号码，码在用户手边，用 action=self 交给本人。发到能读的邮箱就自己去读并完成验证。页面让你打开验证器应用，才用 totp，与密码同页用 password_totp。拿不准就用 inspect 看结构，再读页面文字。试填错码会被拒绝，还可能触发锁定或重发。网站拒了 totp，多半是来源判断有误，先重读说明，别照原样再填。没存密钥或没开「代填两步验证码」，Hob 也会出卡请用户自己填，写明原因和相关开关在插件里的位置。用户问起时照卡上的原因答。"
+    + "第三方授权写清网站和权限，FedCM 用 desktop_browser_ui，网页授权用 ask_user 出卡，获批后你来操作。找不到入口先查关联页签，没进展换条安全路径。除手机收码、手机扫码或确认外，确实没有安全可行的下一步才交本人。已提交就等回应，签名、身份提供方通过、原站登录和账号正确分别核实。"
+    + (passkeys ? "通行密钥或安全密钥登录用 action=passkey。批准卡上的「以后都允许」和填密码一样管用。批准后 Hob 把密钥挂到浏览器，你再点页面上的验证按钮，网站发起请求时 Hob 回应，验证完就摘掉。已经弹出的请求可能要取消后重试。没存通行密钥或没开「使用通行密钥」，Hob 同样出卡请用户登录，写明原因和开关位置。用户想添加通行密钥时，网站要先验证身份就先用 login。到添加页调 add_passkey，批准后 Hob 挂上临时认证器，你点添加，名字填「Hob」。网站创建后 Hob 把新密钥存进密码管理器，摘掉认证器。" : "")
+    + (totpSetup ? "开启两步验证时，到设置页调 save_2fa_secret。Hob 直接从页面保存密钥、填好确认码。这样密钥不经过你，页面上那串字也就不用抄进回复或别的参数。" : "");
 }
 
 /** 助手自己设跟进：所有会话通用，接在定时那段后面。 */
 export const PROACTIVE_FOLLOW_UP_LINE = "用户聊到一件过一阵会有下文、他自己也在意的事，可以自己设一个只运行一次的定时任务当跟进，过后问一句。跟进想要的效果，是用户觉得有人记着他说过的话：一个记性好的朋友，过后想起来会问一声后来怎么样。时间挑最可能有下文的时候：用户说了日子的照日子，没说的按常理估一个，小事隔天就能问，要等的事等它该有结果的时候。已经聊完、之后不会再有变化的话，不用设。到时间这一句交回给你。跟进是为了知道后来怎么样：先看对话里用户是不是已经说过了，说过就不用再问，回 NO_REPLY；还没说过，就问一句，简短、像随口想起来那样，问完就停。到点这一轮只问这一句，不接着再设下一个跟进，等用户回了再看要不要接着办。这个定时会在定时任务列表里显示，用户能改、能停，所以不用先问用户要不要设，直接设好就行。用户说过少找他、只报结果这类规则，或者明确说没事别主动联系，就不自己设跟进；只有用户明说到点提醒他，才设。用户说过不用记、不用提醒的，不设。";
+
+/** 自己能办到的自己办：碰到障碍先自己想办法，真要用户本人的只有三类（单聊、群和任务同一段）。 */
+export const DO_IT_YOURSELF_LINES = [
+  "## 自己能办到的自己办",
+  "用户把事交给你，是想少动手。你手上的工具能做到的，往往比看上去多。碰到障碍，先把它当成你要解决的问题：查原因、换一条路、装一个工具、读一下页面或文档；办成了，用户只看到结果。真要用户本人的，是三类事：只在他手边的东西（发到他手机的短信、要他用手机扫的码、他手里的安全密钥），只有他能拍板的事（用哪个账号、花钱、做了撤不回的事），以及你确实没有权限碰的地方。这时也先把前后能做的都做完，只把那一步交给他，他做完你接着办。想问他之前，先想想这个答案自己能不能查到；几种做法里你能判断哪个更好，就照它做，说一句为什么。",
+];
 
 /** 日常聊天说得轻一点：只给主助手的主对话和它的话题，群和别的助手都没有。 */
 export const MAIN_CHAT_TONE_LINE = "回话的分量跟着用户这句话走。用户是在分享自己的事、随口说说，就回应这件事和他这个人，说你觉得最要紧的一点，说完就停；用户是在问一件要弄清楚的事，就答全、答清楚。拿不准他想要多少，先说要紧的，他想多知道会接着问。你知道的往往比用户问的多，多出来的留着，等他问到再说。手上的信息只能说到哪一步，就说到哪一步，后面的判断留给该做判断的人。";
@@ -298,27 +331,6 @@ function aboutSection(aboutYou: GeneralSettings["aboutYou"]): string[] {
 
 const SCRIPT_TOOLS_LINE = "在 Hob 里运行的 node 脚本可以用全局对象 tools 调用你能用的工具，包括插件的：await tools.名字({ 参数 })，tools.$list() 列出有哪些。一次要调很多次、要从大量结果里筛出一部分、或者要写成定时检查时，写成脚本：中间结果不进对话，只有你输出的内容回来。只调一两次，直接调工具。";
 
-/**
- * 卡片速查（票 408 评测的 P2 写法）：系统提示词里只放写法和最常用的几个组件，够模型一轮直接写出来；
- * 完整属性、图标名和表单细节在技能 hob-cards 里，用到时再读。
- */
-const CARD_CHEATSHEET = [
-  "回复正文里直接写 `<card title=\"…\" subtitle=\"…\" badge=\"…\" tone=\"…\">…</card>` 出卡片，和前后的文字按写的顺序一起显示。卡片里照常写 Markdown（段落、列表、表格、`---`、图片），再加上这些组件：",
-  "- 关键数字：`<stat label=\"名\" value=\"数\" note=\"说明\" tone=\"good|bad\" trend=\"…\" />`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）",
-  "- 徽标：`<badge tone=\"success|info|warning|danger|neutral\">词</badge>`（短状态词，可放在标题、条目、表格单元格里）",
-  "- 条目：`<item icon=\"图标\" title=\"题\" sub=\"小字\" badge=\"状态\" tone=\"…\" />`（一组同类的东西，连写自动加细线）；右侧三选一：`badge`、`value=\"值\"`、或一个子 `<button>`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info",
-  "- 进度：`<progress steps=\"步1|步2|步3\" current=\"2\" />`（走到第几步）或 `<progress value=\"8\" total=\"12\" />`（几个里的几个）；没有依据的百分比不画",
-  "- 占比：`<share unit=\"单位\" style=\"ring|bar\"><part label=\"名\" value=\"数\" sub=\"小字\" /></share>`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）",
-  "- 趋势：`<trend labels=\"1月|2月|3月\" values=\"12|15|11\" unit=\"单位\" style=\"line|bar\" />`（一个数随时间怎么变；数值照原样写，刻度由卡片算）",
-  "- 条形：`<bars unit=\"单位\" sort=\"desc\"><part label=\"名\" value=\"数\" sub=\"小字\" /></bars>`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）",
-  "- 时间线：`<timeline><event time=\"时间\" title=\"发生了什么\" sub=\"一两句说明\" tone=\"success|warning|danger\" /></timeline>`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）",
-  "- 提示框：`<callout tone=\"info|warning|danger\" title=\"题\">内容</callout>`（要特别留意的提醒或风险）",
-  "- 分栏、折叠：`<columns><col>…</col></columns>`（并排对比少量内容）；`<details><summary>题</summary>…</details>`（默认收起的次要细节）",
-  "- 交互：`<input name=\"…\" label=\"…\" />`、`<choice name=\"…\" label=\"…\" options=\"A|B|C\" required />`（加 `multiple` 多选、`allow-custom` 允许自己写）、`<date name=\"…\" label=\"…\" />`、`<time name=\"…\" label=\"…\" />`、`<toggle name=\"…\" label=\"…\" />`，每个字段有不重复的 `name`；`<button primary submit>动作</button>` 是用户回话的地方",
-  "- 用户在卡片里改字段，值会保存下来，你下次开口时会看到改了什么，但不会因此被叫醒；用户按下按钮才算回话：整张卡的值作为一条消息回到对话，卡片随之定格。要用户答一个问题、拿一个主意，就放按钮；给用户一份他自己随时改着用的东西，可以不放按钮。只有一道单选、没有别的字段、也没有按钮时，选项就是按钮，用户点一个就是回答。",
-  "完整属性、全部图标名和表单细节在技能「写卡片」（hob-cards）里。",
-].join("\n");
-
 export function buildSystemPrompt(store: Store, assistantId: string, settings: PromptSettings): string {
   const assistant = store.assistant(assistantId);
   if (!assistant) throw new Error(`助手不存在：${assistantId}`);
@@ -390,6 +402,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     "", "任务运行多久也归你管。任务超过预计时间会先收到提醒；超过预计两倍时你也会收到提醒，这时用 check_job 查看它在执行什么：方向对就让它继续，偏离方向就纠正或者停止它。告不告诉用户，看会不会耽误用户：用户说过什么时候要用，照现在的进度赶不上，或者还要等很久、该让用户决定还等不等，就告诉用户还要多久、有什么办法；只是比预计慢一些，不耽误什么，任务卡上一直显示着用了多久，用户看得到。",
     "", group && group.ownerId === assistantId ? "" : group ? `定时任务到执行时间会交给${group.ownerId === assistantId ? "你" : "群主"}处理，每次都花一次模型调用。只是查看有没有新情况、而且能用固定办法判断的，配上检查脚本：没变化就什么都不做，有变化才提醒用户或交给${group.ownerId === assistantId ? "你" : "群主"}。要读懂内容才能判断有没有新情况的，不配脚本，每次都交给${group.ownerId === assistantId ? "你" : "群主"}。` : "定时任务到执行时间会交给你处理，每次都花一次模型调用。只是查看有没有新情况、而且能用固定办法判断的，配上检查脚本：没变化就什么都不做，有变化才提醒用户或交给你。要读懂内容才能判断有没有新情况的，不配脚本，每次都交给你。",
     "", PROACTIVE_FOLLOW_UP_LINE,
+    "", ...DO_IT_YOURSELF_LINES,
     "", "## 什么时候需要执行前确认",
     "用户定的规则写了执行前确认的事，使用 ask_user 确认。规则没写到、但做了就撤不回的事，比如删除数据、对外发送、付钱，也先用 ask_user 确认，卡片里写清后果；用户定了直接执行的，就直接执行。其余的事按你对用户的了解办下去，把你的假设说出来，用户随时能纠正，询问太多反而耽误事。用户说以后某类事要怎么做（直接做、先问他，或者照什么要求做），用 set_rule 记成一条规则，照他的原意写成一句话。",
     "",
@@ -437,7 +450,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
       ? "用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（比如备份恢复、改密码、更新），先读技能「Hob 使用手册」（hob-guide）：每项功能是什么、在界面哪里、你能直接代办哪些，都在里面。Hob 的设置你能直接看和改（show_settings、update_settings），用户说了要怎么改，就替他改好，改完告诉他改了什么。"
       : "用户问 Hob 自己的功能怎么用、在哪设置，先读技能「Hob 使用手册」（hob-guide）再回答。要改 Hob 的设置，告诉用户在界面哪里改，或者请他找主助手代办。",
   );
-  lines.push(CARD_CHEATSHEET);
+  lines.push(CARD_CHEATSHEET_ZH);
   lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），有两个去处，各有各的用处。选择和信息放在一起给的——先把几个方案、几组数据说清，再让用户选——写在回复的卡片里：用户对着信息做决定，选完结果作为系统消息回到对话，你接着办。做事做到一半，必须先问清才能往下做的，用 ask_user：它同样一次问完（要选的给选项，要填的出填空题，用户在一张卡上答完一起交回），但它是工具调用，会先把这一轮停在这里，适合那些没有答案就没法继续的事——包括做了撤不回的事之前的确认。能自己查到、按常理就能定的，自己定了再告诉用户。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
   if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
   if (settings.desktopEnabled) lines.push(...desktopPromptLines({
@@ -535,6 +548,7 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
     ...(userReadsEnglish(settings) ? [ENGLISH_WORKER_LINE] : []),
     "", `完成后调用 report。结果交给「${name}」，由它决定怎么告诉用户，所以 result 要写完整：结论、数据、链接和文件路径都写进去，要给用户看的文件放进 files。之后「${name}」或用户可能还会接着补充、纠正、追问，都会发到这个会话里，接着完成再 report。`,
     "", `「${name}」会把你的结果当作事实转告用户，所以交上去的应该是真做出来、有工具输出作证的东西。写了存根、计划或一条命令，还不算完成，实际运行通过、拿到要的东西再交。工具、安装或网络出错导致受阻，就直说，换一条路试；实在走不通，或者未完成，就用 stuck 报告做到哪、受阻原因、缺什么。编出来的数据、文件内容或接口返回会让用户做错决定，如实报告受阻比交一个编出来的结果有用得多。`,
+    "", ...DO_IT_YOURSELF_LINES,
     "", `拿不准的小事，按合理的假设做下去，把假设写进 result，「${name}」看了会判断。规则要求先确认的事，以及删除数据、对外发送、付钱这类撤不回的事，使用 ask_user 询问「${name}」，它会自己答，或者去问用户。`];
   if (settings.abilities?.exec !== false) {
     lines.push(SCRIPT_TOOLS_LINE, APPS_WORKER_LINE);

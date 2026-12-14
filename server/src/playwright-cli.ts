@@ -31,8 +31,12 @@ const command = process.argv[2];
 const metadataOnly = ["--version", "-v", "--help", "-h"].includes(command);
 const endpoint = process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT;
 const headers = process.env.PLAYWRIGHT_MCP_CDP_HEADERS;
-if (process.env.HOB_PLAYWRIGHT_CACHE_HOME) process.env.XDG_CACHE_HOME = process.env.HOB_PLAYWRIGHT_CACHE_HOME;
-delete process.env.PWTEST_DAEMON_SESSION_DIR;
+// Playwright ignores XDG_CACHE_HOME on macOS. Keep discovery and cleanup in this session's registry.
+const cacheDir = process.env.HOB_PLAYWRIGHT_CACHE_HOME;
+if (cacheDir) {
+  process.env.XDG_CACHE_HOME = cacheDir;
+  process.env.PWTEST_DAEMON_SESSION_DIR = (await import("node:path")).join(cacheDir, "ms-playwright", "daemon");
+} else delete process.env.PWTEST_DAEMON_SESSION_DIR;
 if (!metadataOnly && (!endpoint || !headers)) {
   console.error("云桌面没有开启。");
   process.exit(1);
@@ -173,12 +177,13 @@ if (exitCode !== undefined) exit(exitCode);
 
 /** Close only this Hob session's CLI daemons, including named sessions from other working directories. */
 export async function closePlaywrightSessions(cacheDir: string): Promise<void> {
-  if (existsSync(join(cacheDir, "ms-playwright", "daemon"))) {
+  const daemonDir = join(cacheDir, "ms-playwright", "daemon");
+  if (existsSync(daemonDir)) {
     const registry = join(PLAYWRIGHT_CLI_DIR, "registry.js");
     const session = join(PLAYWRIGHT_CLI_DIR, "session.js");
     const source = `const { Registry } = require(${JSON.stringify(registry)}); const { Session } = require(${JSON.stringify(session)}); (async () => { for (const entries of (await Registry.load()).entryMap().values()) for (const entry of entries) await new Session(entry).stop(); })().catch(error => { console.error(error); process.exitCode = 1; });`;
-    const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cacheDir };
-    for (const key of ["HOB_DESKTOP_TOKEN", "HOB_DESKTOP_TOKEN_FILE", "HOB_DESKTOP_URL", "PWTEST_DAEMON_SESSION_DIR"]) delete env[key];
+    const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cacheDir, PWTEST_DAEMON_SESSION_DIR: daemonDir };
+    for (const key of ["HOB_DESKTOP_TOKEN", "HOB_DESKTOP_TOKEN_FILE", "HOB_DESKTOP_URL"]) delete env[key];
     await new Promise<void>((resolve, reject) => {
       const child = spawn(process.execPath, ["-e", source], { env, stdio: ["ignore", "ignore", "pipe"] });
       let error = "";

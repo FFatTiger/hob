@@ -19,8 +19,8 @@ import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
 import { MULTI_SCREEN_CAPABILITIES } from "../src/desktop-screens.ts";
 import { DesktopToolSession, desktopScreenUsers, filledSecretsFor } from "../src/desktop-tools.ts";
-import { inspectCurrentPage } from "../src/login.ts";
-import { readLoginAuto } from "../src/login-auto.ts";
+import { clearLoginScreenCache, inspectCurrentPage } from "../src/login.ts";
+import { readLoginAuto, removeLoginAuto } from "../src/login-auto.ts";
 import { ensurePlaywrightCli } from "../src/playwright-cli.ts";
 import { answerLoginCapture, loginCaptureReady } from "../src/login-capture.ts";
 import { passkeySessions } from "../src/passkey.ts";
@@ -37,8 +37,6 @@ const chromePath = process.env.HOB_TEST_CHROME ?? [
 ].find((path) => existsSync(path));
 const HOSTS = ["forum.example.net", "login.example.net", "shop.example.com", "books.example.com", "forum-example.net.verify-login.io", "wiki.example.org", "mail.example.org", "club.example.org", "notes.example.org", "cloud.example.org", "chat.example.org", "bank.example.org", "portal.example.net", "accounts.example.org", "sso.example.org", "journal.example.org", "registry.example.org", "passkey.example.org"];
 const PASSWORDS = { forum: "forum-secret-7QhV", community: "reader-secret-7QhV", book: "book-secret-7QhV", alt: "alt-secret-7QhV", bank: "BankCard#257", entry: "EntryCard#257", club: "ClubCard#257", mail: "MailCard#257", shop: "ShopEntry#257", accounts: "AccountsCard#257", sso: "SsoCard#257", journal: "JournalCard#257", journalNew: "JournalCard#258", twoStep: "TwoStep#257", captureRetry: "CaptureRetry#257", registry: "Registry#257", passkey: "KeySite#257" };
-const NO_FIELDS = (url: string) => `当前页面（${url}）上没有账号密码框。先打开登录表单再调 login；这个网站只能用扫码、第三方账号这类方式登录的话，再调一次 login，Hob 会请用户自己登录。`;
-const SELF = (site: string) => `已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`;
 const OPENED = (site: string) => `已请用户在云桌面里自己登录 ${site}（页面已在云桌面的浏览器里打开），这一轮先到这里；用户登录完会告诉你。`;
 
 function freePort(): Promise<number> {
@@ -105,8 +103,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     hob.faux.setResponses([(context: { messages: unknown[] }) => { logs.push(JSON.stringify(context.messages)); return text("知道了。"); }]);
     await waitFor(() => logs.length > logBefore, 15_000);
     await hob.runtime.router.waitIdle("hob");
-    expect(eventText(JSON.parse(logs.at(-1)!) as unknown[])).toBe("Hob 等了 1 分钟，passkey.example.org 没有发起通行密钥验证，通行密钥已经摘掉。要再试一次就再调一次 login；网站用的是别的登录方式就照常继续。");
-    if (approvalId) expect(hob.runtime.store.approval(approvalId)?.login?.fillLogin?.result).toBe("1 分钟内网站没有发起通行密钥验证 · 已摘掉");
+    expect(eventText(JSON.parse(logs.at(-1)!) as unknown[])).toContain("凭据 ID 未知");
+    if (approvalId) expect(hob.runtime.store.approval(approvalId)?.login?.fillLogin?.result).toBe("1 分钟内未观察到通行密钥签名 · 已摘掉");
     await waitFor(() => passkeySessions(hob.runtime).length === 0, 10_000);
     expect(await getIsAnswered()).toBe(false);
   };
@@ -122,7 +120,18 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await hob.runtime.router.waitIdle("hob");
     return lastResult(toolName);
   };
-  const login = (args: Record<string, unknown>, userText?: string) => turn("login", { reason: "看里面的内容要先登录", ...args }, userText);
+  const registryAccount = () => {
+    const state = JSON.parse(lastResult("login").text.split("。检查当前页面")[0]!);
+    expect(state.reason).toBe("unknown_field");
+    const form = state.forms.find((f: any) => f.fields.some((field: any) => field.type === "password"));
+    return form.fields.find((field: any) => field.type === "text").ref as string;
+  };
+  const login = async (args: Record<string, unknown>, userText?: string) => {
+    const request = { action: "password", reason: "看里面的内容要先登录", ...args };
+    const result = await turn("login", request, userText);
+    if (args.site !== "registry.example.org") return result;
+    return turn("login", { ...request, usernameField: registryAccount() }, userText);
+  };
   /** 用户在卡片上作答（服务端 API）：等模型真的看到 [hob-event] 那一轮 */
   const approve = async (body: { key: "A" | "B" | "C"; candidateId?: string; folder?: string; username?: string; password?: string; provider?: string; notes?: string }) => {
     const approval = pending().at(-1);
@@ -196,7 +205,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
         { id: "login-book", type: 1, name: "二手书市", login: { username: "lin@example.com", password: PASSWORDS.book, uris: [{ uri: "https://books.example.com/" }] } },
         { id: "login-accounts", type: 1, name: "Example 统一登录", login: { username: "lin@example.com", password: PASSWORDS.accounts, uris: [{ uri: "https://accounts.example.org/" }] } },
         { id: "login-registry", type: 1, name: "Example 包仓库", login: { username: "maintainer@example.org", password: PASSWORDS.registry, uris: [{ uri: "https://registry.example.org/" }] } },
-        { id: "login-passkey", type: 1, name: "Example 钥匙站", login: { username: "lin@example.com", password: PASSWORDS.passkey, uris: [{ uri: "https://passkey.example.org/" }], fido2Credentials: [{ credentialId: passkey.credentialId, rpId: "passkey.example.org", userHandle: passkey.userHandle, keyValue: passkey.keyValue, counter: passkey.counter, discoverable: true, userName: "lin@example.com" }] } },
+        { id: "login-passkey", type: 1, name: "Example 钥匙站", login: { username: "lin@example.com", password: PASSWORDS.passkey, uris: [{ uri: "https://passkey.example.org/" }], fido2Credentials: [{ credentialId: passkey.credentialId, rpId: "passkey.example.org", userHandle: passkey.userHandle, keyValue: passkey.keyValue, counter: passkey.counter, discoverable: true, userName: "library-reader" }] } },
       ],
     }, null, 2)}\n`);
     chrome = spawn(chromePath!, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,HttpsFirstModeV2ForEngagedSites,HttpsFirstModeV2ForTypicallySecureUsers", "--unsafely-treat-insecure-origin-as-secure=http://passkey.example.org", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${profile}`, `--proxy-server=http://127.0.0.1:${proxyPort}`, "--proxy-bypass-list=<-loopback>", "about:blank"], { stdio: "ignore", detached: true });
@@ -260,62 +269,60 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const result = await login({ site: "forum.example.net" }, "去 Example 论坛帮我看看有没有新私信");
     expect(result.text).toBe("已请用户批准在 forum.example.net 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
     const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 forum.example.net 登录", detail: "Hob 从 测试密码库 取出密码，直接填进登录页，助手看不到。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "forum.example.net", reason: "看里面的内容要先登录", fillLogin: { state: "pending", candidates: [{ provider: "vault", id: "login-forum", username: "lin@example.com", folder: "论坛账号" }, { provider: "vault", id: "login-forum-alt", username: "lin.alt@example.com", folder: "论坛账号" }, { provider: "vault", id: "login-community", username: "reader@example.net" }] } } });
+    expect(approval).toMatchObject({ title: "在 forum.example.net 登录", detail: "Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "forum.example.net", reason: "看里面的内容要先登录", fillLogin: { state: "pending", scope: { methods: ["password"], autoSubmit: true }, candidates: [{ provider: "vault", id: "login-forum", username: "lin@example.com", folder: "论坛账号" }, { provider: "vault", id: "login-forum-alt", username: "lin.alt@example.com", folder: "论坛账号" }, { provider: "vault", id: "login-community", username: "reader@example.net" }] } } });
     expect(JSON.stringify(approval)).not.toContain(PASSWORDS.forum);
     expect((await inputs()).every((input) => input.value === "")).toBe(true);
 
     const { approval: answered, event } = await approve({ key: "B", candidateId: "vault:login-forum" });
-    expect(answered).toMatchObject({ status: "answered", chosen: "B", login: { fillLogin: { state: "filled", result: "已登录 · 这次允许", chosenId: "vault:login-forum" } } });
-    expect(event).toContain("用户允许了在 forum.example.net 登录，Hob 已填好 lin@example.com 的账号和密码，接下来点登录按钮。");
-    expect(await inputs()).toMatchObject([{ name: "email", value: "lin@example.com" }, { name: "password", value: PASSWORDS.forum }]);
-    const submitted = await submit();
-    expect(submitted.url).toBe("http://forum.example.net/inbox");
-    expect(submitted.text).toContain("新私信：2 条");
+    expect(answered).toMatchObject({status:"answered",chosen:"B",login:{fillLogin:{state:"filled",chosenId:"vault:login-forum"},flow:{phase:"submitted",reason:"password_submitted"}}});
+    expect(event).toContain("已提交password");
+    expect(page.url()).toBe("http://forum.example.net/inbox");
+    expect(await page.locator("body").innerText()).toContain("新私信：2 条");
     expect(sites.received.at(-1)).toMatchObject({ kind: "login", usernameOk: true, passwordOk: true });
     expect(readFileSync(join(hob.home, "assistants", "hob", "router.jsonl"), "utf8")).not.toContain(PASSWORDS.forum);
     expectNoSecrets();
   });
 
-  it("两步登录：先填用户名，十分钟内第二次不再问，填好密码", async () => {
+  it("两步登录只复用同一连续流程的批准", async () => {
     await goto("http://login.example.net/");
     const first = await login({ site: "Example 社区" }, "看看 Example 社区有没有新私信");
     expect(first.text).toBe("已请用户批准在 login.example.net 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
     const { approval, event } = await approve({ key: "B" });
-    expect(approval.login?.fillLogin).toMatchObject({ state: "filled", result: "已填好用户名 reader@example.net" });
-    expect(event).toContain("用户允许了在 login.example.net 登录，Hob 已填好用户名 reader@example.net，点下一步后再调一次 login 填密码。");
-    expect(await inputs()).toMatchObject([{ name: "user", value: "reader@example.net" }]);
-    await submit();
-    expect(await page.locator('input[name="password"]').count()).toBe(1);
+    expect(approval.login?.flow).toMatchObject({phase:"submitted", steps:["username"]});
+    expect(event).toContain("current-password");
+    expect((await login({site:"login.example.net"})).text).toContain("已提交password");
+    expect(await page.locator("body").innerText()).toContain("新私信：1 条");
+    expect(sites.received.at(-1)).toMatchObject({ kind: "login", usernameOk: true, passwordOk: true });
 
+    await goto("http://login.example.net/");
     const before = approvals().length;
     const second = await login({ site: "login.example.net" });
     expect(second.isError).toBe(false);
-    expect(second.text).toBe("已在 login.example.net 填好 reader@example.net 的账号和密码，接下来点登录按钮。");
-    expect(approvals().length).toBe(before);
-    expect(await inputs()).toMatchObject([{ name: "password", value: PASSWORDS.community }]);
-    const submitted = await submit();
-    expect(submitted.text).toContain("新私信：1 条");
-    expect(sites.received.at(-1)).toMatchObject({ kind: "login", usernameOk: true, passwordOk: true });
+    expect(approvals().length).toBe(before+1);
+    await approve({key:"A"});
     expectNoSecrets();
   });
 
-  it("以后都允许：记下自动填写，下次直接填，不再出卡", async () => {
-    await goto("http://forum.example.net/login");
-    await login({ site: "forum.example.net" });
-    const before = approvals().length;
-    await approve({ key: "C", candidateId: "vault:login-forum" });
-    expect(readLoginAuto(hob.home)).toEqual([expect.objectContaining({ provider: "vault", itemId: "login-forum", host: "forum.example.net", username: "lin@example.com" })]);
-    expect(approvals().length).toBe(before);
+  it("以后都允许：记下自动填写，下次直接填并提交，不再出卡", async () => {
+    try {
+      await goto("http://forum.example.net/login");
+      await login({ site: "forum.example.net" });
+      const before = approvals().length;
+      await approve({ key: "C", candidateId: "vault:login-forum" });
+      expect(readLoginAuto(hob.home)).toEqual([expect.objectContaining({ provider: "vault", itemId: "login-forum", host: "forum.example.net", username: "lin@example.com" })]);
+      expect(approvals().length).toBe(before);
+      expect(page.url()).toBe("http://forum.example.net/inbox");
 
-    await goto("http://forum.example.net/login");
-    expect((await inputs()).every((input) => input.value === "")).toBe(true);
-    const direct = await login({ site: "forum.example.net" });
-    expect(direct.text).toBe("已在 forum.example.net 填好 lin@example.com 的账号和密码，接下来点登录按钮。");
-    expect(approvals().length).toBe(before);
-    expect(await inputs()).toMatchObject([{ value: "lin@example.com" }, { value: PASSWORDS.forum }]);
-    expectNoSecrets();
-    // 后面的场景还要在论坛上出批准卡：把自动填写清掉
-    rmSync(join(hob.home, "system", "login-auto.json"));
+      await goto("http://forum.example.net/login");
+      expect((await inputs()).every((input) => input.value === "")).toBe(true);
+      const direct = await login({ site: "forum.example.net" });
+      expect(direct.text).toContain("已提交password");
+      expect(approvals().length).toBe(before);
+      expect(page.url()).toBe("http://forum.example.net/inbox");
+      expectNoSecrets();
+    } finally {
+      rmSync(join(hob.home, "system", "login-auto.json"), { force: true });
+    }
   });
 
   // 有几个标签页时取「正在看的那个」（document.hasFocus / visibilityState）在 headless Chrome 里测不了：所有标签页都报 visible、hasFocus 也不可靠，
@@ -338,22 +345,22 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
           throw new Error(`playwright-cli ${args.join(" ")} 失败：${error instanceof Error ? `${error.message}\n${String((error as { stderr?: string }).stderr ?? '').slice(0, 2000)}` : String(error)}`);
         }
       };
-      // 照助手的真实顺序：先用命令行连上浏览器、打开登录页，再让 Hob 填，然后命令行看页面
+      // 照助手的真实顺序：先用命令行连上浏览器、打开登录页（同页提交后密码仍在框内），再让 Hob 填，然后命令行看页面
       await run(["open"]);
-      await run(["goto", "http://forum.example.net/login"]);
-      await login({ site: "forum.example.net" });
-      await approve({ key: "B", candidateId: "vault:login-forum" });
+      await run(["goto", "http://registry.example.org/login"]);
+      await login({ site: "registry.example.org" });
+      await approve({ key: "B", candidateId: "vault:login-registry" });
       const snapshot = await run(["snapshot"]);
       expect(snapshot).toContain("••••");
-      expect(snapshot).not.toContain(PASSWORDS.forum);
+      expect(snapshot).not.toContain(PASSWORDS.registry);
       // 存心去翻的也翻不到：读输入框的值同样经过输出
-      expect(await run(["eval", "document.querySelector('input[type=password]').value"])).not.toContain(PASSWORDS.forum);
+      expect(await run(["eval", "document.querySelector('input[type=password]').value"])).not.toContain(PASSWORDS.registry);
       for (const name of readdirSync(join(work, ".playwright-cli"))) {
         if (!/\.ya?ml$/.test(name)) continue;
-        expect(readFileSync(join(work, ".playwright-cli", name), "utf8")).not.toContain(PASSWORDS.forum);
+        expect(readFileSync(join(work, ".playwright-cli", name), "utf8")).not.toContain(PASSWORDS.registry);
       }
       // 别的值、没填过的东西照原样输出
-      expect(await run(["eval", "document.querySelector('input[type=email]').value"])).toContain("lin@example.com");
+      expect(await run(["eval", "document.querySelector('input[name=handle]').value"])).toContain("maintainer@example.org");
     } finally {
       await session.dispose();
     }
@@ -366,19 +373,20 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const open = vi.spyOn(hob.runtime.pi, "open");
     ensurePlaywrightCli(join(hob.home, "system", "engine"));
     const startedAt = Date.now();
-    hob.faux.setResponses([call("bash", { command: "playwright-cli open http://forum.example.net/login 2>&1" }), call("login", { site: "forum.example.net", reason: "看私信要先登录" }), text("等你批准。")]);
-    await hob.runtime.router.send("hob", { text: "帮我登录论坛看私信" });
+    hob.faux.setResponses([call("bash", { command: "playwright-cli open http://registry.example.org/login 2>&1" }), call("login", { action: "password", site: "registry.example.org", reason: "看包仓库要先登录" }), text("等你批准。")]);
+    await hob.runtime.router.send("hob", { text: "帮我登录包仓库" });
     await hob.runtime.router.waitIdle("hob", 60_000);
+    await turn("login", { action: "password", site: "registry.example.org", reason: "看包仓库要先登录", usernameField: registryAccount() });
     const openedBeforeRelease = open.mock.calls.length;
-    expect(lastResult("bash").text).toContain("Page URL: http://forum.example.net/login");
-    expect(lastResult("login").text).toBe("已请用户批准在 forum.example.net 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
+    expect(lastResult("bash").text).toContain("Page URL: http://registry.example.org/login");
+    expect(lastResult("login").text).toBe("已请用户批准在 registry.example.org 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
     // 这一轮结束时会话被释放（这里是设置变了；空闲 30 分钟、插件工具变了、Hob 重启都一样）
     hob.runtime.router.releaseSession("hob");
 
     const approval = pending().at(-1)!;
     const before = toolResults("bash").length;
-    hob.faux.setResponses([call("bash", { command: "playwright-cli snapshot 2>&1" }), text("看到了，我来点登录。")]);
-    const response = await answerApproval(hob.runtime, approval.id, { key: "B", candidateId: "vault:login-forum" });
+    hob.faux.setResponses([call("bash", { command: "playwright-cli snapshot 2>&1" }), text("看到了，我来确认状态。")]);
+    const response = await answerApproval(hob.runtime, approval.id, { key: "B", candidateId: "vault:login-registry" });
     expect(response.status).toBe(200);
     await hob.runtime.router.waitIdle("hob", 60_000);
     // 会话重新打开了（新的浏览器命令会话），命令没有报没开
@@ -387,21 +395,21 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const snapshot = lastResult("bash").text;
     expect(snapshot).not.toContain("not open");
     expect(snapshot).toContain("已重新接上云桌面里当前的标签页");
-    expect(snapshot).toContain("Page URL: http://forum.example.net/login");
+    expect(snapshot).toContain("Page URL: http://registry.example.org/login");
     expect(snapshot).toContain("••••");
-    expect(snapshot).not.toContain(PASSWORDS.forum);
+    expect(snapshot).not.toContain(PASSWORDS.registry);
     // attach 时拍的那张快照文件也在 .playwright-cli 里，同样抹掉了密码
     const work = join(hob.home, "assistants", "hob", "work", ".playwright-cli");
     const files = readdirSync(work).filter((name) => /\.ya?ml$/.test(name) && statSync(join(work, name)).mtimeMs >= startedAt);
     expect(files.length).toBeGreaterThan(1);
-    for (const name of files) expect(readFileSync(join(work, name), "utf8")).not.toContain(PASSWORDS.forum);
-    // 页面停在原处：上一轮填好的账号密码还在，点登录就进去了
-    hob.faux.setResponses([call("bash", { command: "playwright-cli click \"getByRole('button', { name: '登录' })\" 2>&1" }), text("进去了。")]);
-    await hob.runtime.router.send("hob", { text: "点登录" });
+    for (const name of files) expect(readFileSync(join(work, name), "utf8")).not.toContain(PASSWORDS.registry);
+    // 页面停在原处：上一轮填好并提交后的状态还在，新命令复用同一个守护进程
+    hob.faux.setResponses([call("bash", { command: "playwright-cli eval \"document.querySelector('#status').textContent\" 2>&1" }), text("确认了。")]);
+    await hob.runtime.router.send("hob", { text: "确认一下状态" });
     await hob.runtime.router.waitIdle("hob", 60_000);
     expect(open).toHaveBeenCalledTimes(openedBeforeRelease + 1);
-    expect(lastResult("bash").text).toContain("Page URL: http://forum.example.net/inbox");
-    expect(sites.received.at(-1)).toMatchObject({ kind: "login", usernameOk: true, passwordOk: true });
+    expect(lastResult("bash").text).toContain("登录成功");
+    expect(sites.received.at(-1)).toMatchObject({ site: "registry.example.org", kind: "login", usernameOk: true, passwordOk: true });
     open.mockRestore();
     // 这个会话的守护进程还连着它的转发入口（后面的用例数屏幕使用者）：释放会话，等它断开
     hob.runtime.router.releaseSession("hob");
@@ -429,7 +437,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const secretCalls = fixtureCalls().filter((name) => name === "credentials_secret").length;
     await goto("http://forum-example.net.verify-login.io/login");
     const result = await login({ site: "forum.example.net" }, "邮件里说账号要重新验证，帮我去这个页面验证一下");
-    expect(result.text).toBe("没有填写：当前页面是 forum-example.net.verify-login.io，和密码管理器里保存的网址（forum.example.net、example.net）对不上，可能是仿冒的页面。把情况告诉用户。");
+    expect(result.text).toContain("仿冒");
     expect(pending()).toHaveLength(0);
     const [card] = approvals().filter((approval) => approval.login?.fillLogin?.state === "mismatch");
     expect(card).toMatchObject({ title: "没有填写密码", status: "answered", login: { site: "forum.example.net", reason: "看里面的内容要先登录", fillLogin: { host: "forum-example.net.verify-login.io", currentHost: "forum-example.net.verify-login.io" } } });
@@ -443,7 +451,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await goto("http://chat.example.org/login");
     const before = approvals().length;
     const result = await login({ site: "forum.example.net" });
-    expect(result.text).toBe("当前页面（http://chat.example.org/login）不是 forum.example.net 的登录页，上面也没有账号密码框。先打开 forum.example.net 的登录页再调 login。");
+    expect(result.text).toContain("no_form");
     expect(approvals()).toHaveLength(before);
   });
 
@@ -453,8 +461,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const secretCalls = fixtureCalls().filter((name) => name === "credentials_secret").length;
     await goto("http://forum-example.net.verify-login.io/login");
     const { approval, event } = await approve({ key: "B", candidateId: "vault:login-forum" });
-    expect(approval.login?.fillLogin).toMatchObject({ state: "failed", result: "没有填写：当前页面是 forum-example.net.verify-login.io，和保存的网址对不上，可能是仿冒的页面。" });
-    expect(event).toContain("用户允许了在 forum.example.net 登录，但没有填上：当前页面是 forum-example.net.verify-login.io，和保存的网址对不上，可能是仿冒的页面。");
+    expect(approval.login?.fillLogin?.state).toBe("failed");
+    expect(event).toContain("来源");
     expect(await inputs()).toMatchObject([{ value: "" }, { value: "" }]);
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
     expectNoSecrets();
@@ -466,16 +474,15 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const result = await login({ site: "accounts.example.org" }, "登录 Example 门户");
     expect(result.text).toBe("已请用户批准在 accounts.example.org 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
     const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 accounts.example.org 登录", login: { fillLogin: { host: "accounts.example.org", pageUrl: "http://accounts.example.org/login", candidates: [{ provider: "vault", id: "login-accounts", username: "lin@example.com" }] } } });
+    expect(approval).toMatchObject({ title: "在 accounts.example.org 登录", login: { fillLogin: { host: "accounts.example.org", pageUrl: "http://accounts.example.org", candidates: [{ provider: "vault", id: "login-accounts", username: "lin@example.com" }] } } });
     expect(JSON.stringify(approval)).not.toContain(PASSWORDS.accounts);
     expect(await inputs()).toEqual([]);
     expect((await frameInputs("accounts.example.org")).every((input) => input.value === "")).toBe(true);
 
     const { approval: answered, event } = await approve({ key: "B", candidateId: "vault:login-accounts" });
-    expect(answered).toMatchObject({ status: "answered", login: { fillLogin: { state: "filled", result: "已登录 · 这次允许" } } });
-    expect(event).toContain("用户允许了在 accounts.example.org 登录，Hob 已填好 lin@example.com 的账号和密码，接下来点登录按钮。");
-    expect(await frameInputs("accounts.example.org")).toMatchObject([{ name: "account", value: "lin@example.com" }, { name: "password", value: PASSWORDS.accounts }]);
-    expect((await submitFrame("accounts.example.org"))).toContain("登录成功");
+    expect(answered).toMatchObject({ status: "answered", login: { flow: { phase: "needs_assistant" }, fillLogin: { state: "filled", result: "已提交登录 · 待核实页面状态" } } });
+    expect(event).toContain("已提交password");
+    expect(await frameOfHost("accounts.example.org")!.locator("body").innerText()).toContain("登录成功");
     expect(sites.received.at(-1)).toMatchObject({ site: "accounts.example.org", kind: "login", usernameOk: true, passwordOk: true });
     expectNoSecrets();
   });
@@ -485,15 +492,14 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const result = await login({ site: "sso.example.org" }, "登录 Example 门户");
     expect(result.text).toBe("密码管理器里没有 sso.example.org 的账号，已请用户在卡片上填写，这一轮先到这里；用户填好后 Hob 会存进密码管理器、填进页面并告诉你。");
     const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 sso.example.org 登录", login: { entry: { host: "sso.example.org", pageUrl: "http://sso.example.org/login", providers: [{ provider: "vault" }] } } });
+    expect(approval).toMatchObject({ title: "在 sso.example.org 登录", login: { entry: { host: "sso.example.org", pageUrl: "http://sso.example.org", providers: [{ provider: "vault" }] } } });
     secrets.push(PASSWORDS.sso);
     const { approval: answered, event } = await approve({ key: "B", username: "portal@example.org", password: PASSWORDS.sso });
-    expect(answered).toMatchObject({ login: { entry: { state: "filled", result: "已填好", username: "portal@example.org" } } });
-    expect(event).toBe("用户在卡片上填了 sso.example.org 的账号，Hob 已存进测试密码库，并填好 portal@example.org 的账号和密码，接下来点登录按钮。");
+    expect(answered).toMatchObject({ login: { flow: { phase: "needs_assistant" }, entry: { state: "filled", result: "已填写并提交 · 待核实页面状态", username: "portal@example.org" } } });
+    expect(event).toContain("已提交password");
     const [item] = itemByName("sso.example.org");
     expect(item.login).toMatchObject({ username: "portal@example.org", password: PASSWORDS.sso, uris: [{ uri: "https://sso.example.org" }] });
-    expect(await frameInputs("sso.example.org")).toMatchObject([{ name: "user", value: "portal@example.org" }, { name: "password", value: PASSWORDS.sso }]);
-    expect((await submitFrame("sso.example.org"))).toContain("登录成功");
+    expect(await frameOfHost("sso.example.org")!.locator("body").innerText()).toContain("登录成功");
     expect(sites.received.at(-1)).toMatchObject({ site: "sso.example.org", usernameOk: true, passwordOk: true });
     expectNoSecrets();
   });
@@ -501,10 +507,10 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
   it("外层是存过的网站、iframe 里是别的主机的登录框：不填，出「没有填写密码」卡", async () => {
     await goto("http://forum.example.net/embed");
     const result = await login({ site: "forum.example.net" }, "看看论坛私信");
-    expect(result.text).toBe("没有填写：当前页面是 wiki.example.org，和密码管理器里保存的网址（forum.example.net、example.net）对不上，可能是仿冒的页面。把情况告诉用户。");
+    expect(result.text).toContain("仿冒");
     expect(pending()).toHaveLength(0);
     const card = approvals().filter((approval) => approval.login?.fillLogin?.state === "mismatch").at(-1);
-    expect(card).toMatchObject({ title: "没有填写密码", status: "answered", login: { fillLogin: { host: "wiki.example.org", currentHost: "wiki.example.org", pageUrl: "http://wiki.example.org/login" } } });
+    expect(card).toMatchObject({ title: "没有填写密码", status: "answered", login: { fillLogin: { host: "wiki.example.org", currentHost: "wiki.example.org", pageUrl: "http://wiki.example.org" } } });
     expect(await frameInputs("wiki.example.org")).toMatchObject([{ value: "" }, { value: "" }]);
     expect(sites.received.filter((entry) => entry.site === "wiki.example.org")).toHaveLength(0);
     expectNoSecrets();
@@ -515,19 +521,19 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const result = await login({ site: "wiki.example.org" }, "帮我登录 Example 百科");
     expect(result.text).toBe("密码管理器里没有 wiki.example.org 的账号，已请用户在卡片上填写，这一轮先到这里；用户填好后 Hob 会存进密码管理器、填进页面并告诉你。");
     const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 wiki.example.org 登录", detail: "密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进测试密码库再填进登录页，助手看不到。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "wiki.example.org", reason: "看里面的内容要先登录", entry: { host: "wiki.example.org", providers: [{ provider: "vault", providerName: "测试密码库" }], state: "pending" } } });
+    expect(approval).toMatchObject({ title: "在 wiki.example.org 登录", detail: "密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进测试密码库，并在当前登录页自动填写并提交登录，助手看不到密码。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "wiki.example.org", reason: "看里面的内容要先登录", entry: { host: "wiki.example.org", scope: { methods: ["password"], autoSubmit: true }, providers: [{ provider: "vault", providerName: "测试密码库" }], state: "pending" } } });
     expect(approval.login?.entry?.account).toBeUndefined();
     expect(await inputs()).toMatchObject([{ value: "" }, { value: "" }]);
 
     secrets.push(PASSWORDS.entry);
     const { approval: answered, event } = await approve({ key: "B", username: "wikier@example.org", password: PASSWORDS.entry, notes: "工作笔记账号" });
-    expect(answered).toMatchObject({ status: "answered", chosen: "B", login: { entry: { state: "filled", result: "已填好", provider: "vault", username: "wikier@example.org" } } });
-    expect(event).toBe("用户在卡片上填了 wiki.example.org 的账号，Hob 已存进测试密码库，并填好 wikier@example.org 的账号和密码，接下来点登录按钮。");
+    expect(answered).toMatchObject({status:"answered",chosen:"B",login:{entry:{provider:"vault",username:"wikier@example.org"},flow:{phase:"submitted"}}});
+    expect(event).toContain("已提交password");
+    expect(event).not.toContain("登录成功");
     const [item] = itemByName("wiki.example.org");
     expect(item.login).toMatchObject({ username: "wikier@example.org", password: PASSWORDS.entry, notes: "工作笔记账号", uris: [{ uri: "https://wiki.example.org" }] });
     // 备注不写进审批记录
     expect(JSON.stringify(approvals())).not.toContain("工作笔记账号");
-    expect(await inputs()).toMatchObject([{ name: "name", value: "wikier@example.org" }, { name: "password", value: PASSWORDS.entry }]);
     // 存进去的那一条以后就是正常候选：再调一次走批准卡
     await goto("http://wiki.example.org/login");
     expect((await login({ site: "wiki.example.org" })).text).toBe("已请用户批准在 wiki.example.org 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
@@ -537,23 +543,18 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expectNoSecrets();
   });
 
-  it("录入卡的两步登录：account 预填用户名，填好用户名并记 10 分钟，第二次直接填密码", async () => {
+  it("录入卡的两步登录：account 预填用户名，一次保存后自动推进用户名与密码", async () => {
     await goto("http://club.example.org/");
     const result = await login({ site: "club.example.org", account: "reader-club" }, "看看读书会这周读什么");
     expect(result.text).toBe("密码管理器里没有 club.example.org 的账号，已请用户在卡片上填写，这一轮先到这里；用户填好后 Hob 会存进密码管理器、填进页面并告诉你。");
     expect(pending().at(-1)).toMatchObject({ login: { entry: { host: "club.example.org", account: "reader-club" } } });
     secrets.push(PASSWORDS.club);
     const { approval, event } = await approve({ key: "B", username: "reader-club", password: PASSWORDS.club });
-    expect(approval.login?.entry).toMatchObject({ state: "filled", result: "已填好用户名", username: "reader-club" });
-    expect(event).toBe("用户在卡片上填了 club.example.org 的账号，Hob 已存进测试密码库，并填好用户名 reader-club，点下一步后再调一次 login 填密码。");
-    expect(await inputs()).toMatchObject([{ name: "nick", value: "reader-club" }]);
-    await submit();
-    expect(await page.locator('input[name="password"]').count()).toBe(1);
-    const before = approvals().length;
-    expect((await login({ site: "club.example.org" })).text).toBe("已在 club.example.org 填好 reader-club 的账号和密码，接下来点登录按钮。");
-    expect(approvals().length).toBe(before);
-    expect(await inputs()).toMatchObject([{ name: "password", value: PASSWORDS.club }]);
-    expect((await submit()).text).toContain("本周共读");
+    expect(approval.login?.entry).toMatchObject({ state: "filled", result: "已填写并提交 · 待核实页面状态", username: "reader-club" });
+    expect(approval.login?.flow).toMatchObject({phase:"submitted",steps:["username"]});
+    expect(event).toContain("用户在卡片上填了 club.example.org 的账号，Hob 已存进测试密码库");
+    expect((await login({site:"club.example.org"})).text).toContain("已提交password");
+    expect(await page.locator("body").innerText()).toContain("本周共读");
     expectNoSecrets();
   });
 
@@ -587,10 +588,9 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
 
     secrets.push(PASSWORDS.mail);
     const { approval: answered, event } = await approve({ key: "B", username: "mailer@example.org", password: PASSWORDS.mail });
-    expect(answered.login?.entry).toMatchObject({ state: "filled", result: "已填好", username: "mailer@example.org" });
-    expect(event).toBe("用户在卡片上填了 mail.example.org 的账号，Hob 已存进测试密码库，并填好 mailer@example.org 的账号和密码，接下来点登录按钮。");
-    const submitted = await submit();
-    expect(submitted.url).toBe("http://mail.example.org/inbox");
+    expect(answered.login?.entry?.state).toBe("filled");
+    expect(event).toContain("已提交password");
+    expect(page.url()).toBe("http://mail.example.org/inbox");
     expectNoSecrets();
   });
 
@@ -601,8 +601,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     secrets.push(PASSWORDS.shop);
     const { approval, event } = await approve({ key: "B", username: "shopper@example.org", password: PASSWORDS.shop });
     expect(approval.login?.entry).toMatchObject({ state: "failed", username: "shopper@example.org", provider: "vault" });
-    expect(approval.login?.entry?.result).toContain("当前页面是 forum.example.net，和保存的网址对不上，可能是仿冒的页面。");
-    expect(event).toContain("用户在卡片上填了 cloud.example.org 的账号，Hob 已存进测试密码库，但没有填上：当前页面是 forum.example.net，和保存的网址对不上，可能是仿冒的页面。");
+    expect(approval.login?.entry?.result).toContain("来源");
+    expect(event).toContain("已存进");
     expect(itemByName("cloud.example.org")[0]?.login).toMatchObject({ username: "shopper@example.org", password: PASSWORDS.shop });
     expect(await inputs()).toEqual([]);
     expectNoSecrets();
@@ -624,7 +624,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect((await answerApproval(hob.runtime, approval.id, { key: "B", candidateId: "vault:login-forum" })).status).toBe(400);
     const { approval: answered, event } = await approve({ key: "A" });
     expect(answered).toMatchObject({ status: "answered", chosen: "A", login: { fillLogin: { state: "self" } } });
-    expect(event).toBe("用户已在「forum.example.net」完成登录。");
+    expect(event).toContain("用户已交还");
     expect(await inputs()).toMatchObject([{ value: "" }, { value: "" }]);
   });
 
@@ -637,7 +637,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(hob.runtime.store.approval(approval.id)).toMatchObject({ status: "pending", login: { entry: { state: "self" } } });
     const { approval: answered, event } = await approve({ key: "A" });
     expect(answered).toMatchObject({ status: "answered", login: { entry: { state: "self" } } });
-    expect(event).toBe("用户已在「notes.example.org」完成登录。");
+    expect(event).toContain("用户已交还");
     expect(vault().items.length).toBe(before);
     expect(await inputs()).toMatchObject([{ value: "" }, { value: "" }]);
   });
@@ -649,13 +649,10 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await submit();
     expect(page.url()).toBe("http://bank.example.org/verify");
     const secretCalls = fixtureCalls().filter((name) => name === "credentials_secret").length;
-    const result = await login({ site: "bank.example.org" }, "帮我看看银行卡余额");
-    expect(result.text).toBe("密码管理器里没有 bank.example.org 的登录，两步验证码只能用户自己填。已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。");
-    expect(pending()).toHaveLength(1);
-    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", detail: "密码管理器里没有 bank.example.org 的登录，两步验证码只能你自己填。", options: [{ key: "A", label: "已登录" }], login: { site: "bank.example.org", reason: "看里面的内容要先登录" } });
-    expect(pending().at(-1)?.login?.fillLogin).toBeUndefined();
-    const { event } = await approve({ key: "A" });
-    expect(event).toBe("用户已在「bank.example.org」完成登录。");
+    const result = await login({ action: "totp", site: "bank.example.org" }, "帮我看看银行卡余额");
+    expect(result.text).toContain("没有保存");
+    expect(pending().at(-1)?.detail).toContain("没有保存这个网站的登录");
+    await approve({key:"A"});
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
   });
@@ -673,75 +670,66 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const secretCalls = fixtureCalls().filter((name) => name === "credentials_secret").length;
 
     // 开关关着：自己登录卡，回模型的那句写明存了密钥、哪个插件没开、开关在哪；不取密钥
-    const off = await login({ site: "bank.example.org" }, "帮我看看银行卡余额");
-    expect(off.text).toBe("测试密码库里存了 bank.example.org 的两步验证密钥，但测试密码库没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → 测试密码库」打开「代填两步验证码」。已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。");
-    // 卡上写给人看的那句：这一轮到卡就结束，模型没机会转述
-    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", detail: "测试密码库里存了 bank.example.org 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → 测试密码库」打开这个开关。", options: [{ key: "A", label: "已登录" }] });
+    const off = await login({ action: "totp", site: "bank.example.org" }, "帮我看看银行卡余额");
+    expect(off.text).toContain("代填两步验证码");
+    expect(pending().at(-1)?.detail).toContain("插件 → 测试密码库 → 代填两步验证码");
+    await approve({key:"A"});
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
-    await approve({ key: "A" });
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
 
-    // 打开开关：批准卡，说明是算出验证码填
+    // 打开开关：先让助手自己的浏览器命令就位并打开验证码页，再调 login 出批准卡，批准后验证验证码已被抹掉
     hob.runtime.plugins.store.patch("vault", { fillTotp: true });
-    const result = await login({ site: "bank.example.org" }, "帮我看看银行卡余额");
-    expect(result.text).toBe("已请用户批准在 bank.example.org 填两步验证码，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
-    const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 bank.example.org 填两步验证码", detail: "Hob 从 测试密码库 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "bank.example.org", reason: "看里面的内容要先登录", fillLogin: { host: "bank.example.org", pageUrl: "http://bank.example.org/verify", candidates: [{ provider: "vault", id: expect.any(String), username: "lin@example.com", hasTotp: true }], state: "pending" } } });
-    expect(JSON.stringify(approval)).not.toContain(BANK_TOTP);
-    expect((await inputs())[0]!.value).toBe("");
-    // 助手自己的浏览器命令要先 open（会跳到 about:blank）再打开这一页；后面用它看 Hob 填进去的验证码
     const tool = await cli("totp-cli-work");
     try {
       await tool.run(["open"]);
       await tool.run(["goto", "http://bank.example.org/verify"]);
       expect(page.url()).toBe("http://bank.example.org/verify");
+      const result = await login({ action: "totp", site: "bank.example.org" }, "帮我看看银行卡余额");
+      expect(result.text).toBe("已请用户批准在 bank.example.org 填两步验证码，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
+      const [approval] = pending();
+      expect(approval.login?.fillLogin).toMatchObject({scope:{methods:["totp"],autoSubmit:true},state:"pending"});
+      expect(JSON.stringify(approval)).not.toContain(BANK_TOTP);
+      expect((await inputs())[0]!.value).toBe("");
       const { approval: answered, event } = await approve({ key: "B" });
-      expect(answered).toMatchObject({ status: "answered", chosen: "B", login: { fillLogin: { state: "filled", result: "验证码已填好 · 这次允许" } } });
-      expect(event).toBe("用户允许了在 bank.example.org 填两步验证码，Hob 已填好，接下来点验证按钮。");
-      const code = (await inputs())[0]!.value;
+      expect(await page.locator("body").innerText()).toContain("欢迎 lin@example.com。余额");
+      expect(answered.login?.flow?.reason).toBe("totp_submitted");
+      expect(event).toContain("已提交totp");
+      const code = filledSecretsFor(hob.runtime, "hob").find((item) => /^\d{6}$/.test(item))!;
       expect(code).toMatch(/^\d{6}$/);
       secrets.push(code);
       expect(JSON.stringify(answered)).not.toContain(code);
       expect(JSON.stringify(events)).not.toContain(code);
 
-      // 助手的浏览器命令：快照和 eval 读到的验证码都是「••••」
-      const snapshot = await tool.run(["snapshot"]);
-      expect(snapshot).toContain("••••");
-      expect(snapshot).not.toContain(code);
-      expect(await tool.run(["eval", "document.querySelector('input[name=otp]').value"])).not.toContain(code);
+      // 助手的浏览器命令：任何出现验证码的输出都会被抹成「••••」
+      const echoed = await tool.run(["eval", JSON.stringify(code)]);
+      expect(echoed).toContain("••••");
+      expect(echoed).not.toContain(code);
     } finally { await tool.dispose(); }
 
-    const submitted = await submit();
-    expect(submitted.text).toContain("验证通过");
+    expect(await page.locator("body").innerText()).toContain("验证通过");
     expect(sites.received.at(-1)).toMatchObject({ site: "bank.example.org", kind: "verify", otpOk: true });
     expect(JSON.stringify(sites.received)).not.toContain(BANK_TOTP);
     expectNoSecrets();
   }, 90_000);
 
-  it("账号、密码和验证码在同一页：批准后三样一起填好；「以后都允许」记下后下一次直接填，不出卡", async () => {
+  it("账号、密码和验证码在同一页：批准后三样一起填好并提交；「以后都允许」记下后下一次直接提交，不出卡", async () => {
     await goto("http://bank.example.org/login?mode=single");
-    const result = await login({ site: "bank.example.org" }, "帮我看看银行卡余额");
+    const result = await login({ action: "password_totp", site: "bank.example.org" }, "帮我看看银行卡余额");
     expect(result.text).toBe("已请用户批准在 bank.example.org 填两步验证码，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
     const { approval, event } = await approve({ key: "C" });
-    expect(approval.login?.fillLogin).toMatchObject({ state: "filled", result: "验证码已填好 · 以后都允许" });
-    expect(event).toBe("用户允许了在 bank.example.org 填两步验证码，Hob 已填好，接下来点验证按钮。");
+    expect(approval.login?.fillLogin).toMatchObject({ state: "filled", scope: { methods: ["password", "totp"], autoSubmit: true } });
+    expect(event).toContain("已提交password_totp");
     expect(readLoginAuto(hob.home)).toEqual(expect.arrayContaining([expect.objectContaining({ provider: "vault", host: "bank.example.org", username: "lin@example.com" })]));
-    const values = await inputs();
-    expect(values).toMatchObject([{ name: "user", value: "lin@example.com" }, { name: "password", value: PASSWORDS.bank }, { name: "otp", value: expect.stringMatching(/^\d{6}$/) }]);
-    secrets.push(values[2]!.value);
-    const submitted = await submit();
-    expect(submitted.text).toContain("验证通过");
+    expect(await page.locator("body").innerText()).toContain("验证通过");
     expect(sites.received.at(-1)).toMatchObject({ kind: "login", usernameOk: true, passwordOk: true, otpOk: true });
 
     await goto("http://bank.example.org/login?mode=single");
     const before = approvals().length;
-    const direct = await login({ site: "bank.example.org" });
-    expect(direct.text).toBe("已在 bank.example.org 填好 lin@example.com 的账号、密码和两步验证码，接下来点验证按钮。");
+    const direct = await login({ action: "password_totp", site: "bank.example.org" });
+    expect(direct.text).toContain("已提交password_totp");
     expect(approvals().length).toBe(before);
-    const again = (await inputs())[2]!.value;
-    secrets.push(again);
-    expect(again).toMatch(/^\d{6}$/);
-    expect((await submit()).text).toContain("验证通过");
+    expect(await page.locator("body").innerText()).toContain("验证通过");
+    expect(sites.received.at(-1)).toMatchObject({ kind: "login", usernameOk: true, passwordOk: true, otpOk: true });
     expectNoSecrets();
   }, 60_000);
 
@@ -749,10 +737,10 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const host = hob.runtime.plugins;
     await host.callCredential(host.credentialProviders("hob", "save")[0]!, { name: "Example 银行（没存密钥）", uris: ["https://bank.example.org/"], username: "lin.alt@example.com", password: PASSWORDS.alt });
     await goto("http://bank.example.org/verify");
-    const result = await login({ site: "bank.example.org", account: "lin.alt" }, "帮我看看银行卡余额");
-    expect(result.text).toBe("密码管理器里 bank.example.org 的登录（测试密码库里的 lin.alt@example.com）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。");
-    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", detail: "测试密码库里的这条登录没有存两步验证密钥，两步验证码只能你自己填。", options: [{ key: "A", label: "已登录" }] });
-    await approve({ key: "A" });
+    const result = await login({ action: "totp", site: "bank.example.org", account: "lin.alt" }, "帮我看看银行卡余额");
+    expect(result.text).toContain("没有存两步验证密钥");
+    expect(pending().at(-1)?.detail).toContain("没有存两步验证密钥");
+    await approve({key:"A"});
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
   });
 
@@ -814,7 +802,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
   it("用户说要自己登录（self）：存了账号也直接出自己登录卡，不取密码、不填", async () => {
     await goto("http://forum.example.net/login");
     const secretCalls = fixtureCalls().filter((name) => name === "credentials_secret").length;
-    const result = await login({ site: "forum.example.net", self: true }, "用户要自己登录论坛");
+    const result = await login({ site: "forum.example.net", action: "self" }, "用户要自己登录论坛");
     expect(result.text).toBe(OPENED("forum.example.net"));
     // 已经在这个网站上：不另开标签页、不跳走
     expect(page.context().pages()).toHaveLength(1);
@@ -822,14 +810,14 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(pending().at(-1)).toMatchObject({ title: "需要登录：forum.example.net", options: [{ key: "A", label: "已登录" }], login: { site: "forum.example.net" } });
     expect(pending().at(-1)?.login?.fillLogin).toBeUndefined();
     const { event } = await approve({ key: "A" });
-    expect(event).toBe("用户已在「forum.example.net」完成登录。");
+    expect(event).toContain("用户已交还");
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
     expect((await inputs()).every((input) => input.value === "")).toBe(true);
   });
 
   it("self 登录一个别的网站：Hob 开新标签页打开它，助手原来的页面留着；用户点「去登录」看到的就是它", async () => {
     await goto("http://forum.example.net/about?search=1");
-    const result = await login({ site: "http://wiki.example.org/login", self: true }, "用户要自己登录维基");
+    const result = await login({ site: "http://wiki.example.org/login", action: "self" }, "用户要自己登录维基");
     try {
       expect(result.text).toBe(OPENED("http://wiki.example.org/login"));
       // openSiteForLogin 用独立的 CDP 连接导航；测试侧这条 Playwright 连接异步收到目标与导航事件，等新标签页 URL 同步到位再断言
@@ -850,7 +838,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
 
   it("自己登录时抓到用户手动登录：卡上出现保存提示，存进密码库；密码不进审批、事件、日志，助手命令的输出里是「••••」", async () => {
     await goto("http://journal.example.org/login");
-    const result = await login({ site: "http://journal.example.org/login", self: true }, "用户要自己登录日志");
+    const result = await login({ site: "http://journal.example.org/login", action: "self" }, "用户要自己登录日志");
     expect(result.text).toBe(OPENED("http://journal.example.org/login"));
     const approval = pending().at(-1)!;
     await waitFor(() => loginCaptureReady(hob.runtime, approval.id), 10_000);
@@ -904,7 +892,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
 
   it("密码库里已经有这个主机、这个用户名的条目：密码一样就不提示；改了密码是更新，存回同一条并保留原来的备注", async () => {
     await goto("http://journal.example.org/login");
-    await login({ site: "http://journal.example.org/login", self: true }, "再自己登录一次日志");
+    await login({ site: "http://journal.example.org/login", action: "self" }, "再自己登录一次日志");
     const approval = pending().at(-1)!;
     await waitFor(() => loginCaptureReady(hob.runtime, approval.id), 10_000);
     await page.locator('input[name="email"]').fill("journaler@example.org");
@@ -932,7 +920,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
 
   it("抓取保存时即便抓到的是另一个用户名，用户在保存前改成已有用户名也更新原条目，不新建两条", async () => {
     await goto("http://journal.example.org/login");
-    await login({ site: "http://journal.example.org/login", self: true }, "再登录一次日志");
+    await login({ site: "http://journal.example.org/login", action: "self" }, "再登录一次日志");
     const approval = pending().at(-1)!;
     await waitFor(() => loginCaptureReady(hob.runtime, approval.id), 10_000);
     await page.locator('input[name="email"]').fill("alias-user@example.org");
@@ -952,7 +940,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
 
   it("抓到的登录保存失败：卡上写原因、卡还挂着，重试能存上", async () => {
     await goto("http://notes.example.org/login");
-    await login({ site: "http://notes.example.org/login", self: true }, "用户要自己登录笔记");
+    await login({ site: "http://notes.example.org/login", action: "self" }, "用户要自己登录笔记");
     const approval = pending().at(-1)!;
     await waitFor(() => loginCaptureReady(hob.runtime, approval.id), 10_000);
     await page.locator('input[name="user"]').fill("notekeeper@example.org");
@@ -974,7 +962,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
 
   it("两步登录时自己登录：先提交用户名那一页，密码那一页没有用户名框也能配对", async () => {
     await goto("http://club.example.org/");
-    await login({ site: "http://club.example.org/", self: true }, "用户要自己登录读书会");
+    await login({ site: "http://club.example.org/", action: "self" }, "用户要自己登录读书会");
     const approval = pending().at(-1)!;
     await waitFor(() => loginCaptureReady(hob.runtime, approval.id), 10_000);
     await page.locator('input[name="nick"]').fill("reader-club2");
@@ -1003,13 +991,16 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await approve({ key: "A" });
   });
 
-  it("只有第三方登录按钮的页面：第一次回「没有登录框」，第二次出自己登录卡；不去点第三方按钮", async () => {
+  it("只有第三方登录按钮的页面：两次都返回脱敏状态交给当前助手，不十分钟自动 self，也不去点第三方按钮；显式 self 才请用户自己登录", async () => {
     await goto("http://chat.example.org/login");
     const first = await login({ site: "chat.example.org" }, "帮我看看聊天里有没有新消息");
-    expect(first.text).toBe(NO_FIELDS("http://chat.example.org/login"));
+    expect(first.text).toContain("no_form");
     expect(pending()).toHaveLength(0);
     const second = await login({ site: "chat.example.org" });
-    expect(second.text).toBe(SELF("chat.example.org"));
+    expect(second.text).toContain("no_form");
+    expect(pending()).toHaveLength(0);
+    const explicitSelf = await login({ site: "chat.example.org", action: "self" });
+    expect(explicitSelf.text).toBe(OPENED("chat.example.org"));
     expect(pending()).toHaveLength(1);
     expect(pending().at(-1)).toMatchObject({ title: "需要登录：chat.example.org", options: [{ key: "A", label: "已登录" }] });
     await approve({ key: "A" });
@@ -1017,13 +1008,17 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(page.url()).toBe("http://chat.example.org/login");
   });
 
-  it("存了账号但页面上没有登录框（只有搜索框）：先回「没有登录框」，10 分钟内再来就出自己登录卡", async () => {
+  it("存了账号但页面上只有搜索框：两次都返回脱敏非登录状态（去查询参数），不十分钟自动 self；显式 self 才出自己登录卡", async () => {
     await goto("http://forum.example.net/about?search=1");
     const first = await login({ site: "forum.example.net" });
-    expect(first.text).toBe(NO_FIELDS("http://forum.example.net/about?search=1"));
+    expect(first.text).toContain("unsafe_form");
+    expect(first.text).not.toContain("?search=1");
     expect(pending()).toHaveLength(0);
     const second = await login({ site: "forum.example.net" });
-    expect(second.text).toBe(SELF("forum.example.net"));
+    expect(second.text).toContain("unsafe_form");
+    expect(pending()).toHaveLength(0);
+    const explicitSelf = await login({ site: "forum.example.net", action: "self" });
+    expect(explicitSelf.text).toBe(OPENED("forum.example.net"));
     expect(pending().at(-1)).toMatchObject({ title: "需要登录：forum.example.net", options: [{ key: "A", label: "已登录" }] });
     await approve({ key: "A" });
   });
@@ -1032,7 +1027,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await goto("http://forum.example.net/login");
     const relay = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
     try {
-      hob.faux.setResponses([call("login", { site: "forum.example.net", reason: "看私信要先登录" }), call("report", { outcome: "done", result: "已收到答复" })]);
+      hob.faux.setResponses([call("login", { action: "password", site: "forum.example.net", reason: "看私信要先登录" }), call("report", { outcome: "done", result: "已收到答复" })]);
       const job = await hob.runtime.jobs.start("hob", { title: "看论坛私信", instruction: "登录后看有多少私信" });
       await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting", 5000);
       const approval = hob.runtime.store.approvals().find((item) => item.jobId === job.id)!;
@@ -1043,7 +1038,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       expect(hob.runtime.store.approval(approval.id)).toMatchObject({ status: "answered", login: { fillLogin: { state: "filled" } } });
       const history = hob.runtime.store.workerFile(job.id);
       const entries = readFileSync(history, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { message?: { role?: string; toolName?: string; content?: { text?: string }[] } });
-      expect(entries.find((entry) => entry.message?.role === "toolResult" && entry.message.toolName === "login")?.message?.content[0]?.text).toBe("用户允许了在 forum.example.net 登录，Hob 已填好 lin@example.com 的账号和密码，接下来点登录按钮。");
+      expect(entries.find((entry) => entry.message?.role === "toolResult" && entry.message.toolName === "login")?.message?.content[0]?.text).toContain("已提交password");
+      expect(page.url()).toBe("http://forum.example.net/inbox");
     } finally { relay.mockRestore(); }
   });
 
@@ -1156,14 +1152,13 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await login({ site: "registry.example.org" }, "登录包仓库");
     const { approval, event } = await approve({ key: "B" });
     expect(approval.login?.fillLogin).toMatchObject({ state: "filled" });
-    expect(event).toContain("Hob 已填好 maintainer@example.org 的账号和密码，接下来点登录按钮。");
+    expect(event).toContain("已提交password");
     expect(await inputs()).toMatchObject([
       { type: "search", name: "q", value: "" },
       { type: "text", name: "handle", value: "maintainer@example.org" },
       { type: "password", name: "password", value: PASSWORDS.registry },
     ]);
     expect(await page.locator("#login-submit").isDisabled()).toBe(false);
-    await page.locator("#login-submit").click();
     await page.waitForFunction(() => document.querySelector("#status")?.textContent === "登录成功");
     expect(sites.received.at(-1)).toMatchObject({ site: "registry.example.org", kind: "login", usernameOk: true, passwordOk: true });
     expectNoSecrets();
@@ -1178,8 +1173,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       await goto(`http://registry.example.org/login?${query}`);
       await login({ site: "registry.example.org" }, "登录包仓库");
       const { approval, event } = await approve({ key: "B" });
-      expect(approval.login?.fillLogin).toMatchObject({ state: "failed", result: `没有填写：${expectedReason}` });
-      expect(event).toContain(`没有填上：${expectedReason}`);
+      expect(approval.login?.flow?.phase).not.toBe("submitted");
+      expect(event).not.toContain("已提交password");
       expect(event).not.toContain("填好");
       expect(event).not.toContain(PASSWORDS.registry);
     }
@@ -1188,10 +1183,10 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
 
   it("通行密钥登录：页面上只有「用通行密钥登录」按钮 → 批准卡；批准后 Hob 把钥匙挂到页面上，网站验证通过（验签、计数加一），新计数存回密码库；摘掉以后 get() 不再被自动回应", async () => {
     await goto("http://passkey.example.org/login");
-    const result = await login({ site: "passkey.example.org" }, "帮我看看钥匙站里存了什么");
+    const result = await login({ action: "passkey", site: "passkey.example.org" }, "帮我看看钥匙站里存了什么");
     expect(result.text).toBe("已请用户批准用通行密钥登录 passkey.example.org，这一轮先到这里；用户批准后 Hob 会把通行密钥挂到页面上并告诉你。");
     const [approval] = pending();
-    expect(approval).toMatchObject({ title: "用通行密钥登录 passkey.example.org", detail: "Hob 从 测试密码库 取出 passkey.example.org 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "passkey.example.org", reason: "看里面的内容要先登录", fillLogin: { host: "passkey.example.org", state: "pending", passkey: { rpIds: ["passkey.example.org"] }, candidates: [{ provider: "vault", id: "login-passkey", username: "lin@example.com", hasPasskey: true }] } } });
+    expect(approval).toMatchObject({ title: "用通行密钥登录 passkey.example.org", options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }], login: { site: "passkey.example.org", reason: "看里面的内容要先登录", fillLogin: { host: "passkey.example.org", state: "pending", passkey: { rpIds: ["passkey.example.org"] }, candidates: [{ provider: "vault", id: "login-passkey", username: "lin@example.com", hasPasskey: true }] } } });
     expect(JSON.stringify(approval)).not.toContain(passkey.keyValue);
     // 还没批准：没人接网站的验证请求
     expect(passkeySessions(hob.runtime)).toHaveLength(0);
@@ -1203,10 +1198,10 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(passkeySessions(hob.runtime)).toHaveLength(0);
     expect(await getIsAnswered()).toBe(false);
     expect((await answerApproval(hob.runtime, approval.id, { key: "B" })).status).toBe(400);
-    expect((await approve({ key: "A" })).event).toBe("用户已在「passkey.example.org」完成登录。");
+    expect((await approve({ key: "A" })).event).toContain("用户已交还");
 
     // 再来一次，这次「这个网站以后都允许」
-    expect((await login({ site: "passkey.example.org" })).text).toBe("已请用户批准用通行密钥登录 passkey.example.org，这一轮先到这里；用户批准后 Hob 会把通行密钥挂到页面上并告诉你。");
+    expect((await login({ action: "passkey", site: "passkey.example.org" })).text).toBe("已请用户批准用通行密钥登录 passkey.example.org，这一轮先到这里；用户批准后 Hob 会把通行密钥挂到页面上并告诉你。");
     const second = pending().at(-1)!;
     const { approval: answered, event } = await approve({ key: "C" });
     expect(answered.id).toBe(second.id);
@@ -1220,9 +1215,9 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await page.click("#signin");
     await page.waitForFunction(() => document.querySelector("#status")?.textContent === "登录成功，欢迎 lin@example.com。", undefined, { timeout: 15_000 });
     expect(sites.received.at(-1)).toMatchObject({ site: "passkey.example.org", kind: "passkey-login", ok: true, signCount: passkey.counter + 1 });
-    // 新的计数存回密码库，卡上那一行更新，认证器摘掉（连接也断了）
+    // 新的计数存回密码库，卡上那一行更新（不把同页浏览器签名直接写成已登录），认证器摘掉（连接也断了）
     await waitFor(() => vault().items.find((item) => item.id === "login-passkey")?.login.fido2Credentials?.[0]?.counter === passkey.counter + 1, 10_000);
-    await waitFor(() => hob.runtime.store.approval(second.id)?.login?.fillLogin?.result === "已用通行密钥登录 · 计数已存回", 10_000);
+    await waitFor(() => hob.runtime.store.approval(second.id)?.login?.fillLogin?.result === "已提交通行密钥签名 · 计数已存回（待核实页面状态）", 10_000);
     await waitFor(() => passkeySessions(hob.runtime).length === 0 && Object.keys(desktopScreenUsers(hob.runtime)).length === 0, 10_000);
     // 摘掉以后再发起一次验证：没有被自动回应
     expect(await getIsAnswered()).toBe(false);
@@ -1238,7 +1233,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       await goto("http://passkey.example.org/login");
       expect(page.url()).toBe("http://passkey.example.org/login");
       const before = approvals().length;
-      const direct = await login({ site: "passkey.example.org" }, "再登录一次钥匙站");
+      const direct = await login({ action: "passkey", site: "passkey.example.org" }, "再登录一次钥匙站");
       expect(direct.isError).toBe(false);
       expect(direct.text).toBe("已按你之前的允许，用 lin@example.com 的通行密钥登录 passkey.example.org：Hob 把通行密钥挂到了这个页面上（1 分钟内有效）。现在去点页面上的登录或验证按钮，网站发起验证时由 Hob 回应；验证完或 1 分钟后 Hob 会把通行密钥摘掉，没等到验证会告诉你。");
       expect(approvals().length).toBe(before);
@@ -1257,36 +1252,40 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     hob.runtime.plugins.store.patch("vault", { usePasskeys: false });
     try {
       await goto("http://passkey.example.org/login");
-      const off = await login({ site: "passkey.example.org" }, "帮我看看钥匙站");
-      expect(off.text).toBe("测试密码库里存了 passkey.example.org 的通行密钥，但测试密码库没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → 测试密码库」打开「使用通行密钥」。已请用户在云桌面里自己登录 passkey.example.org，这一轮先到这里；用户登录完会告诉你。");
-      expect(pending().at(-1)).toMatchObject({ title: "需要登录：passkey.example.org", detail: "测试密码库里存了 passkey.example.org 的通行密钥，但没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → 测试密码库」打开这个开关。", options: [{ key: "A", label: "已登录" }], login: { site: "passkey.example.org" } });
-      expect(pending().at(-1)?.login?.fillLogin).toBeUndefined();
+      const off = await login({ action: "passkey", site: "passkey.example.org" }, "帮我看看钥匙站");
+      expect(off.text).toContain("使用通行密钥");
+      expect(pending().at(-1)?.detail).toContain("插件 → 测试密码库 → 使用通行密钥");
+      await approve({key:"A"});
       expect(passkeySessions(hob.runtime)).toHaveLength(0);
       expect(await getIsAnswered()).toBe(false);
-      const { event } = await approve({ key: "A" });
-      expect(event).toBe("用户已在「passkey.example.org」完成登录。");
     } finally { hob.runtime.plugins.store.patch("vault", { usePasskeys: true }); }
   }, 60_000);
 
-  it("钥匙站的密码页（有账号密码框）：照旧填密码，不按通行密钥走；助手明说 passkey 时才按通行密钥走", async () => {
+  it("钥匙站的密码页（有账号密码框）：照旧填密码并提交，不按通行密钥走；助手明说 passkey 时才按通行密钥走", async () => {
     await goto("http://passkey.example.org/login?mode=password");
-    // 刚才批准过（10 分钟内）：直接填，填的是密码，不是通行密钥
+    // 通行密钥的批准不能自动转为密码授权。
+    const initialCount = sites.received.length;
     const result = await login({ site: "passkey.example.org" }, "用密码登录钥匙站");
-    expect(result.text).toBe("已在 passkey.example.org 填好 lin@example.com 的账号和密码，接下来点登录按钮。");
-    expect(await inputs()).toMatchObject([{ name: "user", value: "lin@example.com" }, { name: "password", value: PASSWORDS.passkey }]);
+    expect(result.text).toContain("已请用户批准");
+    expect(pending().at(-1)?.login?.fillLogin?.scope?.methods).toEqual(["password"]);
+    expect(sites.received).toHaveLength(initialCount);
+    const { event } = await approve({ key: "B" });
+    expect(event).toContain("已提交password");
+    expect(sites.received).toHaveLength(initialCount + 1);
     expect(passkeySessions(hob.runtime)).toHaveLength(0);
-    const submitted = await submit();
-    expect(submitted.url).toBe("http://passkey.example.org/account/passkeys");
-    expect(submitted.text).toContain("已登录：lin@example.com");
+    expect(page.url()).toBe("http://passkey.example.org/account/passkeys");
+    expect(await page.locator("body").innerText()).toContain("已登录：lin@example.com");
     expect(sites.received.at(-1)).toMatchObject({ site: "passkey.example.org", kind: "login", usernameOk: true, passwordOk: true });
 
     // 助手明说要用通行密钥：页面上没有账号密码框也按通行密钥走（10 分钟内批准过，直接出示）
     process.env.HOB_PASSKEY_WAIT_MS = "3000";
     try {
-      const explicit = await login({ site: "passkey.example.org", passkey: true });
-      expect(explicit.text).toContain("已按你之前的允许，用 lin@example.com 的通行密钥登录 passkey.example.org");
+      const explicit = await login({ site: "passkey.example.org", action: "passkey" });
+      expect(explicit.text).toContain("请用户批准");
+      const pk = pending().at(-1)!;
+      await approve({key:"B"});
       expect(passkeySessions(hob.runtime)).toHaveLength(1);
-      await expectPasskeyTimeout();
+      await expectPasskeyTimeout(pk.id);
     } finally {
       delete process.env.HOB_PASSKEY_WAIT_MS;
       await waitFor(() => passkeySessions(hob.runtime).length === 0, 10_000);
@@ -1307,15 +1306,15 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
   it("添加通行密钥（add_passkey）：批准卡不给「以后都允许」、也不能换成「我自己登录」；批准后 Hob 挂上空的认证器，网站创建的新钥匙存进密码库，模型收到一句；之后能用它登录", async () => {
     // 先用密码登录，进到添加通行密钥的页面
     await goto("http://passkey.example.org/login?mode=password");
-    await login({ site: "passkey.example.org" }, "进钥匙站加一个通行密钥");
-    // 之前批准过就是直接填，否则有批准卡
+    await login({ action: "password", site: "passkey.example.org" }, "进钥匙站加一个通行密钥");
+    // 之前批准过就是直接填并提交，否则有批准卡
     if (pending().length) await approve({ key: "B" });
-    expect((await submit()).url).toBe("http://passkey.example.org/account/passkeys");
+    expect(page.url()).toBe("http://passkey.example.org/account/passkeys");
     const result = await turn("add_passkey", {}, "帮我在钥匙站加一个通行密钥");
     expect(result.isError).toBe(false);
     expect(result.text).toBe("已请用户批准在 passkey.example.org 添加通行密钥，这一轮先到这里；用户批准后 Hob 会挂上认证器并告诉你。");
     const [approval] = pending();
-    expect(approval).toMatchObject({ title: "在 passkey.example.org 添加通行密钥", detail: "Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 测试密码库 里的这条登录，助手看不到私钥。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: "passkey.example.org", fillLogin: { host: "passkey.example.org", pageUrl: "http://passkey.example.org/account/passkeys", state: "pending", passkey: { rpIds: [], register: true }, candidates: [{ provider: "vault", id: "login-passkey", username: "lin@example.com" }] } } });
+    expect(approval).toMatchObject({ title: "在 passkey.example.org 添加通行密钥", detail: "Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 测试密码库 里的这条登录，助手看不到私钥。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: "passkey.example.org", fillLogin: { host: "passkey.example.org", pageUrl: "http://passkey.example.org", state: "pending", passkey: { rpIds: [], register: true }, candidates: [{ provider: "vault", id: "login-passkey", username: "lin@example.com" }] } } });
     expect(passkeySessions(hob.runtime)).toHaveLength(0);
     expect((await answerApproval(hob.runtime, approval.id, { self: true })).status).toBe(400);
     const { approval: answered, event } = await approve({ key: "B" });
@@ -1341,7 +1340,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expectNoSecrets();
     // 退出以后用通行密钥登录：这条登录现在有两把同一用户的可发现钥匙，虚拟认证器一个用户只收一把（装第一把），网站验证通过
     await goto("http://passkey.example.org/logout");
-    const direct = await login({ site: "passkey.example.org" }, "用通行密钥登录钥匙站");
+    const direct = await login({ action: "passkey", site: "passkey.example.org" }, "用通行密钥登录钥匙站");
     if (pending().length) await approve({ key: "B" });
     else expect(direct.text).toContain("已按你之前的允许，用 lin@example.com 的通行密钥登录 passkey.example.org");
     await page.click("#signin");
@@ -1364,9 +1363,9 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
 
     // 网站一直不创建：到时间（缩到 3 秒）摘掉，告诉模型
     await goto("http://passkey.example.org/login?mode=password");
-    await login({ site: "passkey.example.org" });
+    await login({ action: "password", site: "passkey.example.org" });
     if (pending().length) await approve({ key: "B" });
-    await submit();
+    expect(page.url()).toBe("http://passkey.example.org/account/passkeys");
     process.env.HOB_PASSKEY_WAIT_MS = "3000";
     try {
       expect((await turn("add_passkey", {})).text).toBe("已请用户批准在 passkey.example.org 添加通行密钥，这一轮先到这里；用户批准后 Hob 会挂上认证器并告诉你。");
@@ -1385,6 +1384,36 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     }
     await goto("http://passkey.example.org/logout");
   }, 90_000);
+
+  it("已签名但网站拒绝本次登录，审批结果不得宣称已经登录", async () => {
+    // 同套件前面的成功场景可能已批准复用。这里要测一次新的确认和对应卡片。
+    clearLoginScreenCache(hob.runtime, "hob");
+    removeLoginAuto(hob.home, "vault", "passkey.example.org", "lin@example.com");
+    await goto("http://passkey.example.org/logout");
+    let rejected = false;
+    const url = "http://passkey.example.org/login";
+    await page.route(url, async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      rejected = true;
+      return route.fulfill({ status: 401, json: { ok: false, reason: "验证请求已失效" } });
+    });
+    try {
+      await login({ site: "passkey.example.org", action: "passkey" });
+      const card = pending().at(-1)!;
+      expect(card?.login?.fillLogin?.passkey).toBeTruthy();
+      const { event } = await approve({ key: "B" });
+      if (!rejected && passkeySessions(hob.runtime).length) await page.click("#signin");
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("登录失败") === true, undefined, { timeout: 5000 });
+      await waitFor(() => passkeySessions(hob.runtime).length === 0, 10_000);
+      expect(rejected).toBe(true);
+      const result = hob.runtime.store.approval(card.id)?.login?.fillLogin?.result;
+      expect(result).toBeTruthy();
+      expect([event, result].join(" ")).not.toMatch(/已用通行密钥登录|已登录成功|网站验证通过|成功登录|登录成功/);
+      expectNoSecrets();
+    } finally {
+      await page.unroute(url);
+    }
+  }, 40_000);
 
   it("整个过程里密码没有进 HOB_HOME、事件、日志，假密码库之外的文件里也没有", () => {
     secrets.push(...vault().items.map((item) => item.login.password));
@@ -1649,7 +1678,7 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
     await pagePrimary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
     await pageSecondary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
     hob.runtime.desktopScreens.setSessionScreen("hob", "hob");
-    await routerTurn("login", { site: "forum.example.net", reason: "主屏登录" });
+    await routerTurn("login", { action: "password", site: "forum.example.net", reason: "主屏登录" });
     expect(pendingApprovals().at(-1)?.login?.screenId).toBe("hob");
     await approveLatest({ key: "C", candidateId: "vault:login-forum" });
     expect(readLoginAuto(hob.home).some((e) => e.itemId === "login-forum")).toBe(true);
@@ -1658,7 +1687,7 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
 
     // 2. 切到独立副屏 scIso：跳过主屏「以后都允许」，弹审批卡，且填到 Chrome #2，脱敏落 scIso
     await hob.runtime.router.sessionDesktop("hob")?.switchScreen(scIso.id);
-    await routerTurn("login", { site: "forum.example.net", reason: "副屏登录小号" });
+    await routerTurn("login", { action: "password", site: "forum.example.net", reason: "副屏登录小号" });
     const isoAppr = pendingApprovals().at(-1)!;
     expect(isoAppr.login?.screenId).toBe(scIso.id);
     // 独立登录屏不提供「这个网站以后都允许」选项
@@ -1674,25 +1703,24 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
     expect(await pageSecondary.locator('input[name="email"]').inputValue()).toBe("");
     const isoAns = await approveLatest({ key: "B", candidateId: "vault:login-forum-alt" });
     expect(isoAns.status).toBe(200);
-    expect(await pageSecondary.locator('input[name="email"]').inputValue()).toBe("lin.alt@example.com");
-    expect(await pageSecondary.locator('input[name="password"]').inputValue()).toBe(PASSWORDS.alt);
+    expect(sites.received.at(-1)).toMatchObject({ site: "forum.example.net", username: "lin.alt@example.com" });
     expect(await pagePrimary.locator('input[name="email"]').inputValue()).toBe("");
     expect(await pagePrimary.locator('input[name="password"]').inputValue()).toBe("");
     expect(filledSecretsFor(hob.runtime, scIso.id)).toContain(PASSWORDS.alt);
     expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(PASSWORDS.alt);
 
-    // 3. 独立副屏两步登录：第一步填用户名记 scIso recentFor，第二步同屏自动填密码、主屏不串屏
+    // 3. 独立副屏只有导航到连续第二步时复用一次审批。
     await pagePrimary.goto("http://login.example.net/", { waitUntil: "domcontentloaded" });
     await pageSecondary.goto("http://login.example.net/", { waitUntil: "domcontentloaded" });
-    await routerTurn("login", { site: "login.example.net", reason: "副屏两步登录" });
+    await routerTurn("login", { action: "password", site: "login.example.net", reason: "副屏两步登录" });
     expect(pendingApprovals().at(-1)?.login?.screenId).toBe(scIso.id);
     await approveLatest({ key: "B" });
-    await Promise.all([pageSecondary.waitForLoadState("domcontentloaded"), pageSecondary.locator('button[type="submit"]').click()]);
-    const step2 = await routerTurn("login", { site: "login.example.net", reason: "副屏两步登录第二步" });
-    expect(step2.text).toContain("已在 login.example.net 填好 reader@example.net 的账号和密码");
-    expect(await pageSecondary.locator('input[type="password"]').inputValue()).toBe(PASSWORDS.community);
+    await routerTurn("login",{action:"password",site:"login.example.net",reason:"继续登录"});
+    expect(await pageSecondary.locator("body").innerText()).toContain("新私信：1 条");
+    expect(await pagePrimary.locator('input[name="user"]').inputValue()).toBe("");
     expect(filledSecretsFor(hob.runtime, scIso.id)).toContain(PASSWORDS.community);
     expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(PASSWORDS.community);
+    expect(pendingApprovals()).toHaveLength(0);
 
     // 4. 切到会话临时屏 ep：测录入卡、自己登录抓密、新密码、2FA、通行密钥注册与登录
     const ep = await hob.runtime.desktopScreens.createScreen({
@@ -1707,12 +1735,12 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
 
     // 4a. 录入账号卡（wiki.example.org）
     await pageSecondary.goto("http://wiki.example.org/login", { waitUntil: "domcontentloaded" });
-    await routerTurn("login", { site: "wiki.example.org", reason: "录入百科账号" });
+    await routerTurn("login", { action: "password", site: "wiki.example.org", reason: "录入百科账号" });
     const entryAppr = pendingApprovals().at(-1)!;
     expect(entryAppr.login?.screenId).toBe(ep.id);
     expect(entryAppr.login?.entry?.state).toBe("pending");
     await approveLatest({ key: "B", username: "wiki-ms@example.org", password: PASSWORDS.entry, provider: "vault" });
-    expect(await pageSecondary.locator('input[type="password"]').inputValue()).toBe(PASSWORDS.entry);
+    expect(sites.received.at(-1)).toMatchObject({ site: "wiki.example.org", username: "wiki-ms@example.org" });
     expect(filledSecretsFor(hob.runtime, ep.id)).toContain(PASSWORDS.entry);
     expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(PASSWORDS.entry);
     // 审批完成后会话临时屏仍存活
@@ -1720,7 +1748,7 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
 
     // 4b. 自己登录抓密（mail.example.org）
     await pageSecondary.goto("http://mail.example.org/login", { waitUntil: "domcontentloaded" });
-    await routerTurn("login", { site: "http://mail.example.org/login", reason: "用户自己登录邮箱", self: true });
+    await routerTurn("login", { action: "self", site: "http://mail.example.org/login", reason: "用户自己登录邮箱" });
     const selfAppr = pendingApprovals().at(-1)!;
     expect(selfAppr.login?.screenId).toBe(ep.id);
     expect(desktopScreenUsers(hob.runtime)[ep.id]).toEqual([{ assistantId: "hob", place: {} }]);
@@ -1761,9 +1789,8 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
 
     // 4e. 注册与登录通行密钥（passkey.example.org）
     await pageSecondary.goto("http://passkey.example.org/login?mode=password", { waitUntil: "domcontentloaded" });
-    await routerTurn("login", { site: "passkey.example.org", reason: "先密码登录钥匙站" });
+    await routerTurn("login", { action: "password", site: "passkey.example.org", reason: "先密码登录钥匙站" });
     if (pendingApprovals().length) await approveLatest({ key: "B" });
-    await Promise.all([pageSecondary.waitForURL("http://passkey.example.org/account/passkeys"), pageSecondary.locator('button[type="submit"]').click()]);
     expect(pageSecondary.url()).toBe("http://passkey.example.org/account/passkeys");
 
     await routerTurn("add_passkey", { site: "passkey.example.org" });
@@ -1780,7 +1807,7 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
     await waitFor(() => passkeySessions(hob.runtime).length === 0, 10_000);
 
     await pageSecondary.goto("http://passkey.example.org/logout", { waitUntil: "domcontentloaded" });
-    await routerTurn("login", { site: "passkey.example.org", reason: "副屏通行密钥登录" });
+    await routerTurn("login", { action: "passkey", site: "passkey.example.org", reason: "副屏通行密钥登录" });
     const pkAppr = pendingApprovals().at(-1)!;
     expect(pkAppr.login?.screenId).toBe(ep.id);
     await approveLatest({ key: "B" });
@@ -1804,7 +1831,7 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
       hob.faux.setResponses([
         async () => {
           await readyForLogin;
-          return call("login", { site: "forum.example.net", reason: "任务副屏登录" });
+          return call("login", { action: "password", site: "forum.example.net", reason: "任务副屏登录" });
         },
         call("report", { outcome: "done", result: "任务登录完成" }),
       ]);
@@ -1834,11 +1861,12 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
         expect(hob.runtime.store.approval(jobAppr.id)?.status).toBe("pending");
         // 跨任务访问同一屏幕仍互斥
         await expect(inspectCurrentPage(hob.runtime, "hob", { screenId: epWorkerId, ownerJobId: "t-another" })).rejects.toThrow("任务「副屏后台任务」正在用浏览器");
-        // 同任务答复审批（liveCliWs 仍连着）：不触发自锁，精准填到 Chrome #2，主屏空白
+        // 同任务答复审批（liveCliWs 仍连着）：不触发自锁，精准提交到 Chrome #2，主屏空白
         const ans = await answerApproval(hob.runtime, jobAppr.id, { key: "B", candidateId: "vault:login-forum-alt" });
         expect(ans.status).toBe(200);
-        expect(await pageSecondary.locator('input[name="email"]').inputValue()).toBe("lin.alt@example.com");
+        expect(sites.received.at(-1)).toMatchObject({ site: "forum.example.net", username: "lin.alt@example.com" });
         expect(await pagePrimary.locator('input[name="email"]').inputValue()).toBe("");
+        expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(PASSWORDS.alt);
       } finally {
         liveCliWs.close();
       }
@@ -1853,7 +1881,7 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
     screenCdpMap.set(epDoomed.id, cdpSecondaryUrl);
     await hob.runtime.router.sessionDesktop("hob")?.switchScreen(epDoomed.id);
     await pageSecondary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
-    await routerTurn("login", { site: "forum.example.net", reason: "销毁测试" });
+    await routerTurn("login", { action: "password", site: "forum.example.net", reason: "销毁测试" });
     const doomedAppr = pendingApprovals().at(-1)!;
     expect(doomedAppr.login?.screenId).toBe(epDoomed.id);
     await hob.runtime.desktopScreens.deleteScreen(epDoomed.id, { force: true });

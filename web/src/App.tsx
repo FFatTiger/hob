@@ -243,16 +243,26 @@ function AppShell() {
   useEffect(() => {
     const login = s.desktopLogin;
     if (!login) return;
-    if (s.approvals[login.approvalId]?.status !== "pending") closeLoginDesktop();
+    if (s.approvals[login.approvalId]?.status !== "pending") closeLoginDesktop(login.approvalId);
   }, [s.desktopLogin, s.approvals]);
 
-  const loginApproval = s.desktopLogin ? s.approvals[s.desktopLogin.approvalId] : undefined;
+  const loginApprovalId = s.desktopLogin?.approvalId;
+  const loginApproval = loginApprovalId ? s.approvals[loginApprovalId] : undefined;
   const loginProfile = s.desktopLogin
     ? (s.desktopLogin.screenId ?? desktop.profiles[s.desktopLogin.assistantId] ?? s.desktopLogin.assistantId)
     : undefined;
   // 电脑上登录视图在右栏展开里（Panel），这里只管手机的全屏
-  const loginOverlay = narrow && s.desktopLogin && loginApproval?.status === "pending" && loginProfile ? (
-    <Suspense fallback={null}><LoginDesktop key={`${s.desktopLogin.approvalId}:${loginProfile}`} initialScreen={loginProfile} takeOver onDone={finishLoginDesktop} onClose={closeLoginDesktop} /></Suspense>
+  const loginOverlay = narrow && s.desktopLogin && loginApprovalId && loginApproval?.status === "pending" && loginProfile ? (
+    <Suspense fallback={null}>
+      <LoginDesktop
+        key={`${loginApprovalId}:${loginProfile}`}
+        initialScreen={loginProfile}
+        takeOver
+        loginApprovalId={loginApprovalId}
+        onDone={() => finishLoginDesktop(loginApprovalId, loginProfile)}
+        onClose={() => closeLoginDesktop(loginApprovalId)}
+      />
+    </Suspense>
   ) : null;
 
 

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { CardRecord, Item } from "../../../shared/types.ts";
-import { parseReply } from "../../../shared/inline-cards.ts";
+import { parseReply } from "simple-intelligent-ui";
 
 const state = vi.hoisted(() => ({ cards: {} as Record<string, CardRecord> }));
 
@@ -40,7 +40,12 @@ function render(item: Item) {
 /** 按出现顺序取这块是什么：气泡文字、表格卡、卡片 */
 function order(html: string): string[] {
   const out: string[] = [];
-  for (const m of html.matchAll(/class="(b q hc|tablecard|b)[^"]*"/g)) out.push(m[1] === "b q hc" ? "card" : m[1] === "tablecard" ? "table" : "bubble");
+  for (const m of html.matchAll(/class="([^"]*)"/g)) {
+    const classes = m[1]!.split(/\s+/);
+    if (classes.includes("hc") && classes.includes("b") && classes.includes("q")) out.push("card");
+    else if (classes.includes("tablecard")) out.push("table");
+    else if (classes.includes("b") && !classes.includes("q")) out.push("bubble");
+  }
   return out;
 }
 
@@ -71,7 +76,7 @@ describe("回复正文里的卡片", () => {
     };
     state.cards = { "c-1": record };
     const done = render({ kind: "assistant", id: "a-1", at, text: reply, cards: [null, "c-1"] });
-    expect(done.match(/class="b q hc/g)).toHaveLength(2);
+    expect(done.match(/class="[^"]*\bhc\b[^"]*\bb q\b/g)).toHaveLength(2);
     expect(done).toContain("已提交");
     expect(done).toContain("什么时候放风");
     expect(done).toContain("明天");
@@ -79,7 +84,7 @@ describe("回复正文里的卡片", () => {
     // 记录还没建好（流式里）或是纯展示：不能操作，按钮禁用但不消失
     state.cards = {};
     const live = render({ kind: "assistant", id: "a-1", at, text: reply, streaming: true });
-    expect(live.match(/class="b q hc/g)).toHaveLength(2);
+    expect(live.match(/class="[^"]*\bhc\b[^"]*\bb q\b/g)).toHaveLength(2);
     expect(live).toContain("hc-disabled");
     expect(live).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>定下来<\/button>/);
     expect(live).not.toContain("已提交");
@@ -98,7 +103,7 @@ describe("回复正文里的卡片", () => {
     // 只有标题、还没写出组件的卡片
     const bare = render({ kind: "assistant", id: "a-2", at, text: '先看结论。\n\n<card title="生成中">', streaming: true });
     expect(bare).toContain("生成中");
-    expect(bare.match(/class="b q hc/g)).toHaveLength(1);
+    expect(bare.match(/class="[^"]*\bhc\b[^"]*\bb q\b/g)).toHaveLength(1);
     // 标题还没出来：骨架
     const skeleton = render({ kind: "assistant", id: "a-3", at, text: "先看结论。\n\n<card>\n<stat label=\"a\" value=\"1\" />", streaming: true });
     expect(skeleton).toContain("hc-skeleton-title");

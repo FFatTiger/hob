@@ -718,6 +718,8 @@ describe("安全边界、writeGuard 加固、save_skill 双根目录与运行时
       // 4. 即使 roots 误含 HOB_HOME 的祖先目录（如 / 或 tmpdir），也绝不放行 HOB_HOME 内写入
       expect(() => writablePath(hob.home, ["/", tmpdir()], secretsPath)).toThrow("这是 Hob 自己的数据");
       expect(() => writablePath(hob.home, ["/", tmpdir()], join(hob.home, "assistants", "dev", "profile.json"))).toThrow("这是 Hob 自己的数据");
+      // 别的助手的工作目录：挡下，报错里写明自己能写哪儿
+      expect(() => writablePath(hob.home, [project, ownAssistantDir], join(hob.home, "assistants", "po", "work", "qa", "t.mjs"))).toThrow(`你能写的目录：${project}、${ownAssistantDir}。`);
 
       // 5. Worker 绑定外部 cwd 时仍可在 jobs/<id>/work 写临时文件，且能写 project 内文件，但不能写 HOB_HOME/system
       vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);

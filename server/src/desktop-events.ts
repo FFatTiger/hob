@@ -29,8 +29,8 @@ export class DesktopEvents {
   /** 当刻有没有连着 desktopd：没连上时分不清「屏幕都休眠」和「连不上」，右栏据此收起云桌面 */
   private open = false;
   constructor(private runtime: HobRuntime, private readonly failedAlertDedupeMs = FAILED_ALERT_DEDUPE_MS) {
-    // 登录卡出现或答完，屏幕的使用者跟着变
-    runtime.bus.subscribe((event) => { if (event.type === "approval" && event.approval.login) this.emit(); });
+    // 登录卡或浏览器交接卡出现或答完，屏幕的使用者跟着变
+    runtime.bus.subscribe((event) => { if (event.type === "approval" && (event.approval.login || event.approval.browserHandoff)) this.emit(); });
   }
 
   restart() {

@@ -270,6 +270,7 @@ describe("425 卡片作答完整性 · 浏览器端", () => {
         await cardA2.getByRole("button", { name: "定下来" }).evaluate((button: HTMLButtonElement) => button.click());
         await cardA2.locator(".hc-fail-submit").waitFor();
         expect(await cityA.inputValue()).toBe("南京");
+        expect(env.hob.runtime.store.card(sameCard!.id)?.values?.city).toBe("南京");
         expect(env.hob.runtime.store.card(sameCard!.id)?.status).toBe("open");
         await cardA2.getByRole("button", { name: "定下来" }).click();
         await cardA2.locator(".hc-done-badge", { hasText: "已提交" }).waitFor();

@@ -384,7 +384,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         dutyLong: Type.String({ description: "助手卡里的职责说明，两三句话，写完整一些" }),
         instructions: Type.Optional(Type.String({ description: "用户给这个助手写的补充提示词：性格、说话方式、工作方法、格式要求，什么都可以。用户给了原文就原样照抄，不缩写、不改写；用户没给就不填。" })),
         cwd: Type.Optional(Type.String({ description: "可选，助手的工作目录（绝对路径，如 /workspace/app），在和它单聊时生效；在群里用群和话题的目录。创建后不可修改；不填则使用系统默认目录。" })),
-        topics: Type.Optional(Type.Boolean({ description: "可选，是否开启多话题模式，默认单会话；主助手不支持多话题，仅普通助手可用；开启后不能改回单会话。" })),
+        topics: Type.Optional(Type.Boolean({ default: false, description: "可选，是否开启多话题模式，默认单会话；主助手不支持多话题，仅普通助手可用；开启后不能改回单会话。" })),
         sprite: Type.String({
           description: `头像：预设的有 ${presetFaceList()}；自定义的有 ${customFaceList()}；几个助手可以用同一个。填 custom 并同时给 prop_art 是自画一个。`,
         }),
@@ -557,7 +557,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         purpose: Type.String({ description: "这个群的职责，最多 200 字" }),
         members: Type.Array(Type.String(), { description: "成员的助手 id，可以有你自己。" }),
         ownerId: Type.String({ description: "群主的助手 id，要在成员里，可以是你自己。" }),
-        replyMode: Type.Optional(Type.Union([Type.Literal("owner"), Type.Literal("all")], { description: REPLY_MODE_DESCRIPTION })),
+        replyMode: Type.Optional(Type.Union([Type.Literal("owner"), Type.Literal("all")], { default: "owner", description: REPLY_MODE_DESCRIPTION })),
         cwd: Type.Optional(Type.String({ description: "可选，群的工作目录（绝对路径，如 /workspace/app）。创建后不可修改；群绑定后其下所有话题共用该目录。" })),
       }),
       execute: async (_id, params: any) => {
@@ -588,7 +588,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         addMembers: Type.Optional(Type.Array(Type.String(), { description: "要加的成员 id" })),
         removeMembers: Type.Optional(Type.Array(Type.String(), { description: "要减的成员 id" })),
         ownerId: Type.Optional(Type.String({ description: "新群主的助手 id，要在成员里" })),
-        replyMode: Type.Optional(Type.Union([Type.Literal("owner"), Type.Literal("all")], { description: REPLY_MODE_DESCRIPTION })),
+        replyMode: Type.Optional(Type.Union([Type.Literal("owner"), Type.Literal("all")], { default: "owner", description: REPLY_MODE_DESCRIPTION })),
       }),
       execute: async (_id, params: any) => {
         const id = String(params.groupId ?? "").trim();

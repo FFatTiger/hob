@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry, type KnowledgeGroup } from "../../../shared/knowledge.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
 import { SetNavHead } from "./SettingsParts.tsx";
+import { isPreviewImage } from "../image-group.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { readStoredKnowledgeView, storeKnowledgeView, type KnowledgeView } from "../knowledge-view.ts";
 import {
@@ -294,9 +295,10 @@ export function EntryRow({ entry, collections, assistants, selected, category, v
   const tags = entry.collections
     .map((id) => collections.find((item) => item.id === id))
     .filter((item): item is KnowledgeCollection => Boolean(item));
-  const open = () => { if (!renaming) openFilePreview(entry.path, entry.name); };
-  const onOpenKeyDown = (e: React.KeyboardEvent) => {
-    if (!renaming && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openFilePreview(entry.path, entry.name); }
+  const open = (e: React.MouseEvent<HTMLElement>) => { if (!renaming) openFilePreview(entry.path, entry.name, { origin: e.currentTarget }); };
+  const imagePath = isPreviewImage(entry.path) ? entry.path : undefined;
+  const onOpenKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (!renaming && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.currentTarget.click(); }
   };
   const sourceButton = source && (source.itemId || source.jobId) ? (
     <button type="button" className="knowledge-source" onClick={() => {
@@ -341,7 +343,7 @@ export function EntryRow({ entry, collections, assistants, selected, category, v
     return (
       <div className={`knowledge-card${selected ? " selected" : ""}${menu.menu ? " menu-open" : ""}`}>
         <div
-          className="knowledge-card-open"
+          className="knowledge-card-open" data-image-path={imagePath} data-image-name={entry.name}
           role="button"
           tabIndex={0}
           onClick={open}
@@ -385,7 +387,7 @@ export function EntryRow({ entry, collections, assistants, selected, category, v
   return (
     <div className={`knowledge-row${selected ? " selected" : ""}`}>
       <div
-        className="knowledge-open"
+        className="knowledge-open" data-image-path={imagePath} data-image-name={entry.name}
         role="button"
         tabIndex={0}
         onClick={open}
@@ -421,7 +423,7 @@ export function EntryList({ knowledge, assistants, previewPath, upload, onUpload
   const filtered = Boolean(knowledge.q || knowledge.kind || knowledge.assistantId);
   return (
     <div
-      className="knowledge-list"
+      className="knowledge-list" data-image-group=""
       onDragOver={(e) => { if (collection) e.preventDefault(); }}
       onDrop={(e) => { if (collection) { e.preventDefault(); upload(Array.from(e.dataTransfer.files)); } }}
       onScroll={(e) => {

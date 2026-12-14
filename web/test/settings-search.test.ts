@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import "../src/i18n/en/index.ts";
-import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../src/settings-nav.ts";
-import { parseRoute } from "../src/route.ts";
+import {
+  filterSettings,
+  firstMatchingSetting,
+  isAssistantAdjustableSection,
+  sectionGroups,
+  settingsAskPrompt,
+  settingsEscapeAction,
+} from "../src/settings-nav.ts";
+import { parseRoute, SETTINGS_SECTIONS } from "../src/route.ts";
 
 afterEach(() => setLocale("zh-CN"));
 
@@ -64,5 +71,27 @@ describe("设置搜索", () => {
     expect(settingsEscapeAction({ query: "", hasSub: true, narrow: true, section: "models" })).toBe("close-sub");
     expect(settingsEscapeAction({ query: "", hasSub: false, narrow: true, section: "models" })).toBe("back-to-list");
     expect(settingsEscapeAction({ query: "", hasSub: false, narrow: false, section: "models" })).toBe("close-settings");
+  });
+
+  it("按分区可代调性与搜索词生成主助手预填引导语", () => {
+    const adjustable = SETTINGS_SECTIONS.filter((id) => isAssistantAdjustableSection(id));
+    expect(adjustable).toHaveLength(17);
+    expect(adjustable).toContain("webhooks");
+    expect(isAssistantAdjustableSection("apps")).toBe(false);
+    expect(isAssistantAdjustableSection("about")).toBe(false);
+    expect(isAssistantAdjustableSection(null)).toBe(false);
+
+    expect(settingsAskPrompt({ section: "search" })).toBe("帮我调整「联网搜索」里的设置：");
+    expect(settingsAskPrompt({ section: "webhooks" })).toBe("帮我调整「Webhook」里的设置：");
+    expect(settingsAskPrompt({ section: "apps" })).toBe("帮我调整 Hob 的设置：");
+    expect(settingsAskPrompt({ section: "about" })).toBe("帮我调整 Hob 的设置：");
+    expect(settingsAskPrompt({ section: null })).toBe("帮我调整 Hob 的设置：");
+    expect(settingsAskPrompt({ section: "models", query: "  代理白名单  " })).toBe("帮我找一下和「代理白名单」相关的设置，并按我的需要调整：");
+    expect(settingsAskPrompt({ section: "models", query: "   " })).toBe("帮我调整「模型」里的设置：");
+
+    setLocale("en");
+    expect(settingsAskPrompt({ section: "search" })).toBe("Help me adjust the settings in “Web search”: ");
+    expect(settingsAskPrompt({ section: "about" })).toBe("Help me adjust Hob settings: ");
+    expect(settingsAskPrompt({ query: "proxy bypass" })).toBe("Help me find settings related to “proxy bypass” and adjust them: ");
   });
 });

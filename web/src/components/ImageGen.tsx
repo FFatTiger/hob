@@ -193,7 +193,7 @@ export const ImageGenCard = memo(function ImageGenCard({ status, prompt, size, p
       {phase === "live" && status !== "failed" ? <div className="igen-stage" role="status" title={prompt}>{stageText(progress)}</div> : null}
       <div className="igen-frame" style={{ aspectRatio: String(aspectOf(size)) }}>
         {path ? (
-          <button className="igen-img" onClick={() => openFilePreview(path)} title={prompt} tabIndex={phase === "live" ? -1 : 0}>
+          <button className="igen-img" onClick={e => openFilePreview(path, undefined, { origin: e.currentTarget })} title={prompt} tabIndex={phase === "live" ? -1 : 0}>
             <img src={photoUrl(path)} alt={prompt} onLoad={() => { if (phaseRef.current === "live") setPhase("reveal"); }} />
           </button>
         ) : null}

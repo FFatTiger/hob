@@ -7,6 +7,7 @@ import { markUpdateReady } from "./store.ts";
 // 文件预览里的文档排版用 GitHub 的样式表；颜色在 styles.css 里换成 Hob 自己的
 import "github-markdown-css/github-markdown.css";
 import "./styles.css";
+import "simple-intelligent-ui/styles.css";
 
 createRoot(document.getElementById("root")!).render(<Crashed><App /><ImageViewerHost /></Crashed>);
 

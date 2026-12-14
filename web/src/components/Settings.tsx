@@ -67,13 +67,15 @@ import { SCORE_STAGES, contextText, guessModelScores, scoreLabel, scoreSummary }
 import { t } from "../../../shared/i18n.ts";
 import { thinkingText } from "../../../shared/thinking.ts";
 import { Icon, type IconName } from "../icons.tsx";
+import { Avatar } from "../sprites.tsx";
 import { hasConfiguredChatModel } from "../home.ts";
 import { BrandIcon, brandForRef, modelBrand, providerBrand } from "../brand-icons.tsx";
 import { filterModels, fitThinking, groupByProvider, thinkingLevels } from "../model-list.ts";
 import { currentSubscription, pushSupportIssue } from "../push.ts";
-import { fmtWhen } from "../util.ts";
+import { fmtWhen, sendName } from "../util.ts";
 import { skillOriginText } from "../skill-origin.ts";
 import {
+  askPrimaryToAdjustSettings,
   changePassword,
   closeSettings,
   connectPush,
@@ -148,7 +150,14 @@ import { SeriesDetail } from "./SeriesDetail.tsx";
 import { SeriesDesign } from "./SeriesDesign.tsx";
 import { UsageSection } from "./Usage.tsx";
 import { usageRowCost } from "../usage-view.ts";
-import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../settings-nav.ts";
+import {
+  filterSettings,
+  firstMatchingSetting,
+  isAssistantAdjustableSection,
+  sectionGroups,
+  sectionLabel,
+  settingsEscapeAction,
+} from "../settings-nav.ts";
 
 function useSaveFeedback() {
   const [message, setMessage, clear] = useSaveMessage();
@@ -254,6 +263,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   const visibleGroups = filterSettings(groups, navQuery);
   const current = s.section ?? (narrow ? null : "general");
   const updateVersion = availableVersion(s.update);
+  const primary = (s.assistants ?? []).find((a) => a.primary);
+  const canAskPrimary = Boolean(primary && hasConfiguredChatModel(s.settings?.settings?.models));
   // 换分栏、进出子页都从顶上看起
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -319,6 +330,22 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
     </div>
   );
 
+  const emptyState = (
+    <div className="setnav-empty">
+      <div className="setnav-empty-text">{t("没有匹配的设置")}</div>
+      {canAskPrimary && primary ? (
+        <button
+          type="button"
+          className="hob-btn hob-btn-sm setnav-empty-action"
+          onClick={() => askPrimaryToAdjustSettings({ query: navQuery })}
+        >
+          <Avatar assistantId={primary.id} sprite={primary.sprite} size={18} />
+          <span>{t("让{assistant}查找并调整", { assistant: sendName(primary.name) })}</span>
+        </button>
+      ) : null}
+    </div>
+  );
+
   if (narrow && current === null) {
     return (
       <div className={`setpage settings-page narrow${leaving ? " leaving" : ""}`}>
@@ -329,6 +356,22 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
           <span className="t">{t("设置")}</span>
         </div>
         <div className="setbody">
+          {canAskPrimary && primary && !navQuery.trim() ? (
+            <div className="set-mask-banner">
+              <Avatar assistantId={primary.id} sprite={primary.sprite} size={34} />
+              <div className="setmain-ask-copy">
+                <div className="setmain-ask-title">{t("让{assistant}调整设置", { assistant: sendName(primary.name) })}</div>
+                <div className="setmain-ask-desc">{t("直接说明要改的内容")}</div>
+              </div>
+              <button
+                type="button"
+                className="hob-btn hob-btn-primary hob-btn-sm setmain-ask-btn"
+                onClick={() => askPrimaryToAdjustSettings({ section: null })}
+              >
+                {t("去调整")}
+              </button>
+            </div>
+          ) : null}
           <div className="set-msearch">{searchBox}</div>
           {visibleGroups.length ? visibleGroups.map((group) => (
             <section className="set-mgroup" key={group.id}>
@@ -346,7 +389,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                 ))}
               </div>
             </section>
-          )) : <div className="setnav-empty">{t("没有匹配的设置")}</div>}
+          )) : emptyState}
         </div>
       </div>
     );
@@ -387,11 +430,31 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                   ))}
                 </div>
               </div>
-            )) : <div className="setnav-empty">{t("没有匹配的设置")}</div>}
+            )) : emptyState}
           </div>
         </nav>
       )}
       <div className="setmain" ref={main}>
+        {!narrow && !s.sub && canAskPrimary && primary ? (
+          <div className="setmain-ask">
+            <Avatar assistantId={primary.id} sprite={primary.sprite} size={36} />
+            <div className="setmain-ask-copy">
+              <div className="setmain-ask-title">
+                {isAssistantAdjustableSection(current)
+                  ? t("让{assistant}帮你调整「{section}」", { assistant: sendName(primary.name), section: sectionLabel(current) })
+                  : t("让{assistant}帮你调整设置", { assistant: sendName(primary.name) })}
+              </div>
+              <div className="setmain-ask-desc">{t("直接说明想要的效果，免去逐项翻找")}</div>
+            </div>
+            <button
+              type="button"
+              className="hob-btn hob-btn-primary setmain-ask-btn"
+              onClick={() => askPrimaryToAdjustSettings({ section: current })}
+            >
+              {t("去对话调整")}
+            </button>
+          </div>
+        ) : null}
         {current === "rules" ? (
           <RulesSection />
         ) : current === "appearance" ? (

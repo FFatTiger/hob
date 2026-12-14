@@ -5,7 +5,8 @@ import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
 import type { DesktopToolSession } from "./desktop-tools.ts";
 import { buildWorkerDesktopScreenTool } from "./desktop-screen-tools.ts";
-import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { DESKTOP_BROWSER_UI_DESCRIPTION, DESKTOP_BROWSER_UI_PARAMS, prepareDesktopBrowserUi } from "./desktop-browser-ui.ts";
+import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginParameters, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -169,11 +170,7 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
     name: "login",
     label: "登录",
     description: credentials ? LOGIN_DESCRIPTION : LOGIN_DESCRIPTION_PLAIN,
-    parameters: Type.Object({
-      site: Type.String({ description: "网站网址或名称" }),
-      reason: Type.String({ description: "为什么要登录，一句话" }),
-      ...(credentials ? { account: Type.Optional(Type.String({ description: "用户名或邮箱，不确定就不填" })), self: Type.Optional(Type.Boolean({ description: "用户要自己登录时填 true" })), passkey: Type.Optional(Type.Boolean({ description: "页面要用通行密钥或安全密钥登录时填 true；页面上没有账号密码框时不用填，Hob 自己看得出来" })) } : {}),
-    }),
+      parameters: loginParameters(credentials),
     execute: async (_id, params: any, signal) => {
       if (sediment) return ok("沉淀时无需询问：把登录这一步写进技能，交给助手处理。");
       const site = String(params.site ?? "").trim();
@@ -183,7 +180,7 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
       try {
         const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
         const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
-        const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, screenId, ownerJobId, assertScreenUnchanged: checkScreen });
+        const prepared = await prepareLogin(runtime, assistantId, site, account, { action:params.action, form:params.form, usernameField:params.usernameField, codeField:params.codeField, submitter:params.submitter, submit:params.submit, screenId, ownerJobId, assertScreenUnchanged: checkScreen });
         if (prepared.kind === "message" || prepared.kind === "mismatch") return ok(prepared.text);
         if (prepared.kind === "failed") return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
         checkScreen();
@@ -339,4 +336,43 @@ export function registerDesktopScreenTool(
   desktop: DesktopToolSession,
 ): ToolDefinition<any, any> {
   return buildWorkerDesktopScreenTool(runtime, jobId, desktop);
+}
+
+/** Worker 的浏览器原生界面查看与处理工具（FedCM / 权限 / HTTP 认证）。 */
+export function registerDesktopBrowserUiTool(
+  runtime: HobRuntime,
+  jobId: string,
+  sediment = false,
+  desktop?: DesktopToolSession,
+): ToolDefinition<any, any> {
+  return {
+    name: "desktop_browser_ui",
+    label: "浏览器原生界面",
+    description: DESKTOP_BROWSER_UI_DESCRIPTION,
+    parameters: DESKTOP_BROWSER_UI_PARAMS,
+    execute: async (_id, params: any, signal) => {
+      if (sediment) return ok("沉淀时无需调用：把浏览器原生界面处理步骤写进技能即可。");
+      try {
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
+        const prepared = await prepareDesktopBrowserUi(runtime, assistantId, screenId, params ?? {}, { ownerJobId });
+        if (prepared.kind === "message") return ok(prepared.text);
+        if (prepared.kind === "failed") {
+          return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
+        }
+        checkScreen();
+        const { spec } = prepared;
+        return ok(await runtime.jobs.askQuestion(jobId, {
+          title: spec.title,
+          detail: spec.detail,
+          options: spec.options,
+          ...(spec.recommended ? { recommended: spec.recommended } : {}),
+          ...(spec.browserUi ? { browserUi: spec.browserUi } : {}),
+          ...(spec.browserHandoff ? { browserHandoff: spec.browserHandoff } : {}),
+        }, signal));
+      } catch (error) {
+        return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+      }
+    },
+  };
 }

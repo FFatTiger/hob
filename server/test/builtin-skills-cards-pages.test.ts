@@ -2,25 +2,27 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { pageHtml } from "../../shared/page-shell.ts";
-import { CARD_ICONS, parseReply } from "../../shared/inline-cards.ts";
-import { validateCard } from "../src/cards.ts";
+import { CARD_ICONS, parseReply, validateCard } from "simple-intelligent-ui";
+import { CARD_GUIDE_ZH } from "simple-intelligent-ui/prompt";
+import { CARD_CHEATSHEET_ZH } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { hobBuiltinSkillFile, loadedVisibleSkills, visibleSkills } from "../src/skills.ts";
 import { makeHob } from "./helpers.ts";
 
 const CARDS_SKILL_FILE = hobBuiltinSkillFile("hob-cards");
 const PAGES_SKILL_FILE = hobBuiltinSkillFile("hob-pages");
-const INLINE_CARDS_SOURCE = fileURLToPath(new URL("../../shared/inline-cards.ts", import.meta.url));
+const INLINE_CARDS_SOURCE = fileURLToPath(new URL("../../node_modules/simple-intelligent-ui/dist/inline-cards.js", import.meta.url));
 
-/** 解析器认识的组件标签：switch 里连续的 case 共用一个分支 */
+/** 解析器按标签登记属性，包含只在容器内解析的子标签。 */
 function parserTags(source: string): string[] {
-  return [...new Set([...source.matchAll(/case "([a-z]+)":/g)].map((m) => m[1]!))].sort();
+  const attrs = source.match(/const KNOWN_ATTRS = \{([\s\S]*?)\n\};/)![1]!;
+  // option 在 choice 内解析，没有独立的属性表。
+  return [...attrs.matchAll(/(\w+): new Set\(/g), ...source.matchAll(/open\?\.name === "(option)"/g)].map(m => m[1]!);
 }
 
 /** 技能正文里用 `<标签` 讲到的组件 */
 function skillTags(skillText: string): string[] {
-  const skip = new Set(["card", "summary", "col", "option"]);
-  return [...new Set([...skillText.matchAll(/<([a-z]+)[\s>]/g)].map((m) => m[1]!).filter((tag) => !skip.has(tag)))].sort();
+  return [...new Set([...skillText.matchAll(/<([a-z][\w-]*)[\s/>]/gi)].map((m) => m[1]!))].sort();
 }
 
 describe("自带技能 hob-cards 与 hob-pages", () => {
@@ -38,6 +40,8 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
       expect(loaded.map((skill) => skill.name)).toContain("hob-pages");
 
       expect(readFileSync(CARDS_SKILL_FILE, "utf8")).toContain("# 写卡片");
+      const skillBody = readFileSync(CARDS_SKILL_FILE, "utf8").replace(/^---[\s\S]*?---\n\n/, "");
+      expect(skillBody).toBe(CARD_GUIDE_ZH);
       expect(readFileSync(PAGES_SKILL_FILE, "utf8")).toContain("# 做页面");
 
       const tools = buildRouterTools(hob.runtime, "hob");
@@ -46,6 +50,12 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
     } finally {
       hob.close();
     }
+  });
+
+  it("Hob 速查里提到的每个组件和子标签都在解析器的标签表中", () => {
+    const tags = skillTags(CARD_CHEATSHEET_ZH);
+    expect(tags).toContain("card");
+    expect(parserTags(readFileSync(INLINE_CARDS_SOURCE, "utf8"))).toEqual(expect.arrayContaining(tags));
   });
 
   it("hob-cards 里讲到的组件，解析器都认；解析器列的常用图标在 Hob 图标集里都有", () => {

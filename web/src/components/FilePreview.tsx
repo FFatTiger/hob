@@ -245,9 +245,14 @@ export function ImageViewerHost() {
   const viewer = useAppSelect((s) => s.viewer);
   if (!viewer) return null;
   // svg 没有缩略图；要 inline 才不会被当附件拦下（<img> 里的 svg 不执行脚本）
-  const svg = viewer.path.toLowerCase().endsWith(".svg");
-  const local = localImage(viewer.path);
-  return <ImageViewer key={viewer.path} src={local ?? fileUrl(viewer.path, svg ? { inline: true } : undefined)} thumb={svg ? undefined : photoUrl(viewer.path)} download={local ? undefined : fileUrl(viewer.path)} name={viewer.name} onClose={closeImageViewer} />;
+  const images = viewer.images.map(({ path, name, external }) => {
+    const svg = path.toLowerCase().endsWith(".svg");
+    const local = external ? path : localImage(path);
+    return local ? { src: local, name } : {
+      src: fileUrl(path, svg ? { inline: true } : undefined), thumb: svg ? undefined : photoUrl(path), download: fileUrl(path), name,
+    };
+  });
+  return <ImageViewer images={images} initial={viewer.index} onClose={closeImageViewer} />;
 }
 
 function ImageBody({ path, name, svg }: { path: string; name: string; svg: boolean }) {
@@ -269,7 +274,7 @@ function ImageBody({ path, name, svg }: { path: string; name: string; svg: boole
           {status === "error" ? <span>{t("图片加载失败")}</span> : null}
         </button>
       </div>
-      {open ? <ImageViewer src={src} thumb={svg ? undefined : thumb} name={name} onClose={() => setOpen(false)} /> : null}
+      {open ? <ImageViewer images={[{ src, thumb: svg ? undefined : thumb, name }]} onClose={() => setOpen(false)} /> : null}
     </>
   );
 }

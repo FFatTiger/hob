@@ -14,11 +14,14 @@ import {
   MOCK,
   deleteDesktopScreenFile,
   desktopScreenFileDownloadUrl,
+  getState,
+  isLoginDesktopPending,
   loadDesktopScreenFiles,
   subscribeConnection,
   subscribeEvents,
   uploadDesktopScreenFile,
   useApp,
+  type LoginDesktopFinishResult,
 } from "../store.ts";
 import { characterKeysym, compositionInput, isPasteShortcut, keyboardKeysym, textInputMethod } from "../desktop-input.ts";
 import { deleteDesktopScreen, setDesktopScreenKeepRunning, startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
@@ -105,10 +108,26 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
 }
 
 /**
- * onDone：登录卡打开时传，接管中的主按钮变成「完成」（用户登完）；右上角关闭只是关掉，不算登完。
+ * onDone：登录卡打开时传，仅在原屏、原待答卡且本人持有时把主按钮变成「完成」（等交还与浏览器同步成功后才答卡）；右上角关闭只是关掉，不算登完。
  * embedded：放进右栏展开里，不盖满整页。
  */
-export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", onDone, usedBy, embedded = false }: { onClose: () => void; takeOver?: boolean; initialScreen?: string; onDone?: () => void; usedBy?: string; embedded?: boolean }) {
+export function DesktopView({
+  onClose,
+  takeOver = false,
+  initialScreen = "hob",
+  onDone,
+  loginApprovalId,
+  usedBy,
+  embedded = false,
+}: {
+  onClose: () => void;
+  takeOver?: boolean;
+  initialScreen?: string;
+  onDone?: () => void | boolean | LoginDesktopFinishResult | Promise<void | boolean | LoginDesktopFinishResult>;
+  loginApprovalId?: string;
+  usedBy?: string;
+  embedded?: boolean;
+}) {
   const target = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -128,6 +147,8 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const [phase, setPhase] = useState<Phase>("connecting");
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [tip, setTip] = useState(false);
   const s = useApp();
   const assistants = s.assistants;
@@ -163,6 +184,21 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const currentScreen = useRef(screen);
   const viewActive = useRef(false);
+  const mountedRef = useRef(true);
+  const closedRef = useRef(false);
+  const phaseRef = useRef<Phase>("connecting");
+  const vanishedRef = useRef(false);
+  const desktopConnectedRef = useRef(desktop.connected);
+  const autoTaken = useRef(false);
+  const sessionGen = useRef(0);
+  const connDownGen = useRef(0);
+  const controlReqGen = useRef(0);
+  const ownedScreenRef = useRef<string | null>(null);
+  const releasingScreensRef = useRef(new Set<string>());
+  const controlBusyRef = useRef(false);
+  const finishingRef = useRef<{ screen: string; interruptedByOther: boolean } | null>(null);
+  desktopConnectedRef.current = desktop.connected;
+  vanishedRef.current = Boolean(vanished);
   const lastKnownMeta = useRef<DesktopScreenMeta | null>(null);
   const handledVanishedScreen = useRef<string | null>(null);
   const deletingScreen = useRef<string | null>(null);
@@ -427,36 +463,80 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   }, [control.mine]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updatePhase = (next: Phase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  };
+
+  const handleClose = () => {
+    closedRef.current = true;
+    onClose();
+  };
+
+  async function refreshControlState(targetScreen: string, expectedGen: number): Promise<Control | null> {
+    const res = await fetch(appUrl(`api/desktop/control?client=${encodeURIComponent(id)}&screen=${encodeURIComponent(targetScreen)}`));
+    if (!res.ok) throw new Error(t("无法读取接管状态。"));
+    const next = (await res.json()) as Control;
+    if (finishingRef.current?.screen === targetScreen && next.taken && !next.mine) {
+      finishingRef.current.interruptedByOther = true;
+    }
+    if (mountedRef.current && viewActive.current && sessionGen.current === expectedGen && currentScreen.current === targetScreen) {
+      mine.current = next.mine;
+      ownedScreenRef.current = next.mine ? targetScreen : (ownedScreenRef.current === targetScreen ? null : ownedScreenRef.current);
+      setControl(next);
+      return next;
+    }
+    return null;
+  }
+
+  useEffect(() => {
     if (vanished) return;
     let active = true;
     viewActive.current = true;
+    const gen = ++sessionGen.current;
     let client: RFB | undefined;
-    let owned = false;
-    setPhase("connecting");
+    updatePhase("connecting");
     setError("");
     setControl({ taken: false, mine: false });
     mine.current = false;
     if (MOCK) {
       if (desktopMockScene() === "failed") {
-        setPhase("lost");
+        updatePhase("lost");
         setError(t("无法连接云桌面，请确认云桌面已部署并启动。"));
-      } else { setPhase("ready"); if (takeOver) setControl({ taken: true, mine: true }); }
-      return;
+      } else {
+        updatePhase("ready");
+        if (takeOver && !autoTaken.current && screen === initialScreen) {
+          autoTaken.current = true;
+          mine.current = true;
+          setControl({ taken: true, mine: true });
+        }
+      }
+      return () => {
+        active = false;
+        viewActive.current = false;
+        sessionGen.current += 1;
+        mine.current = false;
+      };
     }
     const release = () => fetch(appUrl("api/desktop/control"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen, action: "release" }) }).catch(() => undefined);
-    const refresh = async () => {
-      const res = await fetch(appUrl(`api/desktop/control?client=${encodeURIComponent(id)}&screen=${encodeURIComponent(screen)}`));
-      if (!res.ok) throw new Error(t("无法读取接管状态。"));
-      const next = (await res.json()) as Control;
-      owned = next.mine;
-      if (active) setControl(next);
-      return next;
-    };
+    const refresh = () => refreshControlState(screen, gen);
     const unsubEvents = subscribeEvents((value) => {
-      if (value.type === "desktop-control" && value.screen === screen) void refresh().catch((e: Error) => { if (active) setError(e.message); });
+      if (value.type === "desktop-control" && value.screen === screen) {
+        void refresh().catch((e: Error) => { if (active) setError(e.message); });
+      }
     });
     const unsubConn = subscribeConnection((status) => {
-      if (status === "reconnect" && active) void refresh().catch((e: Error) => { if (active) setError(e.message); });
+      if (status === "down") {
+        connDownGen.current += 1;
+      } else if (status === "reconnect" && active) {
+        void refresh().catch((e: Error) => { if (active) setError(e.message); });
+      }
     });
     void (async () => {
       try {
@@ -469,19 +549,21 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         client.resizeSession = false;
         client.addEventListener("connect", () => {
           if (!active) return;
-          setPhase("ready");
+          updatePhase("ready");
           setError("");
           void refresh().then(async (next) => {
-            if (active && takeOver && !next.taken) {
-              await send("take", screen);
-              owned = true;
-              if (!active) void release();
+            if (!active || !next) return;
+            if (takeOver && !autoTaken.current && screen === initialScreen) {
+              autoTaken.current = true;
+              if (!next.taken) {
+                await send("take", screen, gen);
+              }
             }
           }).catch((e: Error) => { if (active) setError(e.message); });
         });
         client.addEventListener("disconnect", () => {
           if (!active) return;
-          setPhase("lost");
+          updatePhase("lost");
           setError(t("云桌面连接已断开，请重试；仍无法连接时请确认云桌面已启动。"));
         });
         client.addEventListener("clipboard", (event: Event) => {
@@ -498,46 +580,169 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
           if (!navigator.clipboard) setClipboard(text);
         });
       } catch (error) {
-        if (active) { setPhase("lost"); setError(error instanceof Error ? error.message : String(error)); }
+        if (active) { updatePhase("lost"); setError(error instanceof Error ? error.message : String(error)); }
       }
     })();
     return () => {
       active = false;
       viewActive.current = false;
+      sessionGen.current += 1;
       unsubEvents();
       unsubConn();
-      if (owned || mine.current) void release();
+      const shouldRelease = (ownedScreenRef.current === screen || mine.current) && !releasingScreensRef.current.has(screen);
+      if (ownedScreenRef.current === screen) ownedScreenRef.current = null;
       mine.current = false;
+      if (shouldRelease) void release();
       if (rfb.current === client) rfb.current = null;
       client?.disconnect();
     };
-  }, [id, screen, attempt, takeOver, vanished]);
+  }, [id, screen, attempt, takeOver, vanished, initialScreen]);
 
-  async function send(action: "take" | "release", targetScreen = screen) {
-    const res = await fetch(appUrl("api/desktop/control"), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client: id, screen: targetScreen, action }),
-    });
-    const data = (await res.json()) as Control & { error?: string };
-    if (!res.ok) throw new Error(data.error ?? t("操作失败。"));
-    if (viewActive.current && currentScreen.current === targetScreen) {
-      mine.current = data.mine;
-      setControl(data);
-    } else if (action === "take" && data.mine) {
-      void fetch(appUrl("api/desktop/control"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen: targetScreen, action: "release" }) });
+  async function send(action: "take" | "release", targetScreen = screen, expectedGen = sessionGen.current): Promise<Control> {
+    if (action === "release") releasingScreensRef.current.add(targetScreen);
+    try {
+      const res = await fetch(appUrl("api/desktop/control"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client: id, screen: targetScreen, action }),
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<Control> & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? t("操作失败。"));
+      const next: Control = { taken: Boolean(data.taken), mine: Boolean(data.mine) };
+      if (action === "release" && !next.mine && ownedScreenRef.current === targetScreen) {
+        ownedScreenRef.current = null;
+      }
+      if (mountedRef.current && viewActive.current && sessionGen.current === expectedGen && currentScreen.current === targetScreen) {
+        mine.current = next.mine;
+        ownedScreenRef.current = next.mine ? targetScreen : (ownedScreenRef.current === targetScreen ? null : ownedScreenRef.current);
+        setControl(next);
+      } else if (action === "take" && next.mine) {
+        void fetch(appUrl("api/desktop/control"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen: targetScreen, action: "release" }) }).catch(() => undefined);
+      }
+      return next;
+    } finally {
+      if (action === "release") releasingScreensRef.current.delete(targetScreen);
+    }
+  }
+
+  function validateLoginFinishState(
+    targetScreen: string,
+    startGen: number,
+    startConnDown: number,
+  ): { ok: true } | { ok: false; reason: "silent" | "other" | "disconnected" } {
+    if (!mountedRef.current || closedRef.current) return { ok: false, reason: "silent" };
+    if (sessionGen.current !== startGen || !viewActive.current) return { ok: false, reason: "silent" };
+    if (currentScreen.current !== targetScreen || targetScreen !== initialScreen) return { ok: false, reason: "silent" };
+    if (vanishedRef.current) return { ok: false, reason: "silent" };
+    if (loginApprovalId && !isLoginDesktopPending(getState(), loginApprovalId, initialScreen)) return { ok: false, reason: "silent" };
+    if (finishingRef.current?.interruptedByOther) return { ok: false, reason: "other" };
+    if (phaseRef.current !== "ready") return { ok: false, reason: "disconnected" };
+    if (!MOCK && (connDownGen.current !== startConnDown || desktopConnectedRef.current === false || getState().offline !== null)) {
+      return { ok: false, reason: "disconnected" };
+    }
+    return { ok: true };
+  }
+
+  async function finishLogin() {
+    if (!onDone || controlBusyRef.current) return;
+    if (!mountedRef.current || closedRef.current || vanishedRef.current) return;
+    if (currentScreen.current !== initialScreen || screen !== initialScreen) return;
+    if (!mine.current || !control.mine || phaseRef.current !== "ready") return;
+    if (loginApprovalId && !isLoginDesktopPending(getState(), loginApprovalId, initialScreen)) return;
+
+    const targetScreen = initialScreen;
+    const startGen = sessionGen.current;
+    const startConnDown = connDownGen.current;
+    const reqGen = ++controlReqGen.current;
+    controlBusyRef.current = true;
+    finishingRef.current = { screen: targetScreen, interruptedByOther: false };
+    setControlBusy(true);
+    setFinishing(true);
+    setError("");
+
+    try {
+      if (MOCK) {
+        const valid = validateLoginFinishState(targetScreen, startGen, startConnDown);
+        if (!valid.ok) return;
+        mine.current = false;
+        setControl({ taken: false, mine: false });
+        const result = await onDone();
+        if (result && typeof result === "object" && !result.ok && result.error && mountedRef.current && sessionGen.current === startGen) {
+          setError(result.error);
+        }
+        return;
+      }
+
+      const data = await send("release", targetScreen, startGen);
+      if (data.taken && !data.mine) {
+        if (mountedRef.current && sessionGen.current === startGen && currentScreen.current === targetScreen) {
+          setError(t("其他人正在接管云桌面，未完成交还。"));
+        }
+        return;
+      }
+      if (data.mine) {
+        if (mountedRef.current && sessionGen.current === startGen && currentScreen.current === targetScreen) {
+          setError(t("交还云桌面失败，请重试。"));
+        }
+        return;
+      }
+      const valid = validateLoginFinishState(targetScreen, startGen, startConnDown);
+      if (!valid.ok) {
+        if (mountedRef.current && sessionGen.current === startGen && currentScreen.current === targetScreen) {
+          if (valid.reason === "other") setError(t("其他人正在接管云桌面，未完成交还。"));
+          else if (valid.reason === "disconnected" && phaseRef.current === "ready") {
+            setError(t("云桌面连接已断开，未完成交还，请确认后重试。"));
+          }
+        }
+        return;
+      }
+
+      const result = await onDone();
+      if (result && typeof result === "object" && !result.ok && result.error && mountedRef.current && sessionGen.current === startGen && currentScreen.current === targetScreen) {
+        setError(result.error);
+      }
+    } catch (e) {
+      if (mountedRef.current && sessionGen.current === startGen && currentScreen.current === targetScreen) {
+        setError(e instanceof Error ? e.message : String(e));
+        void refreshControlState(targetScreen, startGen).catch(() => undefined);
+      }
+    } finally {
+      if (controlReqGen.current === reqGen) {
+        controlBusyRef.current = false;
+        finishingRef.current = null;
+        if (mountedRef.current) {
+          setControlBusy(false);
+          setFinishing(false);
+        }
+      }
     }
   }
 
   async function toggle() {
+    if (controlBusyRef.current) return;
     if (MOCK) {
-      setControl(control.mine ? { taken: false, mine: false } : { taken: true, mine: true });
+      const nextMine = !control.mine;
+      mine.current = nextMine;
+      setControl(nextMine ? { taken: true, mine: true } : { taken: false, mine: false });
       return;
     }
+    const targetScreen = currentScreen.current;
+    const startGen = sessionGen.current;
+    const reqGen = ++controlReqGen.current;
+    controlBusyRef.current = true;
+    setControlBusy(true);
+    setError("");
     try {
-      await send(control.mine ? "release" : "take");
+      await send(control.mine ? "release" : "take", targetScreen, startGen);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (mountedRef.current && sessionGen.current === startGen && currentScreen.current === targetScreen) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      if (controlReqGen.current === reqGen) {
+        controlBusyRef.current = false;
+        if (mountedRef.current) setControlBusy(false);
+      }
     }
   }
 
@@ -627,7 +832,14 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   }
 
   const takenByOther = control.taken && !control.mine;
-  const canToggle = !vanished && (control.mine || (MOCK ? !takenByOther : phase === "ready" && !takenByOther));
+  const onOriginalScreen = screen === initialScreen;
+  const loginCardPending = Boolean(onDone) && (loginApprovalId ? isLoginDesktopPending(s, loginApprovalId, initialScreen) : true);
+  const isLoginFinish = onOriginalScreen && loginCardPending && (control.mine || finishing);
+  const canToggle = !vanished && !controlBusy && (
+    isLoginFinish
+      ? phase === "ready" && control.mine && !takenByOther
+      : (control.mine || (MOCK ? !takenByOther : phase === "ready" && !takenByOther))
+  );
 
   const primaryFor = (assistantId?: string): string => {
     if (assistantId) {
@@ -641,6 +853,12 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
 
   const selectScreen = (next: string) => {
     if (next === screen) return;
+    currentScreen.current = next;
+    controlReqGen.current += 1;
+    controlBusyRef.current = false;
+    finishingRef.current = null;
+    setControlBusy(false);
+    setFinishing(false);
     closeMoreMenu();
     handledVanishedScreen.current = null;
     keepGen.current += 1;
@@ -904,6 +1122,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       setConfirmDelete(null);
       handledVanishedScreen.current = null;
       setVanished(null);
+      if (ownedScreenRef.current === targetId) ownedScreenRef.current = null;
       setControl({ taken: false, mine: false });
       mine.current = false;
       setScreen(fallback);
@@ -1051,11 +1270,11 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
             className="hob-btn hob-btn-primary desktop-primary-btn"
             disabled={!canToggle}
             title={takenByOther ? t("其他人正在接管") : !control.mine && liveUsedBy ? t("接管会打断「{where}」的操作", { where: liveUsedBy }) : undefined}
-            onClick={() => onDone && control.mine ? onDone() : void toggle()}
+            onClick={() => isLoginFinish ? void finishLogin() : void toggle()}
           >
-            {onDone && control.mine ? t("完成") : control.mine ? t("交还") : t("接管")}
+            {isLoginFinish ? t("完成") : control.mine ? t("交还") : t("接管")}
           </button>
-          <button type="button" className="hob-icon-btn desktop-bar-btn desktop-close-btn" title={t("关闭云桌面")} aria-label={t("关闭云桌面")} onClick={onClose}>
+          <button type="button" className="hob-icon-btn desktop-bar-btn desktop-close-btn" title={t("关闭云桌面")} aria-label={t("关闭云桌面")} onClick={handleClose}>
             <Icon name="close" size={16} />
           </button>
         </div>
@@ -1120,7 +1339,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                 <span>{vanished.kind === "ephemeral" ? t("该临时屏幕已随任务结束关闭") : t("该屏幕已被删除")}</span>
                 <div className="desktop-msg-acts">
                   <button type="button" className="hob-btn hob-btn-primary" onClick={() => selectScreen(primaryFor(vanished.assistantId))}>{t("切回主屏")}</button>
-                  <button type="button" className="hob-btn" onClick={onClose}>{t("关闭")}</button>
+                  <button type="button" className="hob-btn" onClick={handleClose}>{t("关闭")}</button>
                 </div>
               </div>
             ) : phase === "ready" ? null : (

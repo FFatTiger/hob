@@ -46,7 +46,7 @@ import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
 import { DesktopHttpError } from "./desktop.ts";
-import { desktopScreenUsers, openDesktopBrowserScreen } from "./desktop-tools.ts";
+import { desktopScreenUsers, openDesktopBrowserScreen, parseBrowserOpenUrl } from "./desktop-tools.ts";
 import {
   collectStoredDesktopProxySecrets,
   hasForbiddenProxyCredentialKey,
@@ -88,7 +88,7 @@ import { verifyPassword } from "./password.ts";
 import { forwardedPrefix, requestOrigin } from "./apps.ts";
 import { webhookError } from "./webhooks.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
-import { replyPlainText } from "../../shared/inline-cards.ts";
+import { replyPlainText } from "simple-intelligent-ui";
 import type { WebhookInput, WebhookPatch } from "../../shared/webhooks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_PATH_PREFIX } from "../../shared/webhooks.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -1015,7 +1015,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (!runtime.store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
       screenId = runtime.desktopScreens.primaryScreenId(id);
     }
-    try { await openDesktopBrowserScreen(runtime, screenId); return c.json({ ok: true }); }
+    let targetUrl: string | undefined;
+    if (body.url !== undefined && body.url !== null && body.url !== "") {
+      const parsed = parseBrowserOpenUrl(body.url);
+      if (!parsed) return c.json({ error: "网址无效，只支持 http:// 或 https://。" }, 400);
+      targetUrl = parsed;
+    }
+    try { await openDesktopBrowserScreen(runtime, screenId, targetUrl); return c.json({ ok: true }); }
     catch (error) { return desktopErr(c, error, 502); }
   });
   app.post("/api/desktop/test", async (c) => c.json(await testDesktopConnection(settingsCtx)));

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { launchTestBrowser } from "./chrome.ts";
-import { trendLabelIndices } from "../../shared/inline-cards.ts";
+import { trendLabelIndices } from "simple-intelligent-ui";
 
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1440, height: 900 };
@@ -273,12 +273,16 @@ describe("421 卡片展示集的显示问题", () => {
     try {
       // 5. 列表项里的徽标跟着文字排在同一行
       const clinic = await scrollToCard(page, scroller, "两只猫年度体检档案");
-      const rows = clinic.locator("li:has(.hc-badge)");
-      expect(await rows.count()).toBeGreaterThanOrEqual(4);
-      const firstRow = await rows.first().evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        const badge = el.querySelector<HTMLElement>(".hc-badge")!.getBoundingClientRect();
-        return { height: r.height, sameLine: badge.top >= r.top - 2 && badge.bottom <= r.bottom + 2 };
+      // 0.2 的行内徽标和文字是同一个预排版段落的子节点。
+      const badges = clinic.locator(".hc-md .hc-badge");
+      expect(await badges.count()).toBeGreaterThanOrEqual(4);
+      const firstRow = await badges.first().evaluate((el) => {
+        const label = el.previousSibling!;
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const r = [...range.getClientRects()].at(-1)!;
+        const badge = el.getBoundingClientRect();
+        return { height: badge.height, sameLine: badge.top < r.bottom && badge.bottom > r.top };
       });
       expect(firstRow.sameLine).toBe(true);
       expect(firstRow.height).toBeLessThan(34);

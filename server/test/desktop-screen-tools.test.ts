@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import type { Approval, DesktopScreen } from "../../shared/types.ts";
@@ -16,6 +17,7 @@ import { activityLabel } from "../src/router-activity.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { scriptToolList } from "../src/script-tools.ts";
 import { writeSecret } from "../src/secrets.ts";
+import { stripEmptyToolArgs } from "../src/tool-args.ts";
 import { toolTitle } from "../src/transcript.ts";
 import { registerDesktopScreenTool } from "../src/worker-tools.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
@@ -1283,61 +1285,26 @@ describe("ticket 428: Worker desktop_screen boundaries, cleanup, sediment exclus
 });
 
 function createFakeLoginPage(url = "https://example.test/login") {
-  const values: [string, string] = ["", ""];
-  const filled: Array<{ index: number; value: string }> = [];
+  const filled: Array<{index: number; value: string}> = [];
   const frame = {
     url: () => url,
-    locator: (selector: string) => {
-      if (selector !== "input") throw new Error(`unexpected selector ${selector}`);
-      return {
-        evaluateAll: async (_fn: unknown, arg?: unknown) => {
-          if (arg && typeof arg === "object") {
-            return {
-              username: values[0],
-              passwordLength: values[1].length,
-              submitDisabled: false,
-            };
-          }
-          return [
-            {
-              index: 0,
-              type: "text",
-              name: "username",
-              id: "user",
-              autocomplete: "username",
-              placeholder: "Username",
-              label: "Username",
-              value: values[0],
-            },
-            {
-              index: 1,
-              type: "password",
-              name: "password",
-              id: "pass",
-              autocomplete: "current-password",
-              placeholder: "Password",
-              label: "Password",
-              value: values[1],
-            },
-          ];
-        },
-        nth: (index: number) => ({
-          fill: async (val: string) => {
-            if (index === 0 || index === 1) values[index] = val;
-            filled.push({ index, value: val });
-          },
-          click: async () => undefined,
-          evaluate: async () => undefined,
-        }),
-      };
+    evaluate: async (_fn: unknown, field?: {index:number; value:string}) => {
+      if (field) { filled.push(field); return true; }
+      return [{ ref: "login", safe: true, signature: "login", submitters: [{ref:"submit", safe:true}], fields: [
+        { index: 0, ref: "user", type: "text", autocomplete: "username", editable: true },
+        { index: 1, ref: "pass", type: "password", autocomplete: "current-password", editable: true },
+      ] }];
     },
   };
   const page = {
-    url: () => url,
-    mainFrame: () => frame,
-    frames: () => [frame],
+    url: frame.url, mainFrame: () => frame, frames: () => [frame], isClosed: () => false,
+    context: () => ({ pages: () => [], newCDPSession: async () => ({
+      detach: async () => {},
+      send: async (method:string) => method === "Target.getTargetInfo" ? {targetInfo: {targetId:"tab"}}
+        : {frameTree: {frame: {id:"frame",loaderId:"doc",url}}},
+    }) }),
   };
-  return { page, filled, values };
+  return { page, filled };
 }
 
 function installFakeVaultPlugin(
@@ -1350,6 +1317,7 @@ function installFakeVaultPlugin(
   const providerBase = {
     pluginId: "vault",
     providerName: "Fake Vault",
+    service: "vault",
     toolName: "vault_tool",
   };
   vi.spyOn(hob.runtime.plugins, "hasCredentialProvider").mockReturnValue(true);
@@ -1358,6 +1326,13 @@ function installFakeVaultPlugin(
   vi.spyOn(hob.runtime.plugins, "usesPasskeys").mockReturnValue(false);
   vi.spyOn(hob.runtime.plugins, "supportsPasskeys").mockReturnValue(false);
   vi.spyOn(hob.runtime.plugins, "credentialRolesForPlugin").mockReturnValue(["list", "secret", "save"] as never);
+  vi.spyOn(hob.runtime.plugins, "inspectCredentialProviders").mockReturnValue({
+    ready: [{
+      ...providerBase, service: "vault", tool: "vault_list", role: "list",
+      capabilities: { canList: true, canSecret: true, canSave: true, fillTotp: false, usePasskeys: false, supportsPasskeys: false },
+    }],
+    unavailable: [],
+  });
   vi.spyOn(hob.runtime.plugins, "credentialProviders").mockImplementation((_assistantId, role) => {
     if (role === "list" || role === "secret" || role === "save") {
       return [{ ...providerBase, role, toolName: `vault_${role}` }] as never;
@@ -1442,7 +1417,7 @@ describe("ticket 428 QA remediation regressions", () => {
 
       // 任务 1：在独立临时屏调用假登录工具，进入 waiting 并产生 fillLogin 待答卡
       hob.faux.setResponses([
-        call("login", { site: "example.test", reason: "登录测试站" }),
+        call("login", { action: "password", site: "example.test", reason: "登录测试站" }),
         text("等审批"),
       ]);
       const job1 = await hob.runtime.jobs.start("hob", {
@@ -1484,7 +1459,7 @@ describe("ticket 428 QA remediation regressions", () => {
 
       // 接管保护不得放松：用户正接管任务 2 的临时屏时 stop 任务，待答卡仍失效，但屏幕不被强制删掉
       hob.faux.setResponses([
-        call("login", { site: "example.test", reason: "登录测试站2" }),
+        call("login", { action: "password", site: "example.test", reason: "登录测试站2" }),
         text("等审批2"),
       ]);
       const job2 = await hob.runtime.jobs.start("hob", {
@@ -1545,7 +1520,7 @@ describe("ticket 428 QA remediation regressions", () => {
       // 场景 1：stop 与在途 answerApproval(C: 以后都允许) 竞态
       // Router 收到任务提问后通过 ask_user 留住待用户处理态，避免 finishUnansweredQuestions 提前将任务置为 stuck
       hob.faux.setResponses([
-        call("login", { site: "example.test", reason: "竞态登录" }),
+        call("login", { action: "password", site: "example.test", reason: "竞态登录" }),
         call("ask_user", { title: "请确认任务登录", options: [{ label: "已处理" }, { label: "取消" }] }),
         text("已停止竞态任务"),
       ]);
@@ -1655,7 +1630,7 @@ describe("ticket 428 QA remediation regressions", () => {
 
       // 场景 3：stuck 终态（Router 收到登录提问后未答复，finishUnansweredQuestions 自动收尾为 stuck）同样失效登录卡并清理临时屏
       hob.faux.setResponses([
-        call("login", { site: "example.test", reason: "未答复登录" }),
+        call("login", { action: "password", site: "example.test", reason: "未答复登录" }),
         text("暂时不处理这个提问"),
         text("收到受阻"),
       ]);
@@ -2400,6 +2375,77 @@ describe("ticket 428 QA remediation regressions", () => {
         expect(noexecGroup.allowed).not.toContain(hidden);
         expect(noexecGroup.custom).not.toContain(hidden);
       }
+    } finally {
+      hob.close();
+      await desktopd.close();
+    }
+  });
+});
+
+describe("ticket 433: irrelevant args run as usual; only conflicting intent still errors", () => {
+  it("close/use/list with all optional fields filled execute normally, while use/update with isolated:true still error", async () => {
+    const desktopd = await startFakeDesktopd();
+    const hob = makeHob();
+    try {
+      enableDesktop(hob, desktopd.url, desktopd.token);
+      await hob.runtime.desktopScreens.refreshHealth();
+
+      hob.faux.setResponses([text("你好")]);
+      await hob.runtime.router.send("hob", { text: "启动会话" });
+      await hob.runtime.router.waitIdle("hob");
+      const sessionDesktop = hob.runtime.router.sessionDesktop("hob")!;
+
+      // 模拟真实管线：stripEmptyToolArgs 的 prepareArguments 去掉空值后过校验，再执行
+      const [screenTool] = stripEmptyToolArgs(
+        buildRouterTools(hob.runtime, "hob").filter((t) => t.name === "desktop_screen"),
+      );
+      const runTool = async (id: string, args: Record<string, unknown>) => {
+        const prepared = screenTool.prepareArguments!(args);
+        const validated = validateToolArguments(screenTool as never, {
+          type: "toolCall", id, name: screenTool.name, arguments: prepared as Record<string, unknown>,
+        });
+        return screenTool.execute(id, validated);
+      };
+
+      const created = await runTool("r-create", { action: "create", kind: "ephemeral", switch: false });
+      expect(created.isError).toBeFalsy();
+      const ephId = extractScreenId(resultText(created), "ep-");
+
+      // list：填满可选参数照常执行（list 不做多余参数检查）
+      const listed = await runTool("r-list", {
+        action: "list", kind: "ephemeral", name: "", purpose: "", isolated: false,
+        proxy_preset: null, proxy: null, timezone: null, lang: null, switch: false, screen_id: ephId,
+      });
+      expect(listed.isError).toBeFalsy();
+      expect(resultText(listed)).toContain("云桌面屏幕列表");
+
+      // use：isolated:false 等于默认值，当没填；kind、switch 等用不上的被忽略，结果里附一句
+      const used = await runTool("r-use", {
+        action: "use", screen_id: "primary", kind: "named", name: "", purpose: "",
+        isolated: false, switch: false, proxy: null, proxy_preset: null, timezone: null, lang: null,
+      });
+      expect(used.isError).toBeFalsy();
+      expect(sessionDesktop.screenId).toBe("hob");
+      expect(resultText(used)).toContain("已忽略");
+
+      // close：填满参数照常执行，临时屏被关闭，结果里附一句「已忽略」
+      const closed = await runTool("r-close", {
+        action: "close", screen_id: ephId, kind: "ephemeral", name: "", purpose: "",
+        isolated: false, switch: false, proxy: null, proxy_preset: null, timezone: null, lang: null,
+      });
+      expect(closed.isError).toBeFalsy();
+      expect(resultText(closed)).toContain("已忽略");
+      expect(hob.runtime.desktopScreens.resolve(ephId)).toBeUndefined();
+
+      // 对照：use 带 isolated:true（不是默认值，表达改隔离方式的意图）仍报错
+      const badUse = await runTool("r-bad-use", { action: "use", screen_id: "primary", isolated: true });
+      expect(badUse.isError).toBe(true);
+      expect(resultText(badUse)).toContain("不可修改");
+
+      // 对照：update 带 isolated:true 仍报错
+      const badUpdate = await runTool("r-bad-update", { action: "update", screen_id: "primary", isolated: true });
+      expect(badUpdate.isError).toBe(true);
+      expect(resultText(badUpdate)).toContain("不可修改");
     } finally {
       hob.close();
       await desktopd.close();

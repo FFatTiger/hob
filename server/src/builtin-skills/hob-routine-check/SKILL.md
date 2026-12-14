@@ -3,8 +3,9 @@ name: hob-routine-check
 description: 给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。
 metadata:
   title: 写检查脚本
-  # 2026-12-13 核过：routines.ts 仅基于 buildRouterTools 过滤 scriptToolList，检查脚本不含任何云桌面工具或浏览器环境，不为定时检查开云桌面权限
-  checked: 2026-12-13
+  # 2026-12-14 核过：routines.ts 仅基于 buildRouterTools 过滤 scriptToolList，检查脚本不含任何云桌面工具（含 desktop_browser_ui 及 browserHandoff）或浏览器环境，不为定时检查开云桌面权限
+  # 434 核过：登录仍只供对话和任务使用，例行检查脚本不提供云桌面工具。
+  checked: 2026-12-14
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

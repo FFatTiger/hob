@@ -176,7 +176,7 @@ describe("文件工具保护", () => {
       await write.execute("1", { path: join(cwd, "draft.txt"), content: "old" });
       await edit.execute("2", { path: join(cwd, "draft.txt"), edits: [{ oldText: "old", newText: "new" }] });
       expect(readFileSync(join(cwd, "draft.txt"), "utf8")).toBe("new");
-      const blocked = "这是 Hob 自己的数据，不能直接改：用户发来的文件复制到你的工作目录再改；技能在你的工作目录写好，用 save_skill 存；助手和群的资料用对应的工具。";
+      const blocked = `这是 Hob 自己的数据，不能直接改。你能写的目录：${cwd}。别的助手的工作目录可以读，不能写：要放脚本或改文件，放到你能写的目录里。用户发来的文件复制到你的工作目录再改；技能在你的工作目录写好，用 save_skill 存；助手和群的资料用对应的工具。`;
       await expect(write.execute("3", { path: data, content: "不能覆盖" })).rejects.toThrow(blocked);
       await expect(edit.execute("4", { path: data, edits: [{ oldText: "x", newText: "y" }] })).rejects.toThrow(blocked);
       expect(() => writablePath(hob.home, [cwd], data)).toThrow(blocked);

@@ -2,7 +2,7 @@ import type { AssistantMessage, Context, Message, Model } from "@earendil-works/
 import { basename } from "node:path";
 import { attachmentName, isImagePath } from "../../shared/media.ts";
 import type { GroupItem, Item } from "../../shared/types.ts";
-import { replyHistoryText } from "../../shared/inline-cards.ts";
+import { replyHistoryText } from "../../packages/simple-intelligent-ui/src/index.ts";
 import { completeWithUsage } from "./background-usage.ts";
 
 /** 给推荐提问模型的固定系统提示词。 */

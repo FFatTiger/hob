@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../src/styles.css";
+import "../../packages/simple-intelligent-ui/styles.css";
 import { CardView } from "../src/components/CardView.tsx";
-import { parseReply } from "../../shared/inline-cards.ts";
+import { parseReply } from "../../packages/simple-intelligent-ui/src/index.ts";
 import type { CardActionRequest, CardRecord } from "../../shared/types.ts";
 
 function makeRecord(id: string, markup: string): CardRecord {

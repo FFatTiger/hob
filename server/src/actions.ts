@@ -7,7 +7,7 @@ import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval, LoginFlowState } from "../../shared/types.ts";
-import { cardIsQuickChoice } from "../../shared/inline-cards.ts";
+import { cardIsQuickChoice, cardTitle, describeCardActions, validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf, sessionKey } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
@@ -16,7 +16,7 @@ import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
-import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, validateCard, type PluginCardSettlement } from "./cards.ts";
+import { MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, type PluginCardSettlement } from "./cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
 import {
   applyBrowserPermissions,

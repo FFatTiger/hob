@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { formatCardIssues } from "../../shared/inline-cards.ts";
+import { formatCardIssues } from "../../packages/simple-intelligent-ui/src/index.ts";
 import { answerCard, saveCardValues } from "../src/actions.ts";
 import { createApp } from "../src/http.ts";
 import { createRuntime } from "../src/runtime.ts";

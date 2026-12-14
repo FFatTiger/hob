@@ -6,7 +6,10 @@
  * 宽松原则：写错了不吃亏——能用的部分照常显示，问题记进 issues；不认识的属性忽略，漏了结束标签到结尾补上，
  * 解析不了的部分当普通文字。只有 T 写法；另外代码块里只有一张 `<card>…</card>`、没有别的内容时也当卡片（模型常这么包）。
  */
-import type { Card, CardActionResult, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardInlineSource, CardItem, CardRecord, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
+import type { Card, CardActionResult, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardInlineSource, CardItem, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardState, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./types.js";
+
+/** 内部选项值：选择题开启 allow-custom 且用户选择「自己写」时使用。 */
+export const CUSTOM_OPTION_VALUE = "__custom__";
 
 export interface CardIssue {
   severity: "warning" | "error";
@@ -97,7 +100,7 @@ export function inlineCardDigest(raw: string): string {
 }
 
 /** 核对卡片记录的来源定位是否与当前回复位置和原文摘要完全一致。 */
-export function inlineCardRecordMatches(record: Pick<CardRecord, "source">, expected: CardInlineSource): boolean {
+export function inlineCardRecordMatches(record: Pick<CardState, "source">, expected: CardInlineSource): boolean {
   const src = record.source;
   if (!src) return false;
   return src.itemId === expected.itemId && src.cardIndex === expected.cardIndex && src.digest === expected.digest;
@@ -110,7 +113,7 @@ export function inlineCardRecordMatches(record: Pick<CardRecord, "source">, expe
 export function recoverInlineCards(
   itemId: string,
   text: string,
-  candidates: readonly CardRecord[],
+  candidates: readonly (Pick<CardState, "source"> & { id: string })[],
 ): (string | null)[] | undefined {
   if (!candidates.length || !mayHaveInlineCards(text)) return undefined;
   const forItem = candidates.filter((card) => card.source?.itemId === itemId);
@@ -2481,7 +2484,7 @@ export interface CardPlainTextOptions {
   mode?: "original" | "current" | "snapshot";
   values?: Record<string, unknown>;
   result?: CardActionResult;
-  status?: CardRecord["status"];
+  status?: CardState["status"];
 }
 
 export function cardPlainText(card: Card, options: CardPlainTextOptions = {}): string {
@@ -2628,7 +2631,7 @@ export function cardPlainText(card: Card, options: CardPlainTextOptions = {}): s
  * - 已定格（status === "done"）：显式使用 `mode: "snapshot"`（定格时的 `record.result` 快照）；
  * - 未定格（status === "open"）：显式使用 `mode: "current"`（当前用户已改的值 `record.values`）。
  */
-export function cardRecordPlainText(record: CardRecord): string {
+export function cardRecordPlainText(record: Pick<CardState, "card" | "status" | "values" | "result">): string {
   if (record.status === "done") {
     const snapshotValues = record.result?.values ?? record.result?.fields;
     return cardPlainText(record.card, {
@@ -2650,7 +2653,7 @@ export function cardRecordPlainText(record: CardRecord): string {
  * 不传 `records` 时只用原始卡片定义（历史搜索、收藏等不混入后来的答案）；
  * 传入 `records`（复制当前消息时）对有记录的卡片显式按当前值或定格快照输出。
  */
-export function replyPlainText(source: string, records?: ReadonlyArray<CardRecord | undefined>): string {
+export function replyPlainText(source: string, records?: ReadonlyArray<Pick<CardState, "card" | "status" | "values" | "result"> | undefined>): string {
   let cardIdx = 0;
   return parseReply(source).segments.map((s) => {
     if (s.type === "text") return s.text;

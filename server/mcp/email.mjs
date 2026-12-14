@@ -1,6 +1,7 @@
 import { ImapFlow } from 'imapflow';
 import nodemailer from 'nodemailer';
 import { simpleParser } from 'mailparser';
+import { htmlToText } from 'html-to-text';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
@@ -167,6 +168,8 @@ export async function settings(env, deps) {
 }
 const local = host => ['localhost', '127.0.0.1', '::1'].includes(host);
 const addr = value => value?.text ?? '';
+// 只有 HTML 正文、或纯文本部分是空的（不少验证码邮件就是这样），从 HTML 转出文字，不然模型读到的正文是空的
+const bodyText = mail => (mail.text?.trim() ? mail.text : mail.html ? htmlToText(mail.html, { wordwrap: false }) : mail.text ?? '');
 const errorText = error => {
   const parts = [error?.serverResponseCode, typeof error?.response === 'string' ? error.response : error?.responseText].filter(Boolean);
   return parts.length ? [...new Set(parts)].join(' ') : error?.message ?? String(error);
@@ -289,7 +292,7 @@ export class Email {
     });
     if (name === 'get_message' || name === 'save_attachment') {
       const mail = await this.source(accountName, args.folder, args.uid);
-      if (name === 'get_message') return { from: addr(mail.from), to: addr(mail.to), cc: addr(mail.cc), subject: mail.subject, date: mail.date, text: mail.text, attachments: mail.attachments.map(a => ({ filename: a.filename, contentType: a.contentType, size: a.size })) };
+      if (name === 'get_message') return { from: addr(mail.from), to: addr(mail.to), cc: addr(mail.cc), subject: mail.subject, date: mail.date, text: bodyText(mail), attachments: mail.attachments.map(a => ({ filename: a.filename, contentType: a.contentType, size: a.size })) };
       const matches = mail.attachments.filter(a => a.filename === args.filename);
       if (matches.length !== 1) throw new Error(matches.length ? '有多个同名附件，无法确定要保存哪一个' : `没有附件「${args.filename}」，请用 get_message 查看附件列表`);
       if (!c.data) throw new Error('插件数据目录未配置');

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import type { HobEvent } from "../../shared/types.ts";
-import { parseReply } from "../../shared/inline-cards.ts";
+import { parseReply } from "../../packages/simple-intelligent-ui/src/index.ts";
 import { deriveItems } from "../src/router.ts";
 import { Store } from "../src/store.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";

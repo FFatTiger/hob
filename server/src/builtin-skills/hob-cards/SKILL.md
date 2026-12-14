@@ -8,6 +8,7 @@ metadata:
   # 2026-12-14 核过：435 将卡片拆入 packages/simple-intelligent-ui，Hob 服务端/前端改为从包里引用，正文字面与包内 CARD_GUIDE_ZH 保持一致
   # 2026-12-14 核过：包内导入改成 .js 扩展名以便编译发布，卡片写法没变
   # 2026-12-14 核过：卡片包改由 npm 安装（simple-intelligent-ui），正文仍由测试锁定与包内 CARD_GUIDE_ZH 一致
+  # 438 核过：助手卡按字段存值和提交，计算结果由字段快照推导。正文与 simple-intelligent-ui 0.2.2 一致。
   checked: 2026-12-14
   sources: server/src/cards.ts server/src/actions.ts
 ---

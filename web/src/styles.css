@@ -2633,22 +2633,8 @@ svg.i {
 .mmsgs .col {
   --card-w: 88%;
 }
-.lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-dialog);
-  display: grid;
-  place-items: center;
-  padding: var(--sp-10);
-  background: rgba(0, 0, 0, 0.72);
-  cursor: zoom-out;
-  animation: enter-fade var(--t-mid) var(--ease-in);
-}
-.lightbox img {
-  max-width: 100%;
-  max-height: 100%;
-  border-radius: var(--r-md);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+[data-markdown] img, img.hc-img {
+  cursor: zoom-in;
 }
 .quote {
   border-left: 2px solid currentColor;
@@ -7450,6 +7436,13 @@ button.screen,
   background: rgba(0, 0, 0, 0.86);
   animation: enter-fade var(--t-mid) var(--ease-in);
 }
+.iv-page {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  transition: transform var(--t-slow) var(--ease-in);
+}
+.iv-preload,
 .iv-img {
   position: absolute;
   left: 0;
@@ -7489,6 +7482,8 @@ button.screen,
 }
 .iv-top a,
 .iv-top button,
+.iv-nav,
+.iv-count,
 .iv-bar {
   position: absolute;
   color: #fff;
@@ -7504,13 +7499,35 @@ button.screen,
   gap: var(--sp-4);
 }
 .iv-top a,
-.iv-top button {
+.iv-top button,
+.iv-nav {
   position: static;
   width: 40px;
   height: 40px;
   border-radius: 50%;
   display: grid;
   place-items: center;
+}
+.iv-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+}
+.iv-nav.prev { left: calc(12px + env(safe-area-inset-left)); }
+.iv-nav.next { right: calc(12px + env(safe-area-inset-right)); }
+.iv-nav:disabled { opacity: 0.35; }
+.iv-count {
+  top: calc(16px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: var(--r-pill);
+  padding: 0 14px;
+  line-height: 32px;
+  font-size: var(--fs-md);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 .iv-bar {
   left: 50%;
@@ -7539,6 +7556,7 @@ button.screen,
   font-variant-numeric: tabular-nums;
 }
 @media (hover: hover) {
+  .iv-nav:not(:disabled):hover { background: rgba(50, 50, 50, 0.9); }
   .iv-top a:hover,
   .iv-top button:hover,
   .iv-bar button:not(:disabled):hover {

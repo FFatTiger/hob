@@ -62,6 +62,10 @@ const VIEWS: View[] = [
   { id: "chat", scene: "act-tool", hash: "#/chat/hob", size: MOBILE, ready: "main.chat .appcard", mobileReady: ".mpane.chat .appcard" },
   { id: "chat-dark", scene: "act-dark", hash: "#/chat/hob", size: DESKTOP, ready: "main.chat .appcard" },
   { id: "chat-dark", scene: "act-dark", hash: "#/chat/hob", size: MOBILE, ready: "main.chat .appcard", mobileReady: ".mpane.chat .appcard" },
+  ...[DESKTOP, MOBILE].flatMap(size => [false, true].map(dark => ({
+    id: dark ? "image-viewer-dark" : "image-viewer", scene: "image-viewer", query: dark ? "&dark=1" : "&light=1",
+    hash: "#/chat/hob", size, click: ".imgcard[data-item-id='folio-food']", ready: ".iv .iv-count",
+  }))),
   { id: "group", scene: "readme-mobile-todos", hash: "#/group/t-readme", size: DESKTOP, ready: "main.chat .msgs" },
   { id: "group", scene: "readme-mobile-todos", hash: "#/group/t-readme", size: MOBILE, ready: "main.chat .msgs", mobileReady: ".mpane.chat .mmsgs" },
   // 电脑上是右栏，手机上是整页

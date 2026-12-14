@@ -52,6 +52,7 @@ import {
   chatItems,
   composerDraft,
   loadOlderItems,
+  openEmbeddedImage,
   openFilePreview,
   photoUrl,
   retryLoadGroupItems,
@@ -64,6 +65,7 @@ import { flashItem, useLeave } from "../motion.ts";
 import { isStreamingTail } from "../merge.ts";
 import { afterScroll, centerScrollTop, expectAfterResize, STICK_GAP } from "../stick.ts";
 import { GroupItemList, ItemList } from "./Items.tsx";
+import { conversations, embeddedImageSelector } from "../image-group.ts";
 import { GroupCluster, membersOf } from "./Groups.tsx";
 import { ClosedTopic } from "./Topics.tsx";
 import { TodoStrip, type RunningJob } from "./Todos.tsx";
@@ -679,7 +681,15 @@ const ConversationBody = memo(function ConversationBody({
   const ready = useAppSelect((s) => hasConfiguredChatModel(s.settings?.settings?.models));
   const failed = Boolean(!loaded && error);
   return <>
-    <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty || failed ? " mid" : ""}`}>
+    <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty || failed ? " mid" : ""}`}
+      data-image-group="" ref={el => { if (el) conversations.set(el, items); }}
+      onClickCapture={event => {
+        // 在卡片自己的链接和交互容器之前接住图片，不触发提交。
+        if (event.target instanceof HTMLImageElement && event.target.matches(embeddedImageSelector)) {
+          event.preventDefault(); event.stopPropagation();
+          openEmbeddedImage(event.target);
+        }
+      }}>
       {g?.parentId ? <div className="topic-open-line">{openLine(g, assistants)}</div> : topic ? <div className="topic-open-line">{openLine(topic, assistants, true)}</div> : null}
       {!isNewTopic ? <OlderStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {failed ? (
@@ -1017,13 +1027,13 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
       ) : null}
       {/* 附件：图片是带 × 的缩略图，其他文件是一张小卡（图标 + 名字），和 Telegram 一样 */}
       {draft.attachments.length ? (
-        <div className="comp-files">
+        <div className="comp-files" data-image-group="">
           {draft.attachments.map((att) => {
             const path = att.path ?? localPath(att);
             const state = att.status === "uploading" ? " uploading" : att.status === "failed" ? " failed" : "";
             return isImagePath(att.name) ? (
               <span className={`comp-thumb${state}`} key={att.id}>
-                <img src={photoUrl(path)} alt={att.name} role="button" tabIndex={0} title={t("查看")} onClick={() => openFilePreview(path, att.name)} onKeyDown={(e) => { if (e.key === "Enter") openFilePreview(path, att.name); }} />
+                <img src={photoUrl(path)} alt={att.name} role="button" tabIndex={0} title={t("查看")} data-image-path={path} data-image-name={att.name} onClick={e => openFilePreview(path, att.name, { origin: e.currentTarget })} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.click(); }} />
                 {att.status === "uploading" ? <span className="att-spin"><Icon name="spin" size={18} w={2.2} className="spin" /></span> : null}
                 {att.status === "failed" ? <span className="att-bad">!</span> : null}
                 <button onClick={() => removeAttachment(att.id)} title={t("移除")} aria-label={t("移除")}>

@@ -90,7 +90,18 @@ function hasBareCjk(source: string): boolean {
   return CJK_RE.test(stripped);
 }
 
-const SAFE_IMAGE_SRC = /^https:\/\/\S+$/i;
+export const SAFE_IMAGE_SRC = /^https:\/\/\S+$/i;
+
+/** 和渲染共用分词与地址白名单，代码块里的图片语法不参与翻页。 */
+export function markdownImages(text: string) {
+  const images: { path: string; name: string; external: true }[] = [];
+  if (text.includes("![")) markdown.walkTokens(markdown.lexer(text), (token) => {
+    if (token.type === "image" && SAFE_IMAGE_SRC.test(token.href.trim())) {
+      images.push({ path: token.href.trim(), name: token.text || t("图片"), external: true });
+    }
+  });
+  return images;
+}
 
 const BADGE_ATTRS = '(?:\\s+((?:"[^"]*"|\'[^\']*\'|[^<>"\'])*?))?';
 const SELF_CLOSING_BADGE_RE = new RegExp(`^<badge${BADGE_ATTRS}\\s*\\/>`);

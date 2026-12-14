@@ -17,7 +17,7 @@ interface Frozen {
   matrix: string;
 }
 
-export function PhotoStack({ photos, onOpen }: { photos: string[]; onOpen: (path: string) => void }) {
+export function PhotoStack({ photos, onOpen }: { photos: string[]; onOpen: (path: string, origin: HTMLElement) => void }) {
   const [top, setTop] = useState(0);
   const [dx, setDx] = useState(0);
   const stack = useRef<HTMLDivElement>(null);
@@ -46,7 +46,7 @@ export function PhotoStack({ photos, onOpen }: { photos: string[]; onOpen: (path
     if (!d) return;
     const switching = d.moved && Math.abs(dx) > SWITCH;
     if (!d.moved) {
-      if (open) onOpen(photos[top]);
+      if (open && stack.current) onOpen(photos[top], stack.current);
     } else if (switching) {
       setTop((top + 1) % n);
     }

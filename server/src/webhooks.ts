@@ -101,8 +101,8 @@ export interface WebhookHost {
   home?: string;
   /** 存盘位置；不填就是 HOB_HOME/system/webhooks.json。 */
   file?: string;
-  /** 对外地址的根（界面上拼完整 URL 用）；不填按 127.0.0.1 + 端口算。 */
-  baseUrl?: () => string;
+  /** 有 HTTP 请求时传入它的公开基址，助手工具调用时留空。 */
+  baseUrl?: (requestBase?: string) => string;
 }
 
 interface WebhookFile {
@@ -548,8 +548,8 @@ export class WebhookManager {
     return list.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100);
   }
 
-  baseUrl(): string {
-    return (this.host.baseUrl?.() ?? "http://127.0.0.1:30148").replace(/\/+$/, "");
+  baseUrl(requestBase?: string): string {
+    return (this.host.baseUrl?.(requestBase) ?? requestBase ?? "http://127.0.0.1:30148").replace(/\/+$/, "");
   }
 
   snapshot(baseUrl?: string): WebhooksView {

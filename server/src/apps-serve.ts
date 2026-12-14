@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { getMimeType } from "hono/utils/mime";
 import { currentLocale, t } from "../../shared/i18n.ts";
 import { newVisitorId, VISITOR_COOKIE, VISITOR_TTL_SECONDS } from "./app-stats.ts";
-import { APP_ID_RE, forwardedPrefix, type AppRecord } from "./apps.ts";
+import { APP_ID_RE, forwardedPrefix, requestOrigin, type AppRecord } from "./apps.ts";
 import { COOKIE, validCookie } from "./http.ts";
 import type { HobRuntime } from "./runtime.ts";
 
@@ -36,7 +36,7 @@ export async function appsResponse(runtime: HobRuntime, request: Request, listen
   if (listener === "hob") {
     if (cfg.sameOrigin) {
       const m = /^\/apps\/([a-z0-9][a-z0-9-]*)(\/.*)?$/.exec(url.pathname);
-      if (m) return serveApp(runtime, m[1]!, m[2] ?? "/", request, "same", false, ip);
+      if (m) return serveApp(runtime, m[1]!, m[2] ?? "/", request, "same", !m[2], ip);
     }
     if (url.pathname === "/apps-auth") return authStart(runtime, request, url);
     // 只认登录了的请求：没登录的人能随便填 Host / X-Forwarded-Host，记下来就能把应用的登录跳转和令牌引到别的网站
@@ -102,9 +102,10 @@ function keyCookieName(id: string): string {
 }
 
 /** 请求的公开地址（协议、主机、路径）：过了反代时协议取 X-Forwarded-Proto。url 换过时（比如去掉了 hob_key）按它算。 */
-function publicUrl(request: Request, url = new URL(request.url), prefix = ""): URL {
-  const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || url.protocol.slice(0, -1);
-  return new URL(`${proto}://${request.headers.get("host") ?? url.host}${prefix}${url.pathname}${url.search}`);
+function publicUrl(request: Request, url = new URL(request.url), mode: "origin" | "same" = "origin"): URL {
+  const origin = requestOrigin(request, mode)?.origin ?? url.origin;
+  const prefix = mode === "same" ? forwardedPrefix(request.headers.get("x-forwarded-prefix")) : "";
+  return new URL(`${origin}${prefix}${url.pathname}${url.search}`);
 }
 
 /** 应用在这个方式下的根路径：独立端口和另一个域名是 /<id>/，子域名是 /，同源是 <prefix>/apps/<id>/。访问密钥 cookie 的 Path 和 .hob/key 的地址都按它算。 */
@@ -141,8 +142,12 @@ async function serveApp(runtime: HobRuntime, id: string, rest: string, request: 
   const url = new URL(request.url);
   const rec = apps.get(id);
   const prefix = mode === "same" ? forwardedPrefix(request.headers.get("x-forwarded-prefix")) : "";
-  if (redirect && rec) return new Response(null, { status: 301, headers: { location: `${url.pathname}/${url.search}` } });
   if (!rec || (mode === "same" && !rec.web)) return text(404, t("没有这个应用。"));
+  if (redirect) {
+    const location = `${prefix}${url.pathname}/${url.search}`;
+    if (mode === "same") return new Response(null, { status: 302, headers: { location, "cache-control": "no-store" } });
+    return new Response(null, { status: 301, headers: { location } });
+  }
   if (rest === "/.hob/ping") {
     // 探测用：不带登录态，只回答「这里是 Hob 的应用地址」；允许 Hob 自己的页面跨源读
     const origin = request.headers.get("origin");
@@ -158,7 +163,8 @@ async function serveApp(runtime: HobRuntime, id: string, rest: string, request: 
     const given = url.searchParams.get("hob_key") ?? "";
     url.searchParams.delete("hob_key");
     const ok = rec.access === "key" && !!rec.key && keyMatches(rec.key, given);
-    return new Response(null, { status: 302, headers: { location: publicUrl(request, url, prefix).href, ...(ok ? { "set-cookie": keySetCookie(runtime, rec, request, mode, prefix) } : {}) } });
+    const location = mode === "same" ? `${prefix}${url.pathname}${url.search}` : publicUrl(request, url).href;
+    return new Response(null, { status: 302, headers: { location, ...(ok ? { "set-cookie": keySetCookie(runtime, rec, request, mode, prefix) } : {}) } });
   }
   const loggedIn = mode === "same" ? validCookie(runtime.config, cookieValue(request, COOKIE)) : apps.validAppCookie(id, cookieValue(request, appCookieName(id)));
   const byKey = rec.access === "key" && apps.validKeyCookie(id, rec.key, cookieValue(request, keyCookieName(id)));
@@ -166,8 +172,8 @@ async function serveApp(runtime: HobRuntime, id: string, rest: string, request: 
     const base = apps.hobOrigin ? apps.hobBase() : undefined;
     if (rec.access === "key" && (mode === "same" || !base)) {
       // 没登录 Hob 的人直接去填密钥的页，不跳 Hob 的登录页（Hob 的地址知道时先走握手，登录了的人不用填密钥）
-      const own = publicUrl(request, url, prefix);
-      return redirectTo(`${own.origin}${appBase(runtime, rec, mode, prefix)}.hob/key?next=${encodeURIComponent(own.href)}`);
+      const own = publicUrl(request, url, mode);
+      return redirectTo(`${mode === "same" ? "" : own.origin}${appBase(runtime, rec, mode, prefix)}.hob/key?next=${encodeURIComponent(own.href)}`);
     }
     if (mode === "same") return redirectTo(prefix ? `${prefix}/` : "/");
     if (!base) return text(401, t("先打开 Hob 登录，再打开这个应用。"));
@@ -245,7 +251,7 @@ async function keyEntry(runtime: HobRuntime, rec: AppRecord, request: Request, u
       apps.noteWrongKey(rec.id, client);
       return keyPage(rec, action, next, t("密钥不对"), 401);
     }
-    return new Response(null, { status: 302, headers: { location: nextTarget(publicUrl(request, url, prefix), action, next), "set-cookie": keySetCookie(runtime, rec, request, mode, prefix) } });
+    return new Response(null, { status: 302, headers: { location: nextTarget(publicUrl(request, url, mode), action, next), "set-cookie": keySetCookie(runtime, rec, request, mode, prefix) } });
   }
   const next = url.searchParams.get("next") ?? "";
   if (apps.keyLocked(rec.id, client)) return keyPage(rec, action, next, tooMany, 429);
@@ -323,7 +329,7 @@ function authStart(runtime: HobRuntime, request: Request, url: URL): Response {
       return redirectTo(target.href);
     }
     const prefix = forwardedPrefix(request.headers.get("x-forwarded-prefix"));
-    return redirectTo(`${prefix}/?next=${encodeURIComponent(prefix ? publicUrl(request, url, prefix).href : url.href)}`);
+    return redirectTo(`${prefix}/?next=${encodeURIComponent(publicUrl(request, url, "same").href)}`);
   }
   const target = new URL(".hob/auth", address);
   target.searchParams.set("t", runtime.apps.issueToken(rec.id));

@@ -1519,23 +1519,12 @@ export async function connectPush(): Promise<PushResult> {
 export async function disconnectPush(): Promise<PushResult> {
   try {
     const subscription = await currentSubscription();
-    if (subscription) {
-      try {
-        await subscription.unsubscribe();
-      } catch {
-        // 浏览器自己已经失效了也一样删服务端那条
-      }
-    }
-    return removePushDevice(subscription?.endpoint ?? (await currentEndpointFromServer()));
+    // 只有当前 scope 的订阅能证明是哪台设备，不能从服务端列表猜。
+    if (!subscription || !(await subscription.unsubscribe())) return { ok: false, error: t("离线页面尚未就绪，请刷新后重试") };
+    return removePushDevice(subscription.endpoint);
   } catch (e) {
     return { ok: false, error: t("关闭推送失败：{error}", { error: errText(e) }) };
   }
-}
-
-/** 服务端保存的这台设备的 endpoint：浏览器里已经没订阅时靠它对齐。 */
-async function currentEndpointFromServer(): Promise<string> {
-  const result = await loadPush();
-  return result.ok ? (result.view.devices[0]?.endpoint ?? "") : "";
 }
 
 export async function removePushDevice(endpoint: string): Promise<PushResult> {
@@ -1549,9 +1538,11 @@ export async function removePushDevice(endpoint: string): Promise<PushResult> {
 
 /** 设置页的「发送测试通知」：发给这台设备。 */
 export async function sendTestPush(): Promise<{ ok: true; sent: number; removed: number } | { ok: false; error: string }> {
-  const subscription = await currentSubscription();
   try {
-    const result = await api.testPush(subscription?.endpoint);
+    const subscription = await currentSubscription();
+    // 服务端没有收到 endpoint 时会向所有设备发送。
+    if (!subscription?.endpoint) return { ok: false, error: t("未发送：这台设备尚未订阅") };
+    const result = await api.testPush(subscription.endpoint);
     return { ok: true, sent: result.sent, removed: result.removed };
   } catch (e) {
     return { ok: false, error: errText(e) };

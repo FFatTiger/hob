@@ -98,6 +98,21 @@ export function forwardedPrefix(header: string | null | undefined): string {
   return trimmed;
 }
 
+/** Hob 取代理覆盖的外部主机。独立应用由 Host 分流，不能跟着 Hob 的域名走。 */
+export function requestOrigin(request: Request, mode: "same" | "origin" = "same"): URL | undefined {
+  const url = new URL(request.url);
+  const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const protocol = forwarded === "https" || forwarded === "http" ? `${forwarded}:` : url.protocol;
+  const external = mode === "same" ? request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() : undefined;
+  const direct = request.headers.get("host") ?? (mode === "origin" ? url.host : undefined);
+  for (const host of [external, direct]) {
+    if (!host || !/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?$/i.test(host)) continue;
+    const parsed = URL.parse(`${protocol}//${host}`);
+    if (parsed) return parsed;
+  }
+  return undefined;
+}
+
 export interface AppAddress {
   url?: string;
   unavailable?: string;
@@ -333,11 +348,11 @@ export class AppHost {
 
   /** 记下用户这次打开 Hob 用的协议、主机名与子路径前缀：有反代带的 X-Forwarded-* 头就用它们。 */
   recordOrigin(request: Request): void {
-    const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host");
-    if (!host) return;
-    const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+    const origin = requestOrigin(request);
+    if (!origin) return;
+    const viaProxy = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() === "https";
     const prefix = forwardedPrefix(request.headers.get("x-forwarded-prefix"));
-    this.origin = { proto: forwarded || new URL(request.url).protocol.slice(0, -1), host, viaProxy: forwarded === "https", ...(prefix ? { prefix } : {}) };
+    this.origin = { proto: origin.protocol.slice(0, -1), host: origin.host, viaProxy, ...(prefix ? { prefix } : {}) };
   }
 
   get hobOrigin(): HobOrigin | undefined { return this.origin; }

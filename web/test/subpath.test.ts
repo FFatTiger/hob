@@ -52,14 +52,20 @@ function loadSwWithScope(scope: string) {
     skipWaiting: vi.fn(async () => undefined),
   };
   const code = readFileSync(resolve(import.meta.dirname, "../public/sw.js"), "utf8");
+  const cacheStorage = { open: vi.fn(async (_name: string) => cacheObj), keys: vi.fn(async (): Promise<string[]> => []), delete: vi.fn() };
   vm.runInNewContext(code, {
     self: selfObj,
     URL,
     Response,
-    caches: { open: vi.fn(async () => cacheObj), keys: vi.fn(async () => []), delete: vi.fn() },
+    caches: cacheStorage,
     fetch: fetchMock,
   });
-  return { listeners, shown, opened, focused, navigated, fetched, cached, windows, fetchMock };
+  async function dispatch(type: string, data = {}) {
+    const waits: Promise<unknown>[] = [];
+    listeners.get(type)!({ ...data, waitUntil: (p: Promise<unknown>) => waits.push(p) });
+    await Promise.all(waits);
+  }
+  return { listeners, shown, opened, focused, navigated, fetched, cached, windows, fetchMock, cacheStorage, dispatch };
 }
 
 afterEach(() => {
@@ -119,6 +125,49 @@ describe("pwa.ts newerBuild 支持相对路径和子路径构建产物", () => {
 });
 
 describe("sw.js 在子路径 scope 下工作正常", () => {
+  it.each(["/", "/a/", "/a/b/"])("%s 只清理自己 scope 的旧缓存，历史无前缀缓存留给根站", async (path) => {
+    const { dispatch, cacheStorage } = loadSwWithScope(`https://hob.example${path}`);
+    await dispatch("install");
+    const current = cacheStorage.open.mock.calls[0]![0];
+    const old = `hob-shell:${encodeURIComponent(path)}:v1`;
+    expect(current).toMatch(`hob-shell:${encodeURIComponent(path)}:v`);
+    cacheStorage.keys.mockResolvedValue([current, old, "console", "hob-other", "hob-shell-v6", "hob-shell-v99",
+      "hob-shell:%2Fa%2Fb%2Fc%2F:v1", "hob-shell:%2Fother%2F:v1"]);
+    await dispatch("activate");
+    expect(cacheStorage.delete.mock.calls.flat()).toEqual(path === "/" ? [old, "hob-shell-v6"] : [old]);
+  });
+
+  it.each(["/", "/a/"])("%s 只给入口页提供离线壳，通知只跳转入口窗口", async (path) => {
+    const scope = `https://hob.example${path}`;
+    const { listeners, dispatch, windows, opened, fetchMock, cached } = loadSwWithScope(scope);
+    await dispatch("install");
+    const shell = cached.get(scope);
+    const navigate = (url: string) => {
+      const respondWith = vi.fn();
+      listeners.get("fetch")!({ request: { method: "GET", mode: "navigate", url }, respondWith });
+      return respondWith.mock.calls[0]?.[0];
+    };
+    const skip = vi.fn();
+    for (const url of [`${scope}apps/site/`, `${scope}apps-auth?app=site`, `${scope}b/`, "https://other.example/"]) {
+      expect(navigate(url)).toBeUndefined();
+      windows.push({ url, focus: skip });
+    }
+    expect(cached.get(scope)).toBe(shell);
+    for (const entry of ["?a=hob", "index.html#/chat/hob"]) {
+      fetchMock.mockRejectedValueOnce(new Error("offline"));
+      expect(await navigate(scope + entry)).toBe(shell);
+      const focus = vi.fn(), move = vi.fn();
+      windows.push({ url: scope + entry, focus, navigate: move });
+      await dispatch("notificationclick", { notification: { close: vi.fn(), data: { url: "/#/group/g1" } } });
+      expect(focus).toHaveBeenCalledOnce();
+      expect(move).toHaveBeenCalledWith(`${scope}#/group/g1`);
+      windows.pop();
+    }
+    await dispatch("notificationclick", { notification: { close: vi.fn() } });
+    expect(skip).not.toHaveBeenCalled();
+    expect(opened).toEqual([scope]);
+  });
+
   it("precache、fetch 拦截、push 图标与跳转都落在子路径 scope 内", async () => {
     const scope = "https://hob.example/assistant-app/";
     const { listeners, shown, opened, fetched, cached, windows } = loadSwWithScope(scope);

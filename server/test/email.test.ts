@@ -17,13 +17,15 @@ afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: 
 const home = () => { const p = mkdtempSync(join(tmpdir(), 'hob-email-test-')); homes.push(p); seedPluginSource(p); return p; };
 const config = (ports = { imapPort: 0, smtpPort: 0 }) => ({ address: 'tester@example.test', password: 'password', imapHost: '127.0.0.1', smtpHost: '127.0.0.1', ...ports, data: home() });
 const raw = Buffer.from('From: sender@example.test\r\nTo: tester@example.test\r\nSubject: Example\r\nMessage-ID: <original@example.test>\r\nReferences: <earlier@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="abc"\r\n\r\n--abc\r\nContent-Type: text/plain\r\n\r\nHello\r\n--abc\r\nContent-Type: text/plain; name="note.txt"\r\nContent-Disposition: attachment; filename="note.txt"\r\n\r\nAttachment\r\n--abc--\r\n');
+const htmlOnlyRaw = 'From: shop@example.test\r\nTo: tester@example.test\r\nSubject: Code\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\r\n--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<style>p{color:red}</style><div>Your code is <b>654321</b></div>\r\n--B--\r\n';
+
 class FakeImap extends EventEmitter {
   usable = true; calls: any[] = []; appended: any[] = [];
   async connect() {} async getMailboxLock(folder: string) { this.calls.push(['lock', folder]); return { release() {} }; }
   async list() { return [{ path: 'INBOX', status: { unseen: 2 } }, { path: 'Drafts', specialUse: '\\Drafts' }, { path: 'Sent', specialUse: '\\Sent' }]; }
   async search(query: any) { this.calls.push(['search', query]); return [2, 3]; }
   async *fetch() { yield { uid: 2, envelope: { subject: 'First' }, flags: new Set() }; yield { uid: 3, envelope: { subject: 'Second' }, flags: new Set(['\\Seen']) }; }
-  async fetchOne(id: number, query: any) { if (id === 99) return false; return query.source ? { source: raw } : { uid: id }; }
+  async fetchOne(id: number, query: any) { if (id === 99) return false; return query.source ? { source: id === 4 ? htmlOnlyRaw : raw } : { uid: id }; }
   async append(...args: any[]) { this.appended.push(args); }
   async messageMove(...args: any[]) { this.calls.push(['move', ...args]); }
   async messageFlagsAdd(...args: any[]) { this.calls.push(['add', ...args]); }
@@ -74,6 +76,8 @@ describe('email service', () => {
     expect(fake.calls.find(x => x[0] === 'search')[1]).toMatchObject({ from: 'sender', to: 'tester', subject: 'Example', text: 'Hello', seen: false, since: new Date('2026-01-01'), before: new Date('2026-02-01') });
     const message = await email.call('get_message', { folder: 'INBOX', uid: 2 });
     expect(message.text).toContain('Hello'); expect(message.attachments[0].filename).toBe('note.txt');
+    const htmlOnly = await email.call('get_message', { folder: 'INBOX', uid: 4 });
+    expect(htmlOnly.text).toContain('Your code is 654321'); expect(htmlOnly.text).not.toContain('color');
     const saved = await email.call('save_attachment', { folder: 'INBOX', uid: 2, filename: 'note.txt' });
     expect(readFileSync(saved.path, 'utf8')).toBe('Attachment');
     await email.call('create_draft', { to: 'sender@example.test', body: 'Reply', reply_to: { folder: 'INBOX', uid: 2 } });

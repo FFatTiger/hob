@@ -63,7 +63,7 @@
   --_siu-ease-out: var(--siu-ease-out, cubic-bezier(0.4, 0, 1, 1));
 }
 
-:where(.dark, [data-theme="dark"]) :where(.hc, .hc-card-menu, .hc-sheet-mask, .hc-badge, .hc-skeleton-title),
+:is(.dark, [data-theme="dark"]) :is(.hc, .hc-card-menu, .hc-sheet-mask, .hc-badge, .hc-skeleton-title),
 .hc[data-theme="dark"],
 .hc-card-menu[data-theme="dark"],
 .hc-sheet-mask[data-theme="dark"],
@@ -271,7 +271,7 @@
   border-radius: var(--_siu-r-card);
   padding: var(--_siu-sp-8) var(--_siu-sp-9);
 }
-:where(.dark, [data-theme="dark"]) .hc,
+:is(.dark, [data-theme="dark"]) .hc,
 .hc[data-theme="dark"] {
   --hc-surface: var(--_siu-panel);
   background: var(--_siu-panel);
@@ -357,19 +357,19 @@
 }
 .hc .hc-badge-line { display: flex; flex-wrap: wrap; gap: var(--_siu-sp-3); }
 .hc-badge-success { color: color-mix(in srgb, var(--_siu-ok) 63%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-ok) 12%, transparent); }
-:where(.dark, [data-theme="dark"]) .hc-badge-success,
+:is(.dark, [data-theme="dark"]) .hc-badge-success,
 .hc[data-theme="dark"] .hc-badge-success { color: color-mix(in srgb, var(--_siu-ok) 70%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-ok) 14%, transparent); }
 .hc-badge-active { color: color-mix(in srgb, var(--_siu-live) 52%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-live) 14%, transparent); }
-:where(.dark, [data-theme="dark"]) .hc-badge-active,
+:is(.dark, [data-theme="dark"]) .hc-badge-active,
 .hc[data-theme="dark"] .hc-badge-active { color: color-mix(in srgb, var(--_siu-live) 72%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-live) 16%, transparent); }
 .hc-badge-warning { color: color-mix(in srgb, var(--_siu-warn) 82%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-warn) 13%, transparent); }
-:where(.dark, [data-theme="dark"]) .hc-badge-warning,
+:is(.dark, [data-theme="dark"]) .hc-badge-warning,
 .hc[data-theme="dark"] .hc-badge-warning { color: color-mix(in srgb, var(--_siu-warn) 92%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-warn) 14%, transparent); }
 .hc-badge-danger { color: color-mix(in srgb, var(--_siu-danger) 82%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-danger) 12%, transparent); }
-:where(.dark, [data-theme="dark"]) .hc-badge-danger,
+:is(.dark, [data-theme="dark"]) .hc-badge-danger,
 .hc[data-theme="dark"] .hc-badge-danger { color: color-mix(in srgb, var(--_siu-danger) 80%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-danger) 14%, transparent); }
 .hc-badge-neutral { color: color-mix(in srgb, var(--_siu-text2) 82%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-text) var(--_siu-tint-2), transparent); }
-:where(.dark, [data-theme="dark"]) .hc-badge-neutral,
+:is(.dark, [data-theme="dark"]) .hc-badge-neutral,
 .hc[data-theme="dark"] .hc-badge-neutral { color: color-mix(in srgb, var(--_siu-text2) 80%, var(--_siu-text)); background: color-mix(in srgb, var(--_siu-text) var(--_siu-tint-2), transparent); }
 
 /* Stats */
@@ -506,9 +506,9 @@
   flex-direction: column;
   gap: var(--_siu-sp-5);
 }
-:where(.dark, [data-theme="dark"]) .hc .hc-share,
-:where(.dark, [data-theme="dark"]) .hc .hc-trend,
-:where(.dark, [data-theme="dark"]) .hc .hc-bars,
+:is(.dark, [data-theme="dark"]) .hc .hc-share,
+:is(.dark, [data-theme="dark"]) .hc .hc-trend,
+:is(.dark, [data-theme="dark"]) .hc .hc-bars,
 .hc[data-theme="dark"] .hc-share,
 .hc[data-theme="dark"] .hc-trend,
 .hc[data-theme="dark"] .hc-bars {
@@ -766,7 +766,7 @@
 .hc .hc-callout-text { color: var(--_siu-text2); }
 .hc .hc-callout-info { background: color-mix(in srgb, var(--_siu-live) 8%, transparent); border: 1px solid color-mix(in srgb, var(--_siu-live) 22%, transparent); }
 .hc .hc-callout-info .hc-callout-ic { color: color-mix(in srgb, var(--_siu-live) 72%, var(--_siu-text)); }
-:where(.dark, [data-theme="dark"]) .hc .hc-callout-info .hc-callout-ic,
+:is(.dark, [data-theme="dark"]) .hc .hc-callout-info .hc-callout-ic,
 .hc[data-theme="dark"] .hc-callout-info .hc-callout-ic { color: var(--_siu-live); }
 .hc .hc-callout-warning { background: color-mix(in srgb, var(--_siu-warn) 9%, transparent); border: 1px solid color-mix(in srgb, var(--_siu-warn) 24%, transparent); }
 .hc .hc-callout-warning .hc-callout-ic { color: var(--_siu-warn); }
@@ -1023,7 +1023,7 @@
   touch-action: none;
   animation: hc-fade-in var(--_siu-t-mid) var(--_siu-ease-in);
 }
-:where(.dark, [data-theme="dark"]) .hc-sheet-mask,
+:is(.dark, [data-theme="dark"]) .hc-sheet-mask,
 .hc-sheet-mask[data-theme="dark"] {
   background: rgba(0, 0, 0, 0.64);
 }
@@ -1039,7 +1039,7 @@
   touch-action: auto;
   animation: hc-sheet-up var(--_siu-t-slow) var(--_siu-ease-in);
 }
-:where(.dark, [data-theme="dark"]) .hc-sheet-mask .hc-sheet,
+:is(.dark, [data-theme="dark"]) .hc-sheet-mask .hc-sheet,
 .hc-sheet-mask[data-theme="dark"] .hc-sheet {
   background: var(--_siu-panel);
 }

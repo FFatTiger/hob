@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CardIcon } from "./icons.tsx";
+import { CardIcon } from "./icons.js";
 
 function usePresence(open: boolean, ms: number): boolean {
   const [mounted, setMounted] = useState(open);

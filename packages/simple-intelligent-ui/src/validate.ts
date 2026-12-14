@@ -8,8 +8,8 @@ import type {
   CardValidationMode,
   CardValidationResult,
   ValidatedCard,
-} from "./types.ts";
-import { cardIsQuickChoice, CUSTOM_OPTION_VALUE } from "./inline-cards.ts";
+} from "./types.js";
+import { cardIsQuickChoice, CUSTOM_OPTION_VALUE } from "./inline-cards.js";
 
 export const MAX_CARD_BYTES = 100 * 1024;
 export const MAX_CARD_ELEMENTS = 200;

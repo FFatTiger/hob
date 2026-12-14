@@ -65,7 +65,7 @@ export type {
   CardValidationResult,
   CardValuesRequest,
   ValidatedCard,
-} from "./types.ts";
+} from "./types.js";
 
 export {
   badgeToneName,
@@ -108,7 +108,7 @@ export {
   trendDomain,
   trendLabelIndices,
   trendXPositions,
-} from "./inline-cards.ts";
+} from "./inline-cards.js";
 
 export type {
   BarDisplayItem,
@@ -122,7 +122,7 @@ export type {
   ShareDisplayItem,
   TrendPointDisplay,
   TrendSeriesDisplay,
-} from "./inline-cards.ts";
+} from "./inline-cards.js";
 
 export {
   cardComponentSummary,
@@ -135,4 +135,4 @@ export {
   MAX_CARD_ELEMENTS,
   prepareCardActions,
   validateCard,
-} from "./validate.ts";
+} from "./validate.js";

@@ -1,11 +1,11 @@
 import { createPortal } from "react-dom";
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, Fragment, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import type { Card, CardActionRequest, CardElement, CardState } from "../types.ts";
-import { cardButtonAction, cardIsQuickChoice, CUSTOM_OPTION_VALUE, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices, trendXPositions } from "../inline-cards.ts";
-import { CardDisclosure } from "./Disclosure.tsx";
-import { useMenu } from "./use-menu.ts";
-import { CardIcon, isCardIconName, type CardIconName } from "./icons.tsx";
-import { createMessageLookup, type CardMessageKey, type CardMessages, type CardTranslator } from "./messages.ts";
+import type { Card, CardActionRequest, CardElement, CardState } from "../types.js";
+import { cardButtonAction, cardIsQuickChoice, CUSTOM_OPTION_VALUE, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices, trendXPositions } from "../inline-cards.js";
+import { CardDisclosure } from "./Disclosure.js";
+import { useMenu } from "./use-menu.js";
+import { CardIcon, isCardIconName, type CardIconName } from "./icons.js";
+import { createMessageLookup, type CardMessageKey, type CardMessages, type CardTranslator } from "./messages.js";
 
 export interface CardMarkdownProps {
   text: string;

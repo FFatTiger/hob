@@ -10609,7 +10609,7 @@ main.home { align-items: flex-start; }
 .hob-card {
   --siu-surface: var(--bg);
   --siu-border: 1px solid var(--line);
-  --siu-r-card: var(--r-xl);
+  --siu-r-card: 20px;
   --siu-track: color-mix(in srgb, var(--text) 18%, var(--panel));
 }
 .dark .hob-card { --siu-surface: var(--panel); }

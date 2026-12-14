@@ -5,8 +5,9 @@ metadata:
   title: 写卡片
   # 2026-12-14 核过：435 将卡片拆入 packages/simple-intelligent-ui，Hob 服务端/前端改为从包里引用，正文字面与包内 CARD_GUIDE_ZH 保持一致
   # 2026-12-14 核过：包内导入改成 .js 扩展名以便编译发布，卡片写法没变
+  # 2026-12-14 核过：卡片包改由 npm 安装（simple-intelligent-ui），正文仍由测试锁定与包内 CARD_GUIDE_ZH 一致
   checked: 2026-12-14
-  sources: packages/simple-intelligent-ui/src/types.ts packages/simple-intelligent-ui/src/inline-cards.ts packages/simple-intelligent-ui/src/validate.ts packages/simple-intelligent-ui/src/prompt/guide.ts server/src/cards.ts server/src/actions.ts
+  sources: server/src/cards.ts server/src/actions.ts
 ---
 
 # 写卡片

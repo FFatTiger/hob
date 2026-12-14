@@ -2,15 +2,15 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { pageHtml } from "../../shared/page-shell.ts";
-import { CARD_ICONS, parseReply, validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
-import { CARD_GUIDE_ZH } from "../../packages/simple-intelligent-ui/src/prompt/index.ts";
+import { CARD_ICONS, parseReply, validateCard } from "simple-intelligent-ui";
+import { CARD_GUIDE_ZH } from "simple-intelligent-ui/prompt";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { hobBuiltinSkillFile, loadedVisibleSkills, visibleSkills } from "../src/skills.ts";
 import { makeHob } from "./helpers.ts";
 
 const CARDS_SKILL_FILE = hobBuiltinSkillFile("hob-cards");
 const PAGES_SKILL_FILE = hobBuiltinSkillFile("hob-pages");
-const INLINE_CARDS_SOURCE = fileURLToPath(new URL("../../packages/simple-intelligent-ui/src/inline-cards.ts", import.meta.url));
+const INLINE_CARDS_SOURCE = fileURLToPath(new URL("../../node_modules/simple-intelligent-ui/dist/inline-cards.js", import.meta.url));
 
 /** 解析器认识的组件标签：switch 里连续的 case 共用一个分支 */
 function parserTags(source: string): string[] {

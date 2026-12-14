@@ -13,5 +13,5 @@
     "types": ["node"],
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["packages/simple-intelligent-ui/src", "shared", "server/src", "web/src"]
+  "include": ["shared", "server/src", "web/src"]
 }

@@ -11,7 +11,7 @@ import type { Card, CardActionRequest, CardActionResult } from "../../shared/car
 import type { CredentialProviderCapabilities, CredentialProviderReport, CredentialProviderStatus, PluginCredentialRole, PluginLoginRole, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginToolLoginView } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { cardTitle, validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { cardTitle, validateCard } from "simple-intelligent-ui";
 import type { PluginCardSettlement } from "./cards.ts";
 import { buildElicitationCard, extractUrlElicitationsFromError, parseElicitationRequest, resolveElicitationAction, type McpElicitationResult, type ParsedMcpElicitation } from "./mcp-elicitation.ts";
 import { pauseToolTimeoutForUser, pausableTimer } from "./tool-timeout.ts";

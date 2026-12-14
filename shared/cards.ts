@@ -1,5 +1,5 @@
 /** Hob-specific card record types extending the generic card schema from simple-intelligent-ui. */
-import type { CardState } from "../packages/simple-intelligent-ui/src/index.ts";
+import type { CardState } from "simple-intelligent-ui";
 
 export type {
   Card,
@@ -68,7 +68,7 @@ export type {
   CardValidationResult,
   CardValuesRequest,
   ValidatedCard,
-} from "../packages/simple-intelligent-ui/src/index.ts";
+} from "simple-intelligent-ui";
 
 export interface CardOwnerAssistant {
   type: "assistant";

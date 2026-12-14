@@ -87,7 +87,7 @@ import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTo
 import { verifyPassword } from "./password.ts";
 import { webhookError } from "./webhooks.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
-import { replyPlainText } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { replyPlainText } from "simple-intelligent-ui";
 import type { WebhookInput, WebhookPatch } from "../../shared/webhooks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_PATH_PREFIX } from "../../shared/webhooks.ts";
 import type { HobRuntime } from "./runtime.ts";

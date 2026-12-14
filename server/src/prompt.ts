@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { CARD_CHEATSHEET_ZH } from "../../packages/simple-intelligent-ui/src/prompt/index.ts";
+import { CARD_CHEATSHEET_ZH } from "simple-intelligent-ui/prompt";
 import type { AssistantTopic, GeneralSettings, Group, MemoryProvider, ThinkingLevel } from "../../shared/types.ts";
 import type { VisibleSkill } from "../../shared/skills.ts";
 import type { Locale } from "../../shared/i18n.ts";

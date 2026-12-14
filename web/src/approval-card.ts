@@ -11,7 +11,7 @@ import type {
   CardRecord,
 } from "../../shared/types.ts";
 
-import { CUSTOM_OPTION_VALUE } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { CUSTOM_OPTION_VALUE } from "simple-intelligent-ui";
 
 /** 多问题选择题切换到「自己写」时的内部选项值。 */
 export { CUSTOM_OPTION_VALUE };

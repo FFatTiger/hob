@@ -9,7 +9,7 @@ import {
   type CardActionOutcome,
   type CardMarkdownProps,
   type CardValuesOutcome,
-} from "../../../packages/simple-intelligent-ui/src/react/index.ts";
+} from "simple-intelligent-ui/react";
 import { answerCard, saveCardValues } from "../store.ts";
 import { ApiError } from "../api.ts";
 import { Markdown } from "./Markdown.tsx";

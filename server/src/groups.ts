@@ -31,7 +31,7 @@ import { extractMentions } from "../../shared/mention.ts";
 import { clearTodos, readTodos, todosBusy } from "./todos.ts";
 import { groupTodosPath } from "./config.ts";
 import { nowBlock } from "./now.ts";
-import { cardHistoryLine, cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, cardTitle, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, parseReply, prepareCardActions, recoverInlineCards, replyHistoryText, replyPlainText, validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { cardHistoryLine, cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, cardTitle, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, parseReply, prepareCardActions, recoverInlineCards, replyHistoryText, replyPlainText, validateCard } from "simple-intelligent-ui";
 import { checkAssistantModels } from "./models.ts";
 import type { EventText, NewItem, TurnOutcome } from "./router.ts";
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";

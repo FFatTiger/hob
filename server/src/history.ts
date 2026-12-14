@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import type { ConversationRef, GroupItem, HistoryMatch, HistorySearchResult } from "../../shared/types.ts";
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
-import { replyPlainText } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { replyPlainText } from "simple-intelligent-ui";
 import { textOfContent } from "./transcript.ts";
 import type { Store } from "./store.ts";
 

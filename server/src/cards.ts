@@ -1,4 +1,4 @@
-import type { CardActionResult } from "../../packages/simple-intelligent-ui/src/index.ts";
+import type { CardActionResult } from "simple-intelligent-ui";
 
 /** 一张插件卡怎么结算：用户答了（结果留在卡上），或者没法再答了（写明原因）。 */
 export type PluginCardSettlement = { result: CardActionResult } | { unavailable: string };

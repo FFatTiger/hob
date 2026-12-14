@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, CardRecord } from "../../../shared/types.ts";
-import { parseReply } from "../../../packages/simple-intelligent-ui/src/index.ts";
+import { parseReply } from "simple-intelligent-ui";
 
 vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => ({ ok: true })), saveCardValues: vi.fn(async () => ({ ok: true })) }));
 
@@ -445,7 +445,7 @@ describe("CardView", () => {
     expect(html).toContain('</table></div></div><div class="hc-md"><h3>第二节</h3>');
     expect(html).toContain("</p>\n<h3>第三节</h3>\n<p>段落后正文。</p>");
 
-    const css = readFileSync(new URL("../../../packages/simple-intelligent-ui/styles.css", import.meta.url), "utf8");
+    const css = readFileSync(new URL("../../../node_modules/simple-intelligent-ui/styles.css", import.meta.url), "utf8");
     expect(css).toContain(".hc > .qs + .hc-elements { margin-top: var(--_siu-sp-8); }");
     expect(css).toContain("margin: var(--_siu-sp-8) 0 var(--_siu-sp-3);");
     expect(css).toContain(".hc .hc-elements > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: var(--_siu-sp-4); }");
@@ -610,7 +610,7 @@ describe("CardView", () => {
     expect(html).toContain('<td class="num"><span>10.4 元/个</span></td>');
 
     // 手机上分栏上下排；行组里的分栏是一行「标签 + 内容」，不被竖向排掉
-    const css = readFileSync(new URL("../../../packages/simple-intelligent-ui/styles.css", import.meta.url), "utf8");
+    const css = readFileSync(new URL("../../../node_modules/simple-intelligent-ui/styles.css", import.meta.url), "utf8");
     expect(css).toContain(".hc .hc-columns { flex-direction: column; gap: var(--_siu-sp-7); }");
     expect(css).toContain(".hc .hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; gap: var(--_siu-sp-4); }");
   });

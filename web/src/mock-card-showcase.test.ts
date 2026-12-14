@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardIsLive, cardIsQuickChoice, cardNeedsRecord, parseReply } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { cardIsLive, cardIsQuickChoice, cardNeedsRecord, parseReply } from "simple-intelligent-ui";
 import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { CARD_SHOWCASE_DATA, type ShowcaseModelKey } from "./mock-card-showcase.ts";
 

@@ -26,7 +26,6 @@ COPY bin ./bin
 COPY server/src ./server/src
 COPY server/mcp ./server/mcp
 COPY shared ./shared
-COPY packages/simple-intelligent-ui ./packages/simple-intelligent-ui
 COPY vendor ./vendor
 COPY --from=web /app/dist/web ./dist/web
 # 持久化用户工具本体落 /data/local，包管理器下载缓存落 /data/cache/tools（可自动清理，且均排除备份）；

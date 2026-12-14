@@ -7,7 +7,7 @@ import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval, LoginFlowState } from "../../shared/types.ts";
-import { cardIsQuickChoice, cardTitle, describeCardActions, validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { cardIsQuickChoice, cardTitle, describeCardActions, validateCard } from "simple-intelligent-ui";
 import { newId, slugify } from "./ids.ts";
 import { placeOf, sessionKey } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";

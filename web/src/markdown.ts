@@ -1,5 +1,5 @@
 // 对话里的 markdown 渲染；原始 HTML 不进入 DOM。
-import { badgeToneName, parseAttrs } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { badgeToneName, parseAttrs } from "simple-intelligent-ui";
 import { t } from "../../shared/i18n.ts";
 import { isMentionNameContinuation, isMentionPrefixBoundary } from "../../shared/mention.ts";
 import { Marked } from "marked";

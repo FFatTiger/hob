@@ -10586,7 +10586,7 @@ main.home { align-items: flex-start; }
   scroll-padding-inline: 18px;
 }
 
-/* 通用卡片样式由 packages/simple-intelligent-ui/styles.css 提供；这里只把 Hob 主题变量桥接给它，
+/* 通用卡片样式由 npm 包 simple-intelligent-ui 的 styles.css 提供；这里只把 Hob 主题变量桥接给它，
    并保留 Hob 聊天流里的位置、宽度、委派卡内嵌与旧审批/登录卡禁用态。 */
 .hc,
 .hc-card-menu,

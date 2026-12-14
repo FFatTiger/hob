@@ -2,7 +2,7 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { GroupItem, Iso, Item } from "../../shared/types.ts";
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
-import { replyPlainText } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { replyPlainText } from "simple-intelligent-ui";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { textOfContent } from "./transcript.ts";
 

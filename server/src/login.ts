@@ -1924,7 +1924,6 @@ async function savePasskeys(
       if (entryUserHandle === undefined || !entryUserHandle.equals(assertedUserHandle)) return false;
       if ((entry.discoverable !== false) !== assertedResident) return false;
       const entryUserName = entry.userName?.trim().toLowerCase() ?? "";
-      if (expectedAccount && entryUserName && entryUserName !== expectedAccount) return false;
       if (origUserName && entryUserName !== origUserName) return false;
       if (assertedUserName && entryUserName && entryUserName !== assertedUserName) return false;
       return true;

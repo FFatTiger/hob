@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { validateCard } from "../src/cards.ts";
 import {
+  validateCard,
   cardIsInteractive,
   cardIsLive,
   cardIsQuickChoice,
@@ -21,7 +21,7 @@ import {
   replyCards,
   replyPlainText,
   type ReplySegment,
-} from "../../shared/inline-cards.ts";
+} from "../src/index.ts";
 
 function cards(segments: ReplySegment[]) {
   return segments.filter((s): s is Extract<ReplySegment, { type: "card" }> => s.type === "card");

@@ -71,7 +71,7 @@ import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
 import type { CardRecord } from "../../../shared/types.ts";
-import { cardNeedsRecord, cardRecordPlainText, inlineCardRecordMatches, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
+import { cardNeedsRecord, cardRecordPlainText, inlineCardRecordMatches, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "../../../packages/simple-intelligent-ui/src/index.ts";
 
 /* ---------------- markdown ---------------- */
 

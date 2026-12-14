@@ -1,19 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { CardRecord } from "../../../shared/types.ts";
+import type { CardState } from "../src/index.ts";
+import { CardView, ZH_CARD_MESSAGES } from "../src/react/index.ts";
 
-vi.mock("../store.ts", () => ({
-  answerCard: vi.fn(),
-  saveCardValues: vi.fn(),
-}));
-vi.mock("./Markdown.tsx", () => ({ Markdown: ({ text }: { text: string }) => <span>{text}</span> }));
-
-import { CardView } from "./CardView.tsx";
-
-function renderCard(record: CardRecord): string {
+function renderCard(record: CardState): string {
   vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
   try {
-    return renderToStaticMarkup(<CardView record={record} fresh={false} bare />);
+    return renderToStaticMarkup(<CardView record={record} messages={ZH_CARD_MESSAGES} />);
   } finally {
     vi.unstubAllGlobals();
   }
@@ -21,9 +14,8 @@ function renderCard(record: CardRecord): string {
 
 describe("425 CardView 动作标识与旧记录回退", () => {
   it("按 action_id 精确标出选中的 item 子按钮，同名按钮不错标", () => {
-    const record: CardRecord = {
+    const record: CardState = {
       id: "c-items",
-      owner: { type: "assistant", assistantId: "hob" },
       status: "done",
       createdAt: "2026-01-01T00:00:00.000Z",
       card: {
@@ -68,9 +60,8 @@ describe("425 CardView 动作标识与旧记录回退", () => {
   });
 
   it("旧记录没有 action_id 且同名按钮分不出是哪一个时，不猜，照原回执显示", () => {
-    const record: CardRecord = {
+    const record: CardState = {
       id: "c-legacy-ambiguous",
-      owner: { type: "assistant", assistantId: "hob" },
       status: "done",
       createdAt: "2026-01-01T00:00:00.000Z",
       card: {

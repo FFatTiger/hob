@@ -103,7 +103,7 @@ describe("对话卡片出处", () => {
     };
 
     const pending = html(ask({}));
-    expect(pending).toContain("b q hc");
+    expect(pending).toContain("hc b q");
     expect(pending).toContain("筛选放在哪？");
     expect(pending).toContain("决定改哪个页面。");
     expect(pending).toContain("自己写");

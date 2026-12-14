@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { iconSvg } from "../icons.tsx";
 import { hasCode, hasMath, isHighlightLoaded, loadHighlight, loadMath, renderInlineMarkdown, renderMarkdown } from "../markdown.ts";
-import { getKnowledgeEntry, openFilePreview, setNotice } from "../store.ts";
+import { getKnowledgeEntry, openEmbeddedImage, openFilePreview, setNotice } from "../store.ts";
 import { ApiError } from "../api.ts";
 import { parseKnowledgeLink } from "../../../shared/knowledge.ts";
 import { knowledgeFind } from "../knowledge-highlight.ts";
@@ -33,7 +33,12 @@ export const Markdown = memo(function Markdown({ text, className, inline, stream
   // 整个界面跟着一份状态重画（回首页、任务进度推送），正文没变就不再解析一遍，长任务、长对话才不卡
   const mentionKey = mentions?.join("\n");
   const html = useMemo(() => (inline ? renderInlineMarkdown(text) : renderMarkdown(text, mentions)), [text, inline, mentionKey, mathVersion, codeVersion]);
-  return <div className={className} onClick={(event) => {
+  return <div className={className} data-markdown="" onClick={(event) => {
+    if (event.target instanceof HTMLImageElement) {
+      event.preventDefault(); event.stopPropagation();
+      openEmbeddedImage(event.target);
+      return;
+    }
     const link = (event.target as Element).closest<HTMLAnchorElement>("a.knowledge-citation");
     const citation = link && parseKnowledgeLink(link.getAttribute("href") ?? "");
     if (citation) {

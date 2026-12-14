@@ -8,6 +8,7 @@ import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Job, JobFilesView, JobStatus, JobStep, ModelInfo } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
+import { isPreviewImage } from "../image-group.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
@@ -720,7 +721,7 @@ function Report({ job }: { job: Job }) {
 /** 只展示报告交回的文件，大小通过文件元数据取得。 */
 function Outputs({ job }: { job: Job }) {
   const paths = [...new Set(job.files ?? [])];
-  return paths.length ? <><div className="lbl">{t("产出文件")}</div><div className="jd-files">{paths.map((path) => <OutputFile key={path} path={path} />)}</div></> : null;
+  return paths.length ? <><div className="lbl">{t("产出文件")}</div><div className="jd-files" data-image-group="">{paths.map((path) => <OutputFile key={path} path={path} />)}</div></> : null;
 }
 
 function OutputFile({ path }: { path: string }) {
@@ -731,7 +732,7 @@ function OutputFile({ path }: { path: string }) {
     void fetchFileMeta(path).then((meta) => { if (live) setSize(meta.size); }).catch((e: unknown) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
   }, [path]);
-  return <button className="jd-file-row" onClick={() => openFilePreview(path)}><Icon name={fileIcon(path)} size={18} /><span>{path.split("/").pop()}</span>{error ? <small title={error}>{t("大小读取失败")}</small> : size !== undefined ? <small>{fmtBytes(size)}</small> : null}</button>;
+  return <button className="jd-file-row" data-image-path={isPreviewImage(path) ? path : undefined} onClick={e => openFilePreview(path, undefined, { origin: e.currentTarget })}><Icon name={fileIcon(path)} size={18} /><span>{path.split("/").pop()}</span>{error ? <small title={error}>{t("大小读取失败")}</small> : size !== undefined ? <small>{fmtBytes(size)}</small> : null}</button>;
 }
 
 function formatCleanDate(iso: string): string {
@@ -801,8 +802,8 @@ function Directory({ jobId }: { jobId: string }) {
 }
 
 function DirectoryRows({ jobId, view }: { jobId: string; view: JobFilesView }) {
-  return <div className="jd-files">{view.files.map((entry) => entry.type === "file" ?
-    <button className="jd-file-row" key={entry.rel} onClick={() => openFilePreview(entry.path)}><Icon name={fileIcon(entry.name)} size={18} /><span>{entry.name}</span><small>{fmtBytes(entry.size)}</small></button> :
+  return <div className="jd-files" data-image-group="">{view.files.map((entry) => entry.type === "file" ?
+    <button className="jd-file-row" key={entry.rel} data-image-path={isPreviewImage(entry.path) ? entry.path : undefined} onClick={e => openFilePreview(entry.path, entry.name, { origin: e.currentTarget })}><Icon name={fileIcon(entry.name)} size={18} /><span>{entry.name}</span><small>{fmtBytes(entry.size)}</small></button> :
     <DirectoryFolder key={entry.rel} jobId={jobId} entry={entry} />)}
     {view.total > view.files.length ? <div className="jd-dir-more">{t("还有 {n} 项", { n: view.total - view.files.length })}</div> : null}
   </div>;

@@ -978,7 +978,7 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
 
 function FileCard({ name, path, meta, fresh, itemId }: { name: string; path: string; meta?: string; fresh: boolean; itemId: string }) {
   return (
-    <button className={`att filecard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={() => openFilePreview(path, name)}>
+    <button className={`att filecard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={e => openFilePreview(path, name, { origin: e.currentTarget })}>
       <span className="ico">
         <Icon name={fileIcon(path)} size={18} />
       </span>
@@ -995,7 +995,7 @@ function FileCard({ name, path, meta, fresh, itemId }: { name: string; path: str
 /** 图片条目：缩略图，点开文件预览（预览里再点可以放大）。 */
 function ImageCard({ name, path, fresh, itemId }: { name: string; path: string; fresh: boolean; itemId: string }) {
   return (
-    <button className={`imgcard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={() => openFilePreview(path)} title={name}>
+    <button className={`imgcard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={e => openFilePreview(path, name, { origin: e.currentTarget })} title={name}>
       <img src={photoUrl(path)} alt={name} loading="lazy" />
     </button>
   );
@@ -1275,15 +1275,15 @@ const ItemView = memo(function ItemView({
     const album = photos.length > 1;
     // 照片单独成块（一张就是一张圆角图，几张是一摞），文字另起一个气泡放在下面，不挤在一起
     const hasBubble = Boolean(item.from || item.quote || item.text || others.length);
-    const open = (f: string) => {
-      if (!f.startsWith("pending/")) openFilePreview(f, attachmentName(f));
+    const open = (f: string, origin: HTMLElement) => {
+      if (!f.startsWith("pending/")) openFilePreview(f, attachmentName(f), { origin });
     };
     const photo = (f: string, cls: string) => (
-      <button key={f} className={cls} onClick={() => open(f)} title={attachmentName(f)}>
+      <button key={f} className={cls} onClick={e => open(f, e.currentTarget)} title={attachmentName(f)}>
         <img src={photoUrl(f)} alt={attachmentName(f)} loading="lazy" />
       </button>
     );
-    const fileRow = (f: string) => <button className="ufile" onClick={() => open(f)}><span className="fi"><Icon name={fileIcon(f)} size={16} /></span><span className="fn">{attachmentName(f)}</span></button>;
+    const fileRow = (f: string) => <button className="ufile" onClick={e => open(f, e.currentTarget)}><span className="fi"><Icon name={fileIcon(f)} size={16} /></span><span className="fn">{attachmentName(f)}</span></button>;
     return (
       <div className="message-row right" id={item.from ? `forward-${item.from.delegationId}` : undefined} data-item-id={item.id} onPointerDown={startTouch} onContextMenu={preventMenu}>
         {swipeIcon}

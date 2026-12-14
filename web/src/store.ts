@@ -102,6 +102,7 @@ import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
 import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage } from "./outbox.ts";
 import { isImagePath } from "../../shared/media.ts";
+import { collectImages, fileImage, isPreviewImage, type ImageGroup } from "./image-group.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
@@ -305,7 +306,7 @@ export interface State {
   /** 桌面左栏在首页列表：选中群或开启多话题助手时左栏换成二级页，点返回又回到首页 */
   sideHome: boolean;
   panelStack: PanelPage[];
-  viewer: { path: string; name: string } | null; // 全屏看图
+  viewer: ImageGroup | null; // 全屏看图
   livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
   worklog: WorklogState | null;
@@ -5725,10 +5726,15 @@ export function loadJobFiles(jobId: string, path?: string): Promise<JobFilesView
 }
 
 /** 打开文件预览（盖在最上层；点 esc 或背景关闭）。 */
-export function openFilePreview(path: string, title?: string, location?: { find?: string; page?: number }) {
-  // 图片（含 svg）直接全屏看，不进侧栏预览
-  if (isImagePath(path) || path.toLowerCase().endsWith(".svg")) return set({ viewer: { path, name: title ?? path.split("/").pop() ?? path } });
-  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "file", path, full: false, ...(title ? { title } : {}), ...location }) }));
+export function openFilePreview(path: string, title?: string, location?: { find?: string; page?: number; origin?: HTMLElement }) {
+  const { origin, ...position } = location ?? {};
+  if (isPreviewImage(path)) return set({ viewer: collectImages(fileImage(path, title), origin, state.cards) });
+  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "file", path, full: false, ...(title ? { title } : {}), ...position }) }));
+}
+
+export function openEmbeddedImage(img: HTMLImageElement) {
+  const path = img.getAttribute("src");
+  if (path) set({ viewer: collectImages({ path, name: img.alt || t("图片"), external: true }, img, state.cards) });
 }
 
 export function closeImageViewer() {

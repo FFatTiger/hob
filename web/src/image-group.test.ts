@@ -1,0 +1,29 @@
+import { expect, it } from "vitest";
+import type { CardRecord, Item } from "../../shared/types.ts";
+import { conversationImages, fileImage } from "./image-group.ts";
+
+const at = "2026-05-01T00:00:00Z";
+const url = "https://example.org/sky";
+const card: CardRecord = {
+  id: "field", owner: { type: "assistant", assistantId: "guide" }, status: "open", createdAt: at,
+  card: { schema: "2.0", body: { elements: [
+    { tag: "img", src: url, alt: "星图" },
+    { tag: "markdown", content: "![海岸](https://example.org/coast.jpg)" },
+  ] } },
+};
+
+it("按消息顺序包含整摞附件、正文、卡片和生成结果，排除非图片和未完成的图", () => {
+  const items: Item[] = [
+    { kind: "user", id: "u", at, text: "", files: ["a.png", "b.jpg", "notes.md", "c.png", "d.gif", "pending/e.png"] },
+    { kind: "assistant", id: "a", at, text: `\`![示例](${url})\` ![天空](${url}) ![夜空](${url}) ![坏链接](javascript:bad)` },
+    { kind: "card", id: "c", at, cardId: card.id },
+    { kind: "file", id: "f", at, path: "plan.svg", name: "方案" },
+    { kind: "image", id: "g", at, prompt: "", startedAt: at, path: "art.webp", status: "done" },
+    { kind: "image", id: "x", at, prompt: "", startedAt: at, status: "failed" },
+  ];
+  const group = conversationImages(items, { field: card }, "a", { path: url, name: "夜空", external: true }, 1);
+  expect(group.images.map(i => i.name)).toEqual(["a.png", "b.jpg", "c.png", "d.gif", "天空", "夜空", "星图", "海岸", "方案", "art.webp"]);
+  expect(group.index).toBe(5);
+  expect(conversationImages(items, { field: card }, "c", group.images[6]!).index).toBe(6);
+  expect(conversationImages(items, {}, "u", fileImage("d.gif")).index).toBe(3);
+});

@@ -11267,6 +11267,10 @@ main.home { align-items: flex-start; }
 .app-row-sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: 2.9em; color: var(--text2); font-size: var(--fs-md); line-height: 1.45; }
 .app-row-meta { display: flex; align-items: center; gap: var(--sp-3); color: var(--text3); font-size: var(--fs-sm); min-width: 0; }
 .app-row-meta > span { white-space: nowrap; }
+/* 卡片窄的时候这两行不撑出去：文字按长短一起收、末尾省略，分隔点、头像和小标签保持原样 */
+.app-row-meta, .app-row-state { overflow: hidden; }
+.app-row-meta > span, .app-row-state > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.app-row-meta > :is([aria-hidden="true"], .av, .app-visits), .app-row-state > [aria-hidden="true"] { flex: none; }
 /* 同一排的卡片一样高：助手和地址两行贴底，摘要短的卡片空在中间 */
 .app-row-sub + .app-row-meta { margin-top: auto; }
 @media (max-width: 767px) {

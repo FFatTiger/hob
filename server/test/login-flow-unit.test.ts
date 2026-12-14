@@ -9,15 +9,11 @@ import {
   buildPasskeySettlement,
   cancelLoginFlowForApproval,
   cancelLoginFlowsForJob,
-  classifyOtpSource,
-  evaluatePostActionState,
-  isSafeSubmitLabel,
   registerActiveLoginFlow,
   requireFrameOf,
   strictFrameOf,
   verifyTargetConsistency,
   watchLoginDesktopControl,
-  type LoginPageSignals,
 } from "../src/login-flow.ts";
 import { passkeySessions, trackPasskeySession, type PasskeySession } from "../src/passkey.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
@@ -38,175 +34,6 @@ function fakePageInfo(url: string, fields: Partial<PageInfo> = {}): PageInfo {
   };
 }
 
-function fakeSignals(overrides: Partial<LoginPageSignals> = {}): LoginPageSignals {
-  return {
-    readyState: "complete",
-    title: "Example",
-    bodySample: "",
-    statusText: "",
-    isBlank: false,
-    hasRegistrationForm: false,
-    hasUnsafeIntent: false,
-    hasPasskeyLoginTrigger: false,
-    hasOauthLoginOnly: false,
-    otpSource: "unknown",
-    fingerprint: "fp-1",
-    ...overrides,
-  };
-}
-
-describe("纯代码登录分类、按钮安全守卫与提交后状态判断", () => {
-  it("准确区分短信/邮箱/优惠码/图形码与验证器动态口令（TOTP）", () => {
-    expect(classifyOtpSource("请输入 6 位手机短信验证码")).toBe("sms");
-    expect(classifyOtpSource("We sent a text message SMS code to your phone")).toBe("sms");
-    expect(classifyOtpSource("已向您的邮箱发送邮件验证码，请查收")).toBe("email");
-    expect(classifyOtpSource("Enter the verification code sent to your email")).toBe("email");
-    expect(classifyOtpSource("输入优惠码 / 兑换码 / 邀请码")).toBe("coupon");
-    expect(classifyOtpSource("Promo code or voucher")).toBe("coupon");
-    expect(classifyOtpSource("请输入右侧图片验证码 captcha")).toBe("captcha");
-    expect(classifyOtpSource("请输入验证器应用（Google Authenticator / TOTP）生成的 6 位动态口令")).toBe("totp");
-    expect(classifyOtpSource("请输入 6 位验证码")).toBe("unknown");
-  });
-
-  it("明确拦截注册、第三方授权、付款、删除、重置、重发、通行密钥与扫码按钮，仅放行清晰的普通登录按钮", () => {
-    for (const bad of [
-      "注册账号",
-      "Create Account",
-      "Sign up",
-      "免费试用",
-      "同意并授权",
-      "Authorize application",
-      "允许访问",
-      "Grant permissions",
-      "使用 Google 登录",
-      "Continue with GitHub",
-      "立即支付",
-      "Pay now",
-      "确认下单",
-      "删除账号",
-      "忘记密码",
-      "重新发送验证码",
-      "Resend code",
-      "使用通行密钥登录",
-      "Sign in with a passkey",
-      "扫码登录",
-    ]) {
-      expect(isSafeSubmitLabel(bad, "password").safe, `按钮不应放行：${bad}`).toBe(false);
-    }
-
-    expect(isSafeSubmitLabel("登录", "password").safe).toBe(true);
-    expect(isSafeSubmitLabel("Sign in", "password").safe).toBe(true);
-    expect(isSafeSubmitLabel("下一步", "username").safe).toBe(true);
-    expect(isSafeSubmitLabel("Continue", "username").safe).toBe(true);
-    expect(isSafeSubmitLabel("继续", "password").safe).toBe(true);
-    expect(isSafeSubmitLabel("验证", "totp").safe).toBe(true);
-    expect(isSafeSubmitLabel("Verify", "totp").safe).toBe(true);
-    expect(isSafeSubmitLabel("保存设置", "password").safe).toBe(false);
-    expect(isSafeSubmitLabel("", "password").safe).toBe(false);
-  });
-
-  it("表单消失后仍核对账号、原始来源和受保护内容", () => {
-    const original = "https://customer.example.co.uk/login";
-    const payload = { expectedHost: "customer.example.co.uk", loginPageUrl: original, httpErrors: [], changed: true };
-    const afterInfo = fakePageInfo("https://customer.example.co.uk/dashboard");
-    const verified = fakeSignals({ identity: "match", hasAccountContent: true });
-    for (const url of ["https://other.example.co.uk/dashboard", "http://customer.example.co.uk/dashboard", "https://customer.example.co.uk:8443/dashboard"]) {
-      expect(evaluatePostActionState({ ...payload, afterInfo: fakePageInfo(url), afterSignals: verified })).toMatchObject({ phase: "needs_assistant", reason: "origin_changed" });
-    }
-    for (const signals of [fakeSignals(), fakeSignals({ identity: "match" }), fakeSignals({ hasAccountContent: true })]) {
-      expect(evaluatePostActionState({ ...payload, afterInfo, afterSignals: signals })).toMatchObject({ phase: "needs_assistant", reason: "identity_unconfirmed" });
-    }
-  });
-
-  it("提交后状态判断：任何负证据、HTTP 4xx/5xx、空白、挑战、仍留登录页或来源跑偏绝不判 completed", () => {
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/dashboard"),
-      afterSignals: fakeSignals(),
-      httpErrors: [{ status: 401, url: "https://app.example.test/api/login", method: "POST" }],
-      expectedHost: "app.example.test",
-      changed: true,
-    })).toMatchObject({ phase: "failed", reason: "site_rejected", siteError: "HTTP 401" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/login", { passwordIndex: 1 }),
-      afterSignals: fakeSignals({ negativeEvidence: "用户名或密码错误" }),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      changed: true,
-    })).toMatchObject({ phase: "failed", reason: "site_rejected", siteError: "用户名或密码错误" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/callback"),
-      afterSignals: fakeSignals({ isBlank: true }),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      changed: true,
-    })).toMatchObject({ phase: "needs_assistant", reason: "page_blank_or_loading" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/challenge"),
-      afterSignals: fakeSignals({ challengeEvidence: "请完成人机验证" }),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      changed: true,
-    })).toMatchObject({ phase: "needs_user", reason: "still_needs_otp" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/verify", { otpIndex: 0 }),
-      afterSignals: fakeSignals({ otpSource: "sms" }),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      changed: true,
-    })).toMatchObject({ phase: "needs_user", reason: "otp_source_not_totp" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/login", { usernameIndex: 0, passwordIndex: 1 }),
-      afterSignals: fakeSignals(),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      changed: false,
-    })).toMatchObject({ phase: "needs_assistant", reason: "no_progress" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/login"),
-      afterSignals: fakeSignals({ hasPasskeyLoginTrigger: true }),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      changed: false,
-    })).toMatchObject({ phase: "needs_assistant", reason: "still_on_login_page" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://evil.other.test/consent"),
-      afterSignals: fakeSignals(),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      candidateUris: ["https://app.example.test/"],
-      changed: true,
-    })).toMatchObject({ phase: "needs_assistant", reason: "origin_changed" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/account/passkeys", { usernameIndex: 0 }),
-      afterSignals: fakeSignals({ identity: "match", hasAccountContent: true }),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      candidateUris: ["https://app.example.test/"],
-      changed: true,
-      submittedCredentials: true,
-      loginPageUrl: "https://app.example.test/login?mode=password",
-    })).toMatchObject({ phase: "completed", reason: "ok" });
-
-    expect(evaluatePostActionState({
-      afterInfo: fakePageInfo("https://app.example.test/login", { usernameIndex: 0 }),
-      afterSignals: fakeSignals(),
-      httpErrors: [],
-      expectedHost: "app.example.test",
-      candidateUris: ["https://app.example.test/"],
-      changed: true,
-      submittedCredentials: true,
-      loginPageUrl: "https://app.example.test/login",
-    })).toMatchObject({ phase: "submitted", reason: "still_on_login_page" });
-  });
-});
 
 describe("审批卡授权范围（scope）与旧版缺 scope 卡片防静默扩权", () => {
   it("审批卡明确标注授权范围（仅密码 vs 密码+TOTP vs 仅 TOTP vs 通行密钥），不静默扩大范围", async () => {
@@ -245,15 +72,15 @@ describe("审批卡授权范围（scope）与旧版缺 scope 卡片防静默扩�
       }
 
       const verifyPage = fakePageInfo("https://bank.example.org/verify", { otpIndex: 0 });
-      const otpOnly = await decideLogin(makeMockRuntime(true), "hob", "bank.example.org", undefined, verifyPage);
+      const otpOnly = await decideLogin(makeMockRuntime(true), "hob", "bank.example.org", undefined, verifyPage,{action:"totp"});
       expect(otpOnly.kind).toBe("approval");
       if (otpOnly.kind === "approval") {
         expect(otpOnly.approval.scope).toEqual({ methods: ["totp"], autoSubmit: true });
-        expect(otpOnly.detail).toContain("自动填写提交");
+      expect(otpOnly.detail).toContain("助手看不到");
       }
 
       const passkeyPage = fakePageInfo("https://bank.example.org/passkey");
-      const pk = await decideLogin(makeMockRuntime(true), "hob", "bank.example.org", undefined, passkeyPage, { passkey: true });
+      const pk = await decideLogin(makeMockRuntime(true), "hob", "bank.example.org", undefined, passkeyPage, { action:"passkey" });
       expect(pk.kind).toBe("approval");
       if (pk.kind === "approval") {
         expect(pk.approval.scope).toEqual({ methods: ["passkey"], autoSubmit: false });
@@ -305,7 +132,7 @@ describe("审批卡授权范围（scope）与旧版缺 scope 卡片防静默扩�
         const res = await answerApproval(hob.runtime, legacy.id, { key: "B", candidateId: "vault:acc-1" });
         expect(res.status).toBe(200);
         expect(fillSpy).toHaveBeenCalledTimes(1);
-        expect(hob.runtime.store.approval(legacy.id)?.login?.fillLogin).toMatchObject({ state: "filled", result: "已填好账号和密码 · 这次允许" });
+        expect(hob.runtime.store.approval(legacy.id)?.login?.fillLogin).toMatchObject({ state: "filled", result: "已填写，未提交" });
       } finally {
         fillSpy.mockRestore();
         eventSpy.mockRestore();

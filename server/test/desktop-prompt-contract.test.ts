@@ -482,7 +482,8 @@ describe("真实会话与脚本工具注册核实（假模型、无真实模型�
       expect(guide).toContain("下载");
       expect(guide).toContain("临时屏幕的文件会在任务结束后一并清理");
       expect(guide).toContain("独立登录");
-      expect(guide).toContain("10 分钟内短时两步复用");
+      expect(guide).toContain("提交后连续同源");
+      expect(guide).toContain("10 分钟内沿用同屏同条目的批准");
       expect(guide).toContain("DESKTOP_ALLOW_SUDO");
       expect(guide).toContain("hob-pkg");
       expect(guide).toContain("旧版 `hob-desktop` 镜像升级提示");

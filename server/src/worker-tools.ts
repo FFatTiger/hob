@@ -6,7 +6,7 @@ import { submitAppRelease } from "./app-publish.ts";
 import type { DesktopToolSession } from "./desktop-tools.ts";
 import { buildWorkerDesktopScreenTool } from "./desktop-screen-tools.ts";
 import { DESKTOP_BROWSER_UI_DESCRIPTION, DESKTOP_BROWSER_UI_PARAMS, prepareDesktopBrowserUi } from "./desktop-browser-ui.ts";
-import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, LOGIN_PARAM_DESCRIPTIONS, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginParameters, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -170,11 +170,7 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
     name: "login",
     label: "登录",
     description: credentials ? LOGIN_DESCRIPTION : LOGIN_DESCRIPTION_PLAIN,
-    parameters: Type.Object({
-      site: Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.site }),
-      reason: Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.reason }),
-      ...(credentials ? { account: Type.Optional(Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.account })), self: Type.Optional(Type.Boolean({ description: LOGIN_PARAM_DESCRIPTIONS.self })), passkey: Type.Optional(Type.Boolean({ description: LOGIN_PARAM_DESCRIPTIONS.passkey })) } : {}),
-    }),
+      parameters: loginParameters(credentials),
     execute: async (_id, params: any, signal) => {
       if (sediment) return ok("沉淀时无需询问：把登录这一步写进技能，交给助手处理。");
       const site = String(params.site ?? "").trim();
@@ -184,7 +180,7 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
       try {
         const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
         const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
-        const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, screenId, ownerJobId, assertScreenUnchanged: checkScreen });
+        const prepared = await prepareLogin(runtime, assistantId, site, account, { action:params.action, form:params.form, usernameField:params.usernameField, codeField:params.codeField, submitter:params.submitter, submit:params.submit, screenId, ownerJobId, assertScreenUnchanged: checkScreen });
         if (prepared.kind === "message" || prepared.kind === "mismatch") return ok(prepared.text);
         if (prepared.kind === "failed") return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
         checkScreen();

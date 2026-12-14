@@ -134,7 +134,7 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     await hob.runtime.router.waitIdle("hob");
     return lastResult(toolName);
   };
-  const login = (args: Record<string, unknown>, userText?: string) => turn("login", { reason: "查看页面数据要先登录", ...args }, userText);
+  const login = (args: Record<string, unknown>, userText?: string) => turn("login", { action: "password", reason: "查看页面数据要先登录", ...args }, userText);
   const approve = async (body: { key: "A" | "B" | "C"; candidateId?: string }) => {
     const approval = pending().at(-1);
     if (!approval) throw new Error("没有待答复的卡");
@@ -438,7 +438,7 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     try { rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* ignore */ }
   }, 60_000);
 
-  it("一次批准后连续完成 密码 -> 授权的验证器 TOTP（且推进期间零模型调用），并支持已授权后再次自动推进", async () => {
+  it("密码和验证器分步提交，下一步仍在批准范围内", async () => {
     hob.runtime.plugins.store.patch("vault", { fillTotp: true });
     await goto("http://auth-flow.example.test/login-2fa");
     await login({ site: "auth-flow.example.test" });
@@ -452,8 +452,9 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     const { approval, event } = await approve({ key: "C" });
     expect(hob.faux.state.callCount).toBe(beforeCalls + 1);
     expect(approval.login?.fillLogin?.state).toBe("filled");
-    expect(approval.login?.flow).toMatchObject({ phase: "completed", reason: "ok", steps: ["password", "totp"] });
-    expect(event).toContain("密码 → 两步验证码");
+    expect(approval.login?.flow).toMatchObject({phase:"submitted",steps:["password"]});
+    expect(event).toContain("one-time-code");
+    await login({site:"auth-flow.example.test",action:"totp"});
     expect(page.url()).toBe("http://auth-flow.example.test/dashboard");
     expect(await page.locator("body").innerText()).toContain("待办：3 项");
 
@@ -462,7 +463,8 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     const countBefore = approvals().length;
     const direct = await login({ site: "auth-flow.example.test" });
     expect(approvals().length).toBe(countBefore);
-    expect(direct.text).toContain("密码 → 两步验证码");
+    expect(direct.text).toContain("已提交password");
+    await login({site:"auth-flow.example.test",action:"totp"});
     expect(page.url()).toBe("http://auth-flow.example.test/dashboard");
     rmSync(join(hob.home, "system", "login-auto.json"));
     expectNoSecrets();
@@ -480,10 +482,10 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     const card = pending().at(-1)!;
     expect(card.login?.fillLogin?.scope).toEqual({ methods: ["password"], autoSubmit: true });
     const { approval, event } = await approve({ key: "B" });
-    expect(approval.login?.flow).toMatchObject({ phase: "needs_user", reason: "totp_not_allowed" });
+    expect(approval.login?.flow?.phase).toBe("submitted");
     expect(page.url()).toBe("http://auth-flow.example.test/otp");
     expect(await page.locator('input[name="otp"]').inputValue()).toBe("");
-    expect(event).toContain("未开启「代填两步验证码」");
+    expect(event).toContain("one-time-code");
 
     expectNoSecrets();
   }, 60_000);
@@ -497,11 +499,11 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     await goto("http://auth-flow.example.test/login-sms");
     await login({ site: "auth-flow.example.test" });
     const { approval: smsAppr, event: smsEvent } = await approve({ key: "B" });
-    expect(smsAppr.login?.flow).toMatchObject({ phase: "needs_user", reason: "otp_source_not_totp" });
+    expect(smsAppr.login?.flow?.phase).toBe("submitted");
     expect(page.url()).toBe("http://auth-flow.example.test/sms");
     expect(await page.locator('input[name="otp"]').inputValue()).toBe("");
     expect(flowHits.filter((h) => h.path === "/sms").length).toBe(smsHitsBefore);
-    expect(smsEvent).toContain("短信验证码");
+    expect(smsEvent).toContain("one-time-code");
     expectNoSecrets();
   }, 60_000);
 
@@ -513,14 +515,8 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     await login({ site: "auth-flow.example.test", account: "flow@example.test" });
     const { approval, event } = await approve({ key: "B" });
     expect(flowHits.filter(hit => hit.path === path).map(hit => hit.body.ok)).toEqual(["true"]);
-    if (kind === "match") {
-      expect(approval.login?.flow).toMatchObject({ phase: "completed", reason: "ok" });
-    } else {
-      expect(approval.login?.flow?.phase).not.toBe("completed");
-      expect(event).not.toMatch(FORBIDDEN_SUCCESS_RE);
-      if (kind === "wrong") expect(approval.login?.flow?.reason).toBe("account_mismatch");
-      if (kind === "public" || kind === "welcome") expect(approval.login?.flow?.phase).toBe("needs_assistant");
-    }
+    expect(approval.login?.flow?.phase).not.toBe("completed");
+    expect(event).not.toMatch(FORBIDDEN_SUCCESS_RE);
     expect(JSON.stringify([approval, event])).not.toMatch(/SIMULATED_RETURN_VALUE_9912|SIMULATED_INITIAL_VALUE_4128|#more-private|#private|other@example\.test/);
   }, 60_000);
 
@@ -546,9 +542,9 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     clearLoginScreenCache(hob.runtime, "hob");
     const consentBefore = flowHits.filter((h) => h.path === "/login-consent").length;
     await goto("http://auth-flow.example.test/login-consent");
-    await login({ site: "auth-flow.example.test" });
-    const { approval: consentAppr } = await approve({ key: "B" });
-    expect(consentAppr.login?.flow).toMatchObject({ phase: "needs_assistant", reason: "unsafe_action" });
+    const consent = await login({site:"auth-flow.example.test",action:"inspect"});
+    expect(consent.text).toContain("observed");
+    expect(pending()).toHaveLength(0);
     expect(flowHits.filter((h) => h.path === "/login-consent").length).toBe(consentBefore);
 
     // 2. 分步中途跳到未授权异域主机：绝不在 evil-sso.example.test 填密码
@@ -567,16 +563,15 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     await goto("http://auth-flow.example.test/login-blank");
     await login({ site: "auth-flow.example.test" });
     const { approval: blankAppr, event: blankEvent } = await approve({ key: "B" });
-    expect(blankAppr.login?.flow).toMatchObject({ phase: "needs_assistant", reason: "page_blank_or_loading" });
+    expect(blankAppr.login?.flow?.phase).toBe("submitted");
     expect([blankEvent, blankAppr.login?.fillLogin?.result ?? ""].join(" ")).not.toMatch(FORBIDDEN_SUCCESS_RE);
 
     // 4. 死按钮（无进展）：只点一次，绝不死循环重试
     clearLoginScreenCache(hob.runtime, "hob");
     await goto("http://auth-flow.example.test/login-dead");
     await login({ site: "auth-flow.example.test" });
-    const { approval: deadAppr } = await approve({ key: "B" });
-    expect(deadAppr.login?.flow).toMatchObject({ phase: "needs_assistant", reason: "no_progress" });
-    expect(await page.evaluate(() => (window as unknown as { __deadClicks: number }).__deadClicks)).toBe(1);
+    expect(pending()).toHaveLength(0);
+    expect(await page.evaluate(() => (window as unknown as { __deadClicks: number }).__deadClicks)).toBe(0);
     expectNoSecrets();
   }, 90_000);
 
@@ -598,7 +593,7 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
       const holdWorker = new Promise<void>((resolve) => { releaseAfterMount = resolve; });
 
       hob.faux.setResponses([
-        call("login", { site: "passkey.example.org", reason: "查看钥匙站", passkey: true }),
+        call("login", { site: "passkey.example.org", reason: "查看钥匙站", action: "passkey" }),
         async () => {
           await holdWorker;
           return text("已触发通行密钥按钮，等待网站响应。");
@@ -679,7 +674,7 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
     let workerWakeCount = 0;
     try {
       hob.faux.setResponses([
-        call("login", { site: "http://auth-flow.example.test/manual", reason: "手动登录", self: true }),
+        call("login", { site: "http://auth-flow.example.test/manual", reason: "手动登录", action: "self" }),
         () => {
           workerWakeCount += 1;
           return call("report", { outcome: "done", result: "已恢复继续" });
@@ -704,7 +699,7 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
       expect(hob.runtime.store.job(job.id)?.status).toBe("done");
       expect(workerWakeCount).toBe(1);
       // Manual sign-in supplied no expected username. The original task must verify the account.
-      expect(hob.runtime.store.approval(selfCard.id)).toMatchObject({ status: "answered", login: { flow: { phase: "needs_assistant", reason: "identity_unconfirmed" } } });
+      expect(hob.runtime.store.approval(selfCard.id)).toMatchObject({ status: "answered", login: { flow: { phase: "needs_assistant", reason: "user_reported_done" } } });
 
       // 再重复点卡片「已登录」返回 409，绝不二次唤醒
       const dup = await answerApproval(hob.runtime, selfCard.id, { key: "A" });
@@ -717,7 +712,7 @@ describeE2E("第一阶段纯代码登录推进、回查与原任务恢复端到�
       let holdSecond!: () => void;
       const waitHold = new Promise<void>((resolve) => { holdSecond = resolve; });
       hob.faux.setResponses([
-        call("login", { site: "passkey.example.org", reason: "停任务清理测试", passkey: true }),
+        call("login", { site: "passkey.example.org", reason: "停任务清理测试", action: "passkey" }),
         async () => { await waitHold; return text("挂好了"); },
       ]);
       const stopJob = await hob.runtime.jobs.start("hob", { title: "待停止任务", instruction: "登录钥匙站" });

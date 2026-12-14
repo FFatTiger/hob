@@ -1,4 +1,4 @@
-import { sanitizeObservedUrl } from "./desktop-browser-observe.ts";
+import { origin } from "./desktop-browser-observe.ts";
 import { createPrivateKey } from "node:crypto";
 import type { Browser, CDPSession, Page, Response } from "playwright-core";
 import type { CredentialUri, LoginTargetBinding, PasskeyCredential, Place } from "../../shared/types.ts";
@@ -304,7 +304,6 @@ export class PasskeySession {
           const resourceType = req.resourceType();
           if (resourceType !== "document" && resourceType !== "fetch" && resourceType !== "xhr") return;
           const resUrl = response.url();
-          if (/\/favicon\.ico(?:$|\?)/i.test(resUrl)) return;
           const parsed = parseUrl(resUrl);
           if (!parsed) return;
           const hostOk = hostsMatch(parsed.hostname.toLowerCase(), meta.expectedHost)
@@ -379,7 +378,7 @@ export class PasskeySession {
         readPageInfo: readInfo,
       });
     } catch {
-      check = { phase: "submitted", reason: "passkey_asserted", host: meta.expectedHost, pageUrl: sanitizeObservedUrl(meta.beforeUrl).sanitizedUrl };
+      check = { phase: "submitted", reason: "passkey_asserted", host: meta.expectedHost, pageUrl: origin(meta.beforeUrl) };
     }
     const original = meta.mountedOriginals.get(credential.credentialId)
       ?? [...meta.mountedOriginals.values()].find((item) => samePasskeyCredentialId(item.credentialId, credential.credentialId));
@@ -535,14 +534,8 @@ export class PasskeySession {
       }
 
       const hostPasskeys = passkeysForHost(resolvedPasskeys, currentHost);
-      const expectedUserLower = resolvedUsername?.trim().toLowerCase();
-      const accountFiltered = expectedUserLower
-        ? hostPasskeys.filter((pk) => !pk.userName || pk.userName.trim().toLowerCase() === expectedUserLower)
-        : hostPasskeys;
-      if (options.purpose !== "create" && hostPasskeys.length > 0 && accountFiltered.length === 0) {
-        throw new LoginTargetMismatchError("account_mismatch", "凭据库中通行密钥对应的账号与本次批准的账号不一致，已停止出示。");
-      }
-      const { ok, broken, issues } = usablePasskeys(accountFiltered);
+      // 条目账号已在取密后核对。WebAuthn 的 userName 是站内名称，可以不同。
+      const { ok, broken, issues } = usablePasskeys(hostPasskeys);
       // 规范化后按原始 credentialId 字节与可发现 (rpId, userHandle) 双重去重（Chrome 遇到重复 ID 或同用户双可发现钥匙都会报错）
       const seenCredentialIds = new Set<string>();
       const seenResident = new Set<string>();

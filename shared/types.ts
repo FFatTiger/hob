@@ -1402,6 +1402,12 @@ export type LoginFlowReason =
 
 /** 审批出卡或执行起点采集的脱敏目标上下文（绑定页签、文档、登录区域 frame、表单与账号，绝不含地址参数或凭据）。 */
 export interface LoginTargetBinding {
+  /** 本次快照内的表单节点引用，跨文档失效。 */
+  form?: string;
+  usernameField?: string;
+  codeField?: string;
+  submitter?: string;
+  fillOnly?: boolean;
   targetId?: string;
   pageOrigin?: string;
   pagePath?: string;

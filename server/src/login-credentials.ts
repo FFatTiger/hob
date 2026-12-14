@@ -41,10 +41,8 @@ export type CredentialQueryIntent = "password" | "totp" | "passkey" | "any";
 export interface CredentialQueryOptions {
   /** 显式限定只从指定提供者查询（不可用时绝不擅自换库） */
   providerId?: string;
-  /** 当前屏幕 ID（用于按屏边界参考上次成功来源，绝不跨屏扩大授权） */
+  /** 解析此屏的授权隔离范围。 */
   screenId?: string;
-  /** 可选页签/文档标识（传入时限制上次成功来源只在同页签上下文内生效） */
-  tabKey?: string;
   /** 当前屏幕是否独立登录（不传时从 runtime.desktopScreens 判定） */
   isolated?: boolean;
   /** 本次登录意图：用于能力过滤与候选排序 */
@@ -53,8 +51,6 @@ export interface CredentialQueryOptions {
   timeoutMs?: number;
   /** 本次登录中用户已明确选过的候选（仅在同授权边界内优先排序，不授予新授权） */
   preferredCandidate?: { provider: string; id: string };
-  /** 10 分钟内同屏已批准判断回调（由 login.ts 注入，避免循环依赖） */
-  isRecent?: (candidate: FillLoginCandidate, scope: string) => boolean;
   /** 取消信号 */
   signal?: AbortSignal;
 }
@@ -78,15 +74,6 @@ export interface CredentialQueryResult {
   alternativeProviders: LoginEntryProvider[];
 }
 
-export interface LoginSuccessRecord {
-  provider: string;
-  id: string;
-  username: string;
-  scope: string;
-  at: number;
-  tabKey?: string;
-}
-
 const MODE_SPECIFICITY: Record<UriMatchMode, number> = {
   3: 5, // 精确
   2: 4, // 开始于
@@ -95,63 +82,6 @@ const MODE_SPECIFICITY: Record<UriMatchMode, number> = {
   0: 1, // 基础域名
   5: 0, // 从不
 };
-
-const LAST_SUCCESS_TTL_MS = 24 * 60 * 60 * 1000;
-/** 按 runtime 隔离存储的上次成功来源提示：仅用于排序与复用来源，绝不扩大授权、页签或跨屏安全边界。 */
-const lastSucceeded = new WeakMap<HobRuntime, Map<string, LoginSuccessRecord>>();
-
-function successKey(assistantId: string, screenId: string, scope: string): string {
-  return `${assistantId}:${screenId}:${scope}`;
-}
-
-export function rememberLoginSuccess(
-  runtime: HobRuntime,
-  record: {
-    assistantId: string;
-    screenId: string;
-    scope: string;
-    candidate: Pick<FillLoginCandidate, "provider" | "id" | "username">;
-    tabKey?: string;
-  },
-): void {
-  if (!record.assistantId || !record.screenId || !record.scope) return;
-  let store = lastSucceeded.get(runtime);
-  if (!store) lastSucceeded.set(runtime, store = new Map());
-  store.set(successKey(record.assistantId, record.screenId, record.scope), {
-    provider: record.candidate.provider,
-    id: record.candidate.id,
-    username: record.candidate.username,
-    scope: record.scope,
-    at: Date.now(),
-    ...(record.tabKey ? { tabKey: record.tabKey } : {}),
-  });
-}
-
-export function lastSucceededFor(
-  runtime: HobRuntime,
-  query: { assistantId: string; screenId?: string; scope?: string; tabKey?: string },
-): LoginSuccessRecord | undefined {
-  if (!query.assistantId || !query.screenId || !query.scope) return undefined;
-  const store = lastSucceeded.get(runtime);
-  const key = successKey(query.assistantId, query.screenId, query.scope);
-  const record = store?.get(key);
-  if (!record) return undefined;
-  if (Date.now() - record.at > LAST_SUCCESS_TTL_MS) {
-    store?.delete(key);
-    return undefined;
-  }
-  if (record.tabKey && query.tabKey && record.tabKey !== query.tabKey) return undefined;
-  return record;
-}
-
-export function clearLoginSuccessCache(runtime: HobRuntime, screenId: string): void {
-  const store = lastSucceeded.get(runtime);
-  if (!store) return;
-  const marker = `:${screenId}:`;
-  for (const key of [...store.keys()]) {
-    if (key.includes(marker)) store.delete(key);
-  }
-}
 
 export function isBlockingUnavailableStatus(status: CredentialProviderStatus): boolean {
   return status === "unconfigured"
@@ -411,11 +341,9 @@ function rankCandidateList(
     account?: string;
     rankTarget?: string;
     screenId?: string;
-    tabKey?: string;
     isolated: boolean;
     intent: CredentialQueryIntent;
     preferredCandidate?: { provider: string; id: string };
-    isRecent?: (candidate: FillLoginCandidate, scope: string) => boolean;
   },
 ): FillLoginCandidate[] {
   const cleanAccount = context.account?.trim().toLowerCase() ?? "";
@@ -449,20 +377,7 @@ function rankCandidateList(
     ) {
       preferenceScore = 3;
       preferenceAt = Number.MAX_SAFE_INTEGER;
-    } else if (scope && context.isRecent?.(candidate, scope)) {
-      preferenceScore = 2;
-      preferenceAt = Number.MAX_SAFE_INTEGER - 1;
-    } else if (scope) {
-      const last = lastSucceededFor(context.runtime, {
-        assistantId: context.assistantId,
-        screenId: context.screenId,
-        scope,
-        tabKey: context.tabKey,
-      });
-      if (last && last.provider === candidate.provider && last.id === candidate.id && last.username === candidate.username) {
-        preferenceScore = 1;
-        preferenceAt = last.at;
-      } else if (autoEntries.length) {
+    } else if (scope && autoEntries.length) {
         const auto = autoEntries.find(
           (entry) => entry.provider === candidate.provider && entry.itemId === candidate.id && entry.host === scope && entry.username === candidate.username,
         );
@@ -470,7 +385,6 @@ function rankCandidateList(
           preferenceScore = 1;
           preferenceAt = Date.parse(auto.at) || 0;
         }
-      }
     }
     return {
       candidate,
@@ -696,11 +610,9 @@ export async function queryCredentialCandidates(
     account,
     rankTarget,
     screenId: options.screenId,
-    tabKey: options.tabKey,
     isolated,
     intent,
     preferredCandidate: options.preferredCandidate,
-    isRecent: options.isRecent,
   };
   const candidates = rankCandidateList(rawCandidates, rankContext);
 
@@ -873,145 +785,5 @@ export function summarizeQueryFailure(siteHost: string, query: CredentialQueryRe
   if (issueText) {
     return `暂时无法查询 ${siteHost} 的凭据（${issueText}），无法确认是否已保存账号。请先处理对应凭据库状态后再试，或让用户自己登录。`;
   }
-  return `暂时无法查询 ${siteHost} 的凭据，请稍后重试或让用户自己登录。`;
-}
-
-/** 匹配到站点条目但全部明确没有密码（hasPassword === false，例如仅通行密钥/仅动态口令）时的可执行建议。 */
-export function summarizeInapplicablePasswordCandidates(
-  matched: readonly FillLoginCandidate[],
-  runtime: HobRuntime,
-  siteHost: string,
-  query: CredentialQueryResult,
-): { kind: "message"; text: string } | { kind: "self"; detail: string; why: string } {
-  const extraNote = formatUnavailableNote(query.providerReports);
-  const extraSuffix = extraNote ? ` ${extraNote}` : "";
-  const providers = [...new Set(matched.map((c) => c.providerName))].join("、");
-  const secretDisabled = matched.every((c) => c.capabilities?.canSecret === false);
-  if (secretDisabled) {
-    return {
-      kind: "self",
-      detail: t("{names} 里的凭据读取工具当前不可用，无法代填 {site} 的登录，请你自己登录。", { names: providers, site: siteHost }) + extraSuffix,
-      why: `${providers} 的凭据读取工具当前不可用，无法代填 ${siteHost} 的登录，请用户自己登录或在插件页启用凭据读取。${extraSuffix}`,
-    };
-  }
-  const passkeyReady = matched.filter((c) => canUseForPasskeyLogin(c, runtime));
-  if (passkeyReady.length > 0) {
-    const names = [...new Set(passkeyReady.map((c) => c.providerName))].join("、");
-    return {
-      kind: "message",
-      text: `${names} 里 ${siteHost} 的匹配账号没有存密码，但存了通行密钥且已开启「使用通行密钥」。请先查看页面是否有通行密钥或安全密钥登录入口，找到后调用 login(..., passkey: true)；若网站只接受密码登录，请用户自己登录或先补充密码。${extraSuffix}`,
-    };
-  }
-  const passkeyStored = matched.filter((c) => c.hasPasskey === true);
-  if (passkeyStored.length > 0) {
-    const disabledWithPasskeyOn = passkeyStored.filter((c) => c.capabilities?.canSecret === false && (runtime.plugins?.usesPasskeys?.(c.provider) ?? false));
-    if (disabledWithPasskeyOn.length === passkeyStored.length) {
-      const names = [...new Set(disabledWithPasskeyOn.map((c) => c.providerName))].join("、");
-      return {
-        kind: "self",
-        detail: t("{names} 里的凭据读取工具当前不可用，无法代填 {site} 的登录，请你自己登录。", { names, site: siteHost }) + extraSuffix,
-        why: `${names} 里 ${siteHost} 的账号没有存密码（只存了通行密钥），且凭据读取工具已关闭，无法代办通行密钥登录。请到「插件 → ${names}」启用凭据读取工具，或由用户自己登录。${extraSuffix}`,
-      };
-    }
-    const names = [...new Set(passkeyStored.map((c) => c.providerName))].join("、");
-    return {
-      kind: "self",
-      detail: t("{names} 里 {site} 的账号没有存密码，只存了通行密钥，且没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」打开这个开关。", { names, site: siteHost }) + extraSuffix,
-      why: `${names} 里 ${siteHost} 的账号没有存密码（仅存了通行密钥），且未开启「使用通行密钥」，无法按密码登录。要 Hob 代办通行密钥，到「插件 → ${names}」打开「使用通行密钥」。${extraSuffix}`,
-    };
-  }
-  const totpStored = matched.filter((c) => c.hasTotp === true);
-  if (totpStored.length > 0) {
-    const names = [...new Set(totpStored.map((c) => c.providerName))].join("、");
-    return {
-      kind: "self",
-      detail: t("{names} 里 {site} 的账号没有存密码（只存了两步验证密钥），无法代填密码，请你自己登录或在密码管理器补充密码。", { names, site: siteHost }) + extraSuffix,
-      why: `${names} 里 ${siteHost} 的账号没有存密码（仅存了两步验证密钥），不能当成密码登录，请用户自己登录或在密码管理器补充密码。${extraSuffix}`,
-    };
-  }
-  return {
-    kind: "self",
-    detail: t("{names} 里 {site} 的这条登录没有存密码，无法代填密码，请你自己登录或在密码管理器补充密码。", { names: providers, site: siteHost }) + extraSuffix,
-    why: `${providers} 里 ${siteHost} 的这条登录没有存密码，不能当成密码登录，请用户自己登录或在密码管理器补充密码。${extraSuffix}`,
-  };
-}
-
-/** 验证码页匹配到存有 TOTP 密钥但无法代填的条目时，准确区分「凭据读取工具已关闭」与「没开代填两步验证码」。 */
-export function summarizeInapplicableTotpCandidates(
-  stored: readonly FillLoginCandidate[],
-  runtime: HobRuntime,
-  siteHost: string,
-  query?: Pick<CredentialQueryResult, "providerReports">,
-): { detail: string; why: string } {
-  const extraNote = query ? formatUnavailableNote(query.providerReports) : undefined;
-  const extraSuffix = extraNote ? ` ${extraNote}` : "";
-  const secretDisabledWithSwitchOn = stored.filter((c) => c.capabilities?.canSecret === false && (runtime.plugins?.fillsTotp?.(c.provider) ?? false));
-  const switchOff = stored.filter((c) => c.capabilities?.canSecret !== false);
-  if (secretDisabledWithSwitchOn.length > 0 && switchOff.length === 0) {
-    const names = [...new Set(secretDisabledWithSwitchOn.map((c) => c.providerName))].join("、");
-    return {
-      detail: t("{names} 里存了 {site} 的两步验证密钥，但凭据读取工具已关闭，无法代填两步验证码，请你自己填。要 Hob 代填，到「插件 → {names}」启用凭据读取工具。", { names, site: siteHost }) + extraSuffix,
-      why: `${names} 里存了 ${siteHost} 的两步验证密钥，但凭据读取工具已关闭，无法代填两步验证码，请用户自己填。要 Hob 代填，到「插件 → ${names}」启用凭据读取工具。${extraSuffix}`,
-    };
-  }
-  if (secretDisabledWithSwitchOn.length > 0 && switchOff.length > 0) {
-    const disabledNames = [...new Set(secretDisabledWithSwitchOn.map((c) => c.providerName))].join("、");
-    const switchOffNames = [...new Set(switchOff.map((c) => c.providerName))].join("、");
-    return {
-      detail: t("{disabledNames} 里存了 {site} 的两步验证密钥但凭据读取工具已关闭，{switchOffNames} 没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，请到对应插件页启用凭据读取或打开开关。", { disabledNames, site: siteHost, switchOffNames }) + extraSuffix,
-      why: `${disabledNames} 里存了 ${siteHost} 的两步验证密钥但凭据读取工具已关闭，${switchOffNames} 没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，请到对应插件页启用凭据读取或打开「代填两步验证码」。${extraSuffix}`,
-    };
-  }
-  if (switchOff.length > 0) {
-    const names = [...new Set(switchOff.map((c) => c.providerName))].join("、");
-    return {
-      detail: t("{names}里存了 {site} 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」打开这个开关。", { names, site: siteHost }) + extraSuffix,
-      why: `${names}里存了 ${siteHost} 的两步验证密钥，但${names}没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」打开「代填两步验证码」。${extraSuffix}`,
-    };
-  }
-  const names = [...new Set(stored.map((c) => c.providerName))].join("、");
-  return {
-    detail: t("{names} 里存了 {site} 的两步验证密钥，但凭据读取工具已关闭且没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」启用凭据读取工具并打开这个开关。", { names, site: siteHost }) + extraSuffix,
-    why: `${names} 里存了 ${siteHost} 的两步验证密钥，但凭据读取工具已关闭且没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」启用凭据读取工具并打开「代填两步验证码」。${extraSuffix}`,
-  };
-}
-
-/** 通行密钥页匹配到存有通行密钥但无法出示的条目时，准确区分「凭据读取工具已关闭」与「没开使用通行密钥」。 */
-export function summarizeInapplicablePasskeyCandidates(
-  stored: readonly FillLoginCandidate[],
-  runtime: HobRuntime,
-  siteHost: string,
-  query?: Pick<CredentialQueryResult, "providerReports">,
-): { detail: string; why: string } {
-  const extraNote = query ? formatUnavailableNote(query.providerReports) : undefined;
-  const extraSuffix = extraNote ? ` ${extraNote}` : "";
-  const secretDisabledWithSwitchOn = stored.filter((c) => c.capabilities?.canSecret === false && (runtime.plugins?.usesPasskeys?.(c.provider) ?? false));
-  const switchOff = stored.filter((c) => c.capabilities?.canSecret !== false);
-  if (secretDisabledWithSwitchOn.length > 0 && switchOff.length === 0) {
-    const names = [...new Set(secretDisabledWithSwitchOn.map((c) => c.providerName))].join("、");
-    return {
-      detail: t("{names} 里存了 {site} 的通行密钥，但凭据读取工具已关闭，无法出示通行密钥，请你自己登录。要 Hob 代办，到「插件 → {names}」启用凭据读取工具。", { names, site: siteHost }) + extraSuffix,
-      why: `${names} 里存了 ${siteHost} 的通行密钥，但凭据读取工具已关闭，无法出示通行密钥，请用户自己登录。要 Hob 代办，到「插件 → ${names}」启用凭据读取工具。${extraSuffix}`,
-    };
-  }
-  if (secretDisabledWithSwitchOn.length > 0 && switchOff.length > 0) {
-    const disabledNames = [...new Set(secretDisabledWithSwitchOn.map((c) => c.providerName))].join("、");
-    const switchOffNames = [...new Set(switchOff.map((c) => c.providerName))].join("、");
-    return {
-      detail: t("{disabledNames} 里存了 {site} 的通行密钥但凭据读取工具已关闭，{switchOffNames} 没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，请到对应插件页启用凭据读取或打开开关。", { disabledNames, site: siteHost, switchOffNames }) + extraSuffix,
-      why: `${disabledNames} 里存了 ${siteHost} 的通行密钥但凭据读取工具已关闭，${switchOffNames} 没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，请到对应插件页启用凭据读取或打开「使用通行密钥」。${extraSuffix}`,
-    };
-  }
-  if (switchOff.length > 0) {
-    const names = [...new Set(switchOff.map((c) => c.providerName))].join("、");
-    return {
-      detail: t("{names}里存了 {site} 的通行密钥，但没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」打开这个开关。", { names, site: siteHost }) + extraSuffix,
-      why: `${names}里存了 ${siteHost} 的通行密钥，但${names}没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → ${names}」打开「使用通行密钥」。${extraSuffix}`,
-    };
-  }
-  const names = [...new Set(stored.map((c) => c.providerName))].join("、");
-  return {
-    detail: t("{names} 里存了 {site} 的通行密钥，但凭据读取工具已关闭且没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」启用凭据读取工具并打开这个开关。", { names, site: siteHost }) + extraSuffix,
-    why: `${names} 里存了 ${siteHost} 的通行密钥，但凭据读取工具已关闭且没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → ${names}」启用凭据读取工具并打开「使用通行密钥」。${extraSuffix}`,
-  };
+  return `暂时无法查询 ${siteHost} 的凭据，请检查密码库状态。`;
 }

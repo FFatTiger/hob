@@ -21,7 +21,7 @@ function makeFakePage(opts: FakePageOptions): Page {
     : [];
   const mainFrame = {
     url: () => opts.url,
-    locator: () => ({ evaluateAll: async () => inputs }),
+    evaluate: async (fn:Function) => fn.toString().includes("innerText") ? "" : [],
   };
   const subFrames = (opts.frames ?? []).map((frameUrl) => ({
     url: () => frameUrl,
@@ -32,6 +32,9 @@ function makeFakePage(opts: FakePageOptions): Page {
     on: () => {},
     off: () => {},
     send: async (method: string) => {
+      if (method === "WebAuthn.enable") opts.onCdpAttach?.();
+      if (method === "Target.getTargetInfo") return {targetInfo:{targetId:opts.url}};
+      if (method === "Page.getFrameTree") return {frameTree:{frame:{id:"f1",loaderId:"d1",url:opts.url}}};
       if (method === "WebAuthn.addVirtualAuthenticator") return { authenticatorId: "auth-1" };
       if (method === "WebAuthn.getCredentials") return { credentials: [] };
       return {};
@@ -44,8 +47,8 @@ function makeFakePage(opts: FakePageOptions): Page {
     frames: () => allFrames,
     evaluate: async () => ({ focus: opts.focus ?? false, visible: opts.visible ?? true }),
     context: () => ({
+      pages: () => [],
       newCDPSession: async () => {
-        opts.onCdpAttach?.();
         return fakeCdp;
       },
     }),
@@ -169,12 +172,12 @@ describe("currentPage site matching for multi-window / popup login", () => {
 
     try {
       // Two visible pages (origin window first + third-party popup second): site=idp.example.org matches popup's passkey
-      const prep = await prepareLogin(hob.runtime, "hob", "https://idp.example.org/verify");
+      const prep = await prepareLogin(hob.runtime, "hob", "https://idp.example.org/verify",undefined,{action:"passkey"});
       expect(prep.kind).toBe("approval");
       if (prep.kind !== "approval") throw new Error("expected approval");
       expect(prep.passkey).toBe(true);
       expect(prep.approval.host).toBe("idp.example.org");
-      expect(prep.approval.pageUrl).toBe("https://idp.example.org/verify");
+      expect(prep.approval.pageUrl).toBe("https://idp.example.org");
       expect(prep.approval.candidates).toHaveLength(1);
       expect(prep.approval.candidates[0]!.id).toBe("pk-idp-1");
 
@@ -191,7 +194,7 @@ describe("currentPage site matching for multi-window / popup login", () => {
 
       // Control: when only the origin page is open (no popup), site=idp.example.org still reports mismatch
       openPages = [originPage];
-      const singlePagePrep = await prepareLogin(hob.runtime, "hob", "https://idp.example.org/verify");
+      const singlePagePrep = await prepareLogin(hob.runtime, "hob", "https://idp.example.org/verify",undefined,{action:"passkey"});
       expect(singlePagePrep.kind).toBe("mismatch");
     } finally {
       (hob.runtime as any).plugins = origPlugins;

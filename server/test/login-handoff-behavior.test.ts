@@ -91,7 +91,7 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
             body: `<!doctype html><meta charset="utf-8">
               <header><button type="button" id="open-login" onclick="document.getElementById('login-box').style.display='block'">登录</button></header>
               <main><p>${SENSITIVE_BODY_TEXT}</p><input type="search" name="q" placeholder="搜索">
-              <form id="login-box" style="display:none" action="/signin">
+              <form method="post" id="login-box" style="display:none" action="/signin">
                 <input type="email" name="email" autocomplete="username">
                 <input type="password" name="password" autocomplete="current-password">
                 <button type="submit">登录</button>
@@ -107,7 +107,7 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
         if (u.pathname === "/loading-job") {
           if (u.searchParams.get("ready") === "1") loadingDone = true;
           const body = loadingDone
-            ? `<form action="/signin"><h2>登录</h2><input type="email" name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">登录</button></form>`
+            ? `<form method="post" action="/signin"><h2>登录</h2><input type="email" name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">登录</button></form>`
             : `<p role="status">正在加载…</p><p>${SENSITIVE_BODY_TEXT}</p>`;
           return route.fulfill({ contentType: "text/html; charset=utf-8", body: `<!doctype html><meta charset="utf-8">${body}` });
         }
@@ -121,7 +121,7 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       if (u.hostname === IDP_HOST && u.pathname === "/oauth/authorize") {
         return route.fulfill({
           contentType: "text/html; charset=utf-8",
-          body: `<!doctype html><meta charset="utf-8"><form action="/auth"><h2>机构统一登录</h2><input type="email" name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">登录</button></form>`,
+          body: `<!doctype html><meta charset="utf-8"><form method="post" action="/auth"><h2>机构统一登录</h2><input type="email" name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button type="submit">登录</button></form>`,
         });
       }
       return route.abort();
@@ -152,7 +152,7 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
 
       try {
         hob.faux.setResponses([
-          call("login", { site: APP_HOST, reason: "下载月度账单" }),
+          call("login", { action: "password", site: APP_HOST, reason: "下载月度账单" }),
           (ctx: { messages: unknown[] }) => {
             observedToolResults.push(...extractToolResults(ctx.messages, "login"));
             return text("我先查看页面并展开登录入口。");
@@ -164,14 +164,13 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
 
         // 第 1 次 login：没有误发 self 卡，返回可操作的入口提示
         expect(hob.runtime.store.approvals()).toHaveLength(0);
-        expect(observedToolResults.at(-1)).toContain("没有账号密码框");
-        expect(observedToolResults.at(-1)).toContain("入口");
+        expect(observedToolResults.at(-1)).toContain("unsafe_form");
         expect(observedToolResults.at(-1)).not.toContain(SENSITIVE_BODY_TEXT);
 
         // 助手在 login 外部点击折叠登录入口，表单出现后再调 login
         await page.locator("#open-login").click();
         hob.faux.setResponses([
-          call("login", { site: APP_HOST, reason: "下载月度账单" }),
+          call("login", { action: "password", site: APP_HOST, reason: "下载月度账单" }),
           text("请批准填写门户登录。"),
         ]);
         await hob.runtime.router.send("hob", { text: "入口已经展开，继续登录" });
@@ -218,12 +217,12 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       try {
         hob.faux.setResponses([
           // 1. 助手先按原站调用 login
-          call("login", { site: APP_HOST, reason: "核对群内月度账单" }),
+          call("login", { action: "password", site: APP_HOST, reason: "核对群内月度账单" }),
           // 2. 收到脱敏的关联弹窗摘要后，直接对已出现登录表单的 IdP 站点续调 login
           (ctx: { messages: unknown[] }) => {
             const latest = extractToolResults(ctx.messages, "login").at(-1);
             if (latest !== undefined) seenToolResults.push(latest);
-            return call("login", { site: IDP_HOST, reason: "核对群内月度账单" });
+            return call("login", { action: "password", site: IDP_HOST, reason: "核对群内月度账单" });
           },
           text("已请用户批准登录机构统一登录页。"),
         ]);
@@ -233,7 +232,7 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
         await waitFor(() => hob.runtime.groups.summary(group.id).busy.length === 0, 10_000);
 
         // 第一次返回包含脱敏关联弹窗，绝不含敏感 URL 参数或页面正文
-        expect(seenToolResults[0]).toContain(`https://${IDP_HOST}/oauth/authorize`);
+        expect(seenToolResults[0]).toContain(`https://${IDP_HOST}`);
         expect(seenToolResults[0]).not.toContain(SENSITIVE_OAUTH_CODE);
         expect(seenToolResults[0]).not.toContain(SENSITIVE_HASH_TOKEN);
         expect(seenToolResults[0]).not.toContain(SENSITIVE_BODY_TEXT);
@@ -278,18 +277,18 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       try {
         hob.faux.setResponses([
           // 第 1 次：加载中
-          call("login", { site: APP_HOST, reason: "后台抓取账单" }),
+          call("login", { action: "password", site: APP_HOST, reason: "后台抓取账单" }),
           // 第 2 次：仍然加载中（不应自动变成 self，应带无进展提示）
           (ctx: { messages: unknown[] }) => {
             const latest = extractToolResults(ctx.messages, "login").at(-1);
             if (latest !== undefined) workerResults.push(latest);
-            return call("login", { site: APP_HOST, reason: "后台抓取账单" });
+            return call("login", { action: "password", site: APP_HOST, reason: "后台抓取账单" });
           },
           // 第 3 次：先完成加载（模拟页面加载完毕），再续调 login 拿到真正的 fillLogin 批准卡
           (ctx: { messages: unknown[] }) => {
             const latest = extractToolResults(ctx.messages, "login").at(-1);
             if (latest !== undefined) workerResults.push(latest);
-            return call("login", { site: APP_HOST, reason: "后台抓取账单" });
+            return call("login", { action: "password", site: APP_HOST, reason: "后台抓取账单" });
           },
           // 用户拒绝后任务立刻停止，不再重试 login
           call("report", { outcome: "stuck", result: "用户拒绝了登录授权，已停止尝试。" }),
@@ -310,9 +309,9 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
         await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting", 10_000);
 
         // 前两次加载中都返回脱敏 message，第二次带未见变化提示，且没有发出 self 卡
-        expect(workerResults[0]).toContain("加载");
+        expect(workerResults[0]).toContain("no_form");
         expect(workerResults[0]).not.toContain(SENSITIVE_BODY_TEXT);
-        expect(workerResults[1]).toMatch(/未见变化|未见进展|没有变化/);
+        expect(workerResults[1]).toContain("no_form");
 
         const pendingApproval = hob.runtime.store.approvals().find((a) => a.jobId === job.id)!;
         expect(pendingApproval).toMatchObject({
@@ -369,7 +368,7 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       expect(groupLogin.description).toBe(LOGIN_DESCRIPTION);
       expect(workerLogin.description).toBe(LOGIN_DESCRIPTION);
       for (const tool of [singleLogin, groupLogin, workerLogin]) {
-        expect(tool.description).toContain("自动提交");
+        expect(tool.description).toContain("按批准范围提交");
         expect(tool.description).not.toContain("填好后由你点登录按钮");
       }
       expect(singleLogin.parameters).toEqual(groupLogin.parameters);
@@ -395,9 +394,8 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       expect(workerPrompt).toContain(expectedLine);
       expect(expectedLine).toContain("关联页签");
       expect(expectedLine).toContain("fill_new_password");
-      expect(expectedLine).toContain("让位");
-      expect(expectedLine).toContain("已提交");
-      expect(expectedLine).toContain("不重复点击");
+      expect(expectedLine).toContain("邮箱");
+      expect(expectedLine).toContain("已提交就等回应");
       expect(expectedLine).toContain("原站");
       expect(expectedLine).not.toContain("填好后你点登录按钮");
 
@@ -414,12 +412,12 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
         withPageSpy.mockImplementation(async (run) => run(page));
         const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
         try {
-          hob.faux.setResponses([call("login", { site: APP_HOST, reason: "扫码登录" }), text("请在云桌面扫码。")]);
+          hob.faux.setResponses([call("login", { action: "self", site: APP_HOST, reason: "扫码登录" }), text("请在云桌面扫码。")]);
           await hob.runtime.router.send("hob", { text: "帮我登一下这个扫码站" });
           await hob.runtime.router.waitIdle("hob");
           const qrCard = hob.runtime.store.approvals().at(-1)!;
           expect(qrCard).toMatchObject({ status: "pending", title: `需要登录：${APP_HOST}`, options: [{ key: "A", label: "已登录" }] });
-          expect(qrCard.detail).toContain("二维码");
+          expect(qrCard.login?.reason).toContain("扫码");
 
           // 用户另发消息 -> 原等待卡立即过期
           hob.faux.setResponses([text("好的，先不登录了。")]);

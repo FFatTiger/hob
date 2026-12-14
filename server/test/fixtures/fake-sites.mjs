@@ -327,7 +327,7 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
         return send(200, page("Example 包仓库 · 登录", `
           <header><form action="/search"><input type="search" name="q" id="search-user" placeholder="搜索包或用户"><button type="submit">搜索</button></form></header>
           <main>
-            <form id="login">
+            <form method="post" id="login">
               <label>账号<input type="text" name="handle" required></label>
               <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
               <button type="submit" id="login-submit" disabled>登录</button>

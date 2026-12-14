@@ -71,7 +71,7 @@ it("正文和卡片里的 HTTPS 图片可点开并参与翻页，不提供本地
     await page.keyboard.press("ArrowLeft");
     expect(await page.locator(".iv-top a").getAttribute("download")).toBe("fitness-2-pass.png");
     await page.keyboard.press("Escape");
-    await page.locator("img.hc-img").click();
+    await page.locator(".hc-preview").click();
     expect(await count.innerText()).toBe("6 / 6");
     expect(await page.locator(".iv-img").getAttribute("src")).toBe("https://example.org/fern");
     expect(await page.locator(".iv-top a").count()).toBe(0);

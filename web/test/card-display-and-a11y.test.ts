@@ -279,7 +279,7 @@ describe("427 卡片显示、键盘和读屏", () => {
       // 读屏结构：单线趋势图
       const singleTrend = await page.getByTestId("a11y-trend-single").evaluate((box) => {
         const root = box.querySelector<HTMLElement>(".hc-trend")!;
-        const bodyHidden = root.querySelector(".hc-trend-body")?.getAttribute("aria-hidden");
+        const bodyHidden = root.querySelector(".hc-trend-body .hc-trend-svg")?.getAttribute("aria-hidden");
         const srItems = [...root.querySelectorAll(".sr-only li")].map((li) => li.textContent?.trim());
         const srRect = root.querySelector<HTMLElement>(".sr-only")!.getBoundingClientRect();
         return {

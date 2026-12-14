@@ -12,6 +12,25 @@ const card: CardRecord = {
   ] } },
 };
 
+it("拼贴和轮播封面按对话顺序翻看，包括同一链接的不同位置", () => {
+  const items: Item[] = [
+    { kind: "file", id: "f", at, path: "start.jpg", name: "起点" },
+    { kind: "assistant", id: "a", at, text: `<card>
+<collage>
+![近景](${url})
+![远景](https://example.org/far.jpg)
+</collage>
+<carousel>
+<slide title="甲" cover="${url}" alt="全景"/>
+<slide title="乙" cover="https://example.org/end.jpg"/>
+</carousel>
+</card>` },
+  ];
+  const group = conversationImages(items, {}, "a", { path: url, name: "全景", external: true }, 1);
+  expect(group.images.map(i => i.name)).toEqual(["起点", "近景", "远景", "全景", "乙"]);
+  expect(group.index).toBe(3);
+});
+
 it("按消息顺序包含整摞附件、正文、卡片和生成结果，排除非图片和未完成的图", () => {
   const items: Item[] = [
     { kind: "user", id: "u", at, text: "", files: ["a.png", "b.jpg", "notes.md", "c.png", "d.gif", "pending/e.png"] },

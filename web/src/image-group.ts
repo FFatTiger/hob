@@ -2,7 +2,7 @@ import { fileKind } from "../../shared/files.ts";
 import { t } from "../../shared/i18n.ts";
 import { attachmentName, isImagePath } from "../../shared/media.ts";
 import type { Card, CardElement, CardRecord, CardText, Item } from "../../shared/types.ts";
-import { mayHaveInlineCards, parseReply } from "simple-intelligent-ui";
+import { cardElementChildren, mayHaveInlineCards, parseReply } from "simple-intelligent-ui";
 import { markdownImages, SAFE_IMAGE_SRC } from "./markdown.ts";
 
 export type ViewerImage = { path: string; name: string; external?: boolean };
@@ -17,7 +17,7 @@ export function fileImage(path: string, name = path.split("/").pop() || path): V
   return { path, name };
 }
 
-export const embeddedImageSelector = "[data-markdown] img, img.hc-img";
+export const embeddedImageSelector = "[data-markdown] img, .hc-preview img";
 
 function embeddedImage(img: HTMLImageElement): ViewerImage {
   return { path: img.getAttribute("src")!, name: img.alt || t("图片"), external: true };
@@ -37,13 +37,16 @@ export function conversationImages(items: readonly Item[], cards: Record<string,
     images.push(...markdownImages(cardText(card.header?.subtitle)));
     visit(card.body.elements);
   }
-  function visit(elements: CardElement[]) {
+  function visit(elements: readonly CardElement[]) {
     for (const el of elements) {
       if (el.tag === "img" && el.src && SAFE_IMAGE_SRC.test(el.src.trim())) {
         images.push({ path: el.src.trim(), name: cardText(el.alt) || t("图片"), external: true });
       } else if (el.tag === "markdown" || el.tag === "callout") images.push(...markdownImages(cardText(el.content)));
-      else if (el.tag === "column_set") el.columns.forEach(column => visit(column.elements));
-      else if (el.tag === "form" || el.tag === "collapsible_panel" || el.tag === "interactive_container") visit(el.elements);
+      else if (el.tag === "carousel") {
+        for (const slide of el.slides) if (SAFE_IMAGE_SRC.test(slide.cover)) {
+          images.push({ path: slide.cover, name: cardText(slide.alt) || cardText(slide.title) || t("图片"), external: true });
+        }
+      } else visit(cardElementChildren(el));
     }
   }
   for (const item of items) {

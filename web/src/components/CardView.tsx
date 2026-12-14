@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import type { CardActionRequest, CardElement, CardRecord } from "../../../shared/types.ts";
 import {
@@ -11,7 +11,7 @@ import {
   type CardValuesOutcome,
 } from "simple-intelligent-ui/react";
 import { cardElementChildren } from "simple-intelligent-ui";
-import { answerCard, saveCardValues } from "../store.ts";
+import { answerCard, openEmbeddedImage, saveCardValues } from "../store.ts";
 import { ApiError } from "../api.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Icon, isIconName } from "../icons.tsx";
@@ -90,7 +90,13 @@ export function CardView({
   const isAssistantCard = !plugin && !isSecretCard;
   const assistantMode = isAssistantCard && !onSubmit;
 
+  // 0.2.2 在冲突合并的 React 更新生效前就可能冲刷旧草稿，保护这一轮被远端覆盖的字段。
+  const conflicted = useRef<Set<string> | undefined>(undefined);
   const handleValuesChange = useCallback(async (delta: Record<string, unknown>, options?: { keepalive?: boolean }): Promise<CardValuesOutcome> => {
+    if (conflicted.current) {
+      delta = Object.fromEntries(Object.entries(delta).filter(([key]) => !conflicted.current!.has(key)));
+      if (!Object.keys(delta).length) return { ok: true };
+    }
     const result = await saveCardValues(record.id, delta, options);
     if (result.ok) return { ok: true };
     const failure = cardFailureText(result.error, "save");
@@ -112,9 +118,15 @@ export function CardView({
       typeof result.error.body.card === "object"
         ? (result.error.body.card as CardRecord)
         : undefined;
+    if (conflictRecord) {
+      const latest = conflictRecord;
+      conflicted.current = new Set(Object.keys(latest.values ?? {}).filter(key =>
+        latest.values?.[key] !== record.values?.[key] || latest.valuesEditedAt?.[key] === latest.valuesUpdatedAt));
+      setTimeout(() => { conflicted.current = undefined; }, 0);
+    }
     const failure = cardFailureText(result.error, "submit");
     return { ok: false, message: failure.message, final: failure.final, conflictRecord };
-  }, [record.id, onSubmit]);
+  }, [record, onSubmit]);
 
   const sourceHeader = plugin ? (
     <div className="hc-source">
@@ -152,6 +164,12 @@ export function CardView({
       record={unavailable ? { ...record, feedback: { ...record.feedback, unavailable: undefined } } : record}
       disabledReason={unavailable}
       formulas
+      imagePolicy="auto"
+      onOpenImage={({ trigger }) => {
+        const img = trigger.querySelector("img");
+        if (img) openEmbeddedImage(img);
+      }}
+      classNames={{ root: "hob-card" }}
       mode={assistantMode ? "assistant" : "form"}
       keepSubmitOnDone={isSecretCard || assistantMode}
       includeVersion={assistantMode}

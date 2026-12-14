@@ -65,7 +65,7 @@ import { flashItem, useLeave } from "../motion.ts";
 import { isStreamingTail } from "../merge.ts";
 import { afterScroll, centerScrollTop, expectAfterResize, STICK_GAP } from "../stick.ts";
 import { GroupItemList, ItemList } from "./Items.tsx";
-import { conversations, embeddedImageSelector } from "../image-group.ts";
+import { conversations } from "../image-group.ts";
 import { GroupCluster, membersOf } from "./Groups.tsx";
 import { ClosedTopic } from "./Topics.tsx";
 import { TodoStrip, type RunningJob } from "./Todos.tsx";
@@ -685,7 +685,7 @@ const ConversationBody = memo(function ConversationBody({
       data-image-group="" ref={el => { if (el) conversations.set(el, items); }}
       onClickCapture={event => {
         // 在卡片自己的链接和交互容器之前接住图片，不触发提交。
-        if (event.target instanceof HTMLImageElement && event.target.matches(embeddedImageSelector)) {
+        if (event.target instanceof HTMLImageElement && event.target.matches("[data-markdown] img")) {
           event.preventDefault(); event.stopPropagation();
           openEmbeddedImage(event.target);
         }

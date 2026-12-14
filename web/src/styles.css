@@ -2633,7 +2633,7 @@ svg.i {
 .mmsgs .col {
   --card-w: 88%;
 }
-[data-markdown] img, img.hc-img {
+[data-markdown] img, .hc-preview img {
   cursor: zoom-in;
 }
 .quote {
@@ -10606,6 +10606,13 @@ main.home { align-items: flex-start; }
 
 /* 通用卡片样式由 npm 包 simple-intelligent-ui 的 styles.css 提供；这里只把 Hob 主题变量桥接给它，
    并保留 Hob 聊天流里的位置、宽度、委派卡内嵌与旧审批/登录卡禁用态。 */
+.hob-card {
+  --siu-surface: var(--bg);
+  --siu-border: 1px solid var(--line);
+  --siu-r-card: var(--r-xl);
+  --siu-track: color-mix(in srgb, var(--text) 18%, var(--panel));
+}
+.dark .hob-card { --siu-surface: var(--panel); }
 .hc,
 .hc-card-menu,
 .hc-sheet-mask,
@@ -10707,7 +10714,7 @@ main.home { align-items: flex-start; }
 
 /* 委派卡内嵌的确认卡保持在灰底之上 */
 .delegation-card .b.q.hc {
-  --hc-surface: var(--bubble);
+  --siu-surface: var(--bubble);
   --siu-field: var(--card);
   background: var(--bubble);
   border: 0;

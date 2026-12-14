@@ -33,7 +33,7 @@ export const Markdown = memo(function Markdown({ text, className, inline, stream
   // 整个界面跟着一份状态重画（回首页、任务进度推送），正文没变就不再解析一遍，长任务、长对话才不卡
   const mentionKey = mentions?.join("\n");
   const html = useMemo(() => (inline ? renderInlineMarkdown(text) : renderMarkdown(text, mentions)), [text, inline, mentionKey, mathVersion, codeVersion]);
-  return <div className={className} data-markdown="" onClick={(event) => {
+  return <div className={className} data-markdown={html.includes("<img ") ? "" : undefined} onClick={(event) => {
     if (event.target instanceof HTMLImageElement) {
       event.preventDefault(); event.stopPropagation();
       openEmbeddedImage(event.target);

@@ -1,7 +1,7 @@
 import { fileKind } from "../../shared/files.ts";
 import { t } from "../../shared/i18n.ts";
 import { attachmentName, isImagePath } from "../../shared/media.ts";
-import type { CardElement, CardRecord, Item } from "../../shared/types.ts";
+import type { Card, CardElement, CardRecord, CardText, Item } from "../../shared/types.ts";
 import { mayHaveInlineCards, parseReply } from "simple-intelligent-ui";
 import { markdownImages, SAFE_IMAGE_SRC } from "./markdown.ts";
 
@@ -29,12 +29,19 @@ export const conversations = new WeakMap<Element, readonly Item[]>();
 export function conversationImages(items: readonly Item[], cards: Record<string, CardRecord>, itemId: string, selected: ViewerImage, occurrence = 0): ImageGroup {
   const images: ViewerImage[] = [];
   let index = -1;
+  function cardText(value?: CardText | { content: CardText }): string {
+    return typeof value === "string" ? value : value ? cardText(value.content) : "";
+  }
+  function visitCard(card?: Card) {
+    if (!card) return;
+    images.push(...markdownImages(cardText(card.header?.subtitle)));
+    visit(card.body.elements);
+  }
   function visit(elements: CardElement[]) {
     for (const el of elements) {
-      if (el.tag === "img" && SAFE_IMAGE_SRC.test(el.src.trim())) {
-        const alt = typeof el.alt === "string" ? el.alt : el.alt?.content;
-        images.push({ path: el.src.trim(), name: alt || t("图片"), external: true });
-      } else if (el.tag === "markdown") images.push(...markdownImages(typeof el.content === "string" ? el.content : el.content.content));
+      if (el.tag === "img" && el.src && SAFE_IMAGE_SRC.test(el.src.trim())) {
+        images.push({ path: el.src.trim(), name: cardText(el.alt) || t("图片"), external: true });
+      } else if (el.tag === "markdown" || el.tag === "callout") images.push(...markdownImages(cardText(el.content)));
       else if (el.tag === "column_set") el.columns.forEach(column => visit(column.elements));
       else if (el.tag === "form" || el.tag === "collapsible_panel" || el.tag === "interactive_container") visit(el.elements);
     }
@@ -48,7 +55,7 @@ export function conversationImages(items: readonly Item[], cards: Record<string,
       }
     } else if (item.kind === "file" && item.path && isPreviewImage(item.path)) images.push(fileImage(item.path, item.name));
     else if (item.kind === "image" && item.status === "done" && item.path) images.push(fileImage(item.path));
-    else if (item.kind === "card") visit(cards[item.cardId]?.card.body.elements ?? []);
+    else if (item.kind === "card") visitCard(cards[item.cardId]?.card);
     else if (item.kind === "assistant") {
       if (!mayHaveInlineCards(item.text)) images.push(...markdownImages(item.text));
       else {
@@ -56,7 +63,7 @@ export function conversationImages(items: readonly Item[], cards: Record<string,
         for (const segment of parseReply(item.text, { streaming: Boolean(item.streaming) }).segments) {
           if (segment.type === "card") {
             const id = item.cards?.[n++];
-            visit((id && cards[id]?.card || segment.card).body.elements);
+            visitCard((id ? cards[id]?.card : undefined) ?? segment.card);
           } else images.push(...markdownImages(segment.text));
         }
       }

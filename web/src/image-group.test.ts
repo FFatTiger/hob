@@ -6,7 +6,7 @@ const at = "2026-05-01T00:00:00Z";
 const url = "https://example.org/sky";
 const card: CardRecord = {
   id: "field", owner: { type: "assistant", assistantId: "guide" }, status: "open", createdAt: at,
-  card: { schema: "2.0", body: { elements: [
+  card: { schema: "2.0", header: { title: "观测笔记", subtitle: "![月相](https://example.org/moon)" }, body: { elements: [
     { tag: "img", src: url, alt: "星图" },
     { tag: "markdown", content: "![海岸](https://example.org/coast.jpg)" },
   ] } },
@@ -22,8 +22,8 @@ it("按消息顺序包含整摞附件、正文、卡片和生成结果，排除�
     { kind: "image", id: "x", at, prompt: "", startedAt: at, status: "failed" },
   ];
   const group = conversationImages(items, { field: card }, "a", { path: url, name: "夜空", external: true }, 1);
-  expect(group.images.map(i => i.name)).toEqual(["a.png", "b.jpg", "c.png", "d.gif", "天空", "夜空", "星图", "海岸", "方案", "art.webp"]);
+  expect(group.images.map(i => i.name)).toEqual(["a.png", "b.jpg", "c.png", "d.gif", "天空", "夜空", "月相", "星图", "海岸", "方案", "art.webp"]);
   expect(group.index).toBe(5);
-  expect(conversationImages(items, { field: card }, "c", group.images[6]!).index).toBe(6);
+  expect(conversationImages(items, { field: card }, "c", group.images[7]!).index).toBe(7);
   expect(conversationImages(items, {}, "u", fileImage("d.gif")).index).toBe(3);
 });

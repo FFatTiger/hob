@@ -45,6 +45,39 @@ it("折叠相册定位到同一对话里的第 5 张，按钮和键盘翻到头�
   } finally { await page.close(); }
 }, 60_000);
 
+it("知识库按列表顺序只翻图片，跳过中间的文档", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.url}/?mock=1&lang=zh-CN&scene=image-viewer#/knowledge`);
+    const files = page.locator(".knowledge-list [data-image-path]");
+    await files.nth(1).click();
+    expect(await page.locator(".iv-count").innerText()).toBe("2 / 2");
+    expect(await page.locator(".iv-img").getAttribute("alt")).toBe("插画.png");
+    await page.keyboard.press("ArrowLeft");
+    expect(await page.locator(".iv-img").getAttribute("alt")).toBe("项目封面.png");
+  } finally { await page.close(); }
+}, 60_000);
+
+it("正文和卡片里的 HTTPS 图片可点开并参与翻页，不提供本地下载", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route("https://example.org/**", route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><circle cx="50" cy="50" r="45"/></svg>' }));
+    await open(page, "image-viewer&external=1");
+    await page.locator('[data-markdown] img[alt="星轨"]').click();
+    const count = page.locator(".iv-count");
+    expect(await count.innerText()).toBe("5 / 6");
+    expect(await page.locator(".iv-img").getAttribute("src")).toBe("https://example.org/stars");
+    expect(await page.locator(".iv-top a").count()).toBe(0);
+    await page.keyboard.press("ArrowLeft");
+    expect(await page.locator(".iv-top a").getAttribute("download")).toBe("fitness-2-pass.png");
+    await page.keyboard.press("Escape");
+    await page.locator("img.hc-img").click();
+    expect(await count.innerText()).toBe("6 / 6");
+    expect(await page.locator(".iv-img").getAttribute("src")).toBe("https://example.org/fern");
+    expect(await page.locator(".iv-top a").count()).toBe(0);
+  } finally { await page.close(); }
+}, 60_000);
+
 it("手机铺满时跟手横滑，放大时只移动，换页重置缩放", async () => {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: "reduce" });
   try {

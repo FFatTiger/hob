@@ -3,7 +3,8 @@ import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { createEditToolDefinition, createWriteToolDefinition } from "@earendil-works/pi-coding-agent";
 
-const BLOCKED = "这是 Hob 自己的数据，不能直接改：用户发来的文件复制到你的工作目录再改；技能在你的工作目录写好，用 save_skill 存；助手和群的资料用对应的工具。";
+/** 写进数据目录被挡下时的报错：说清能写到哪儿。别的助手的工作目录也在数据目录里，读得到、写不了，模型常被交代去那儿放东西。 */
+const blocked = (roots: string[]) => `这是 Hob 自己的数据，不能直接改。你能写的目录：${[...new Set(roots.map((root) => resolve(root)))].join("、")}。别的助手的工作目录可以读，不能写：要放脚本或改文件，放到你能写的目录里。用户发来的文件复制到你的工作目录再改；技能在你的工作目录写好，用 save_skill 存；助手和群的资料用对应的工具。`;
 const inside = (root: string, path: string) => { const rel = relative(root, path); return !rel || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); };
 
 /** 目标尚不存在时，先解开存在的祖先目录，再拼回剩下的路径。 */
@@ -35,7 +36,7 @@ export function writablePath(home: string, roots: string[], requested: string): 
       if (!inside(expected, actualRoot)) return false;
       return inside(actualRoot, actual);
     });
-    if (!allowed) throw new Error(BLOCKED);
+    if (!allowed) throw new Error(blocked(roots));
   }
   return path;
 }

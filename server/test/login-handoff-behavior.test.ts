@@ -395,8 +395,7 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       expect(expectedLine).toContain("关联页签");
       expect(expectedLine).toContain("fill_new_password");
       expect(expectedLine).toContain("邮箱");
-      expect(expectedLine).toContain("已提交");
-      expect(expectedLine).toContain("不重复点击");
+      expect(expectedLine).toContain("已提交就等回应");
       expect(expectedLine).toContain("原站");
       expect(expectedLine).not.toContain("填好后你点登录按钮");
 

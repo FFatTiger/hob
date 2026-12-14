@@ -46,7 +46,7 @@ import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
 import { DesktopHttpError } from "./desktop.ts";
-import { desktopScreenUsers, openDesktopBrowserScreen } from "./desktop-tools.ts";
+import { desktopScreenUsers, openDesktopBrowserScreen, parseBrowserOpenUrl } from "./desktop-tools.ts";
 import {
   collectStoredDesktopProxySecrets,
   hasForbiddenProxyCredentialKey,
@@ -1035,7 +1035,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (!runtime.store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
       screenId = runtime.desktopScreens.primaryScreenId(id);
     }
-    try { await openDesktopBrowserScreen(runtime, screenId); return c.json({ ok: true }); }
+    let targetUrl: string | undefined;
+    if (body.url !== undefined && body.url !== null && body.url !== "") {
+      const parsed = parseBrowserOpenUrl(body.url);
+      if (!parsed) return c.json({ error: "网址无效，只支持 http:// 或 https://。" }, 400);
+      targetUrl = parsed;
+    }
+    try { await openDesktopBrowserScreen(runtime, screenId, targetUrl); return c.json({ ok: true }); }
     catch (error) { return desktopErr(c, error, 502); }
   });
   app.post("/api/desktop/test", async (c) => c.json(await testDesktopConnection(settingsCtx)));

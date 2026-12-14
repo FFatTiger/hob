@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import type { Approval, DesktopScreen } from "../../shared/types.ts";
@@ -16,6 +17,7 @@ import { activityLabel } from "../src/router-activity.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { scriptToolList } from "../src/script-tools.ts";
 import { writeSecret } from "../src/secrets.ts";
+import { stripEmptyToolArgs } from "../src/tool-args.ts";
 import { toolTitle } from "../src/transcript.ts";
 import { registerDesktopScreenTool } from "../src/worker-tools.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
@@ -2407,6 +2409,77 @@ describe("ticket 428 QA remediation regressions", () => {
         expect(noexecGroup.allowed).not.toContain(hidden);
         expect(noexecGroup.custom).not.toContain(hidden);
       }
+    } finally {
+      hob.close();
+      await desktopd.close();
+    }
+  });
+});
+
+describe("ticket 433: irrelevant args run as usual; only conflicting intent still errors", () => {
+  it("close/use/list with all optional fields filled execute normally, while use/update with isolated:true still error", async () => {
+    const desktopd = await startFakeDesktopd();
+    const hob = makeHob();
+    try {
+      enableDesktop(hob, desktopd.url, desktopd.token);
+      await hob.runtime.desktopScreens.refreshHealth();
+
+      hob.faux.setResponses([text("你好")]);
+      await hob.runtime.router.send("hob", { text: "启动会话" });
+      await hob.runtime.router.waitIdle("hob");
+      const sessionDesktop = hob.runtime.router.sessionDesktop("hob")!;
+
+      // 模拟真实管线：stripEmptyToolArgs 的 prepareArguments 去掉空值后过校验，再执行
+      const [screenTool] = stripEmptyToolArgs(
+        buildRouterTools(hob.runtime, "hob").filter((t) => t.name === "desktop_screen"),
+      );
+      const runTool = async (id: string, args: Record<string, unknown>) => {
+        const prepared = screenTool.prepareArguments!(args);
+        const validated = validateToolArguments(screenTool as never, {
+          type: "toolCall", id, name: screenTool.name, arguments: prepared as Record<string, unknown>,
+        });
+        return screenTool.execute(id, validated);
+      };
+
+      const created = await runTool("r-create", { action: "create", kind: "ephemeral", switch: false });
+      expect(created.isError).toBeFalsy();
+      const ephId = extractScreenId(resultText(created), "ep-");
+
+      // list：填满可选参数照常执行（list 不做多余参数检查）
+      const listed = await runTool("r-list", {
+        action: "list", kind: "ephemeral", name: "", purpose: "", isolated: false,
+        proxy_preset: null, proxy: null, timezone: null, lang: null, switch: false, screen_id: ephId,
+      });
+      expect(listed.isError).toBeFalsy();
+      expect(resultText(listed)).toContain("云桌面屏幕列表");
+
+      // use：isolated:false 等于默认值，当没填；kind、switch 等用不上的被忽略，结果里附一句
+      const used = await runTool("r-use", {
+        action: "use", screen_id: "primary", kind: "named", name: "", purpose: "",
+        isolated: false, switch: false, proxy: null, proxy_preset: null, timezone: null, lang: null,
+      });
+      expect(used.isError).toBeFalsy();
+      expect(sessionDesktop.screenId).toBe("hob");
+      expect(resultText(used)).toContain("已忽略");
+
+      // close：填满参数照常执行，临时屏被关闭，结果里附一句「已忽略」
+      const closed = await runTool("r-close", {
+        action: "close", screen_id: ephId, kind: "ephemeral", name: "", purpose: "",
+        isolated: false, switch: false, proxy: null, proxy_preset: null, timezone: null, lang: null,
+      });
+      expect(closed.isError).toBeFalsy();
+      expect(resultText(closed)).toContain("已忽略");
+      expect(hob.runtime.desktopScreens.resolve(ephId)).toBeUndefined();
+
+      // 对照：use 带 isolated:true（不是默认值，表达改隔离方式的意图）仍报错
+      const badUse = await runTool("r-bad-use", { action: "use", screen_id: "primary", isolated: true });
+      expect(badUse.isError).toBe(true);
+      expect(resultText(badUse)).toContain("不可修改");
+
+      // 对照：update 带 isolated:true 仍报错
+      const badUpdate = await runTool("r-bad-update", { action: "update", screen_id: "primary", isolated: true });
+      expect(badUpdate.isError).toBe(true);
+      expect(resultText(badUpdate)).toContain("不可修改");
     } finally {
       hob.close();
       await desktopd.close();

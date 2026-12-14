@@ -4,8 +4,8 @@ description: 写一个应用、改已有应用的程序，或者给应用换图�
 metadata:
   title: 做应用
   requires: exec
-  # 2026-12-13 核过：appScriptTools 基于 buildRouterTools，应用内 tools 不含任何云桌面工具（desktop_files 仅在助手/任务会话脚本提供），与 desktop_app 区分清晰
-  checked: 2026-12-13
+  # 2026-12-14 核过：apps-tools 的 create_app 给 autostart 补了 schema 的 default: true，技能里「默认自动拉起」的说法照旧成立；appScriptTools 基于 buildRouterTools，应用内 tools 不含任何云桌面工具（desktop_files 仅在助手/任务会话脚本提供），与 desktop_app 区分清晰（同 2026-12-13 核对结论）
+  checked: 2026-12-14
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 

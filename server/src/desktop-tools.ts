@@ -23,6 +23,12 @@ import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
 import {
+  detectPlaywrightOutputNativeUiHints,
+  ensureScreenBrowserMonitor,
+  readCachedScreenNativeUi,
+  releaseIdleScreenBrowserMonitor,
+} from "./desktop-browser-ui.ts";
+import {
   BrowserAuthTracker,
   DEFAULT_BLANK_POPUP_STALL_MS,
   DEFAULT_FEDCM_WAIT_MS,
@@ -229,8 +235,8 @@ const desktopFilesParams = Type.Object({
   dir: Type.Optional(Type.String({ description: "仅 list 可选：downloads、inbox 或相对子目录；不填默认列出 downloads/ 与 inbox/ 下的文件。" })),
   local_path: Type.Optional(Type.String({ description: "本机文件路径（相对路径按当前工作目录解析）。push 必填；pull 不填默认保存到 <工作目录>/desktop-downloads/<原文件名>。" })),
   remote_path: Type.Optional(Type.String({ description: "云桌面文件区相对路径（如 downloads/export.csv、inbox/doc.pdf），也支持本屏绝对路径 /data/files/<当前屏幕>/...。pull/delete 必填；push 不填默认落入 inbox/<原文件名>。" })),
-  overwrite: Type.Optional(Type.Boolean({ description: "默认 false（同名冲突自动追加 -2、-3 后缀避免覆盖）；显式传 true 才覆盖。" })),
-  allow_incomplete: Type.Optional(Type.Boolean({ description: "仅 pull 可选：默认 false，遇到 .crdownload/.part/.tmp 临时下载文件时提醒稍后再确认；确需拉取时传 true。" })),
+  overwrite: Type.Optional(Type.Boolean({ default: false, description: "默认 false（同名冲突自动追加 -2、-3 后缀避免覆盖）；显式传 true 才覆盖。" })),
+  allow_incomplete: Type.Optional(Type.Boolean({ default: false, description: "仅 pull 可选：默认 false，遇到 .crdownload/.part/.tmp 临时下载文件时提醒稍后再确认；确需拉取时传 true。" })),
 });
 
 /**
@@ -248,8 +254,8 @@ export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopS
   };
   for (const [screen, entries] of jobConnections.get(runtime) ?? []) for (const entry of entries.values()) add(screen, entry.user);
   for (const approval of runtime.store.approvals()) {
-    if (approval.status !== "pending" || !approval.login) continue;
-    const screen = approval.login.screenId ?? desktopProfile(approval.assistantId);
+    if (approval.status !== "pending" || (!approval.login && !approval.browserHandoff)) continue;
+    const screen = approval.browserHandoff?.screenId ?? approval.login?.screenId ?? desktopProfile(approval.assistantId);
     add(screen, { assistantId: approval.assistantId, ...(approval.jobId ? { jobId: approval.jobId } : {}), place: placeOf(approval) });
   }
   return users;
@@ -553,8 +559,9 @@ class BrowserRelay {
           : [];
         const redacted = texts.map((text) => typeof text === "string" ? redactSecrets(text, secrets) : text);
         if (typeof redacted[0] === "string" && redacted[0].length > 0) {
-          const extraHints = detectSafePlaywrightNativeHints(redacted[0]);
-          const trigger = shouldProbeBrowserAuthFromPlaywrightOutput(redacted[0], this.authTracker);
+          const rawOut = redacted[0];
+          const extraHints = detectSafePlaywrightNativeHints(rawOut);
+          const trigger = shouldProbeBrowserAuthFromPlaywrightOutput(rawOut, this.authTracker);
           let hint: string | undefined;
           if (trigger.probeTargets && this.sockets.size > 0) {
             const verifyRelay = () => {
@@ -582,8 +589,16 @@ class BrowserRelay {
           if (!hint && extraHints.length) {
             hint = `\n[Hob 浏览器状态观察]\n${extraHints.map((line) => `- ${line}`).join("\n")}\n`;
           }
-          if (hint) {
-            redacted[0] = `${redacted[0]}${redactDesktopOutput(this.runtime, screen, hint)}`;
+          const { fedcm, permissionNotice } = readCachedScreenNativeUi(this.runtime, screen);
+          if (/ERR_INVALID_AUTH_CREDENTIALS/i.test(rawOut)) ensureScreenBrowserMonitor(this.runtime, screen);
+          const uiHint = detectPlaywrightOutputNativeUiHints(
+            extraHints.length ? "" : rawOut,
+            fedcm,
+            permissionNotice,
+          );
+          const combined = `${hint ?? ""}${uiHint ?? ""}`;
+          if (combined) {
+            redacted[0] = `${rawOut}${redactDesktopOutput(this.runtime, screen, combined)}`;
           }
         }
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: redacted }));
@@ -694,6 +709,7 @@ class BrowserRelay {
     this.closed = true;
     this.unsubscribe();
     this.closeConnections(TAKEN);
+    releaseIdleScreenBrowserMonitor(this.runtime, this.getScreen());
     this.wss.close();
     if (this.port !== undefined) await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }
@@ -1181,11 +1197,11 @@ export class DesktopToolSession {
         cwd: Type.Optional(Type.String({ description: "容器内工作目录（绝对路径），默认 /data/home。" })),
         env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "附加环境变量（禁止 DESKTOP_* / HOB_* / PATH）。" })),
         screen_id: Type.Optional(Type.String({ description: "本助手名下的目标屏幕 ID；不填默认当前绑定屏幕，list 不填时列出本助手全部屏幕的应用。" })),
-        autostart: Type.Optional(Type.Boolean({ description: "容器重启后是否自动拉起，默认 true；临时屏（ephemeral）禁止为 true。" })),
+        autostart: Type.Optional(Type.Boolean({ default: true, description: "容器重启后是否自动拉起，默认 true；临时屏（ephemeral）禁止为 true。" })),
         restart: Type.Optional(
           Type.Union(
             [Type.Literal("on-failure"), Type.Literal("always"), Type.Literal("never")],
-            { description: "异常退出重启策略：on-failure（默认）、always 或 never。" },
+            { default: "on-failure", description: "异常退出重启策略：on-failure（默认）、always 或 never。" },
           ),
         ),
         lines: Type.Optional(Type.Integer({ minimum: 0, maximum: 200, description: "logs 查看最近日志行数，默认 50，上限 200。" })),
@@ -2276,17 +2292,69 @@ export async function currentPage(pages: Page[], site?: string): Promise<Page | 
   return pick(states);
 }
 
-/** 在云桌面里打开（或提到最前）指定屏幕的浏览器，供用户接管并手动登录。 */
-export async function openDesktopBrowserScreen(runtime: HobRuntime, screenId: string): Promise<void> {
-  await runtime.desktopScreens.ensureScreenReady(screenId, "browser");
-  await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/browser/focus`, { method: "POST" });
+/** 校验交给云桌面浏览器打开的网址，只放行 http:// 与 https://。 */
+export function parseBrowserOpenUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-/** 在云桌面里打开（或提到最前）指定屏幕或助手主屏的浏览器，供用户接管并手动登录。 */
-export async function openDesktopBrowser(runtime: HobRuntime, screenOrAssistantId: string): Promise<void> {
+/** 在云桌面里打开（或提到最前）指定屏幕的浏览器；若附带 url，打开或聚焦该网址供用户接管操作。 */
+export async function openDesktopBrowserScreen(runtime: HobRuntime, screenId: string, url?: string): Promise<void> {
+  await runtime.desktopScreens.ensureScreenReady(screenId, "browser");
+  await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/browser/focus`, { method: "POST" });
+  const targetUrl = parseBrowserOpenUrl(url);
+  if (!targetUrl) return;
+  const connection = runtime.desktop.connection();
+  const endpoint = new URL(`/cdp/${screenId}`, connection.url);
+  endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+  const browser = await chromium.connectOverCDP(endpoint.toString(), {
+    headers: { Authorization: `Bearer ${connection.token}` },
+  });
+  try {
+    for (const ctx of browser.contexts()) ctx.on("dialog", () => {});
+    const pages = browser.contexts().flatMap((ctx) => ctx.pages()).filter((p) => !p.isClosed());
+    const exact = pages.find((p) => p.url() === targetUrl);
+    if (exact) {
+      await exact.bringToFront().catch(() => {});
+      return;
+    }
+    const blank = pages.find((p) => {
+      const u = p.url();
+      return !u || u === "about:blank" || u.startsWith("chrome://newtab");
+    });
+    if (blank) {
+      const cdp = await blank.context().newCDPSession(blank);
+      try {
+        await cdp.send("Page.navigate", { url: targetUrl });
+        await cdp.send("Page.bringToFront").catch(() => {});
+      } finally {
+        await cdp.detach().catch(() => {});
+      }
+      return;
+    }
+    const browserCdp = await browser.newBrowserCDPSession();
+    try {
+      await browserCdp.send("Target.createTarget", { url: targetUrl });
+    } finally {
+      await browserCdp.detach().catch(() => {});
+    }
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+/** 在云桌面里打开（或提到最前）指定屏幕或助手主屏的浏览器，供用户接管操作。 */
+export async function openDesktopBrowser(runtime: HobRuntime, screenOrAssistantId: string, url?: string): Promise<void> {
   const screenId = runtime.desktopScreens.resolve(screenOrAssistantId)?.id
     ?? runtime.desktopScreens.primaryScreenId(screenOrAssistantId);
-  await openDesktopBrowserScreen(runtime, screenId);
+  await openDesktopBrowserScreen(runtime, screenId, url);
 }
 
 export async function availableDesktopTools(

@@ -5,6 +5,7 @@ import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
 import type { DesktopToolSession } from "./desktop-tools.ts";
 import { buildWorkerDesktopScreenTool } from "./desktop-screen-tools.ts";
+import { DESKTOP_BROWSER_UI_DESCRIPTION, DESKTOP_BROWSER_UI_PARAMS, prepareDesktopBrowserUi } from "./desktop-browser-ui.ts";
 import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, LOGIN_PARAM_DESCRIPTIONS, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
@@ -339,4 +340,43 @@ export function registerDesktopScreenTool(
   desktop: DesktopToolSession,
 ): ToolDefinition<any, any> {
   return buildWorkerDesktopScreenTool(runtime, jobId, desktop);
+}
+
+/** Worker 的浏览器原生界面查看与处理工具（FedCM / 权限 / HTTP 认证）。 */
+export function registerDesktopBrowserUiTool(
+  runtime: HobRuntime,
+  jobId: string,
+  sediment = false,
+  desktop?: DesktopToolSession,
+): ToolDefinition<any, any> {
+  return {
+    name: "desktop_browser_ui",
+    label: "浏览器原生界面",
+    description: DESKTOP_BROWSER_UI_DESCRIPTION,
+    parameters: DESKTOP_BROWSER_UI_PARAMS,
+    execute: async (_id, params: any, signal) => {
+      if (sediment) return ok("沉淀时无需调用：把浏览器原生界面处理步骤写进技能即可。");
+      try {
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const checkScreen = workerScreenUnchanged(runtime, jobId, desktop, assistantId, screenId);
+        const prepared = await prepareDesktopBrowserUi(runtime, assistantId, screenId, params ?? {}, { ownerJobId });
+        if (prepared.kind === "message") return ok(prepared.text);
+        if (prepared.kind === "failed") {
+          return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
+        }
+        checkScreen();
+        const { spec } = prepared;
+        return ok(await runtime.jobs.askQuestion(jobId, {
+          title: spec.title,
+          detail: spec.detail,
+          options: spec.options,
+          ...(spec.recommended ? { recommended: spec.recommended } : {}),
+          ...(spec.browserUi ? { browserUi: spec.browserUi } : {}),
+          ...(spec.browserHandoff ? { browserHandoff: spec.browserHandoff } : {}),
+        }, signal));
+      } catch (error) {
+        return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+      }
+    },
+  };
 }

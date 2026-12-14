@@ -90,6 +90,30 @@ describe("stripEmptyOptionalArgs / stripEmptyToolArgs", () => {
     expect(droppedNested).toEqual({ reqStr: "ok" });
   });
 
+  it("treats optional values equal to the schema default as not given, keeps required and non-default values", () => {
+    const schema = Type.Object({
+      reqBool: Type.Boolean(),
+      optOff: Type.Optional(Type.Boolean({ default: false })),
+      optOn: Type.Optional(Type.Boolean({ default: true })),
+      optEnum: Type.Optional(Type.Union([Type.Literal("a"), Type.Literal("b")], { default: "a" })),
+      optObj: Type.Optional(Type.Object({ inner: Type.Optional(Type.String({ default: "d" })) })),
+    });
+
+    // 填了默认值的可选字段当没填；嵌套对象里全是默认值时整个对象也没填；必填字段保留
+    const cleaned = stripEmptyOptionalArgs({
+      reqBool: false,
+      optOff: false,
+      optOn: true,
+      optEnum: "a",
+      optObj: { inner: "d" },
+    }, schema);
+    expect(cleaned).toEqual({ reqBool: false });
+
+    // 不等于默认值的照常保留
+    const kept = stripEmptyOptionalArgs({ reqBool: true, optOff: true, optOn: false, optEnum: "b", optObj: { inner: "x" } }, schema);
+    expect(kept).toEqual({ reqBool: true, optOff: true, optOn: false, optEnum: "b", optObj: { inner: "x" } });
+  });
+
   it("preserves strictTools rejection of unknown fields and composes existing prepareArguments", () => {
     const hob = makeHob();
     try {
@@ -178,6 +202,38 @@ describe("stripEmptyOptionalArgs / stripEmptyToolArgs", () => {
       expect(starts[0]!.text).toBe("调用失败：note 不能为空：写清交接说明后再调用一次。");
       expect(starts[1]!.isError).toBe(false);
       await hob.runtime.jobs.waitIdle();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("end-to-end in PiHost session: the same failing call is blocked after 3 identical failures in one round, and a new round starts from zero", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.faux.setResponses([
+        call("read", { path: "" }),
+        call("read", { path: "" }),
+        call("read", { path: "" }),
+        call("read", { path: "" }),
+        text("停下来问用户"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "重复失败" });
+      await hob.runtime.router.waitIdle("hob");
+
+      const reads = toolResults(join(hob.home, "assistants", "hob", "router.jsonl")).filter((r) => r.name === "read");
+      expect(reads).toHaveLength(4);
+      expect(reads[0]!.text).not.toContain("本轮已经失败");
+      expect(reads[3]!.isError).toBe(true);
+      expect(reads[3]!.text).toContain("本轮已经失败 3 次");
+
+      // 新的一轮：同样的调用从零计起，照常执行（仍然报错，但不再是拦截信息）
+      hob.faux.setResponses([call("read", { path: "" }), text("好")]);
+      await hob.runtime.router.send("hob", { text: "再试一次" });
+      await hob.runtime.router.waitIdle("hob");
+
+      const reads2 = toolResults(join(hob.home, "assistants", "hob", "router.jsonl")).filter((r) => r.name === "read");
+      expect(reads2).toHaveLength(5);
+      expect(reads2[4]!.text).not.toContain("本轮已经失败");
     } finally {
       hob.close();
     }

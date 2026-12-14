@@ -1469,8 +1469,8 @@ export class DesktopScreenManager {
 
   hasPendingLoginApproval(screenId: string): boolean {
     for (const approval of this.runtime.store.approvals()) {
-      if (approval.status !== "pending" || !approval.login) continue;
-      const target = approval.login.screenId ?? this.primaryScreenId(approval.assistantId);
+      if (approval.status !== "pending" || (!approval.login && !approval.browserHandoff)) continue;
+      const target = approval.browserHandoff?.screenId ?? approval.login?.screenId ?? this.primaryScreenId(approval.assistantId);
       if (target === screenId) return true;
     }
     return false;
@@ -1829,10 +1829,10 @@ export class DesktopScreenManager {
     };
     const pendingRouterLoginsByScreen = new Map<string, PendingRouterLogin[]>();
     for (const approval of this.runtime.store.approvals()) {
-      if (approval.status !== "pending" || !approval.login || approval.source !== "router") continue;
+      if (approval.status !== "pending" || (!approval.login && !approval.browserHandoff) || approval.source !== "router") continue;
       const place = placeOf(approval);
       if (!this.isRouterSessionValid(approval.assistantId, place, activeAssistants)) continue;
-      const screenId = approval.login.screenId ?? this.primaryScreenId(approval.assistantId);
+      const screenId = approval.browserHandoff?.screenId ?? approval.login?.screenId ?? this.primaryScreenId(approval.assistantId);
       const sKey = sessionKey(approval.assistantId, place);
       const list = pendingRouterLoginsByScreen.get(screenId) ?? [];
       list.push({

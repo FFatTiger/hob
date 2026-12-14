@@ -49,7 +49,7 @@ import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
-import { registerAddPasskeyTool, registerAskTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
+import { registerAddPasskeyTool, registerAskTool, registerDesktopBrowserUiTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
 import { disposePasskeySessionByKey, disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
 import { stopLoginCaptureForApproval } from "./login-capture.ts";
@@ -820,6 +820,7 @@ export class JobManager {
           customTools.push(...desktop.tools());
           customTools.push(desktop.execTool());
           customTools.push(desktop.appTool());
+          customTools.push(registerDesktopBrowserUiTool(this.runtime, job.id, sediment, desktop));
         }
         customTools.push(desktop.filesTool({
           cwd: workerCwd,
@@ -1882,7 +1883,7 @@ export class JobManager {
   /** Worker 的 ask_user：只交给助手（用户只和助手打交道，不推送、不给用户出卡），把任务标成待确认，阻塞到助手或用户答复。 */
   async askQuestion(
     jobId: string,
-    input: { title: string; detail?: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; ruleText?: string; login?: Approval["login"] },
+    input: { title: string; detail?: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; ruleText?: string; login?: Approval["login"]; browserUi?: Approval["browserUi"]; browserHandoff?: Approval["browserHandoff"] },
     signal?: AbortSignal,
   ): Promise<string> {
     const job = this.store.job(jobId);
@@ -1904,6 +1905,8 @@ export class JobManager {
       ...placeFields(placeOf(job)),
       ...(input.ruleText ? { ruleText: input.ruleText } : {}),
       ...(input.login ? { login: input.login } : {}),
+      ...(input.browserUi ? { browserUi: input.browserUi } : {}),
+      ...(input.browserHandoff ? { browserHandoff: input.browserHandoff } : {}),
       createdAt: new Date().toISOString(),
     };
     this.store.saveApproval(approval);

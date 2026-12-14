@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
 import type {
   Approval,
@@ -101,6 +101,7 @@ export const START_JOB_DESKTOP_SCHEMA = Type.Optional(Type.Object({
     description: "mode=\"named\" 时填执行成员名下已有长期屏的 id；仅传 screen_id 时自动视为 mode=\"named\"。",
   })),
   isolated: Type.Optional(Type.Boolean({
+    default: false,
     description: "仅 mode=\"ephemeral\" 有效：false（默认）共享登录，true 独立登录（跳过双向 Cookie 同步）；配置代理时自动启用独立登录且不能设 false；仅传 isolated: true 时自动视为 mode=\"ephemeral\"。",
   })),
   proxy_preset: Type.Optional(Type.String({
@@ -564,50 +565,59 @@ export function formatStartJobDesktopNote(runtime: HobRuntime, job: Job): string
   return `云桌面：使用长期屏幕${label}（${job.desktop.screenId}，${iso}${envSuffix}）。`;
 }
 
-function rejectExtraParams(
+/**
+ * 按动作检查多余参数。参数到达这里前已经过 stripEmptyOptionalArgs（空字符串、不允许的 null、
+ * 等于 schema 默认值的都已被去掉），所以：
+ * - 对这个动作根本用不上的参数（create 的 screen_id，use/close 的 kind、switch 等）忽略，
+ *   记进 ignored，结果里附一句「已忽略」；
+ * - 表达与该动作冲突意图的值照旧报错：update/use 传 isolated 是想改创建后已固定的登录隔离方式，
+ *   这个动作满足不了，报错并指明下一步（需要不同隔离方式请新建屏幕）。
+ */
+function checkExtraParams(
   action: "list" | "create" | "use" | "update" | "close",
   params: Record<string, unknown>,
-): string | undefined {
+): { error?: string; ignored?: string[] } {
   if (hasForbiddenProxyCredentialKey(params)) {
-    return INLINE_PROXY_CREDENTIALS_ERROR;
+    return { error: INLINE_PROXY_CREDENTIALS_ERROR };
   }
   if (params.proxyPreset !== undefined && params.proxy_preset === undefined) {
-    return "参数名应为 proxy_preset（不是 proxyPreset）。";
+    return { error: "参数名应为 proxy_preset（不是 proxyPreset）。" };
   }
+  const ignored: string[] = [];
   if (action === "create") {
-    if (params.screen_id !== undefined) {
-      return "create 操作不需要传 screen_id（屏幕 ID 由系统自动生成）。";
-    }
-    return undefined;
-  }
-  if (action === "update") {
+    if (params.screen_id !== undefined) ignored.push("screen_id");
+  } else if (action === "update") {
     if (params.isolated !== undefined) {
-      return "update 操作不能传 isolated（屏幕的登录隔离属性在创建后不可修改；需要不同隔离方式请新建屏幕）。";
+      return { error: "update 操作不能传 isolated（屏幕的登录隔离属性在创建后不可修改；需要不同隔离方式请新建屏幕）。" };
     }
-    const extra = (["kind", "switch"] as const).filter((key) => params[key] !== undefined);
-    if (extra.length) {
-      return `update 操作不能传 ${extra.join("、")}。`;
-    }
-    return undefined;
-  }
-  if (action === "use") {
+    for (const key of ["kind", "switch"] as const) if (params[key] !== undefined) ignored.push(key);
+  } else if (action === "use") {
     if (params.isolated !== undefined) {
-      return "use 操作只用于切换屏幕，不能传 isolated（屏幕的登录隔离属性在创建后不可修改；需要不同隔离方式请新建屏幕）。";
+      return { error: "use 操作只用于切换屏幕，不能传 isolated（屏幕的登录隔离属性在创建后不可修改；需要不同隔离方式请新建屏幕）。" };
     }
-    const extra = (["kind", "name", "purpose", "switch", "proxy", "proxy_preset", "timezone", "lang"] as const).filter((key) => params[key] !== undefined);
-    if (extra.length) {
-      return `use 操作只需要传 screen_id，不需要传 ${extra.join("、")}。`;
+    for (const key of ["kind", "name", "purpose", "switch", "proxy", "proxy_preset", "timezone", "lang"] as const) {
+      if (params[key] !== undefined) ignored.push(key);
     }
-    return undefined;
+  } else if (action === "close") {
+    for (const key of ["kind", "name", "purpose", "isolated", "switch", "proxy", "proxy_preset", "timezone", "lang"] as const) {
+      if (params[key] !== undefined) ignored.push(key);
+    }
   }
-  if (action === "close") {
-    const extra = (["kind", "name", "purpose", "isolated", "switch", "proxy", "proxy_preset", "timezone", "lang"] as const).filter((key) => params[key] !== undefined);
-    if (extra.length) {
-      return `close 操作只需要传 screen_id，不需要传 ${extra.join("、")}。`;
+  return ignored.length ? { ignored } : {};
+}
+
+/** 成功结果末尾附一句「已忽略本操作用不上的参数」，让模型知道多余参数没生效。 */
+function withIgnoredNote(result: AgentToolResult<any>, note: string): AgentToolResult<any> {
+  if (result.isError) return result;
+  const content = [...result.content];
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i]!;
+    if (block.type === "text") {
+      content[i] = { ...block, text: `${block.text.trimEnd()}\n${note}` };
+      break;
     }
-    return undefined;
   }
-  return undefined;
+  return { ...result, content };
 }
 
 function formatScreenList(
@@ -690,6 +700,7 @@ export const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
     description: "create/update 时可选，一句话说明屏幕用途（≤120 字）；update 传 null 可清除。",
   })),
   isolated: Type.Optional(Type.Boolean({
+    default: false,
     description: "create 时可选，默认 false（共享登录）；true 为独立登录（跳过双向 Cookie 同步）。配置代理时自动启用独立登录且不能设 false。登录隔离属性创建后不可修改。",
   })),
   proxy_preset: Type.Optional(Type.Union([Type.String(), Type.Null()], {
@@ -705,6 +716,7 @@ export const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
     description: "create/update 时可选：单屏 BCP 47 语言覆盖（如 ja-JP、en-US）；update 传 null 可清除回退默认语言。",
   })),
   switch: Type.Optional(Type.Boolean({
+    default: true,
     description: "create 时可选，默认 true（创建后立即切换到该屏）；传 false 仅创建不切换。",
   })),
   screen_id: Type.Optional(Type.String({
@@ -731,6 +743,7 @@ const WORKER_DESKTOP_SCREEN_PARAMS = Type.Object({
     description: "create 时可选，一句话说明屏幕用途（≤120 字）。",
   })),
   isolated: Type.Optional(Type.Boolean({
+    default: false,
     description: "create 时可选，默认 false（共享登录）；true 为独立登录（跳过双向 Cookie 同步）。配置代理时自动启用独立登录且不能设 false。登录隔离属性创建后不可修改。",
   })),
   proxy_preset: Type.Optional(Type.String({
@@ -746,6 +759,7 @@ const WORKER_DESKTOP_SCREEN_PARAMS = Type.Object({
     description: "create 时可选：单屏 BCP 47 语言覆盖（如 ja-JP、en-US）。",
   })),
   switch: Type.Optional(Type.Boolean({
+    default: true,
     description: "create 时可选，默认 true（创建后立即切换到该屏）；传 false 仅创建不切换。",
   })),
   screen_id: Type.Optional(Type.String({
@@ -851,10 +865,11 @@ export function buildRouterDesktopScreenTool(
         return ok(formatScreenList(runtime, assistantId, currentScreenId(), "router", sKey));
       }
 
-      const extraError = rejectExtraParams(action, input);
-      if (extraError) return fail(extraError);
+      const extra = checkExtraParams(action, input);
+      if (extra.error) return fail(extra.error);
+      const ignoredNote = extra.ignored?.length ? `（已忽略本操作用不上的参数：${extra.ignored.join("、")}）` : "";
 
-      return withSessionLock(runtime, `router:${sKey}`, async () => {
+      const run = withSessionLock(runtime, `router:${sKey}`, async () => {
         try {
           if (action === "create") {
             const kind = input.kind;
@@ -1139,6 +1154,7 @@ export function buildRouterDesktopScreenTool(
           return fail(errorMessage(error));
         }
       });
+      return ignoredNote ? run.then((result) => withIgnoredNote(result, ignoredNote)) : run;
     },
   };
 }
@@ -1182,10 +1198,11 @@ export function buildWorkerDesktopScreenTool(
         return ok(formatScreenList(runtime, assistantId, desktop.screenId, "worker", jobId));
       }
 
-      const extraError = rejectExtraParams(action, input);
-      if (extraError) return fail(extraError);
+      const extra = checkExtraParams(action, input);
+      if (extra.error) return fail(extra.error);
+      const ignoredNote = extra.ignored?.length ? `（已忽略本操作用不上的参数：${extra.ignored.join("、")}）` : "";
 
-      return withSessionLock(runtime, `worker:${jobId}`, async () => {
+      const run = withSessionLock(runtime, `worker:${jobId}`, async () => {
         try {
           if (action === "create") {
             if (input.kind !== "ephemeral") {
@@ -1354,6 +1371,7 @@ export function buildWorkerDesktopScreenTool(
           return fail(errorMessage(error));
         }
       });
+      return ignoredNote ? run.then((result) => withIgnoredNote(result, ignoredNote)) : run;
     },
   };
 }

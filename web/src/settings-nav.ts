@@ -157,3 +157,21 @@ export function settingsEscapeAction(state: { query: string; hasSub: boolean; na
   if (state.narrow && state.section) return "back-to-list";
   return "close-settings";
 }
+
+/** 仅可在启动配置/环境里修改或纯只读展示的分区，主助手不能直接改。 */
+const READONLY_ASSISTANT_SECTIONS: ReadonlySet<SettingsSection> = new Set(["apps", "about"]);
+
+/** 主助手能否在对话里协助调整该设置分区（除 apps、about 外的 17 个分区均可，含 webhooks）。 */
+export function isAssistantAdjustableSection(section: SettingsSection | null | undefined): section is SettingsSection {
+  return Boolean(section && !READONLY_ASSISTANT_SECTIONS.has(section));
+}
+
+/** 从设置页跳转至主助手一对一主对话时的预填引导语。 */
+export function settingsAskPrompt(options?: { section?: SettingsSection | null; query?: string }): string {
+  const query = options?.query?.trim();
+  if (query) return t("帮我找一下和「{query}」相关的设置，并按我的需要调整：", { query });
+  if (isAssistantAdjustableSection(options?.section)) {
+    return t("帮我调整「{section}」里的设置：", { section: sectionLabel(options.section) });
+  }
+  return t("帮我调整 Hob 的设置：");
+}

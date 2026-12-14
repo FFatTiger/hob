@@ -6,3 +6,6 @@ dist/
 # 本地评测记录可能包含用户上下文，不提交。
 .scratch/v2/109/eval/
 .playwright-cli/
+packages/simple-intelligent-ui/dist/
+packages/simple-intelligent-ui/demo/dist/
+packages/simple-intelligent-ui/node_modules/

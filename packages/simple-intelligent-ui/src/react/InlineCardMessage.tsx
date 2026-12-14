@@ -1,8 +1,8 @@
 import { Fragment, type ReactNode } from "react";
-import { parseReply } from "../inline-cards.ts";
-import type { Card, CardActionRequest, CardState } from "../types.ts";
-import { CardView, type CardActionOutcome, type CardMarkdownProps, type CardValuesOutcome } from "./CardView.tsx";
-import type { CardMessages, CardTranslator } from "./messages.ts";
+import { parseReply } from "../inline-cards.js";
+import type { Card, CardActionRequest, CardState } from "../types.js";
+import { CardView, type CardActionOutcome, type CardMarkdownProps, type CardValuesOutcome } from "./CardView.js";
+import type { CardMessages, CardTranslator } from "./messages.js";
 
 export interface InlineCardMessageProps {
   /** Model reply text, possibly containing `<card>...</card>` blocks. */

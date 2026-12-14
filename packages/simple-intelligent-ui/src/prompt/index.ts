@@ -1,8 +1,8 @@
-import { CARD_CHEATSHEET_EN, CARD_CHEATSHEET_ZH } from "./cheatsheet.ts";
-import { CARD_GUIDE_EN, CARD_GUIDE_ZH } from "./guide.ts";
+import { CARD_CHEATSHEET_EN, CARD_CHEATSHEET_ZH } from "./cheatsheet.js";
+import { CARD_GUIDE_EN, CARD_GUIDE_ZH } from "./guide.js";
 
-export { CARD_CHEATSHEET_EN, CARD_CHEATSHEET_ZH } from "./cheatsheet.ts";
-export { CARD_GUIDE_EN, CARD_GUIDE_ZH } from "./guide.ts";
+export { CARD_CHEATSHEET_EN, CARD_CHEATSHEET_ZH } from "./cheatsheet.js";
+export { CARD_GUIDE_EN, CARD_GUIDE_ZH } from "./guide.js";
 
 export type CardPromptLocale = "en" | "zh";
 

@@ -65,6 +65,14 @@ describe("package import boundaries", () => {
           throw new Error(`Core/prompt file ${relFile} must have zero external dependencies, found "${spec}"`);
         } else if (relFile === "vitest.config.ts") {
           expect(spec, `${relFile} unexpected import`).toBe("vitest/config");
+        } else if (relFile.startsWith("demo/")) {
+          const allowed =
+            spec === "react" ||
+            spec === "react-dom" ||
+            spec === "react-dom/client" ||
+            spec === "vite" ||
+            spec === "@vitejs/plugin-react";
+          expect(allowed, `${relFile} has disallowed external import "${spec}"`).toBe(true);
         } else if (relFile.startsWith("test/")) {
           const allowed =
             spec === "vitest" ||

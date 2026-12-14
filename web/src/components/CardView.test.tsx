@@ -66,11 +66,11 @@ describe("CardView", () => {
     expect(html).not.toContain("hc-source");
   });
 
-  it("keeps plugin controls enabled after an unavailable callback", () => {
+  it("explains why unavailable plugin cards cannot reply while preserving the form", () => {
     const unavailable: CardRecord = { ...record, feedback: { unavailable: "密码箱 现在用不了" } };
     const html = renderToStaticMarkup(<CardView record={unavailable} fresh={false} itemId="item-card" />);
-    expect(html).toContain("密码箱 现在用不了");
-    expect(html).not.toContain('disabled=""');
+    expect(html.match(/密码箱 现在用不了/g)).toHaveLength(1);
+    expect(html).toMatch(/<button[^>]*class="hob-btn[^>]*disabled=""/);
   });
   it("disables plugin controls while the callback is in progress", () => {
     const processing: CardRecord = { ...record, processing: true };

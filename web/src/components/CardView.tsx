@@ -146,9 +146,12 @@ export function CardView({
     className,
   ].filter(Boolean).join(" ");
 
+  const unavailable = record.status === "open" ? record.feedback?.unavailable : undefined;
   const body = (
     <BaseCardView
-      record={record}
+      record={unavailable ? { ...record, feedback: { ...record.feedback, unavailable: undefined } } : record}
+      disabledReason={unavailable}
+      formulas
       mode={assistantMode ? "assistant" : "form"}
       keepSubmitOnDone={isSecretCard || assistantMode}
       includeVersion={assistantMode}

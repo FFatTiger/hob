@@ -1,6 +1,7 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
+import { settingsAskPrompt } from "./settings-nav.ts";
 import { mergeCardList, mergeCardRecord } from "./card-merge.ts";
 import { homeLayout, sessionEndedMark, type HomeLayout } from "./home.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
@@ -324,6 +325,7 @@ export interface State {
   composerDrafts: Map<string, ComposerDraft>; // 和发件箱共用会话键，只在当前页面保留
   pending: Record<string, PendingMessage[]>; // 发件箱：点了发送还没被服务端那条顶替的消息
   nonce: number; // 让输入框重新聚焦／重新量高度
+  focusComposerNonce?: number; // 显式调用 focusComposer 时的序号，切进刚挂载的对话也能聚焦
   mobile: MobilePage;
   mtab: MobileTab; // 手机根页显示哪个标签（mobile 是 list 时）
   sheet: boolean; // 手机上右栏内容的全屏页
@@ -590,6 +592,7 @@ function initial(): State {
     composerDrafts: new Map(),
     pending: {},
     nonce: 0,
+    focusComposerNonce: 0,
     mobile: "list",
     mtab: initialTab(),
     sheet: false,
@@ -2605,6 +2608,7 @@ export async function selectGroup(id: string, nav = true, keepStack = false, for
     ...(s.scrollTarget && s.scrollTarget.key !== `group:${id}` ? { scrollTarget: null } : {}),
     ...(s.gsel !== id && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: (opensTopics ? "topics" : "chat") as MobilePage, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    focusComposerNonce: 0,
     ...CLEAR_APP_STATE,
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
@@ -2643,7 +2647,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, focusComposerNonce: 0, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -2776,6 +2780,7 @@ export async function select(id: string, nav = true, keepStack = false, forceCha
     ...(s.scrollTarget && s.scrollTarget.key !== id ? { scrollTarget: null } : {}),
     ...(previous !== id && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: (opensTopics ? "topics" : "chat") as MobilePage, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    focusComposerNonce: 0,
     ...CLEAR_APP_STATE,
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
@@ -2809,6 +2814,7 @@ export async function openAssistantTopic(aid: string, tid: string, nav = true, k
     ...(s.scrollTarget && s.scrollTarget.key !== nextKey ? { scrollTarget: null } : {}),
     ...(previous !== nextKey && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: "chat" as const, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    focusComposerNonce: 0,
     ...CLEAR_APP_STATE,
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
@@ -2840,6 +2846,7 @@ export function openNewAssistantTopic(aid: string) {
     mobile: "chat" as const,
     sheet: false,
     scrollTarget: null,
+    focusComposerNonce: 0,
     ...CLEAR_APP_STATE,
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
@@ -4539,7 +4546,8 @@ function applyJobsPage(page: JobsPage, assistantId: string | null, status: JobSt
 }
 
 export function focusComposer() {
-  set({ nonce: state.nonce + 1, mobile: "chat", sheet: false });
+  const next = state.nonce + 1;
+  set({ nonce: next, focusComposerNonce: next, mobile: "chat", sheet: false });
 }
 
 /** 新建助手：进主助手的对话，输入框写好开头（助手由主助手按对话创建）。 */
@@ -4548,6 +4556,25 @@ export function newAssistant() {
   if (!primary) return;
   void select(primary.id);
   setText(t("我想创建一个专属助手，负责："));
+  focusComposer();
+}
+
+/** 从设置页直达主助手一对一主对话，预填引导语并聚焦输入框（不自动发送）。 */
+export function askPrimaryToAdjustSettings(options?: { section?: SettingsSection | null; query?: string }) {
+  const primary = state.assistants.find((a) => a.primary);
+  if (!primary) return;
+  const prompt = settingsAskPrompt(options);
+  set({
+    section: null,
+    sub: null,
+    settingsAnchor: null,
+    settingsReturn: null,
+    settingsOrigin: null,
+    panelStack: [],
+    viewer: null,
+  });
+  void openAssistantMain(primary.id);
+  setText(prompt);
   focusComposer();
 }
 
@@ -5560,12 +5587,12 @@ export function setMobile(page: MobilePage) {
 /** 手机上从对话返回：群和开启多话题的助手先回话题列表，单聊回首页。 */
 export function leaveChat() {
   const multi = Boolean(state.sel && state.assistants.find((a) => a.id === state.sel)?.topics);
-  set({ mobile: state.gsel || multi ? "topics" : "list", newTopic: null, newTopicBusy: false, newTopicError: null });
+  set({ mobile: state.gsel || multi ? "topics" : "list", newTopic: null, newTopicBusy: false, newTopicError: null, focusComposerNonce: 0 });
 }
 
 /** 手机上从话题列表返回首页。 */
 export function leaveTopicList() {
-  set({ mobile: "list", gsel: null, sel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true });
+  set({ mobile: "list", gsel: null, sel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, focusComposerNonce: 0 });
 }
 
 /** 电脑竖栏「动态」：整页（像应用页那样不带对话列表）。手机上动态是底部标签里的一页，不进 page。 */

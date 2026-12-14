@@ -2,6 +2,17 @@
 import { currentLocale, t } from "../../shared/i18n.ts";
 import type { Locale } from "../../shared/i18n.ts";
 import type { RoutineRun } from "../../shared/types.ts";
+
+/**
+ * 名字嵌进中文句子：中文名直接连着写，英文名和前后的汉字之间留一个空格（「给 Hob 发消息」「给服务器发消息」）。
+ * tail=false：后面紧跟标点或句子结束，不留后空格。
+ */
+export function sendName(name: string, tail = true): string {
+  // 中英文之间补空格是中文排版的规矩，英文句子里的空格由译文自己带
+  if (currentLocale() === "en") return name;
+  const latin = (c: string | undefined) => Boolean(c && /[A-Za-z0-9]/.test(c));
+  return `${latin(name[0]) ? " " : ""}${name}${tail && latin(name.at(-1)) ? " " : ""}`;
+}
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
 const WEEK_EN = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 

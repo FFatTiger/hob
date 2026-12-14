@@ -12076,10 +12076,72 @@ main.home { align-items: flex-start; }
   }
 }
 .setnav-empty {
-  padding: var(--sp-9) var(--sp-6);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-5);
+  padding: var(--sp-9) var(--sp-4);
   text-align: center;
   font-size: var(--fs-md);
   color: var(--text3);
+}
+.setnav-empty-action {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding: var(--sp-3) var(--sp-5);
+  line-height: 1.35;
+  white-space: normal;
+}
+.setnav-empty-action > span {
+  min-width: 0;
+}
+/* 设置页引导让主助手代调：桌面放右侧主画布顶部暖调横幅，手机放一级列表最上方 */
+.setmain-ask {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-6) var(--sp-8);
+  margin-bottom: var(--sp-9);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--accent) 8%, var(--field));
+}
+.dark .setmain-ask {
+  background: color-mix(in srgb, var(--accent) 13%, var(--field));
+}
+.setmain-ask-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.setmain-ask-title {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text);
+}
+.setmain-ask-desc {
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--text2);
+}
+.setmain-ask-btn {
+  flex: none;
+  white-space: nowrap;
+}
+.settings-page.narrow .set-mask-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  padding: var(--sp-6) var(--sp-7);
+  margin-bottom: var(--sp-6);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--accent) 8%, var(--field));
+}
+.dark .settings-page.narrow .set-mask-banner {
+  background: color-mix(in srgb, var(--accent) 13%, var(--field));
 }
 .settings-page.narrow .set-msearch {
   margin-bottom: var(--sp-7);

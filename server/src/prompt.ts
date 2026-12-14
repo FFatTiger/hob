@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { CARD_CHEATSHEET_ZH } from "../../packages/simple-intelligent-ui/src/prompt/index.ts";
 import type { AssistantTopic, GeneralSettings, Group, MemoryProvider, ThinkingLevel } from "../../shared/types.ts";
 import type { VisibleSkill } from "../../shared/skills.ts";
 import type { Locale } from "../../shared/i18n.ts";
@@ -299,27 +300,6 @@ function aboutSection(aboutYou: GeneralSettings["aboutYou"]): string[] {
 
 const SCRIPT_TOOLS_LINE = "在 Hob 里运行的 node 脚本可以用全局对象 tools 调用你能用的工具，包括插件的：await tools.名字({ 参数 })，tools.$list() 列出有哪些。一次要调很多次、要从大量结果里筛出一部分、或者要写成定时检查时，写成脚本：中间结果不进对话，只有你输出的内容回来。只调一两次，直接调工具。";
 
-/**
- * 卡片速查（票 408 评测的 P2 写法）：系统提示词里只放写法和最常用的几个组件，够模型一轮直接写出来；
- * 完整属性、图标名和表单细节在技能 hob-cards 里，用到时再读。
- */
-const CARD_CHEATSHEET = [
-  "回复正文里直接写 `<card title=\"…\" subtitle=\"…\" badge=\"…\" tone=\"…\">…</card>` 出卡片，和前后的文字按写的顺序一起显示。卡片里照常写 Markdown（段落、列表、表格、`---`、图片），再加上这些组件：",
-  "- 关键数字：`<stat label=\"名\" value=\"数\" note=\"说明\" tone=\"good|bad\" trend=\"…\" />`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）",
-  "- 徽标：`<badge tone=\"success|info|warning|danger|neutral\">词</badge>`（短状态词，可放在标题、条目、表格单元格里）",
-  "- 条目：`<item icon=\"图标\" title=\"题\" sub=\"小字\" badge=\"状态\" tone=\"…\" />`（一组同类的东西，连写自动加细线）；右侧三选一：`badge`、`value=\"值\"`、或一个子 `<button>`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info",
-  "- 进度：`<progress steps=\"步1|步2|步3\" current=\"2\" />`（走到第几步）或 `<progress value=\"8\" total=\"12\" />`（几个里的几个）；没有依据的百分比不画",
-  "- 占比：`<share unit=\"单位\" style=\"ring|bar\"><part label=\"名\" value=\"数\" sub=\"小字\" /></share>`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）",
-  "- 趋势：`<trend labels=\"1月|2月|3月\" values=\"12|15|11\" unit=\"单位\" style=\"line|bar\" />`（一个数随时间怎么变；数值照原样写，刻度由卡片算）",
-  "- 条形：`<bars unit=\"单位\" sort=\"desc\"><part label=\"名\" value=\"数\" sub=\"小字\" /></bars>`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）",
-  "- 时间线：`<timeline><event time=\"时间\" title=\"发生了什么\" sub=\"一两句说明\" tone=\"success|warning|danger\" /></timeline>`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）",
-  "- 提示框：`<callout tone=\"info|warning|danger\" title=\"题\">内容</callout>`（要特别留意的提醒或风险）",
-  "- 分栏、折叠：`<columns><col>…</col></columns>`（并排对比少量内容）；`<details><summary>题</summary>…</details>`（默认收起的次要细节）",
-  "- 交互：`<input name=\"…\" label=\"…\" />`、`<choice name=\"…\" label=\"…\" options=\"A|B|C\" required />`（加 `multiple` 多选、`allow-custom` 允许自己写）、`<date name=\"…\" label=\"…\" />`、`<time name=\"…\" label=\"…\" />`、`<toggle name=\"…\" label=\"…\" />`，每个字段有不重复的 `name`；`<button primary submit>动作</button>` 是用户回话的地方",
-  "- 用户在卡片里改字段，值会保存下来，你下次开口时会看到改了什么，但不会因此被叫醒；用户按下按钮才算回话：整张卡的值作为一条消息回到对话，卡片随之定格。要用户答一个问题、拿一个主意，就放按钮；给用户一份他自己随时改着用的东西，可以不放按钮。只有一道单选、没有别的字段、也没有按钮时，选项就是按钮，用户点一个就是回答。",
-  "完整属性、全部图标名和表单细节在技能「写卡片」（hob-cards）里。",
-].join("\n");
-
 export function buildSystemPrompt(store: Store, assistantId: string, settings: PromptSettings): string {
   const assistant = store.assistant(assistantId);
   if (!assistant) throw new Error(`助手不存在：${assistantId}`);
@@ -438,7 +418,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
       ? "用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（比如备份恢复、改密码、更新），先读技能「Hob 使用手册」（hob-guide）：每项功能是什么、在界面哪里、你能直接代办哪些，都在里面。Hob 的设置你能直接看和改（show_settings、update_settings），用户说了要怎么改，就替他改好，改完告诉他改了什么。"
       : "用户问 Hob 自己的功能怎么用、在哪设置，先读技能「Hob 使用手册」（hob-guide）再回答。要改 Hob 的设置，告诉用户在界面哪里改，或者请他找主助手代办。",
   );
-  lines.push(CARD_CHEATSHEET);
+  lines.push(CARD_CHEATSHEET_ZH);
   lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），有两个去处，各有各的用处。选择和信息放在一起给的——先把几个方案、几组数据说清，再让用户选——写在回复的卡片里：用户对着信息做决定，选完结果作为系统消息回到对话，你接着办。做事做到一半，必须先问清才能往下做的，用 ask_user：它同样一次问完（要选的给选项，要填的出填空题，用户在一张卡上答完一起交回），但它是工具调用，会先把这一轮停在这里，适合那些没有答案就没法继续的事——包括做了撤不回的事之前的确认。能自己查到、按常理就能定的，自己定了再告诉用户。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
   if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
   if (settings.desktopEnabled) lines.push(...desktopPromptLines({

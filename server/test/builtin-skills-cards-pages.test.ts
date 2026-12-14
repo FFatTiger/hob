@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { pageHtml } from "../../shared/page-shell.ts";
-import { CARD_ICONS, parseReply } from "../../shared/inline-cards.ts";
+import { CARD_ICONS, parseReply } from "../../packages/simple-intelligent-ui/src/index.ts";
+import { CARD_GUIDE_ZH } from "../../packages/simple-intelligent-ui/src/prompt/index.ts";
 import { validateCard } from "../src/cards.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { hobBuiltinSkillFile, loadedVisibleSkills, visibleSkills } from "../src/skills.ts";
@@ -38,6 +39,8 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
       expect(loaded.map((skill) => skill.name)).toContain("hob-pages");
 
       expect(readFileSync(CARDS_SKILL_FILE, "utf8")).toContain("# 写卡片");
+      const skillBody = readFileSync(CARDS_SKILL_FILE, "utf8").replace(/^---[\s\S]*?---\n\n/, "");
+      expect(skillBody).toBe(CARD_GUIDE_ZH);
       expect(readFileSync(PAGES_SKILL_FILE, "utf8")).toContain("# 做页面");
 
       const tools = buildRouterTools(hob.runtime, "hob");

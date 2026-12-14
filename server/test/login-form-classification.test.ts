@@ -21,6 +21,12 @@ describe("login field selection", () => {
     expect(info).toMatchObject({usernameIndex:0,passwordIndex:1,otpIndex:2});
     expect(selectFields(info,form,{codeField:"i1"})).toBe("field_changed");
   });
+  it("requires an explicit reference even beside a password", () => {
+    const {info,form} = fixture("text","password");
+    expect(selectFields(info,form,{})).toBe("unknown_field");
+    expect(selectFields(info,form,{usernameField:"i0"})).toBeUndefined();
+    expect(info).toMatchObject({usernameIndex:0,passwordIndex:1});
+  });
   it("rejects ambiguous unmarked fields", () => {
     const {info,form} = fixture("text","text","password");
     expect(selectFields(info,form,{usernameField:"i1"})).toBe("field_changed");

@@ -1233,7 +1233,9 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
         const flow = result.flow;
         nextFlow = flow;
         const failed = flow?.phase === "failed" || flow?.phase === "cancelled";
-        nextFill = {...nextFill,state:failed?"failed":"filled", result:failed?flow.siteError??"登录未完成":flow?.reason==="filled_only"?"已填写，未提交":"已提交登录 · 待核实页面状态"};
+        const resultText = failed ? flow.siteError ?? t("登录未完成")
+          : flow?.reason === "filled_only" ? t("已填写，未提交") : t("已提交登录 · 待核实页面状态");
+        nextFill = { ...nextFill, state: failed ? "failed" : "filled", result: resultText };
         if (allowAlways && !failed) rememberAutoLogin(runtime,candidate!,result.scope,grant);
         reply = result.text;
       } catch (error) {

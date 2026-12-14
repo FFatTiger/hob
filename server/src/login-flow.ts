@@ -662,16 +662,16 @@ export async function runLoginStep(params: {
         const current = (await verify()).info;
         const field = current.inputs.find(f=>f.index === index);
         if (!field || otp && !runtime.plugins.fillsTotp(candidate.provider)) throw Error("字段或代填设置已改变。");
-        const filled = await frame.evaluate(pageFunction(({index, ref, value, kind}: {index:number; ref?:string; value:string; kind:string}) => {
+        const filled = await frame.evaluate(pageFunction(({index, ref, value, kind, formRef}: {index:number; ref?:string; value:string; kind:string; formRef:string}) => {
           const el = document.querySelectorAll("input")[index];
           const nodes = (document as Document & {__hobLoginNodes?: WeakMap<Element,string>}).__hobLoginNodes;
-          if (!el || nodes?.get(el) !== ref || !el.isConnected || !el.getClientRects().length || el.matches(":disabled") || el.readOnly || (kind === "password") !== (el.type === "password")) return false;
+          if (!el?.form || nodes?.get(el.form) !== formRef || nodes.get(el) !== ref || !el.isConnected || !el.getClientRects().length || el.matches(":disabled") || el.readOnly || (kind === "password") !== (el.type === "password")) return false;
           if (kind === "user" && el.value && el.value.trim().toLowerCase() !== value.toLowerCase()) return false;
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(el,value);
           el.dispatchEvent(new Event("input", {bubbles:true}));
           el.dispatchEvent(new Event("change", {bubbles:true}));
           return el.value === value;
-        }), {index, ref:field.ref, value, kind}).catch(() => false);
+        }), {index, ref:field.ref, value, kind, formRef:current.selected!.ref}).catch(() => false);
         if (!filled) throw Error("字段已变化或没填上，未提交。");
       }
       let submitted = false;
@@ -681,8 +681,19 @@ export async function runLoginStep(params: {
         const current = (await verify()).info;
         const selected = current.selected!;
         const button = expected?.submitter ?? selected.submitters[0]?.ref;
+        page.on("request", request => {
+          if (!request.isNavigationRequest()) return;
+          // Redirects can cross origins without committing an intermediate document.
+          try {
+            const source = request.frame();
+            if (source === frame && reportUrl(request.url()) !== reportUrl(info.url)) leftOrigin = true;
+            if (source === page.mainFrame() && reportUrl(request.url()) !== reportUrl(info.pageUrl)) leftOrigin = true;
+          } catch { leftOrigin = true; }
+        });
         page.on("response", res => {
-          if (["document","fetch","xhr"].includes(res.request().resourceType()) && res.request().frame() === frame) statuses.push(res.status());
+          const request = res.request();
+          if (request.serviceWorker() || !["document", "fetch", "xhr"].includes(request.resourceType())) return;
+          if (request.frame() === frame) statuses.push(res.status());
         });
         page.on("framenavigated", f => { if (f === frame && reportUrl(f.url()) !== reportUrl(info.url)) leftOrigin = true; });
         submitted = await frame.evaluate(pageFunction(({formRef, button}: {formRef:string;button?:string}) => {
@@ -716,7 +727,8 @@ export async function runLoginStep(params: {
             flow.reason = "origin_changed";
           }
           next = describePage(after);
-          if (submitted && !leftOrigin && !error && bound && after.selected) {
+          if (submitted && !leftOrigin && !error && bound && after.selected && after.url &&
+              reportUrl(info.url) === reportUrl(after.url) && reportUrl(info.pageUrl) === reportUrl(after.pageUrl)) {
             const live = await captureTargetBinding(page,after);
             if (live.binding.frameId === bound.frameId && live.binding.frameDocId && live.binding.formSignature !== bound.formSignature) {
               verifyTargetConsistency({expectedBinding:bound,live,expectedUsername:secret.username,allowForwardStep:true});

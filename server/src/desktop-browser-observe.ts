@@ -44,7 +44,7 @@ async function scan(frame: Frame) {
     const inputs = Array.from(document.querySelectorAll("input"));
     const fields = inputs.map((el, index) => {
       const autocomplete = el.autocomplete.split(/\s+/).filter(v => ["username", "current-password", "new-password", "one-time-code", "webauthn", "email"].includes(v)).join(" ");
-      const username = autocomplete.split(" ").includes("username") && el.type !== "password";
+      const username = (autocomplete.split(" ").includes("username") || el.type === "email") && el.type !== "password";
       return { index, ref: ref(el), type: el.type, autocomplete, editable: visible(el) && !el.matches(":disabled") && !el.readOnly,
         value: username ? el.value : "", beforePassword: false, id: "", name: "" };
     });
@@ -64,7 +64,7 @@ async function scan(frame: Frame) {
       const unsafe = !form || !!form.closest('[role=search],search') || controls.some(f => f.autocomplete.includes('new-password')) ||
         shown.some(f => ["search","radio","checkbox","file"].includes(f.type)) || shown.filter(f => f.type === "password").length > 1 ||
         Array.from(form.elements).some(c => (c instanceof HTMLSelectElement || c instanceof HTMLTextAreaElement) && visible(c));
-      const signature = JSON.stringify([controls.map(f => [f.ref, f.type, f.autocomplete, inputs[f.index]!.name, f.editable]), submitters.map(s => [s.ref,s.action,s.method,s.target,s.safe]), destination()]);
+      const signature = JSON.stringify([ref(form ?? document.documentElement), controls.map(f => [f.ref, f.type, f.autocomplete, inputs[f.index]!.name, f.editable]), submitters.map(s => [s.ref,s.action,s.method,s.target,s.safe]), destination()]);
       return { ref: ref(form ?? document.documentElement), fields: shown, submitters, ...destination(), unsafe, signature,
         ready: document.readyState, account: controls.find(f => f.value)?.value };
     });
@@ -80,12 +80,13 @@ export function selectFields(info: PageInfo, form: Form, selection: Selection) {
   const accounts = texts.filter(f => f.autocomplete.includes("username") || f.type === "email");
   const codes = texts.filter(f => f.autocomplete.includes("one-time-code"));
   const unknown = texts.filter(f => !accounts.includes(f) && !codes.includes(f));
-  const account = accounts[0] ?? (unknown.length === 1 && !selection.codeField && (password || selection.usernameField) ? unknown[0] : undefined);
+  const account = accounts[0] ?? (unknown.length === 1 && !selection.codeField && selection.usernameField ? unknown[0] : undefined);
   const code = codes[0] ?? (unknown.length === 1 && selection.codeField ? unknown[0] : undefined);
   info.usernameIndex = account?.index;
   info.passwordIndex = password?.index;
   info.otpIndex = code?.index;
   if (form.unsafe || !form.safe) return "unsafe_form";
+  if (selection.usernameField && selection.usernameField === selection.codeField) return "field_changed";
   if (selection.usernameField && account?.ref !== selection.usernameField || selection.codeField && code?.ref !== selection.codeField) return "field_changed";
   if (editable.some(f => f !== account && f !== password && f !== code) || (account && account === code)) return "unknown_field";
   if (!editable.length) return "no_fields";

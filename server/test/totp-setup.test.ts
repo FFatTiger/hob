@@ -50,10 +50,11 @@ describe("save_2fa_secret", () => {
     const fakeFrame = {
       url: () => "https://bank.example.org/account/2fa",
       locator: () => ({
-        evaluateAll: async () => [{ type: "text", autocomplete: "one-time-code", name: "otp", id: "otp", value: "", index: 0 }],
         nth: () => ({ fill: async (value: string) => { filled.push(value); } }),
       }),
-      evaluate: async () => [{ value: `otpauth://totp/Bank:alt%40example.com?secret=${KEY}`, where: "link", hint: "手动输入密钥" }],
+      evaluate: async (fn: Function) => fn.toString().includes("__hobLoginNodes")
+        ? [{fields:[{type:"text",autocomplete:"one-time-code",editable:true,index:0}],submitters:[]}]
+        : [{ value: `otpauth://totp/Bank:alt%40example.com?secret=${KEY}`, where: "link", hint: "手动输入密钥" }],
     };
     const fakePage = {
       url: () => "https://bank.example.org/account/2fa",

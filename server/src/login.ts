@@ -453,7 +453,7 @@ export async function decideLogin(
   const providers = entryProviders(runtime, assistantId, options.providerId);
   if (providers.length) {
     const entryTarget = withTargetKind(info.targetBinding, "password");
-    return { kind: "entry", approval: { host: siteHost, pageUrl: sanitizeLoginUrl(info.url), ...(account ? { account } : {}), providers, state: "pending", scope: { methods: ["password"], autoSubmit: true }, ...(entryTarget ? { target: entryTarget } : {}) }, title: `在 ${siteHost} 登录`, detail: entryDetail(providers[0]!.providerName) };
+    return { kind: "entry", approval: { host: siteHost, pageUrl: sanitizeLoginUrl(info.url), ...(account ? { account } : {}), providers, state: "pending", scope: { methods: ["password"], autoSubmit: true }, ...(entryTarget ? { target: entryTarget } : {}) }, title: t("在 {site} 登录", { site: siteHost }), detail: entryDetail(providers[0]!.providerName) };
   }
     return {kind:"failed",text:"没有可保存登录的密码库。"};
   }
@@ -482,8 +482,10 @@ export async function decideLogin(
   return {kind:"approval", isolated, passkey, totp,
     approval:{ host:siteHost,pageUrl:sanitizeLoginUrl(info.url),candidates:ready,...approvalQueryMeta(ready,query),state:"pending",target:binding,
       scope:{methods,autoSubmit:!passkey && options.submit!==false},...(passkey?{passkey:{rpIds:[...new Set(ready.flatMap(c=>c.rpIds??[]))]}}:{}) },
-    title:passkey?"用通行密钥登录 "+siteHost:totp?"在 "+siteHost+" 填两步验证码":"在 "+siteHost+" 登录",
-    detail:appendUnavailableNote(passkey?t("助手看不到通行密钥。") : t("Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。"),query)};
+    title: passkey ? t("用通行密钥登录 {site}", { site: siteHost }) : totp
+      ? t("在 {site} 填两步验证码", { site: siteHost }) : t("在 {site} 登录", { site: siteHost }),
+    detail:appendUnavailableNote(passkey ? t("助手看不到通行密钥。") : options.submit === false
+      ? t("仅填写，助手看不到密码或验证码。") : t("Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。"), query) };
 }
 /** 凭据插件 secret 返回的 passkeys 里形状对的那些（字段名对齐 Bitwarden 的 fido2Credentials）。 */
 export function readPasskeys(value: unknown): PasskeyCredential[] {

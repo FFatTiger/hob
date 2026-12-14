@@ -120,7 +120,18 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await hob.runtime.router.waitIdle("hob");
     return lastResult(toolName);
   };
-  const login = (args: Record<string, unknown>, userText?: string) => turn("login", { action: "password", reason: "看里面的内容要先登录", ...args }, userText);
+  const registryAccount = () => {
+    const state = JSON.parse(lastResult("login").text.split("。检查当前页面")[0]!);
+    expect(state.reason).toBe("unknown_field");
+    const form = state.forms.find((f: any) => f.fields.some((field: any) => field.type === "password"));
+    return form.fields.find((field: any) => field.type === "text").ref as string;
+  };
+  const login = async (args: Record<string, unknown>, userText?: string) => {
+    const request = { action: "password", reason: "看里面的内容要先登录", ...args };
+    const result = await turn("login", request, userText);
+    if (args.site !== "registry.example.org") return result;
+    return turn("login", { ...request, usernameField: registryAccount() }, userText);
+  };
   /** 用户在卡片上作答（服务端 API）：等模型真的看到 [hob-event] 那一轮 */
   const approve = async (body: { key: "A" | "B" | "C"; candidateId?: string; folder?: string; username?: string; password?: string; provider?: string; notes?: string }) => {
     const approval = pending().at(-1);
@@ -365,6 +376,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     hob.faux.setResponses([call("bash", { command: "playwright-cli open http://registry.example.org/login 2>&1" }), call("login", { action: "password", site: "registry.example.org", reason: "看包仓库要先登录" }), text("等你批准。")]);
     await hob.runtime.router.send("hob", { text: "帮我登录包仓库" });
     await hob.runtime.router.waitIdle("hob", 60_000);
+    await turn("login", { action: "password", site: "registry.example.org", reason: "看包仓库要先登录", usernameField: registryAccount() });
     const openedBeforeRelease = open.mock.calls.length;
     expect(lastResult("bash").text).toContain("Page URL: http://registry.example.org/login");
     expect(lastResult("login").text).toBe("已请用户批准在 registry.example.org 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");

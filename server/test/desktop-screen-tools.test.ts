@@ -1285,61 +1285,26 @@ describe("ticket 428: Worker desktop_screen boundaries, cleanup, sediment exclus
 });
 
 function createFakeLoginPage(url = "https://example.test/login") {
-  const values: [string, string] = ["", ""];
-  const filled: Array<{ index: number; value: string }> = [];
+  const filled: Array<{index: number; value: string}> = [];
   const frame = {
     url: () => url,
-    locator: (selector: string) => {
-      if (selector !== "input") throw new Error(`unexpected selector ${selector}`);
-      return {
-        evaluateAll: async (_fn: unknown, arg?: unknown) => {
-          if (arg && typeof arg === "object") {
-            return {
-              username: values[0],
-              passwordLength: values[1].length,
-              submitDisabled: false,
-            };
-          }
-          return [
-            {
-              index: 0,
-              type: "text",
-              name: "username",
-              id: "user",
-              autocomplete: "username",
-              placeholder: "Username",
-              label: "Username",
-              value: values[0],
-            },
-            {
-              index: 1,
-              type: "password",
-              name: "password",
-              id: "pass",
-              autocomplete: "current-password",
-              placeholder: "Password",
-              label: "Password",
-              value: values[1],
-            },
-          ];
-        },
-        nth: (index: number) => ({
-          fill: async (val: string) => {
-            if (index === 0 || index === 1) values[index] = val;
-            filled.push({ index, value: val });
-          },
-          click: async () => undefined,
-          evaluate: async () => undefined,
-        }),
-      };
+    evaluate: async (_fn: unknown, field?: {index:number; value:string}) => {
+      if (field) { filled.push(field); return true; }
+      return [{ ref: "login", safe: true, signature: "login", submitters: [{ref:"submit", safe:true}], fields: [
+        { index: 0, ref: "user", type: "text", autocomplete: "username", editable: true },
+        { index: 1, ref: "pass", type: "password", autocomplete: "current-password", editable: true },
+      ] }];
     },
   };
   const page = {
-    url: () => url,
-    mainFrame: () => frame,
-    frames: () => [frame],
+    url: frame.url, mainFrame: () => frame, frames: () => [frame], isClosed: () => false,
+    context: () => ({ pages: () => [], newCDPSession: async () => ({
+      detach: async () => {},
+      send: async (method:string) => method === "Target.getTargetInfo" ? {targetInfo: {targetId:"tab"}}
+        : {frameTree: {frame: {id:"frame",loaderId:"doc",url}}},
+    }) }),
   };
-  return { page, filled, values };
+  return { page, filled };
 }
 
 function installFakeVaultPlugin(
@@ -1352,6 +1317,7 @@ function installFakeVaultPlugin(
   const providerBase = {
     pluginId: "vault",
     providerName: "Fake Vault",
+    service: "vault",
     toolName: "vault_tool",
   };
   vi.spyOn(hob.runtime.plugins, "hasCredentialProvider").mockReturnValue(true);
@@ -1451,7 +1417,7 @@ describe("ticket 428 QA remediation regressions", () => {
 
       // 任务 1：在独立临时屏调用假登录工具，进入 waiting 并产生 fillLogin 待答卡
       hob.faux.setResponses([
-        call("login", { site: "example.test", reason: "登录测试站" }),
+        call("login", { action: "password", site: "example.test", reason: "登录测试站" }),
         text("等审批"),
       ]);
       const job1 = await hob.runtime.jobs.start("hob", {
@@ -1493,7 +1459,7 @@ describe("ticket 428 QA remediation regressions", () => {
 
       // 接管保护不得放松：用户正接管任务 2 的临时屏时 stop 任务，待答卡仍失效，但屏幕不被强制删掉
       hob.faux.setResponses([
-        call("login", { site: "example.test", reason: "登录测试站2" }),
+        call("login", { action: "password", site: "example.test", reason: "登录测试站2" }),
         text("等审批2"),
       ]);
       const job2 = await hob.runtime.jobs.start("hob", {
@@ -1554,7 +1520,7 @@ describe("ticket 428 QA remediation regressions", () => {
       // 场景 1：stop 与在途 answerApproval(C: 以后都允许) 竞态
       // Router 收到任务提问后通过 ask_user 留住待用户处理态，避免 finishUnansweredQuestions 提前将任务置为 stuck
       hob.faux.setResponses([
-        call("login", { site: "example.test", reason: "竞态登录" }),
+        call("login", { action: "password", site: "example.test", reason: "竞态登录" }),
         call("ask_user", { title: "请确认任务登录", options: [{ label: "已处理" }, { label: "取消" }] }),
         text("已停止竞态任务"),
       ]);
@@ -1664,7 +1630,7 @@ describe("ticket 428 QA remediation regressions", () => {
 
       // 场景 3：stuck 终态（Router 收到登录提问后未答复，finishUnansweredQuestions 自动收尾为 stuck）同样失效登录卡并清理临时屏
       hob.faux.setResponses([
-        call("login", { site: "example.test", reason: "未答复登录" }),
+        call("login", { action: "password", site: "example.test", reason: "未答复登录" }),
         text("暂时不处理这个提问"),
         text("收到受阻"),
       ]);

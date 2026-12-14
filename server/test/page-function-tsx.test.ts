@@ -26,7 +26,7 @@ import { scanTotpSecret } from ${JSON.stringify(join(src, "totp-setup.ts"))};
 const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ["--no-sandbox"] });
 try {
   const page = await browser.newPage();
-  await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: '<form><input name="email"><input type="password" name="password"><button>Sign in</button></form><p>Setup key: JBSW Y3DP EHPK 3PXP</p>' }));
+  await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: '<form method="post"><input name="email" autocomplete="username"><input type="password" name="password"><button>Sign in</button></form><p>Setup key: JBSW Y3DP EHPK 3PXP</p>' }));
   await page.goto("https://login.example.test/");
   const info = await pageInfo(page);
   const secrets = await scanTotpSecret(page.mainFrame());

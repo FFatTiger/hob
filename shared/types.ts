@@ -436,6 +436,8 @@ export interface PasskeyCredential {
 export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
 
 export interface LoginAutoEntry {
+  /** 旧记录不含提交许可。 */
+  scope?: LoginApprovalScope;
   provider: string;
   itemId: string;
   host: string;
@@ -1241,19 +1243,84 @@ export type UriMatchMode = 0 | 1 | 2 | 3 | 4 | 5;
 /** 凭据服务商返回的网址条目：可以是字符串（老插件），也可以带按条匹配方式。 */
 export type CredentialUri = string | { uri: string; match?: UriMatchMode | null };
 
+export interface FillLoginCandidateCapabilities {
+  canSecret: boolean;
+  canSave: boolean;
+  fillTotp: boolean;
+  usePasskeys: boolean;
+  supportsPasskeys: boolean;
+}
+
 export interface FillLoginCandidate {
   provider: string;
   providerName: string;
+  /** 来源服务名（插件含多个服务时区分具体来源） */
+  service?: string;
   id: string;
   name: string;
   username: string;
   folder?: string;
+  /** 账号用途标签（仅接受非敏感元数据，绝不读取备注 notes） */
+  purpose?: string;
   uris: CredentialUri[];
+  /**
+   * 这条登录是否存了密码（凭据插件 list 返回的 hasPassword）：
+   * true 明确有密码，false 明确无密码（如仅通行密钥/仅动态口令），undefined 表示老插件未声明（未知）。
+   */
+  hasPassword?: boolean;
   /** 这条登录存了两步验证密钥（凭据插件 list 返回的 hasTotp） */
   hasTotp?: boolean;
   /** 这条登录存了通行密钥（凭据插件 list 返回的 hasPasskey）和它们属于哪些网站（rpIds） */
   hasPasskey?: boolean;
   rpIds?: string[];
+  /** 按当前真实页面匹配到的网址作用域与匹配模式（用于排序、去重和后续 UI 展示） */
+  matchScope?: string;
+  matchMode?: UriMatchMode;
+  /** 所属凭据提供者的公开能力开关快照（不含任何凭据或私钥） */
+  capabilities?: FillLoginCandidateCapabilities;
+}
+
+/** 单个凭据提供者在本次查询中的状态分类（仅含脱敏状态，绝不披露当前助手无权访问的库）。 */
+export type CredentialProviderStatus =
+  | "ok"
+  | "empty"
+  | "unconfigured"
+  | "unauthorized"
+  | "needs_login"
+  | "locked"
+  | "disabled"
+  | "timeout"
+  | "failed"
+  | "unavailable";
+
+/** 整体查询完整性：complete=所有已启用库均返回确定结果，partial=至少一个成功且至少一个未就绪/失败，unknown=无确定结果。 */
+export type CredentialQueryCompleteness = "complete" | "partial" | "unknown";
+
+export interface CredentialProviderCapabilities extends FillLoginCandidateCapabilities {
+  canList: boolean;
+}
+
+export interface CredentialProviderReport {
+  provider: string;
+  providerName: string;
+  service?: string;
+  status: CredentialProviderStatus;
+  /** 该提供者命中的可用候选数（仅查询成功时填写，失败或未就绪时省略以区分未知） */
+  matchedCount?: number;
+  /** 该提供者中存在但对当前页面或方式不适用的条数 */
+  inapplicableCount?: number;
+  capabilities?: CredentialProviderCapabilities;
+  /** 脱敏后的简短状态原因或可执行建议（不含密码、密钥、令牌） */
+  reason?: string;
+  durationMs?: number;
+}
+
+/** 按用户名分组后的候选视图（仅供展示分组，绝不合并不同来源的密码、验证码、通行密钥或授权状态）。 */
+export interface FillLoginCandidateGroup {
+  key: string;
+  label: string;
+  candidates: FillLoginCandidate[];
+  multiProvider: boolean;
 }
 
 export type PasswordCharacter = "lowercase" | "uppercase" | "numbers" | "symbols";
@@ -1275,14 +1342,120 @@ export interface FillNewPasswordApproval {
   state?: "pending" | "filled" | "rejected" | "failed";
   result?: string;
 }
+/** 本次登录批准明确授权的认证方式（写明后才允许对应连续步骤，不静默扩权）。 */
+export type LoginAuthorizedMethod = "password" | "totp" | "passkey";
+
+/** 登录批准卡或录入卡明确覆盖的执行范围元数据（供卡片展示与服务端执行守卫共用）。 */
+export interface LoginApprovalScope {
+  methods: LoginAuthorizedMethod[];
+  /** 是否允许在已核对的目标登录页内自动点击明确的下一步/登录/验证按钮并推进连续步骤 */
+  autoSubmit?: boolean;
+}
+
+/** 单次登录流程的有限阶段：区分已批准、已提交、仍需验证、待助手检查、需人工介入、完成与失败/取消。 */
+export type LoginFlowPhase =
+  | "approved"
+  | "submitted"
+  | "needs_verification"
+  | "needs_assistant"
+  | "needs_user"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "cancelled";
+
+/** 脱敏后的单次登录流程原因码（不包含密码、验证码、私钥或页面敏感正文）。 */
+export type LoginFlowReason =
+  | "ok"
+  | "filled_only"
+  | "username_submitted"
+  | "password_submitted"
+  | "totp_submitted"
+  | "passkey_mounted"
+  | "passkey_asserted"
+  | "user_reported_done"
+  | "still_on_login_page"
+  | "still_needs_otp"
+  | "site_rejected"
+  | "origin_changed"
+  | "page_blank_or_loading"
+  | "submit_not_found"
+  | "submit_disabled"
+  | "unsafe_action"
+  | "totp_not_allowed"
+  | "totp_missing_secret"
+  | "otp_source_not_totp"
+  | "no_progress"
+  | "user_takeover"
+  | "screen_changed"
+  | "approval_expired"
+  | "user_rejected"
+  | "job_stopped"
+  | "passkey_timeout"
+  | "passkey_disconnected"
+  | "passkey_save_failed"
+  | "passkey_created_instead"
+  | "identity_unconfirmed"
+  | "account_mismatch"
+  | "target_changed"
+  | "recheck_unavailable";
+
+/** 审批出卡或执行起点采集的脱敏目标上下文（绑定页签、文档、登录区域 frame、表单与账号，绝不含地址参数或凭据）。 */
+export interface LoginTargetBinding {
+  targetId?: string;
+  pageOrigin?: string;
+  pagePath?: string;
+  pageDocId?: string;
+  pageUrlHash?: string;
+  frameId?: string;
+  frameOrigin?: string;
+  framePath?: string;
+  frameOrdinal?: number;
+  inSubframe?: boolean;
+  frameDocId?: string;
+  frameUrlHash?: string;
+  formSignature?: string;
+  pageAccountHash?: string;
+  expectedKind?: "password" | "totp" | "password_totp" | "passkey" | "passkey_register";
+  /** 若目标页是由跨源原站（如内嵌 IdP 按钮的 RP 页）通过真实 opener 打开的顶层弹窗，绑定脱敏原站与 opener frame 证据，防止原站或内嵌 frame 变更/失联后复用旧授权。 */
+  openerTargetId?: string;
+  openerPageOrigin?: string;
+  openerPageDocId?: string;
+  openerFrameId?: string;
+  openerFrameOrigin?: string;
+  openerFrameDocId?: string;
+}
+
+/** 脱敏后的单次登录流程状态（挂在 Approval.login.flow 上，供回查、恢复与追踪）。 */
+export interface LoginFlowState {
+  phase: LoginFlowPhase;
+  reason: LoginFlowReason;
+  host?: string;
+  pageUrl?: string;
+  username?: string;
+  steps?: string[];
+  siteError?: string;
+  updatedAt: Iso;
+}
+
 export interface FillLoginApproval {
   host: string;
   pageUrl?: string;
   currentHost?: string;
   candidates: FillLoginCandidate[];
   chosenId?: string;
+  /** 本次批准明确覆盖的方法与自动推进范围；缺省时仅允许填写，不静默扩权。 */
+  scope?: LoginApprovalScope;
+  /** 出卡时采集的脱敏目标页签、文档、表单与账号上下文（用于批准后执行核对，绝不含地址参数或凭据）。 */
+  target?: LoginTargetBinding;
   /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证；register 是 add_passkey 的批准卡：挂上空的认证器等网站创建新钥匙，再存进这条登录 */
   passkey?: { rpIds: string[]; register?: boolean };
+  /** 脱敏的凭据提供者状态报告（供后续 UI 展示部分库离线/锁定/超时，不披露无权访问的库） */
+  providerReports?: CredentialProviderReport[];
+  /** 本次候选查询完整性（complete / partial / unknown） */
+  queryCompleteness?: CredentialQueryCompleteness;
+  /** 同名候选按用户名分组视图（不合并不同库的条目） */
+  groups?: FillLoginCandidateGroup[];
   /** self：用户在卡上点了「我自己登录」，卡换成「自己登录」卡的样子，等用户登完 */
   state?: "pending" | "filled" | "rejected" | "mismatch" | "failed" | "self";
   result?: string;
@@ -1299,6 +1472,10 @@ export interface LoginEntryApproval {
   providers: LoginEntryProvider[]; // 带 save 角色的提供者，第一个是默认（自带密码库）
   provider?: string; // 用户选的提供者 id
   username?: string; // 提交后记下的用户名，收起后显示
+  /** 录入并登录时明确覆盖的执行范围；缺省时仅允许填写，不静默扩权。 */
+  scope?: LoginApprovalScope;
+  /** 出卡时采集的脱敏目标页签、文档、表单与账号上下文（用于提交后执行核对，绝不含地址参数或凭据）。 */
+  target?: LoginTargetBinding;
   /** self：用户在卡上点了「我自己登录」 */
   state?: "pending" | "filled" | "rejected" | "failed" | "self";
   /** 保存失败时只在当前卡片上显示一次，重试成功后清掉；不包含密码。 */
@@ -1452,7 +1629,7 @@ export interface Approval {
   groupId?: string; // 在群里提的问题：卡片进群的时间线
   topicId?: string; // 在助手话题里提的问题：答案回话题
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
-  login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
+  login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture; flow?: LoginFlowState }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡、抓到的登录，或单次登录流程状态
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
   desktopScreenDelete?: DesktopScreenDeleteApproval; // 删除长期云桌面屏幕确认卡：选 A 确认删除，选 B 保留

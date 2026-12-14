@@ -8,7 +8,7 @@ import { pluginOAuthLoggedIn, pluginOAuthNeedsRelogin, pluginOAuthProvider, type
 import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
 import { JSON_RPC_ERROR_CODES, McpAbortError, McpAuthRequiredError, McpClient, McpError, McpHttpError, McpTimeoutError, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type McpServerConfigResult, type Tool } from "@earendil-works/pi-mcp";
 import type { Card, CardActionRequest, CardActionResult } from "../../shared/cards.ts";
-import type { PluginCredentialRole, PluginLoginRole, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginToolLoginView } from "../../shared/types.ts";
+import type { CredentialProviderCapabilities, CredentialProviderReport, CredentialProviderStatus, PluginCredentialRole, PluginLoginRole, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginToolLoginView } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
@@ -16,7 +16,7 @@ import { buildElicitationCard, extractUrlElicitationsFromError, parseElicitation
 import { pauseToolTimeoutForUser, pausableTimer } from "./tool-timeout.ts";
 import type { TSchema } from "typebox";
 import { resolvePluginMcp, validatePluginValues } from "./plugin-config.ts";
-import { PluginStore } from "./plugin-store.ts";
+import { PluginStore, type InstalledPlugin } from "./plugin-store.ts";
 import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
@@ -24,6 +24,71 @@ import { scrubSubprocessEnv } from "./subprocess-env.ts";
 export type PluginConnectionStatus = "pending_config" | "connecting" | "idle" | "connected" | "needs_login" | "needs_relogin" | "error";
 export interface PluginServiceState { pluginId: string; name: string; status: PluginConnectionStatus; missing?: string[]; error?: string; tools: Tool[]; toolErrors?: { name: string; reason: string }[]; oauth?: { declared: boolean; loggedIn: boolean }; login?: { roles: PluginLoginRole[]; status?: PluginToolLoginStatus } }
 export interface CredentialProvider { pluginId: string; providerName: string; service: string; tool: string; role: PluginCredentialRole; /** 这个工具声明了 passkeys: true */ passkeys?: boolean }
+export interface CallCredentialOptions { signal?: AbortSignal; /** 本次凭据调用的独立超时（毫秒），0 或不传则沿用服务默认超时 */ timeoutMs?: number }
+export interface ReadyCredentialProvider extends CredentialProvider { capabilities: CredentialProviderCapabilities }
+export interface CredentialProviderInspection {
+  ready: ReadyCredentialProvider[];
+  unavailable: CredentialProviderReport[];
+  requestedFailure?: CredentialProviderReport;
+}
+
+/** 单个凭据提供者列表查询的默认独立超时（毫秒）：避免慢库或挂起库拖死其他提供者。 */
+export const CREDENTIAL_QUERY_TIMEOUT_MS = 10_000;
+
+/** 清洗凭据错误文案：去除潜在凭据、令牌、私钥块与多行堆栈，限制长度，绝不向模型或界面泄漏秘密。 */
+export function sanitizeCredentialError(raw: string, extraRedactions: readonly string[] = []): string {
+  let text = raw;
+  for (const value of extraRedactions) {
+    if (value) text = text.replaceAll(value, "[已隐藏]");
+  }
+  text = text
+    .replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, "[已隐藏]")
+    .replace(/otpauth:\/\/[^\s"'`]+/gi, "[已隐藏]")
+    .replace(/(Bearer\s+)\S+/gi, "$1[已隐藏]")
+    .replace(/((?:password|passwd|secret|totp|token|api[_-]?key|bw_session|session[_-]?key|keyvalue|private[_-]?key)\s*[:=]\s*)(?:\[已隐藏\](?=[\s,;}\]]|$)|"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi, "$1[已隐藏]");
+  const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "";
+  const compact = firstLine.replace(/\s+/g, " ").trim();
+  if (!compact) return "凭据提供者暂时不可用";
+  return compact.length > 200 ? `${compact.slice(0, 199)}…` : compact;
+}
+
+/** 把凭据提供者的异常或错误文本归一化为有限状态分类与脱敏原因。 */
+export function classifyCredentialError(
+  error: unknown,
+  redact?: (text: string) => string,
+): { status: CredentialProviderStatus; reason: string } {
+  const cause = error instanceof Error ? (error as Error & { cause?: unknown }).cause : undefined;
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const isTimeout = error instanceof McpTimeoutError
+    || cause instanceof McpTimeoutError
+    || (error instanceof Error && (error.name === "McpTimeoutError" || error.name === "CredentialTimeoutError"))
+    || /timed out|timeout|查询超时|请求超时/i.test(raw);
+  const redacted = redact ? redact(raw) : raw;
+  const reason = sanitizeCredentialError(redacted);
+  if (isTimeout) return { status: "timeout", reason };
+  if (/\bvault\s+is\s+locked\b|\bis\s+locked\b|\blocked\b.{0,20}\bvault\b|已锁定|请先解锁|unlock\s+(?:your\s+)?vault|BW_SESSION/i.test(raw)) {
+    return { status: "locked", reason };
+  }
+  if (
+    error instanceof McpOAuthAuthorizationRequiredError
+    || cause instanceof McpOAuthAuthorizationRequiredError
+    || error instanceof McpAuthRequiredError
+    || cause instanceof McpAuthRequiredError
+    || (error instanceof McpHttpError && error.status === 401)
+    || (cause instanceof McpHttpError && cause.status === 401)
+    || /not logged in|未登录|还没登录|需要重新登录|login required|unauthenticated|session expired|登录已失效/i.test(raw)
+  ) {
+    return { status: "needs_login", reason };
+  }
+  if (
+    (error instanceof McpHttpError && error.status === 403)
+    || (cause instanceof McpHttpError && cause.status === 403)
+    || /unauthorized|forbidden|permission denied|access denied|无权访问|没有权限/i.test(raw)
+  ) {
+    return { status: "unauthorized", reason };
+  }
+  return { status: "failed", reason };
+}
 
 /**
  * 凭据工具的角色声明：老写法是字符串（`"list"`），带通行密钥的写法是对象（`{ role: "secret", passkeys: true }`）。
@@ -217,6 +282,7 @@ export class PluginHost {
   private services = new Map<string, Service>();
   private reloads = new Map<string, Promise<void>>();
   private redactionValues = new Map<string, string[]>();
+  private knownCredentialPlugins = new Set<string>();
   private pendingElicitations = new Map<string, PendingElicitation>();
   private closed = false;
   migrationErrors: string[] = [];
@@ -283,6 +349,207 @@ export class PluginHost {
   supportsPasskeys(pluginId: string): boolean {
     return (["list", "secret", "save"] as PluginCredentialRole[]).every((role) => this.providersForPlugin(pluginId, role).some((provider) => provider.passkeys));
   }
+  private isKnownCredentialPlugin(plugin: InstalledPlugin): boolean {
+    if (this.knownCredentialPlugins.has(plugin.id)) return true;
+    if (plugin.id === "vault" || plugin.id === "bitwarden") return true;
+    if (plugin.fillTotp !== undefined || plugin.usePasskeys !== undefined) return true;
+    for (const service of this.services.values()) {
+      if (service.pluginId !== plugin.id) continue;
+      if (service.state.tools.some((tool) => Boolean(credentialDeclaration(isObject(tool._meta) ? tool._meta["hob/credentials"] : undefined)))) {
+        this.knownCredentialPlugins.add(plugin.id);
+        return true;
+      }
+    }
+    try {
+      const { manifest } = this.store.files(plugin.id);
+      const ext = isObject(manifest.extensions) ? manifest.extensions["com.hob.plugins"] : undefined;
+      if (isObject(ext) && ext.credentials === true) return true;
+    } catch { /* manifest 不可读时忽略 */ }
+    return false;
+  }
+  private capabilitiesForPlugin(pluginId: string): CredentialProviderCapabilities {
+    return {
+      canList: this.providersForPlugin(pluginId, "list").length > 0,
+      canSecret: this.providersForPlugin(pluginId, "secret").length > 0,
+      canSave: this.providersForPlugin(pluginId, "save").length > 0,
+      fillTotp: this.fillsTotp(pluginId),
+      usePasskeys: this.usesPasskeys(pluginId),
+      supportsPasskeys: this.supportsPasskeys(pluginId),
+    };
+  }
+  /**
+   * 检视当前助手有权访问的凭据提供者：区分就绪可查、未配置、未登录、已锁定、已关闭、连接异常；
+   * 绝不披露当前助手无权访问的插件（显式指定无权插件时只返回脱敏的 unauthorized 状态，不泄漏真实名称或详情）。
+   */
+  inspectCredentialProviders(assistantId: string, options: { providerId?: string } = {}): CredentialProviderInspection {
+    const requestedId = options.providerId?.trim() || undefined;
+    const allPlugins = this.store.list();
+    if (requestedId) {
+      const target = allPlugins.find((item) => item.id === requestedId);
+      if (!target) {
+        return {
+          ready: [],
+          unavailable: [],
+          requestedFailure: { provider: requestedId, providerName: requestedId, status: "unavailable", reason: "指定的凭据来源不可用。" },
+        };
+      }
+      if (target.assistants && !target.assistants.includes(assistantId)) {
+        return {
+          ready: [],
+          unavailable: [],
+          requestedFailure: { provider: requestedId, providerName: requestedId, status: "unauthorized", reason: "当前助手无权访问指定的凭据来源。" },
+        };
+      }
+    }
+    const ready: ReadyCredentialProvider[] = [];
+    const unavailable: CredentialProviderReport[] = [];
+    const plugins = requestedId
+      ? allPlugins.filter((item) => item.id === requestedId)
+      : allPlugins.filter((item) => (!item.assistants || item.assistants.includes(assistantId)) && this.isKnownCredentialPlugin(item));
+
+    for (const plugin of plugins) {
+      const providerName = this.displayName(plugin.id);
+      const capabilities = this.capabilitiesForPlugin(plugin.id);
+      if (!plugin.enabled) {
+        unavailable.push({
+          provider: plugin.id,
+          providerName,
+          status: "disabled",
+          capabilities,
+          reason: `${providerName} 已关闭，如需使用请到「插件 → ${providerName}」启用。`,
+        });
+        continue;
+      }
+      const pluginServices = [...this.services.values()].filter((service) => service.pluginId === plugin.id);
+      if (!pluginServices.length) {
+        unavailable.push({
+          provider: plugin.id,
+          providerName,
+          status: "unavailable",
+          capabilities,
+          reason: `${providerName} 服务尚未启动。`,
+        });
+        continue;
+      }
+      for (const service of pluginServices) {
+        const status = service.state.status;
+        if (status === "pending_config") {
+          unavailable.push({
+            provider: plugin.id,
+            providerName,
+            service: service.name,
+            status: "unconfigured",
+            capabilities,
+            reason: `${providerName} 尚未完成配置，请到「插件 → ${providerName}」填写必填配置。`,
+          });
+          continue;
+        }
+        if (status === "needs_login" || status === "needs_relogin") {
+          unavailable.push({
+            provider: plugin.id,
+            providerName,
+            service: service.name,
+            status: "needs_login",
+            capabilities,
+            reason: `${providerName}${status === "needs_relogin" ? "需要重新登录" : "尚未登录"}，请到「插件 → ${providerName}」完成登录。`,
+          });
+          continue;
+        }
+        if (status === "error") {
+          const classified = service.state.error
+            ? classifyCredentialError(new Error(service.state.error), (text) => this.redact(plugin.id, text))
+            : { status: "unavailable" as const, reason: `${providerName} 当前不可用。` };
+          const mappedStatus: CredentialProviderStatus = classified.status === "failed" ? "unavailable" : classified.status;
+          unavailable.push({
+            provider: plugin.id,
+            providerName,
+            service: service.name,
+            status: mappedStatus,
+            capabilities,
+            reason: mappedStatus === "locked"
+              ? `${providerName} 已锁定，请先解锁后再重试。`
+              : mappedStatus === "needs_login"
+                ? `${providerName} 尚未登录或登录已失效，请到「插件 → ${providerName}」完成登录。`
+                : `${providerName} 当前不可用：${classified.reason}`,
+          });
+          continue;
+        }
+        if (service.state.login?.status?.signedIn === false) {
+          const loginErr = service.state.login.status.error;
+          const classified = loginErr ? classifyCredentialError(new Error(loginErr), (text) => this.redact(plugin.id, text)) : undefined;
+          const mappedStatus: CredentialProviderStatus = classified?.status === "locked" ? "locked" : "needs_login";
+          unavailable.push({
+            provider: plugin.id,
+            providerName,
+            service: service.name,
+            status: mappedStatus,
+            capabilities,
+            reason: mappedStatus === "locked"
+              ? `${providerName} 已锁定，请先解锁后再重试。`
+              : `${providerName} 尚未登录，请到「插件 → ${providerName}」完成登录。`,
+          });
+          continue;
+        }
+        const listTools = service.state.tools.filter((tool) => {
+          const meta = isObject(tool._meta) ? tool._meta : undefined;
+          const decl = credentialDeclaration(meta?.["hob/credentials"]);
+          return decl?.role === "list";
+        });
+        if (!listTools.length) {
+          if (status === "connecting") {
+            unavailable.push({
+              provider: plugin.id,
+              providerName,
+              service: service.name,
+              status: "unavailable",
+              capabilities,
+              reason: `${providerName} 正在连接，请稍后重试。`,
+            });
+          } else if (requestedId) {
+            unavailable.push({
+              provider: plugin.id,
+              providerName,
+              service: service.name,
+              status: "unavailable",
+              capabilities,
+              reason: `${providerName} 当前没有可用的凭据列表工具。`,
+            });
+          }
+          continue;
+        }
+        const enabledListTools = listTools.filter((tool) => plugin.tools[tool.name]?.enabled !== false);
+        if (!enabledListTools.length) {
+          unavailable.push({
+            provider: plugin.id,
+            providerName,
+            service: service.name,
+            status: "disabled",
+            capabilities,
+            reason: `${providerName} 的凭据列表工具已关闭。`,
+          });
+          continue;
+        }
+        this.knownCredentialPlugins.add(plugin.id);
+        for (const tool of enabledListTools) {
+          const meta = isObject(tool._meta) ? tool._meta : undefined;
+          const decl = credentialDeclaration(meta?.["hob/credentials"])!;
+          ready.push({
+            pluginId: plugin.id,
+            providerName,
+            service: service.name,
+            tool: tool.name,
+            role: decl.role,
+            passkeys: decl.passkeys,
+            capabilities,
+          });
+        }
+      }
+    }
+    const requestedFailure = requestedId && ready.length === 0
+      ? (unavailable[0] ?? { provider: requestedId, providerName: this.displayName(requestedId), status: "unavailable", reason: "指定的凭据来源当前不可用。" })
+      : undefined;
+    return { ready, unavailable, ...(requestedFailure ? { requestedFailure } : {}) };
+  }
   private providersForPlugin(pluginId: string, role?: PluginCredentialRole): CredentialProvider[] {
     const plugin = this.store.list().find(item => item.id === pluginId);
     if (!plugin?.enabled) return [];
@@ -294,27 +561,83 @@ export class PluginHost {
         const value = credentialDeclaration(meta?.["hob/credentials"]);
         if (!value || (role && value.role !== role)) continue;
         if (plugin.tools[tool.name]?.enabled === false) continue;
+        this.knownCredentialPlugins.add(plugin.id);
         providers.push({ pluginId: plugin.id, providerName: this.displayName(plugin.id), service: service.name, tool: tool.name, role: value.role, passkeys: value.passkeys });
       }
     }
     return providers;
   }
+  /**
+   * 当前助手是否至少有一个已启用且有权访问的凭据提供者（包含未配置、未登录、异常或部分工具关闭的状态，
+   * 绝不把无权访问的插件算在内）。这样 login 入口与 prepareLogin 在来源未就绪时仍走完整诊断，不会退回普通自己登录卡。
+   */
   hasCredentialProvider(assistantId: string): boolean {
-    return this.credentialProviders(assistantId, "list").length > 0 && this.credentialProviders(assistantId, "secret").length > 0;
+    if (this.credentialProviders(assistantId, "list").length > 0 && this.credentialProviders(assistantId, "secret").length > 0) {
+      return true;
+    }
+    return this.store.list().some((plugin) =>
+      plugin.enabled
+      && (!plugin.assistants || plugin.assistants.includes(assistantId))
+      && this.isKnownCredentialPlugin(plugin),
+    );
   }
   hasPasswordGenerator(assistantId: string): boolean {
-    return this.hasCredentialProvider(assistantId)
+    return this.credentialProviders(assistantId, "list").length > 0
+      && this.credentialProviders(assistantId, "secret").length > 0
       && this.credentialProviders(assistantId, "generate").length > 0
       && this.credentialProviders(assistantId, "save").length > 0;
   }
-  async callCredential(provider: CredentialProvider, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const response = await this.call(provider.pluginId, provider.service, provider.tool, args, signal);
-    if (response.isError) {
-      const message = (response.content ?? []).filter((block) => block.type === "text").map((block) => block.text ?? "").join(" ").trim() || "凭据工具调用失败";
-      throw new Error(this.redact(provider.pluginId, message));
+  async callCredential(
+    provider: CredentialProvider,
+    args: Record<string, unknown>,
+    signalOrOptions?: AbortSignal | CallCredentialOptions,
+  ): Promise<Record<string, unknown>> {
+    const options: CallCredentialOptions = signalOrOptions && typeof (signalOrOptions as AbortSignal).aborted === "boolean"
+      ? { signal: signalOrOptions as AbortSignal }
+      : (signalOrOptions as CallCredentialOptions | undefined) ?? {};
+    const timeoutMs = options.timeoutMs !== undefined && options.timeoutMs > 0 ? options.timeoutMs : 0;
+    const controller = timeoutMs > 0 ? new AbortController() : undefined;
+    const onExternalAbort = () => controller?.abort(options.signal?.reason);
+    if (controller && options.signal) {
+      if (options.signal.aborted) controller.abort(options.signal.reason);
+      else options.signal.addEventListener("abort", onExternalAbort, { once: true });
     }
-    if (!isObject(response.structuredContent)) throw new Error("凭据工具没有返回结构化结果");
-    return response.structuredContent;
+    let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    try {
+      const callPromise = this.call(provider.pluginId, provider.service, provider.tool, args, controller?.signal ?? options.signal);
+      let response: CallToolResult;
+      if (timeoutMs > 0 && controller) {
+        // 独立单库超时：即使 acquire / ensureConnected 挂住也能在时限内及时返回，不拖死其他提供者
+        callPromise.catch(() => {});
+        response = await Promise.race([
+          callPromise,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              controller.abort("Credential query timed out");
+              reject(new McpTimeoutError(timeoutMs));
+            }, timeoutMs);
+            timer.unref();
+          }),
+        ]);
+      } else {
+        response = await callPromise;
+      }
+      if (response.isError) {
+        const message = (response.content ?? []).filter((block) => block.type === "text").map((block) => block.text ?? "").join(" ").trim() || "凭据工具调用失败";
+        throw new Error(sanitizeCredentialError(this.redact(provider.pluginId, message)));
+      }
+      if (!isObject(response.structuredContent)) throw new Error("凭据工具没有返回结构化结果");
+      return response.structuredContent;
+    } catch (error) {
+      if (timedOut || error instanceof McpTimeoutError) throw error;
+      const raw = error instanceof Error ? error.message : String(error);
+      throw new Error(sanitizeCredentialError(this.redact(provider.pluginId, raw)), { cause: error });
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (controller && options.signal) options.signal.removeEventListener("abort", onExternalAbort);
+    }
   }
   private findLoginTool(pluginId: string, role: PluginLoginRole, service?: string): { service: Service; tool: Tool } | undefined {
     const plugin = this.store.list().find(item => item.id === pluginId);
@@ -740,6 +1063,9 @@ export class PluginHost {
       const tools = await client.listTools({ timeoutMs: requestTimeoutMs });
       if (connection.stopped || this.closed) { await this.closeClient(connection); return; }
       state.tools = tools; connection.retryCount = 0;
+      if (tools.some((tool) => Boolean(credentialDeclaration(isObject(tool._meta) ? tool._meta["hob/credentials"] : undefined)))) {
+        this.knownCredentialPlugins.add(service.pluginId);
+      }
       const loginTools = loginToolsIn(tools);
       const loginRoles = Object.keys(loginTools) as PluginLoginRole[];
       if (loginRoles.length) {

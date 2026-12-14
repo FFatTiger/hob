@@ -383,6 +383,7 @@ describe("对话卡片出处", () => {
     expect(loginCardExpired).toContain("已结束");
     expect(loginCardExpired).toContain("登录 sso.example.org");
     expect(loginCardExpired).not.toContain("qhandoff-bar");
+    expect(loginCardExpired).not.toContain("<button");
 
     state.approvals = {};
     vi.unstubAllGlobals();
@@ -775,7 +776,7 @@ describe("对话卡片出处", () => {
         source: "router",
         createdAt: at,
         login: {
-          site: "portal.example.org",
+          site: "Example 门户",
           reason: "切到自己登录",
           screenId: "sc-demo",
           fillLogin: { host: "portal.example.org", state: "self", candidates: [dupAccount] },
@@ -858,6 +859,7 @@ describe("对话卡片出处", () => {
       expect(primaryHtml).toContain("登录 docs.example.org");
       expect(primaryHtml).toContain("在浏览器打开");
       expect(primaryHtml).not.toContain("qhandoff-screen");
+      expect(primaryHtml).not.toContain("qlogin-screen");
       expect(primaryHtml).not.toContain("项目演示后台");
 
       const namedHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q2", at, approvalId: "ap-named" }]} />);

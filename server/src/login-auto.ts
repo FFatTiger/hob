@@ -1,6 +1,26 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { LoginAutoEntry } from "../../shared/types.ts";
+import type { FillLoginCandidate, LoginApprovalScope, LoginAuthorizedMethod, LoginAutoEntry } from "../../shared/types.ts";
+
+/** 旧版永久授权仅用于填入原账号的密码，不能直接升级为提交或其他认证方式。 */
+export function savedLoginScope(entry: LoginAutoEntry, method: LoginAuthorizedMethod): LoginApprovalScope | undefined {
+  const scope = entry.scope;
+  if (scope === undefined) return method === "password" ? { methods: ["password"], autoSubmit: false } : undefined;
+  if (!Array.isArray(scope?.methods) || !scope.methods.includes(method) ||
+      !scope.methods.every((m) => m === "password" || m === "totp" || m === "passkey")) return undefined;
+  return { methods: scope.methods, autoSubmit: method !== "passkey" && scope.autoSubmit === true };
+}
+
+/** 卡片可能列出多个来源。只沿用用户选定条目当时具备的方式。 */
+export function restrictLoginScope(scope: LoginApprovalScope, candidate: FillLoginCandidate): LoginApprovalScope {
+  const methods = scope.methods.filter((method) => {
+    if (candidate.capabilities?.canSecret === false) return false;
+    if (method === "password") return candidate.hasPassword !== false;
+    if (method === "totp") return candidate.hasTotp === true && candidate.capabilities?.fillTotp === true;
+    return method === "passkey" && candidate.hasPasskey === true && candidate.capabilities?.usePasskeys === true;
+  });
+  return { methods, autoSubmit: scope.autoSubmit === true && methods.some((m) => m !== "passkey") };
+}
 
 function file(home: string): string { return join(home, "system", "login-auto.json"); }
 

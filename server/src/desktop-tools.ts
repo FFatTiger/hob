@@ -28,6 +28,52 @@ import {
   readCachedScreenNativeUi,
   releaseIdleScreenBrowserMonitor,
 } from "./desktop-browser-ui.ts";
+import {
+  BrowserAuthTracker,
+  DEFAULT_BLANK_POPUP_STALL_MS,
+  DEFAULT_FEDCM_WAIT_MS,
+  DEFAULT_RAW_CDP_TIMEOUT_MS,
+  detectSafePlaywrightNativeHints,
+  evaluateBrowserAuthObservation,
+  formatBrowserAuthHint,
+  formatBrowserAuthObservation,
+  isIgnoredBrowserTargetUrl,
+  isOpenerDescendant,
+  matchObservedUrlToSite,
+  parseObservedSiteTarget,
+  parseSanitizedFedCmDialogShown,
+  probeBrowserTargetsOverRawCdp,
+  resolveLoginPage,
+  sanitizeObservedUrl,
+  sanitizeRawTargets,
+  sanitizeUrlPathname,
+  selectBoundTargetsForFedCm,
+  shouldProbeBrowserAuthFromPlaywrightOutput,
+  type BrowserAuthAmbiguity,
+  type BrowserAuthAmbiguityReason,
+  type BrowserAuthObservation,
+  type BrowserAuthPhase,
+  type BrowserAuthReturnConfirmation,
+  type BrowserAuthReturnSignal,
+  type CorrelatedPopupInfo,
+  type CorrelationProofKind,
+  type EvaluateObservationOptions,
+  type FedCmDialogType,
+  type FedCmLoginState,
+  type FedCmProbeStatus,
+  type ObservedBrowserTarget,
+  type OriginBindingKind,
+  type PageTargetIdentity,
+  type PlaywrightProbeTrigger,
+  type RawCdpPageTarget,
+  type RawCdpProbeConfig,
+  type RawCdpProbeResult,
+  type ResolveLoginPageOptions,
+  type ResolveLoginPageResult,
+  type SanitizedFedCmDialog,
+  type SanitizedUrlInfo,
+  type SiteTarget,
+} from "./desktop-browser-observe.ts";
 import { hostsMatch, parseUrl, portOfUrl } from "./uri-match.ts";
 import {
   deleteScreenFile,
@@ -281,13 +327,144 @@ export function redactDesktopOutput(runtime: HobRuntime, screenIds: string | str
   return redactSecrets(output, secrets);
 }
 
-/** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据。 */
+const screenAuthTrackers = new WeakMap<HobRuntime, Map<string, BrowserAuthTracker>>();
+
+function getOrCreateScreenAuthTracker(runtime: HobRuntime, screenId: string, trackerKey: string): BrowserAuthTracker {
+  let byKey = screenAuthTrackers.get(runtime);
+  if (!byKey) screenAuthTrackers.set(runtime, byKey = new Map());
+  const fullKey = `${screenId}\0${trackerKey}`;
+  let tracker = byKey.get(fullKey);
+  if (!tracker) byKey.set(fullKey, tracker = new BrowserAuthTracker());
+  return tracker;
+}
+
+/** 清理指定屏幕在运行时缓存的只读浏览器观察流转状态。 */
+export function clearScreenBrowserAuthTrackers(runtime: HobRuntime, screenId: string): void {
+  const trackers = screenAuthTrackers.get(runtime);
+  if (!trackers) return;
+  const normalized = desktopProfile(screenId);
+  for (const key of [...trackers.keys()]) {
+    if (key.startsWith(`${screenId}\0`) || key.startsWith(`${normalized}\0`)) {
+      trackers.get(key)?.clear();
+      trackers.delete(key);
+    }
+  }
+}
+
+/** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据与浏览器观察流转缓存。 */
 export function clearFilledSecrets(runtime: HobRuntime, screenId: string): void {
   const byScreen = filledSecrets.get(runtime);
-  if (!byScreen) return;
-  byScreen.delete(screenId);
   const normalized = desktopProfile(screenId);
-  if (normalized !== screenId) byScreen.delete(normalized);
+  if (byScreen) {
+    byScreen.delete(screenId);
+    if (normalized !== screenId) byScreen.delete(normalized);
+  }
+  clearScreenBrowserAuthTrackers(runtime, screenId);
+}
+
+export interface ObserveBrowserAuthOptions {
+  originSite?: string;
+  originTargetId?: string;
+  /** 是否按需启用原生 FedCM 探测；默认 false（不触发额外等待，避免非必要 CDP attach）。 */
+  probeFedCm?: boolean;
+  timeoutMs?: number;
+  fedcmWaitMs?: number;
+  blankStallMs?: number;
+  /** 可选自定义追踪器；不传时在会话内默认复用会话自带追踪器。 */
+  tracker?: BrowserAuthTracker;
+  /** 仅 observeScreenBrowserAuth 使用：按 screenId + trackerKey 复用内存态只读流转追踪器。 */
+  trackerKey?: string;
+  ownerJobId?: string;
+  signal?: AbortSignal;
+  now?: number;
+}
+
+export interface OpenCurrentPageOptions {
+  /** 精确绑定到原 CDP targetId；找不到则直接拒绝，绝不回落到同域其它标签页。 */
+  targetId?: string;
+  /** 是否拒绝同域（同主机）出现其它无关标签页的歧义；指定 targetId 时默认 true。 */
+  rejectSameHostAmbiguity?: boolean;
+  /** 需要防止同域多标签页歧义的来源地址或主机列表（含顶层页与跨源 iframe 源）。 */
+  sameHostOrigins?: string[];
+  /** 审批是否绑定在子 frame（iframe）内；为 true 时绝不把任何父页面豁免为跨源 opener。 */
+  inSubframe?: boolean;
+}
+
+export interface OpenCorrelatedPageOptions {
+  site?: string;
+  originSite?: string;
+  originPage?: Page;
+  followCorrelatedPopup?: boolean;
+  rejectAmbiguous?: boolean;
+}
+
+export type OpenCorrelatedPageResult =
+  | {
+      status: "matched";
+      page: Page;
+      browser: Browser;
+      matchKind: "origin_exact" | "origin_base" | "origin_frame" | "correlated_popup" | "single_page" | "focused_fallback";
+      correlationProof?: CorrelationProofKind;
+      close: () => Promise<void>;
+    }
+  | {
+      status: "ambiguous";
+      reason: "multiple_origin_pages" | "multiple_site_matches" | "multiple_correlated_popups";
+      candidateCount: number;
+    }
+  | {
+      status: "none";
+      reason: "no_pages" | "no_matching_page";
+    };
+
+async function observeRawScreenTargets(
+  runtime: HobRuntime,
+  screenId: string,
+  options: {
+    originSite?: string;
+    originTargetId?: string;
+    preferTrackedOriginOnRedirect?: boolean;
+    probeFedCm?: boolean;
+    timeoutMs?: number;
+    fedcmWaitMs?: number;
+    blankStallMs?: number;
+    tracker?: BrowserAuthTracker;
+    signal?: AbortSignal;
+    now?: number;
+    beforeProbe?: () => void;
+    afterProbe?: () => void;
+  } = {},
+): Promise<BrowserAuthObservation> {
+  const connection = runtime.desktop.connection();
+  const endpoint = new URL(`/cdp/${encodeURIComponent(screenId)}`, connection.url);
+  endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+  const probed = await probeBrowserTargetsOverRawCdp({
+    endpoint: endpoint.toString(),
+    headers: { Authorization: `Bearer ${connection.token}` },
+    timeoutMs: options.timeoutMs ?? DEFAULT_RAW_CDP_TIMEOUT_MS,
+    probeFedCm: options.probeFedCm ?? false,
+    fedcmWaitMs: options.fedcmWaitMs ?? DEFAULT_FEDCM_WAIT_MS,
+    selectFedCmTargetIds: (targets) =>
+      selectBoundTargetsForFedCm(targets, {
+        originSite: options.originSite,
+        originTargetId: options.originTargetId,
+        tracker: options.tracker,
+      }),
+    signal: options.signal,
+    beforeProbe: options.beforeProbe,
+    afterProbe: options.afterProbe,
+  });
+  return evaluateBrowserAuthObservation(probed.targets, {
+    screenId,
+    originSite: options.originSite,
+    originTargetId: options.originTargetId,
+    preferTrackedOriginOnRedirect: options.preferTrackedOriginOnRedirect,
+    fedcm: probed.fedcm,
+    fedcmProbe: probed.fedcmProbe,
+    tracker: options.tracker,
+    now: options.now,
+    blankStallMs: options.blankStallMs ?? DEFAULT_BLANK_POPUP_STALL_MS,
+  });
 }
 
 /**
@@ -314,6 +491,7 @@ class BrowserRelay {
     private readonly getGeneration: () => number,
     private readonly check: (screen?: string) => void,
     private readonly claim: Claim,
+    private readonly authTracker?: BrowserAuthTracker,
   ) {
     this.server = createServer((request, response) => { void this.status(request, response); });
     this.server.on("upgrade", (request, socket, head) => { void this.upgrade(request, socket, head); });
@@ -381,9 +559,47 @@ class BrowserRelay {
           : [];
         const redacted = texts.map((text) => typeof text === "string" ? redactSecrets(text, secrets) : text);
         if (typeof redacted[0] === "string" && redacted[0].length > 0) {
+          const rawOut = redacted[0];
+          const extraHints = detectSafePlaywrightNativeHints(rawOut);
+          const trigger = shouldProbeBrowserAuthFromPlaywrightOutput(rawOut, this.authTracker);
+          let hint: string | undefined;
+          if (trigger.probeTargets && this.sockets.size > 0) {
+            const verifyRelay = () => {
+              if (this.closed) throw new Error("浏览器转发会话已结束。");
+              if (this.getScreen() !== screen || this.getGeneration() !== generation) throw new Error(SCREEN_SWITCHED);
+              this.check(screen);
+            };
+            const activePinnedOrigin = this.authTracker?.hasActiveTransition()
+              ? this.authTracker.pinnedOriginId()
+              : undefined;
+            const obs = await observeRawScreenTargets(this.runtime, screen, {
+              ...(activePinnedOrigin
+                ? { originTargetId: activePinnedOrigin }
+                : { originSite: trigger.hintSite, preferTrackedOriginOnRedirect: true }),
+              probeFedCm: trigger.probeFedCm,
+              tracker: this.authTracker,
+              timeoutMs: 350,
+              fedcmWaitMs: 70,
+              beforeProbe: verifyRelay,
+              afterProbe: verifyRelay,
+            }).catch(() => undefined);
+            verifyRelay();
+            if (obs) hint = formatBrowserAuthHint(obs, extraHints, this.authTracker);
+          }
+          if (!hint && extraHints.length) {
+            hint = `\n[Hob 浏览器状态观察]\n${extraHints.map((line) => `- ${line}`).join("\n")}\n`;
+          }
           const { fedcm, permissionNotice } = readCachedScreenNativeUi(this.runtime, screen);
-          const hints = detectPlaywrightOutputNativeUiHints(redacted[0], fedcm, permissionNotice);
-          if (hints) redacted[0] = `${redacted[0]}${hints}`;
+          if (/ERR_INVALID_AUTH_CREDENTIALS/i.test(rawOut)) ensureScreenBrowserMonitor(this.runtime, screen);
+          const uiHint = detectPlaywrightOutputNativeUiHints(
+            extraHints.length ? "" : rawOut,
+            fedcm,
+            permissionNotice,
+          );
+          const combined = `${hint ?? ""}${uiHint ?? ""}`;
+          if (combined) {
+            redacted[0] = `${rawOut}${redactDesktopOutput(this.runtime, screen, combined)}`;
+          }
         }
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: redacted }));
         return;
@@ -446,7 +662,6 @@ class BrowserRelay {
       this.pending.delete(pending);
       const connectionState: RelayConnection = { upstream, release };
       this.sockets.add(connectionState);
-      ensureScreenBrowserMonitor(this.runtime, screen);
       this.wss.handleUpgrade(request, socket, head, (client) => {
         connectionState.client = client;
         const close = () => {
@@ -539,6 +754,7 @@ export class DesktopToolSession {
   private readonly _ownerJobId?: string;
   private readonly allowExec: boolean | (() => boolean);
   private readonly trackedCacheDirs = new Set<string>();
+  private readonly authTracker = new BrowserAuthTracker();
 
   constructor(
     private readonly runtime: HobRuntime,
@@ -664,6 +880,7 @@ export class DesktopToolSession {
       () => this.generation,
       (screen) => this.check(screen),
       (screen) => this.claim(screen),
+      this.authTracker,
     );
     await this.relay.start();
     return this.cliEnvironment();
@@ -685,6 +902,7 @@ export class DesktopToolSession {
     const prevCacheDir = this.cacheDir;
     this.currentScreenId = meta.id;
     this.generation += 1;
+    this.authTracker.clear();
     this.trackedCacheDirs.add(this.cacheDir);
     if (this.relay) this.lastCliEnv = this.cliEnvironment();
     this.relay?.closeConnections(SCREEN_SWITCHED);
@@ -707,8 +925,50 @@ export class DesktopToolSession {
     }
   }
 
-  async withCurrentPage<T>(run: (page: Page) => Promise<T>, site?: string): Promise<T> {
-    const handle = await this.openCurrentPage(site);
+  /** 清理本会话内的只读跨窗口观察流转状态。 */
+  resetBrowserAuthObservation(): void {
+    this.authTracker.clear();
+  }
+
+  /**
+   * 只读观察当前绑定屏幕上的浏览器标签、真实 opener 关联弹窗、延迟空白页、回跳状态与按需原生 FedCM 状态。
+   * 不创建空白标签页、不触发 setInterceptFileChooserDialog、不读取敏感数据、不做任何授权或点击动作。
+   */
+  async observeBrowserAuth(options: ObserveBrowserAuthOptions = {}): Promise<BrowserAuthObservation> {
+    if (this.disposed) throw new Error("任务已结束。");
+    const screen = this.currentScreenId;
+    const generation = this.generation;
+    const verify = () => {
+      if (this.disposed) throw new Error("任务已结束。");
+      if (this.currentScreenId !== screen || this.generation !== generation) throw new Error(SCREEN_SWITCHED);
+      const screens = this.runtime.desktopScreens;
+      if (screens) {
+        const meta = screens.resolve(screen);
+        if (!meta || meta.assistantId !== this.assistantId) {
+          throw new Error("目标云桌面屏幕不存在或不属于当前助手。");
+        }
+      }
+      this.check(screen);
+      options.signal?.throwIfAborted();
+    };
+    verify();
+    return await observeRawScreenTargets(this.runtime, screen, {
+      originSite: options.originSite,
+      originTargetId: options.originTargetId,
+      probeFedCm: options.probeFedCm ?? false,
+      timeoutMs: options.timeoutMs,
+      fedcmWaitMs: options.fedcmWaitMs,
+      blankStallMs: options.blankStallMs,
+      tracker: options.tracker ?? this.authTracker,
+      signal: options.signal,
+      now: options.now,
+      beforeProbe: verify,
+      afterProbe: verify,
+    });
+  }
+
+  async withCurrentPage<T>(run: (page: Page) => Promise<T>, site?: string, options?: OpenCurrentPageOptions): Promise<T> {
+    const handle = await this.openCurrentPage(site, options);
     try { return await run(handle.page); } finally { await handle.close(); }
   }
 
@@ -717,8 +977,9 @@ export class DesktopToolSession {
    * （挂着 WebAuthn 虚拟认证器等网站发起验证：认证器跟着 CDP 会话走，断了就没了）。
    * 连着期间这块屏幕算这个会话在用；用户接管云桌面时转发入口会断开连接，页面也就跟着没了。
    * 传入 site 时优先挑出主机和 site 对得上的页面（或含对应 iframe 的页面），找不到再退回焦点/可见规则。
+   * 传入 options.targetId 时强制精确命中原标签页，找不到即拒绝，绝不回落同域其它标签页。
    */
-  async openCurrentPage(site?: string): Promise<{ page: Page; browser: Browser; close: () => Promise<void> }> {
+  async openCurrentPage(site?: string, options?: OpenCurrentPageOptions): Promise<{ page: Page; browser: Browser; close: () => Promise<void> }> {
     if (this.disposed) throw new Error("任务已结束。");
     this.check();
     this.relay ??= new BrowserRelay(
@@ -727,19 +988,101 @@ export class DesktopToolSession {
       () => this.generation,
       (screen) => this.check(screen),
       (screen) => this.claim(screen),
+      this.authTracker,
+    );
+    const relay = await this.relay.start();
+    const browser = await chromium.connectOverCDP(relay.endpoint, { headers: { Authorization: `Bearer ${relay.token}` } });
+    try {
+      this.check();
+      const pages = browser.contexts().flatMap((context) => context.pages()).filter((item) => !(typeof item.isClosed === "function" && item.isClosed()));
+      let page: Page | undefined;
+      if (options?.targetId) {
+        const identities = new Map<Page, PageTargetIdentity | undefined>();
+        for (const candidate of pages) {
+          identities.set(candidate, await inspectPageTargetIdentity(candidate));
+        }
+        const bound = pages.find((candidate) => identities.get(candidate)?.targetId === options.targetId);
+        if (!bound) {
+          throw targetChangedError("原登录标签页已关闭或变更，无法复用旧授权，请重新确认目标页面后再登录。");
+        }
+        if (options.rejectSameHostAmbiguity !== false) {
+          await assertNoSameHostTabAmbiguityWithIdentities(pages, bound, identities, {
+            site,
+            sameHostOrigins: options.sameHostOrigins,
+            boundTargetId: options.targetId,
+            inSubframe: options.inSubframe,
+          });
+        }
+        page = bound;
+      } else {
+        // 浏览器刚启动、一个标签页都没有时开一个空白页：后面的人看到的是 about:blank，会按「先打开登录页」处理
+        page = await currentPage(pages, site) ?? await browser.contexts()[0]?.newPage();
+        if (options?.rejectSameHostAmbiguity && page && pages.length > 1) {
+          const identities = new Map<Page, PageTargetIdentity | undefined>();
+          for (const candidate of pages) {
+            identities.set(candidate, await inspectPageTargetIdentity(candidate));
+          }
+          await assertNoSameHostTabAmbiguityWithIdentities(pages, page, identities, {
+            site,
+            sameHostOrigins: options.sameHostOrigins,
+            boundTargetId: identities.get(page)?.targetId,
+            inSubframe: options.inSubframe,
+          });
+        }
+      }
+      if (!page) throw new Error("云桌面里没有打开的页面。");
+      let closed = false;
+      return {
+        page,
+        browser,
+        close: async () => {
+          if (closed) return;
+          closed = true;
+          await browser.close().catch(() => {});
+        },
+      };
+    } catch (error) {
+      await browser.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  /**
+   * 基于真实 opener 与站点证明打开目标页面：多候选歧义或无匹配时立即关闭连接并明确返回 ambiguous/none，
+   * 不猜测窗口、不新建空白页，避免跨窗口预授权（如 Passkey 挂载错窗口或误填凭据）。
+   */
+  async openCorrelatedPage(options: OpenCorrelatedPageOptions = {}): Promise<OpenCorrelatedPageResult> {
+    if (this.disposed) throw new Error("任务已结束。");
+    this.check();
+    this.relay ??= new BrowserRelay(
+      this.runtime,
+      () => this.currentScreenId,
+      () => this.generation,
+      (screen) => this.check(screen),
+      (screen) => this.claim(screen),
+      this.authTracker,
     );
     const relay = await this.relay.start();
     const browser = await chromium.connectOverCDP(relay.endpoint, { headers: { Authorization: `Bearer ${relay.token}` } });
     try {
       this.check();
       const pages = browser.contexts().flatMap((context) => context.pages());
-      // 浏览器刚启动、一个标签页都没有时开一个空白页：后面的人看到的是 about:blank，会按「先打开登录页」处理
-      const page = await currentPage(pages, site) ?? await browser.contexts()[0]?.newPage();
-      if (!page) throw new Error("云桌面里没有打开的页面。");
+      const resolved = await resolveLoginPage(pages, {
+        ...options,
+        inspectVisibility: inspectPageVisibility,
+        inspectTargetIdentity: inspectPageTargetIdentity,
+      });
+      if (resolved.status !== "matched") {
+        await browser.close().catch(() => {});
+        return resolved;
+      }
       let closed = false;
       return {
-        page,
+        status: "matched",
+        page: resolved.page,
         browser,
+        matchKind: resolved.matchKind,
+        ...(resolved.correlationProof ? { correlationProof: resolved.correlationProof } : {}),
         close: async () => {
           if (closed) return;
           closed = true;
@@ -1499,6 +1842,7 @@ export class DesktopToolSession {
       try { this.lastCliEnv = this.cliEnvironment(); } catch { /* relay 未启动 */ }
     }
     this.disposed = true;
+    this.authTracker.clear();
     await Promise.allSettled([...this.active]);
     await this.relay?.dispose();
     this.relay = undefined;
@@ -1543,6 +1887,360 @@ function urlMatchesSite(url: string, target: { host: string; port?: string }): 0
   if (hostsMatch(host, target.host) || hostsMatch(target.host, host)) return 1;
   return 0;
 }
+
+async function inspectPageVisibility(page: Page): Promise<{ focus: boolean; visible: boolean }> {
+  return await Promise.race([
+    page.evaluate(pageFunction(() => ({ focus: document.hasFocus(), visible: document.visibilityState === "visible" }))).catch(() => ({ focus: false, visible: false })),
+    new Promise<{ focus: false; visible: false }>((resolve) => setTimeout(() => resolve({ focus: false, visible: false }), 2_000)),
+  ]);
+}
+
+export async function inspectPageTargetIdentity(page: Page): Promise<PageTargetIdentity | undefined> {
+  if (typeof page.context !== "function") return undefined;
+  let cdp: Awaited<ReturnType<ReturnType<Page["context"]>["newCDPSession"]>> | undefined;
+  try {
+    cdp = await page.context().newCDPSession(page);
+    const res = await cdp.send("Target.getTargetInfo") as {
+      targetInfo?: { targetId?: unknown; openerId?: unknown; openerFrameId?: unknown; browserContextId?: unknown };
+    };
+    const targetId = typeof res?.targetInfo?.targetId === "string" && res.targetInfo.targetId ? res.targetInfo.targetId : undefined;
+    if (!targetId) return undefined;
+    const openerId = typeof res?.targetInfo?.openerId === "string" && res.targetInfo.openerId ? res.targetInfo.openerId : undefined;
+    const openerFrameId = typeof res?.targetInfo?.openerFrameId === "string" && res.targetInfo.openerFrameId ? res.targetInfo.openerFrameId : undefined;
+    const browserContextId = typeof res?.targetInfo?.browserContextId === "string" && res.targetInfo.browserContextId ? res.targetInfo.browserContextId : undefined;
+    return {
+      targetId,
+      ...(openerId ? { openerId } : {}),
+      ...(openerFrameId ? { openerFrameId } : {}),
+      ...(browserContextId ? { browserContextId } : {}),
+    };
+  } catch {
+    return undefined;
+  } finally {
+    await cdp?.detach().catch(() => {});
+  }
+}
+
+export interface PageChildFrameMeta {
+  frameId: string;
+  frameDocId?: string;
+  url: string;
+}
+
+export interface PageFrameTreeMeta {
+  mainFrameId?: string;
+  pageDocId?: string;
+  childFrames: PageChildFrameMeta[];
+}
+
+function hashOpaqueDocId(loaderId: string): string {
+  return createHash("sha256").update(`loader:${loaderId}`).digest("hex").slice(0, 16);
+}
+
+interface RawCdpFrameNode {
+  frame?: { id?: unknown; loaderId?: unknown; url?: unknown };
+  childFrames?: RawCdpFrameNode[];
+}
+
+function collectRawChildFrames(node: RawCdpFrameNode | undefined, isRoot: boolean, out: PageChildFrameMeta[]): void {
+  if (!node) return;
+  if (!isRoot && node.frame && typeof node.frame.id === "string" && node.frame.id) {
+    out.push({
+      frameId: node.frame.id,
+      ...(typeof node.frame.loaderId === "string" && node.frame.loaderId ? { frameDocId: hashOpaqueDocId(node.frame.loaderId) } : {}),
+      url: typeof node.frame.url === "string" ? node.frame.url : "",
+    });
+  }
+  if (Array.isArray(node.childFrames)) {
+    for (const child of node.childFrames) collectRawChildFrames(child, false, out);
+  }
+}
+
+/** 读取页面主 frame 与全部存活子 frame（含同进程 iframe 与跨源 OOPIF）的 CDP id 与文档 loaderId 摘要。 */
+export async function inspectPageFrameTreeMeta(page: Page): Promise<PageFrameTreeMeta> {
+  if (typeof page.context !== "function") return { childFrames: [] };
+  const ctx = page.context();
+  if (typeof ctx.newCDPSession !== "function") return { childFrames: [] };
+  let mainFrameId: string | undefined;
+  let pageDocId: string | undefined;
+  const byId = new Map<string, PageChildFrameMeta>();
+
+  let pageCdp: Awaited<ReturnType<typeof ctx.newCDPSession>> | undefined;
+  try {
+    pageCdp = await ctx.newCDPSession(page);
+    const res = await pageCdp.send("Page.getFrameTree").catch(() => undefined) as { frameTree?: RawCdpFrameNode } | undefined;
+    const root = res?.frameTree?.frame;
+    if (typeof root?.id === "string" && root.id) mainFrameId = root.id;
+    if (typeof root?.loaderId === "string" && root.loaderId) pageDocId = hashOpaqueDocId(root.loaderId);
+    const inProcessChildren: PageChildFrameMeta[] = [];
+    collectRawChildFrames(res?.frameTree, true, inProcessChildren);
+    for (const item of inProcessChildren) {
+      byId.set(item.frameId, item);
+    }
+  } catch {
+    /* 忽略非 CDP mock 或已关闭页 */
+  } finally {
+    await pageCdp?.detach().catch(() => {});
+  }
+
+  if (typeof page.frames === "function") {
+    const main = typeof page.mainFrame === "function" ? page.mainFrame() : undefined;
+    for (const frame of page.frames()) {
+      if (main && frame === main) continue;
+      let frameCdp: Awaited<ReturnType<typeof ctx.newCDPSession>> | undefined;
+      try {
+        frameCdp = await ctx.newCDPSession(frame);
+        const subRes = await frameCdp.send("Page.getFrameTree").catch(() => undefined) as { frameTree?: RawCdpFrameNode } | undefined;
+        const sub = subRes?.frameTree?.frame;
+        if (typeof sub?.id === "string" && sub.id) {
+          // 跨源 OOPIF 以其独立目标的 Page.getFrameTree 为准，覆盖主 frameTree 中可能存在的占位节点
+          byId.set(sub.id, {
+            frameId: sub.id,
+            ...(typeof sub.loaderId === "string" && sub.loaderId ? { frameDocId: hashOpaqueDocId(sub.loaderId) } : {}),
+            url: typeof sub.url === "string" && sub.url ? sub.url : frame.url(),
+          });
+          const nested: PageChildFrameMeta[] = [];
+          collectRawChildFrames(subRes?.frameTree, true, nested);
+          for (const item of nested) {
+            if (!byId.has(item.frameId)) byId.set(item.frameId, item);
+          }
+        }
+      } catch {
+        /* 同进程 iframe 已经在主 frameTree 中 */
+      } finally {
+        await frameCdp?.detach().catch(() => {});
+      }
+    }
+  }
+
+  return {
+    ...(mainFrameId ? { mainFrameId } : {}),
+    ...(pageDocId ? { pageDocId } : {}),
+    childFrames: [...byId.values()],
+  };
+}
+
+/** 仅在同浏览器会话内检查当前弹窗是否仍保有存活的 window.opener 引用（用于区分主页正常弹窗与 noopener）。 */
+export async function hasLiveWindowOpener(page: Page): Promise<boolean> {
+  if (typeof page.evaluate !== "function") return false;
+  try {
+    return await Promise.race([
+      page.evaluate(pageFunction(() => Boolean(window.opener && !window.opener.closed))).catch(() => false),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_500)),
+    ]);
+  } catch {
+    return false;
+  }
+}
+
+function targetChangedError(message: string): Error & { code: "LOGIN_TARGET_CHANGED" } {
+  return Object.assign(new Error(message), { code: "LOGIN_TARGET_CHANGED" as const });
+}
+function collectProtectedHosts(inputs: Array<string | undefined>): Set<string> {
+  const hosts = new Set<string>();
+  for (const raw of inputs) {
+    if (!raw) continue;
+    const parsed = parseSiteTarget(raw);
+    if (parsed?.host) hosts.add(parsed.host);
+  }
+  return hosts;
+}
+
+function urlTouchesAnyHost(rawUrl: string, hosts: Set<string>): boolean {
+  const parsed = parseUrl(rawUrl);
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  return Boolean(host) && hosts.has(host);
+}
+
+function mainFrameTouchesAnyHost(page: Page, hosts: Set<string>): boolean {
+  if (!hosts.size) return false;
+  return urlTouchesAnyHost(page.url(), hosts);
+}
+
+function childFrameTouchesAnyHost(page: Page, hosts: Set<string>): boolean {
+  if (!hosts.size || typeof page.frames !== "function") return false;
+  const main = typeof page.mainFrame === "function" ? page.mainFrame() : undefined;
+  for (const frame of page.frames()) {
+    if (main && frame === main) continue;
+    if (urlTouchesAnyHost(frame.url(), hosts)) return true;
+  }
+  return false;
+}
+
+function pageTouchesAnyHost(page: Page, hosts: Set<string>): boolean {
+  return mainFrameTouchesAnyHost(page, hosts) || childFrameTouchesAnyHost(page, hosts);
+}
+
+/**
+ * 判断 other 是否为已证实的跨源原站父窗口（例如嵌有 IdP 第三方登录按钮 iframe 的 RP 页），且正是它通过真实 opener 打开了当前绑定的 IdP 顶层弹窗：
+ * - boundPage 必须是受保护主机上的顶层页（非 iframe 内登录）；
+ * - other 必须是 boundPage 的直接真实 opener（同 browserContextId，未关闭）；
+ * - other 的顶层主机绝不能本身就在受保护主机集合内（严格拒绝「父窗口本身同域」）；
+ * - other 只能通过子 iframe 接触受保护主机，且 boundPage 的 openerFrameId 必须命中 other 仍存活的对应 IdP 子 frame（或者命中 other 仍存活的主 frame 且 window.opener 仍活着，排除 noopener 与原页跳转失联）。
+ */
+async function isVerifiedCrossOriginOpenerForTopLevelPopup(
+  other: Page,
+  boundPage: Page,
+  otherIdentity: PageTargetIdentity | undefined,
+  boundIdentity: PageTargetIdentity | undefined,
+  hosts: Set<string>,
+  inSubframe?: boolean,
+): Promise<boolean> {
+  if (inSubframe === true) return false;
+  if (!mainFrameTouchesAnyHost(boundPage, hosts)) return false;
+  if (!boundIdentity?.openerId || !otherIdentity?.targetId) return false;
+  if (boundIdentity.openerId !== otherIdentity.targetId) return false;
+  if (boundIdentity.browserContextId && otherIdentity.browserContextId && boundIdentity.browserContextId !== otherIdentity.browserContextId) {
+    return false;
+  }
+  // 父窗口本身同域：绝不豁免
+  if (mainFrameTouchesAnyHost(other, hosts)) return false;
+  if (!childFrameTouchesAnyHost(other, hosts)) return false;
+
+  const openerFrameId = boundIdentity.openerFrameId;
+  if (!openerFrameId) return false;
+
+  const openerTree = await inspectPageFrameTreeMeta(other);
+  // 1) 第三方按钮内嵌的 IdP iframe 直接打开弹窗：该 IdP 子 frame 必须仍存活在原站中且 URL 仍命中受保护主机
+  const matchingChild = openerTree.childFrames.find((child) => child.frameId === openerFrameId);
+  if (matchingChild) {
+    return urlTouchesAnyHost(matchingChild.url, hosts);
+  }
+  // 2) 原站主 frame 亲自以非 noopener 打开弹窗（同时原站也嵌了 IdP iframe）：必须同时证明 window.opener 仍存活
+  if (openerTree.mainFrameId && openerFrameId === openerTree.mainFrameId) {
+    return await hasLiveWindowOpener(boundPage);
+  }
+  return false;
+}
+
+async function assertNoSameHostTabAmbiguityWithIdentities(
+  pages: Page[],
+  boundPage: Page,
+  identities: Map<Page, PageTargetIdentity | undefined>,
+  options: { site?: string; sameHostOrigins?: string[]; boundTargetId?: string; inSubframe?: boolean },
+): Promise<void> {
+  const hosts = collectProtectedHosts([options.site, boundPage.url(), ...(options.sameHostOrigins ?? [])]);
+  if (!hosts.size) return;
+  const boundIdentity = identities.get(boundPage);
+  for (const other of pages) {
+    if (other === boundPage) continue;
+    if (typeof other.isClosed === "function" && other.isClosed()) continue;
+    if (!pageTouchesAnyHost(other, hosts)) continue;
+    const otherIdentity = identities.get(other);
+    if (await isVerifiedCrossOriginOpenerForTopLevelPopup(other, boundPage, otherIdentity, boundIdentity, hosts, options.inSubframe)) {
+      continue;
+    }
+    throw targetChangedError("检测到同域存在其他标签页，无法复用旧授权，已停止操作。请关闭多余同域标签页后重新确认登录。");
+  }
+}
+
+/** 在同一浏览器连接内复核原标签页未关闭且同域未新出现无关多标签页（供取凭据等待后与连续后步复核）。 */
+export async function assertBoundPageExclusive(
+  boundPage: Page,
+  options: { targetId?: string; site?: string; sameHostOrigins?: string[]; inSubframe?: boolean } = {},
+): Promise<void> {
+  if (typeof boundPage.isClosed === "function" && boundPage.isClosed()) {
+    throw targetChangedError("原登录标签页已关闭，已停止操作。");
+  }
+  const context = typeof boundPage.context === "function" ? boundPage.context() : undefined;
+  const rawPages = typeof context?.pages === "function" ? context.pages() : [];
+  const openPages = rawPages.filter((item) => !(typeof item.isClosed === "function" && item.isClosed()));
+  if (openPages.length <= 1) return;
+  const identities = new Map<Page, PageTargetIdentity | undefined>();
+  for (const candidate of openPages) {
+    identities.set(candidate, await inspectPageTargetIdentity(candidate));
+  }
+  const boundId = options.targetId ?? identities.get(boundPage)?.targetId;
+  if (options.targetId && identities.get(boundPage)?.targetId && identities.get(boundPage)?.targetId !== options.targetId) {
+    throw targetChangedError("目标标签页已变更，无法复用旧授权，已停止操作。");
+  }
+  await assertNoSameHostTabAmbiguityWithIdentities(openPages, boundPage, identities, {
+    site: options.site,
+    sameHostOrigins: options.sameHostOrigins,
+    boundTargetId: boundId,
+    inSubframe: options.inSubframe,
+  });
+}
+
+/**
+ * 服务端 login 等调用方使用的只读屏幕浏览器观察入口（与 inspectCurrentPage 同构）。
+ * 严格校验屏幕归属、用户接管与同屏任务锁；支持按 trackerKey 跨次追踪原站 -> 弹窗/跳转 -> 回跳。
+ */
+export async function observeScreenBrowserAuth(
+  runtime: HobRuntime,
+  assistantId: string,
+  screenId?: string,
+  options: ObserveBrowserAuthOptions = {},
+): Promise<BrowserAuthObservation> {
+  const resolvedScreenId = screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId) ?? desktopProfile(assistantId);
+  const screens = runtime.desktopScreens;
+  if (screens) {
+    const meta = screens.resolve(resolvedScreenId);
+    if (!meta || meta.assistantId !== assistantId) {
+      throw new Error("目标云桌面屏幕不存在或不属于当前助手。");
+    }
+  }
+  const tracker = options.tracker ?? (
+    options.trackerKey ? getOrCreateScreenAuthTracker(runtime, resolvedScreenId, options.trackerKey) : undefined
+  );
+  const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, {
+    screenId: resolvedScreenId,
+    ...(options.ownerJobId ? { ownerJobId: options.ownerJobId } : {}),
+  });
+  try {
+    return await session.observeBrowserAuth({ ...options, ...(tracker ? { tracker } : {}) });
+  } finally {
+    await session.dispose();
+  }
+}
+
+export {
+  BrowserAuthTracker,
+  DEFAULT_BLANK_POPUP_STALL_MS,
+  DEFAULT_FEDCM_WAIT_MS,
+  DEFAULT_RAW_CDP_TIMEOUT_MS,
+  detectSafePlaywrightNativeHints,
+  evaluateBrowserAuthObservation,
+  formatBrowserAuthHint,
+  formatBrowserAuthObservation,
+  isIgnoredBrowserTargetUrl,
+  isOpenerDescendant,
+  matchObservedUrlToSite,
+  parseObservedSiteTarget,
+  parseSanitizedFedCmDialogShown,
+  probeBrowserTargetsOverRawCdp,
+  resolveLoginPage,
+  sanitizeObservedUrl,
+  sanitizeRawTargets,
+  sanitizeUrlPathname,
+  selectBoundTargetsForFedCm,
+  shouldProbeBrowserAuthFromPlaywrightOutput,
+  type BrowserAuthAmbiguity,
+  type BrowserAuthAmbiguityReason,
+  type BrowserAuthObservation,
+  type BrowserAuthPhase,
+  type BrowserAuthReturnConfirmation,
+  type BrowserAuthReturnSignal,
+  type CorrelatedPopupInfo,
+  type CorrelationProofKind,
+  type EvaluateObservationOptions,
+  type FedCmDialogType,
+  type FedCmLoginState,
+  type FedCmProbeStatus,
+  type ObservedBrowserTarget,
+  type OriginBindingKind,
+  type PageTargetIdentity,
+  type PlaywrightProbeTrigger,
+  type RawCdpPageTarget,
+  type RawCdpProbeConfig,
+  type RawCdpProbeResult,
+  type ResolveLoginPageOptions,
+  type ResolveLoginPageResult,
+  type SanitizedFedCmDialog,
+  type SanitizedUrlInfo,
+  type SiteTarget,
+};
 
 /**
  * 用户正在看的那个标签页。Playwright 列出的页面顺序和 Chrome 的 Target.getTargets 顺序都不可靠，不能用位置当「当前页面」。

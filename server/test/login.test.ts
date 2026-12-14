@@ -150,7 +150,7 @@ describe("通行密钥页：存了通行密钥、插件开了「使用通行密�
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
     try {
       const runtime = makeRuntime(hob, { usesPasskeys: true, secret: { username: "lin@example.com", password: "", passkeys: [{ credentialId: "a2V5", rpId: "passkey.example.org", userHandle: "", keyValue: PKCS8, counter: 3, discoverable: true }] } });
-      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "key", name: "Example 钥匙站", username: "lin@example.com", uris: ["https://passkey.example.org/"] }, "passkey.example.org");
+      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "key", name: "Example 钥匙站", username: "lin@example.com", uris: ["https://passkey.example.org/"] }, "passkey.example.org", { methods: ["passkey"], autoSubmit: false });
       const prepared = await prepareLogin(runtime, "hob", "passkey.example.org");
       expect(prepared.kind === "failed" ? prepared.text : prepared.kind).toBe("message");
       if (prepared.kind !== "message") throw new Error("unreachable");
@@ -262,7 +262,8 @@ describe("login safety boundaries", () => {
       { id: "svc-exact", name: "精确匹配", username: "ops-exact", uris: [{ uri: "http://10.0.0.5:8080/login", match: URI_MATCH_EXACT }] },
     ];
     const hostCandidates = await credentialCandidates(makeRuntime(hostLogins), "hob", "10.0.0.5", undefined, "http://10.0.0.5:8080/login?from=home");
-    expect(matchingCandidates(hostCandidates, "http://10.0.0.5:8080/login?from=home").map((c) => c.id)).toEqual(["svc-8080", "svc-starts", "svc-base-override"]);
+    // 匹配模式更具体者优先：开始于（4）> 主机（3）> 基础域名（1）
+    expect(matchingCandidates(hostCandidates, "http://10.0.0.5:8080/login?from=home").map((c) => c.id)).toEqual(["svc-starts", "svc-8080", "svc-base-override"]);
   });
 
   it("always-allow recorded on one port does not auto-fill another port under Host match", async () => {
@@ -508,7 +509,7 @@ describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob
     const hob = makeHob();
     try {
       const prepared = await decideLogin(makeRuntime(hob, { fillsTotp: true }), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"));
-      expect(prepared).toMatchObject({ kind: "approval", totp: true, title: "在 bank.example.org 填两步验证码", detail: "Hob 从 测试密码库 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。", approval: { host: "bank.example.org", pageUrl: "http://bank.example.org/verify", candidates: [{ provider: "vault", id: "bank", hasTotp: true }] } });
+      expect(prepared).toMatchObject({ kind: "approval", totp: true, title: "在 bank.example.org 填两步验证码", detail: "Hob 从 测试密码库 取出两步验证密钥，算出当前的验证码并在当前验证页自动填写提交，助手看不到。", approval: { host: "bank.example.org", pageUrl: "http://bank.example.org/verify", candidates: [{ provider: "vault", id: "bank", hasTotp: true }], scope: { methods: ["totp"], autoSubmit: true } } });
       expect(JSON.stringify(prepared)).not.toContain(TOTP);
       expect(loginCard(prepared as any, "bank.example.org", "看余额要先验证").endTurn).toBe("已请用户批准在 bank.example.org 填两步验证码，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
     } finally { hob.close(); }
@@ -545,7 +546,7 @@ describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
     try {
       const runtime = makeRuntime(hob, { fillsTotp: true });
-      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "bank", name: "Example 银行", username: "lin@example.com", uris: ["https://bank.example.org/"] }, "bank.example.org");
+      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "bank", name: "Example 银行", username: "lin@example.com", uris: ["https://bank.example.org/"] }, "bank.example.org", { methods: ["totp"], autoSubmit: false });
       const prepared = await prepareLogin(runtime, "hob", "bank.example.org");
       expect(prepared.kind).toBe("message");
       if (prepared.kind !== "message") throw new Error("unreachable");
@@ -887,7 +888,7 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
         const allowB = await answerApproval(hob.runtime, legacyIsoApproval.id, { key: "B" });
         expect(allowB.status).toBe(200);
         expect(hob.runtime.store.approval(legacyIsoApproval.id)?.status).toBe("answered");
-        expect(hob.runtime.store.approval(legacyIsoApproval.id)?.login?.fillLogin?.result).toBe("已登录 · 这次允许");
+        expect(hob.runtime.store.approval(legacyIsoApproval.id)?.login?.fillLogin?.result).toBe("已填好账号和密码 · 这次允许");
         expect(readLoginAuto(hob.home)).toEqual([]);
 
         // 新卡（options 仅 A/B）上收到异常 key:"C" 请求同样 400 拒绝并可改选 A 拒绝结案

@@ -24,7 +24,7 @@ import { buildAdminTools } from "./admin-tools.ts";
 import { buildSettingsTools } from "./settings-tools.ts";
 import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
-import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, LOGIN_PARAM_DESCRIPTIONS, loginCard, loginSiteLabel, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { buildRouterDesktopScreenTool, formatStartJobDesktopNote, isDesktopEnabled, parseStartJobDesktopOption, START_JOB_DESKTOP_SCHEMA } from "./desktop-screen-tools.ts";
 import { DESKTOP_BROWSER_UI_DESCRIPTION, DESKTOP_BROWSER_UI_PARAMS, prepareDesktopBrowserUi } from "./desktop-browser-ui.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
@@ -699,9 +699,9 @@ export function buildRouterTools(
       label: "登录",
       description: credentialsAvailable ? LOGIN_DESCRIPTION : LOGIN_DESCRIPTION_PLAIN,
       parameters: Type.Object({
-        site: Type.String({ description: "网站网址或名称" }),
-        reason: Type.String({ description: "为什么要登录，一句话" }),
-        ...(credentialsAvailable ? { account: Type.Optional(Type.String({ description: "用户名或邮箱，不确定就不填" })), self: Type.Optional(Type.Boolean({ description: "用户要自己登录时填 true" })), passkey: Type.Optional(Type.Boolean({ description: "页面要用通行密钥或安全密钥登录时填 true；页面上没有账号密码框时不用填，Hob 自己看得出来" })) } : {}),
+        site: Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.site }),
+        reason: Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.reason }),
+        ...(credentialsAvailable ? { account: Type.Optional(Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.account })), self: Type.Optional(Type.Boolean({ description: LOGIN_PARAM_DESCRIPTIONS.self })), passkey: Type.Optional(Type.Boolean({ description: LOGIN_PARAM_DESCRIPTIONS.passkey })) } : {}),
       }),
       execute: async (_id: string, params: any, signal?: AbortSignal) => {
         const site = String(params.site ?? "").trim();
@@ -718,7 +718,7 @@ export function buildRouterTools(
           if (prepared.kind === "mismatch") {
             const approval: Approval = {
               id: newId("q-"), assistantId, title: "没有填写密码", detail: prepared.text, options: [], status: "answered", source: "router",
-              ...placeFields(place), login: { site, reason, screenId, fillLogin: prepared.approval }, createdAt: new Date().toISOString(), answeredAt: new Date().toISOString(),
+              ...placeFields(place), login: { site: loginSiteLabel(site), reason, screenId, fillLogin: prepared.approval }, createdAt: new Date().toISOString(), answeredAt: new Date().toISOString(),
             };
             store.saveApproval(approval);
             await router.addItem(assistantId, { kind: "question", approvalId: approval.id }, place);

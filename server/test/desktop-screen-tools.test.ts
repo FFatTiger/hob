@@ -1358,6 +1358,13 @@ function installFakeVaultPlugin(
   vi.spyOn(hob.runtime.plugins, "usesPasskeys").mockReturnValue(false);
   vi.spyOn(hob.runtime.plugins, "supportsPasskeys").mockReturnValue(false);
   vi.spyOn(hob.runtime.plugins, "credentialRolesForPlugin").mockReturnValue(["list", "secret", "save"] as never);
+  vi.spyOn(hob.runtime.plugins, "inspectCredentialProviders").mockReturnValue({
+    ready: [{
+      ...providerBase, service: "vault", tool: "vault_list", role: "list",
+      capabilities: { canList: true, canSecret: true, canSave: true, fillTotp: false, usePasskeys: false, supportsPasskeys: false },
+    }],
+    unavailable: [],
+  });
   vi.spyOn(hob.runtime.plugins, "credentialProviders").mockImplementation((_assistantId, role) => {
     if (role === "list" || role === "secret" || role === "save") {
       return [{ ...providerBase, role, toolName: `vault_${role}` }] as never;

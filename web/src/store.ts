@@ -3611,11 +3611,66 @@ export function openLoginDesktop(approvalId: string, assistantId: string, screen
   }).catch((e) => set({ notice: t("没能打开云桌面里的浏览器：{error}", { error: errText(e) }) }));
 }
 
-/** 登录视图里点「完成」：用户登完了，卡答「已登录」。 */
-export function finishLoginDesktop() {
+const finishingLoginApprovals = new Set<string>();
+
+export type LoginDesktopFinishResult = { ok: true } | { ok: false; error?: string };
+
+/** 核对登录视图当前仍绑定在指定的待答登录卡上（未被关闭、过期或替换为新卡）。 */
+export function isLoginDesktopPending(
+  s: Pick<State, "desktopLogin" | "approvals">,
+  approvalId: string,
+  expectedScreenId?: string,
+): boolean {
+  const login = s.desktopLogin;
+  if (!login || login.approvalId !== approvalId) return false;
+  if (expectedScreenId && login.screenId && login.screenId !== expectedScreenId) return false;
+  return s.approvals[approvalId]?.status === "pending";
+}
+
+/**
+ * 登录视图确认交还并完成浏览器同步后调用：
+ * 仅在当前仍绑定原待答卡时答该卡一次；不提前标记已答、不误答新卡，成功后再关闭原登录视图。
+ */
+export async function finishLoginDesktop(
+  expectedApprovalId?: string,
+  expectedScreenId?: string,
+): Promise<LoginDesktopFinishResult> {
   const login = state.desktopLogin;
-  closeLoginDesktop();
-  if (login && state.approvals[login.approvalId]?.status === "pending") void answer(login.approvalId, { key: "A" });
+  const targetId = expectedApprovalId ?? login?.approvalId;
+  if (!targetId || !isLoginDesktopPending(state, targetId, expectedScreenId)) {
+    if (targetId && state.desktopLogin?.approvalId === targetId && state.approvals[targetId]?.status !== "pending") {
+      closeLoginDesktop(targetId);
+    }
+    return { ok: false };
+  }
+  if (finishingLoginApprovals.has(targetId)) return { ok: false };
+  finishingLoginApprovals.add(targetId);
+  try {
+    const res = await api.answerApproval(targetId, { key: "A" });
+    if (res && typeof res === "object") {
+      if (res.approval) set((s) => ({ approvals: { ...s.approvals, [targetId]: res.approval! } }));
+      if (res.message) set({ notice: res.message });
+    } else if (state.approvals[targetId]?.status === "pending") {
+      set((s) => {
+        const current = s.approvals[targetId];
+        if (!current || current.status !== "pending") return {};
+        return {
+          approvals: {
+            ...s.approvals,
+            [targetId]: { ...current, status: "answered", chosen: "A" },
+          },
+        };
+      });
+    }
+    closeLoginDesktop(targetId);
+    return { ok: true };
+  } catch (e) {
+    const message = t("提交失败：{error}", { error: errText(e) });
+    set({ notice: message });
+    return { ok: false, error: message };
+  } finally {
+    finishingLoginApprovals.delete(targetId);
+  }
 }
 
 /** 电脑上点过「去登录」、卡还挂着、右栏展开着：右栏放这块屏幕的登录视图。 */
@@ -3624,7 +3679,9 @@ export function panelLogin(s: Pick<State, "desktopLogin" | "approvals" | "nowWid
   return login && s.nowWide && !s.collapsed && s.approvals[login.approvalId]?.status === "pending" ? login : null;
 }
 
-export function closeLoginDesktop() {
+export function closeLoginDesktop(expectedApprovalId?: string) {
+  if (expectedApprovalId !== undefined && state.desktopLogin?.approvalId !== expectedApprovalId) return;
+  if (!state.desktopLogin) return;
   set({ desktopLogin: null });
 }
 

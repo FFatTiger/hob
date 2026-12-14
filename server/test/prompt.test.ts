@@ -293,11 +293,19 @@ describe("系统提示词", () => {
       // 399：登录那一段讲两步验证码的道理（存了密钥、开了代填 Hob 自己填；没存或没开照样出卡、卡上写明原因和开关在哪，开不开由用户定），没开代填的会话不提 save_2fa_secret
       const credentialsPrompt = loginLine(false);
       expect(credentialsPrompt).toContain("password_totp");
+      expect(credentialsPrompt).toContain("算不出短信或邮件里的码");
+      expect(credentialsPrompt).toContain("用户手边，用 action=self");
+      expect(credentialsPrompt).toContain("打开验证器应用，才用 totp");
+      expect(credentialsPrompt).toContain("触发锁定或重发");
+      expect(credentialsPrompt).toContain("先重读说明");
+      expect(credentialsPrompt).toContain("拒绝、取消或接管");
+      expect(credentialsPrompt).toContain("密码就不经过聊天");
       expect(credentialsPrompt).toContain("能读的邮箱就自己去读");
       expect(credentialsPrompt).toContain("网页授权用 ask_user");
       expect(credentialsPrompt).toContain("手机扫码或确认");
       expect(credentialsPrompt).not.toContain("save_2fa_secret");
       expect(loginLine(true)).toContain("save_2fa_secret");
+      expect(loginLine(true)).toContain("不用抄进回复或别的参数");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
       // 开了密码管理器，助手照样要知道网页上的事用浏览器命令做
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain("网页上的事用 playwright-cli 命令操作当前屏幕的浏览器");
@@ -308,6 +316,8 @@ describe("系统提示词", () => {
       const passkeyPrompt = loginLine(false, true);
       expect(passkeyPrompt).toContain("action=passkey");
       expect(passkeyPrompt).toContain("add_passkey");
+      expect(passkeyPrompt).toContain("「以后都允许」");
+      expect(passkeyPrompt).toContain("名字填「Hob」");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
       expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
     } finally { hob.close(); }

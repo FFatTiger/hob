@@ -212,6 +212,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "share-ring" | "share-ring-dark" | "share-bar" | "share-bar-dark"
   | "share-edge-many" | "share-edge-long" | "share-edge-dominant"
   // 417：趋势、条形、时间线、关键数字的小走势线（浅色、深色、边界情况）
+  | "charts-calc" | "charts-survey" | "charts-pack" | "charts-review" | "charts-ranges"
   | "charts-trend" | "charts-trend-dark" | "charts-trend-columns" | "charts-trend-columns-dark"
   | "charts-bars" | "charts-bars-dark" | "charts-timeline" | "charts-timeline-dark"
   | "charts-stat" | "charts-stat-dark" | "charts-stat-mixed"
@@ -246,6 +247,11 @@ export const SCENE_UI: Record<
   "share-edge-many": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "share-edge-long": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "share-edge-dominant": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-calc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-survey": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-pack": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-review": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-ranges": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-trend": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-trend-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "charts-trend-columns": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
@@ -3529,9 +3535,16 @@ cp now.txt "$seen"`,
     for (const key of Object.keys(jobs)) delete jobs[key];
     for (const key of Object.keys(approvals)) delete approvals[key];
     for (const key of Object.keys(delegations)) delete delegations[key];
+    const ids = parseReply(chartsEntry.reply).segments.flatMap(segment => {
+      if (segment.type !== "card") return [];
+      if (!cardNeedsRecord(segment.card)) return [null];
+      const id = `mock-${scene}-${Object.keys(cards).length}`;
+      cards[id] = { id, owner: { type: "assistant", assistantId: "hob" }, card: segment.card, status: "open", createdAt: minsAgo(5) };
+      return [id];
+    });
     items.hob = [
       { kind: "user", id: `${scene}-u`, at: minsAgo(6), text: chartsEntry.user },
-      { kind: "assistant", id: `${scene}-a`, at: minsAgo(5), text: chartsEntry.reply },
+      { kind: "assistant", id: `${scene}-a`, at: minsAgo(5), text: chartsEntry.reply, cards: ids },
     ];
   }
 

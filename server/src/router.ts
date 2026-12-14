@@ -47,7 +47,7 @@ import { nowBlock } from "./now.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
 
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
-import { cardFieldLabel, formatBoundedCardValue, formatCardFieldValue } from "./actions.ts";
+import { cardCalculations, cardFieldLabel, formatBoundedCardValue, formatCardFieldValue } from "./actions.ts";
 import { cardInteractive, cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, cardSummary, cardTitle, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, mayHaveInlineCards, parseReply, prepareCardActions, recoverInlineCards, replyPlainText, validateCard, type ReplySegment } from "simple-intelligent-ui";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
@@ -2593,6 +2593,7 @@ export class RouterManager {
         }
         return `  - ${label}（${fieldName}）= ${bounded.text}（${clock(at)}）`;
       });
+      for (const result of cardCalculations(card, values)) fieldLines.push(`  ${result}`);
       lines.push(`- 卡片「${title}」（${card.id}）：\n${fieldLines.join("\n")}`);
       seen.push({ cardId: card.id, seenAt: maxAt });
     }

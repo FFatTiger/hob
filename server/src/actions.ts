@@ -7,7 +7,7 @@ import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval, LoginFlowState } from "../../shared/types.ts";
-import { cardIsQuickChoice, cardTitle, describeCardActions, validateCard } from "simple-intelligent-ui";
+import { cardElementChildren, cardIsQuickChoice, cardPlainText, cardTitle, checkNumericFieldValue, describeCardActions, isCardField, validateCard } from "simple-intelligent-ui";
 import { newId, slugify } from "./ids.ts";
 import { placeOf, sessionKey } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
@@ -134,18 +134,12 @@ async function routeAnswer(runtime: HobRuntime, approval: Approval, reply: strin
   } else await runtime.router.answerEvent(approval.assistantId, reply, placeOf(approval), deliveryId);
 }
 
-function cardChildren(element: CardElement): CardElement[] {
-  if (element.tag === "form" || element.tag === "collapsible_panel" || element.tag === "interactive_container") return element.elements;
-  if (element.tag === "column_set") return element.columns.flatMap((column) => column.elements);
-  return [];
-}
-
 function cardElements(card: CardRecord): CardElement[] {
   const result: CardElement[] = [];
-  const visit = (elements: CardElement[]) => {
+  const visit = (elements: readonly CardElement[]) => {
     for (const element of elements) {
       result.push(element);
-      visit(cardChildren(element));
+      visit(cardElementChildren(element));
     }
   };
   visit(card.card.body.elements);
@@ -160,10 +154,7 @@ function cardText(value: unknown): string {
 
 function cardField(card: CardRecord, name: string | undefined): { label: string; element?: CardElement } | undefined {
   if (!name) return undefined;
-  const element = cardElements(card).find((item) => {
-    const raw = item as unknown as { tag?: string; name?: unknown };
-    return raw.tag !== "form" && raw.tag !== "button" && raw.name === name;
-  });
+  const element = cardElements(card).find(item => isCardField(item) && item.name === name);
   if (!element) return undefined;
   const raw = element as unknown as { label?: unknown; text?: unknown };
   return { label: cardText(raw.label) || cardText(raw.text) || name, element };
@@ -198,7 +189,9 @@ function cardDefaultValues(card: CardRecord): Record<string, unknown> {
     else if (["date_picker", "picker_time", "picker_datetime"].includes(element.tag)) {
       const init = raw.initial_date ?? raw.initial_time ?? raw.initial_datetime;
       if (init !== undefined) values[raw.name] = init;
-    } else if (element.tag === "checker" && raw.checked !== undefined) values[raw.name] = raw.checked;
+    } else if (element.tag === "checker") values[raw.name] = element.checked ?? false;
+    else if (element.tag === "slider") values[raw.name] = element.default_value ?? element.min ?? 0;
+    else if (element.tag === "rating") values[raw.name] = element.default_value ?? "";
   }
   return values;
 }
@@ -239,9 +232,19 @@ function pruneStaleCustomValues(card: CardRecord, values: Record<string, unknown
   return removed;
 }
 
+/** calc 是只读中间量。用包的纯文本模板按本次快照求值，和界面共用公式、空值和密码策略。 */
+export function cardCalculations(card: CardRecord, values: Record<string, unknown>): string[] {
+  const calcs = card.card.body.elements.filter(el => el.tag === "calc");
+  if (!calcs.length || card.secret || card.owner.type !== "assistant") return [];
+  const fields = cardElements(card).filter(isCardField);
+  const content = calcs.map(el => `${el.name}={${el.name}}`).join("\n");
+  const text = cardPlainText({ body: { elements: [{ tag: "markdown", content }, ...calcs, ...fields] } }, { mode: "current", values });
+  return text.split("\n", calcs.length).map(line => `- 计算结果：${line}`);
+}
+
 function cardFormFields(card: CardRecord, values: Record<string, unknown>): string[] {
   return cardElements(card)
-    .filter((element) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag))
+    .filter(isCardField)
     .flatMap((element) => {
       const raw = element as unknown as { name?: unknown; label?: unknown; text?: unknown };
       if (typeof raw.name !== "string" || !raw.name) return [];
@@ -253,7 +256,7 @@ function cardFormFields(card: CardRecord, values: Record<string, unknown>): stri
       } else if (["select_static", "multi_select_static", "overflow"].includes(element.tag) && val !== undefined && val !== null && val !== "") {
         rendered = cardOption(card, raw.name, val);
       } else {
-        rendered = cardValue(val);
+        rendered = formatCardFieldValue(card, raw.name, val);
       }
       const bounded = formatBoundedCardValue(rendered, "  ");
       return [bounded.multiline ? `- ${label}：${bounded.text}` : `- ${label}：${bounded.text}`];
@@ -490,6 +493,8 @@ export function formatCardFieldValue(card: CardRecord, name: string, value: unkn
   if (element && ["select_static", "multi_select_static", "overflow"].includes(element.tag)) {
     return cardOption(card, name, value);
   }
+  if (element?.tag === "slider" && element.unit && typeof value === "number") return `${value} ${element.unit}`;
+  if (element?.tag === "rating" && typeof value === "number") return `${value}/5`;
   return cardValue(value);
 }
 
@@ -512,6 +517,13 @@ function validateCardFieldValue(card: CardRecord, name: string, value: unknown, 
   const element = cardField(card, name)?.element;
   if (!element) return `卡片字段「${name}」不存在`;
   switch (element.tag) {
+    case "slider":
+    case "rating": {
+      const error = checkNumericFieldValue(element, value, { strict });
+      if (!error) return;
+      const reasons = { required: "是必填项", number: "需要数字", range: "超出范围", step: "不在有效刻度上" };
+      return `卡片字段「${name}」${reasons[error]}`;
+    }
     case "checker":
       if (typeof value !== "boolean") return `卡片字段「${name}」需要布尔值`;
       return undefined;
@@ -582,7 +594,7 @@ function validateCardFieldValue(card: CardRecord, name: string, value: unknown, 
 }
 
 function validateCardSubmitRequired(record: CardRecord, combined: Record<string, unknown>): string | undefined {
-  for (const element of cardElements(record)) {
+  for (const element of cardElements(record).filter(isCardField)) {
     const raw = element as unknown as { name?: unknown; required?: boolean };
     if (typeof raw.name !== "string" || !raw.name) continue;
     const name = raw.name;
@@ -785,7 +797,7 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
       const submitError = validateCardSubmitRequired(record, combined);
       if (submitError) return { status: 400, body: { error: submitError } };
     }
-    const hasFields = Object.keys(combined).length > 0 || cardElements(record).some((el) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag));
+    const hasFields = Object.keys(combined).length > 0 || cardElements(record).some(isCardField);
     const prefix = buttonReceiptPrefix(title, buttonText, descriptor);
     const resultMeta = {
       ...(record.actions ? { actionId: descriptor.id } : {}),
@@ -795,7 +807,7 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
     };
     if (hasFields) {
       mergedValues = combined;
-      const lines = cardFormFields(record, combined);
+      const lines = [...cardFormFields(record, combined), ...cardCalculations(record, combined)];
       text = `${prefix}，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
       result = { action, ...resultMeta, fields: combined, values: combined };
     } else {

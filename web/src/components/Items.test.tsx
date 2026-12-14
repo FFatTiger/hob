@@ -169,8 +169,8 @@ describe("对话卡片出处", () => {
     expect(answeredB).toContain("清理");
     expect(answeredB).toContain("保留");
     // 推荐标记（primary_filled）照旧留在 A 上，同时 B 标出已选
-    expect(answeredB).toMatch(/<button[^>]*class="hob-btn hob-btn-primary" disabled="">清理<\/button>/);
-    expect(answeredB).toMatch(/<button[^>]*class="hob-btn hc-btn-chosen" disabled=""[^>]*>.*?保留<\/button>/);
+    expect(answeredB).toMatch(/<button[^>]*class="hob-btn hob-btn-primary"[^>]*disabled="">清理<\/button>/);
+    expect(answeredB).toMatch(/<button[^>]*class="hob-btn hc-btn-chosen"[^>]*disabled=""[^>]*>.*?保留<\/button>/);
 
     const answeredCustom = html(ask({ status: "answered", answerText: "先只清上周的" }));
     expect(answeredCustom).toContain("清理");

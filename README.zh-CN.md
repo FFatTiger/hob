@@ -172,6 +172,30 @@ Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
   从 1.5 之前的版本升级会自动迁移数据目录并留一份完整备份，细节和回退方法见 [1.5.0 发版说明](https://github.com/FFatTiger/hob/releases/tag/v1.5.0)；Docker 里回退用 `docker compose run --rm hob node bin/hob.mjs layout --restore`（先停掉 Hob）。
 - **命令行**：`hob status` 看各个助手在做什么、待你确认的事和应用状态（`--watch` 持续刷新，`--format waybar` 给状态栏用，`--notify` 在 Linux 上弹桌面通知）；`hob doctor` 检查 Node、数据目录和本机工具。`hob --help` 列出所有命令和常用环境变量。systemd 用户级服务模板在 `deploy/hob.service`。
 
+### 通过反向代理部署到子路径
+
+同一份构建可以放在根目录或子路径。以 `https://console.example/hob/` 为例，在 Nginx 的 `http` 块定义 `map $http_upgrade $hob_connection { default upgrade; '' ''; }`，在处理该域名 HTTPS 的 `server` 块中加入以下配置。
+
+```nginx
+location = /hob { return 308 /hob/$is_args$args; }
+location ^~ /hob/ {
+    proxy_pass http://127.0.0.1:30148/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Prefix /hob;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $hob_connection;
+    proxy_buffering off;
+}
+```
+
+- 308 补上尾斜杠并保留查询参数。浏览器会保留 `#` 后的路由。`proxy_pass` 末尾的 `/` 让代理只剥一次 `/hob`，例如 `/hob/api/events` 转到 `/api/events`。
+- 保留外部 Host（含非默认端口），由可信代理覆盖上述转发头。根部署去掉前缀头。前缀只用 `[A-Za-z0-9._~/-]`，不支持 `..`、`//`、`%` 或非 ASCII 字符。若固定 Webhook 地址，须带前缀，如 `HOB_WEBHOOK_BASE_URL=https://console.example/hob`。
+- `api/events/ws` 和 `api/desktop/vnc` 需要 WebSocket 升级和原始 Origin，`api/events` 的 SSE 要关闭缓冲。PWA 和推送需要 HTTPS。同源路径之间没有多租户 Cookie 或浏览器存储隔离，只与可信站点共用同一源。
+
 ## 配置
 
 启动参数用环境变量（`HOB_HOME/system/config.json` 里也可以写 `host`、`port` 和初始 `password`，host 和 port 以环境变量为准），其余设置都在界面里，改完立即生效。

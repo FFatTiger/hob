@@ -1,6 +1,5 @@
 // Hob 的 service worker（手写，无依赖）：只缓存界面壳和带哈希的静态文件，api/ 一律走网络。
 // 升级不打断用户：新版本装好后等页面提示「有新版本 · 刷新」，点了才 skipWaiting。
-const CACHE = "hob-shell-v6"; // 图标或壳变了就加一，旧缓存在 activate 时删掉
 // 图标和 manifest 不进缓存：系统添加到主屏幕时要拿到的是服务器上最新的那一份
 
 // 以 SW 自身注册 scope（或 sw.js 所在目录）为基路径，兼容根路径（/）和反向代理子路径（如 /assistant-app/）
@@ -10,6 +9,18 @@ const SCOPE_URL = new URL(
 );
 const SCOPE_PATH = SCOPE_URL.pathname.endsWith("/") ? SCOPE_URL.pathname : `${SCOPE_URL.pathname}/`;
 const SHELL_URL = SCOPE_URL.href;
+// CacheStorage 是同源共享的。路径整体编码，避免父站激活时清掉子站的缓存。
+const CACHE_PREFIX = `hob-shell:${encodeURIComponent(SCOPE_PATH)}:v`;
+const CACHE = `${CACHE_PREFIX}6`;
+
+function obsoleteCache(key) {
+  if (SCOPE_PATH === "/" && /^hob-shell-v[1-6]$/.test(key)) return true;
+  return key.startsWith(CACHE_PREFIX) && key !== CACHE;
+}
+
+function isShellPath(relPath) {
+  return relPath === "" || relPath === "index.html";
+}
 
 function resolveInScope(target) {
   if (!target) return SHELL_URL;
@@ -38,7 +49,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter(obsoleteCache).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
@@ -109,7 +120,7 @@ self.addEventListener("fetch", (event) => {
   // 一律不拦：接口要实时的，缓存了就是给用户看假数据
   if (relPath.startsWith("api/")) return;
   if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request));
+    if (isShellPath(relPath)) event.respondWith(networkFirst(request));
     return;
   }
   if (isStatic(relPath)) event.respondWith(cacheFirst(request));
@@ -153,7 +164,8 @@ self.addEventListener("notificationclick", (event) => {
       }
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of windows) {
-        if (!client.url.startsWith(SHELL_URL)) continue;
+        const page = new URL(client.url);
+        if (page.origin !== SCOPE_URL.origin || !isShellPath(relativePathname(page.pathname))) continue;
         await client.focus();
         if (client.navigate) await client.navigate(url);
         return;

@@ -1,18 +1,36 @@
 // 生产构建里注册 service worker：新版本装好后只提示，点了才接管并刷新。
 import { appUrl } from "./base-url.ts";
-import { markUpdateReady } from "./store.ts";
 
-export function registerServiceWorker(): void {
+let ownRegistration: Promise<ServiceWorkerRegistration | null> | undefined;
+
+function expectedScope(): string {
+  return new URL(appUrl("./"), typeof document === "undefined" ? location.href : document.baseURI).href;
+}
+
+/** getRegistration 会退回到父路径的注册，只有 scope 完全匹配才能操作。 */
+export async function hobRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === "undefined" || !navigator.serviceWorker) return null;
+  try {
+    const scope = expectedScope();
+    const registration = await (ownRegistration ?? navigator.serviceWorker.getRegistration(scope));
+    return registration?.scope === scope && registration.active ? registration : null;
+  } catch {
+    return null;
+  }
+}
+
+export function registerServiceWorker(markUpdateReady: () => void): void {
   if (!("serviceWorker" in navigator)) return;
   window.addEventListener("load", () => {
-    void navigator.serviceWorker
-      .register(appUrl("sw.js"))
+    ownRegistration = navigator.serviceWorker
+      .register(appUrl("sw.js"), { scope: appUrl("./") })
       .then((registration) => {
+        if (registration.scope !== expectedScope()) return null;
         const watch = (worker: ServiceWorker | null) => {
           if (!worker) return;
           worker.addEventListener("statechange", () => {
-            // 已经有 SW 在管页面 = 这次是升级，等用户点「有新版本 · 刷新」
-            if (worker.state === "installed" && navigator.serviceWorker.controller) markUpdateReady();
+            // 父站也可能控制当前页面。已有本 scope 的活动版本才算升级。
+            if (worker.state === "installed" && registration.active) markUpdateReady();
           });
         };
         watch(registration.installing);
@@ -27,10 +45,9 @@ export function registerServiceWorker(): void {
             .then((html) => { if (newerBuild(html, current)) markUpdateReady(); })
             .catch(() => undefined);
         });
+        return registration;
       })
-      .catch(() => {
-        // 注册失败就当普通网页用，不弹任何东西
-      });
+      .catch(() => null);
   });
 }
 
@@ -46,7 +63,7 @@ export async function applyUpdate(): Promise<void> {
     location.reload();
     return;
   }
-  const registration = await navigator.serviceWorker.getRegistration();
+  const registration = await hobRegistration();
   if (!registration?.waiting) {
     location.reload();
     return;

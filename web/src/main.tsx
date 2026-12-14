@@ -3,6 +3,7 @@ import { App, Crashed } from "./App.tsx";
 import { ImageViewerHost } from "./components/FilePreview.tsx";
 import { startHistory } from "./history.ts";
 import { registerServiceWorker } from "./pwa.ts";
+import { markUpdateReady } from "./store.ts";
 // 文件预览里的文档排版用 GitHub 的样式表；颜色在 styles.css 里换成 Hob 自己的
 import "github-markdown-css/github-markdown.css";
 import "./styles.css";
@@ -19,7 +20,7 @@ document.addEventListener("gesturestart", (event) => event.preventDefault());
 document.addEventListener("touchstart", () => {}, { passive: true });
 
 // 只在生产构建里注册：开发时免得 Vite 的热更新被缓存的旧壳挡住
-if (import.meta.env.PROD) registerServiceWorker();
+if (import.meta.env.PROD) registerServiceWorker(markUpdateReady);
 
 // 部署会删掉旧构建的分块文件；手机上挂在后台的旧页面再去按需加载（比如右栏的云桌面小窗）就拿不到，
 // React 整页卸掉成白屏。这时直接刷新到新版本；一分钟内只刷一次，新版本里真缺文件也不会来回刷

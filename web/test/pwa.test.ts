@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import vm from "node:vm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/store.ts", () => ({ markUpdateReady: () => undefined }));
 const { newerBuild } = await import("../src/pwa.ts");
@@ -30,6 +30,37 @@ function loadSw() {
   vm.runInNewContext(code, { self: selfObj, URL, Response, caches: { open: vi.fn(), keys: vi.fn(async () => []), delete: vi.fn() }, fetch: vi.fn() });
   return { listeners, shown, existingNotifications, opened, selfObj };
 }
+
+describe("Hob 的 SW 注册", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it.each([true, false])("子路径注册成功为 %s 时，刷新都不通知父站的 waiting worker", async (success) => {
+    vi.stubEnv("BASE_URL", "./");
+    const scope = "https://hob.example/a/b/";
+    const parent = { scope: "https://hob.example/", active: {}, waiting: { postMessage: vi.fn() } };
+    const own = { scope, active: {}, waiting: { postMessage: vi.fn() }, addEventListener: vi.fn() };
+    const register = vi.fn(async () => { if (!success) throw new Error("unavailable"); return own; });
+    const serviceWorker = { register, getRegistration: vi.fn(async () => parent), addEventListener: vi.fn() };
+    vi.stubGlobal("navigator", { serviceWorker });
+    vi.stubGlobal("document", { baseURI: `${scope}index.html?a=hob`, querySelector: () => null, addEventListener: vi.fn() });
+    vi.stubGlobal("location", { reload: vi.fn() });
+    vi.stubGlobal("window", { addEventListener: (_event: string, load: () => void) => load() });
+    const { registerServiceWorker, applyUpdate } = await import("../src/pwa.ts");
+    vi.useFakeTimers();
+    try {
+      registerServiceWorker(vi.fn());
+      await applyUpdate();
+      expect(parent.waiting.postMessage).not.toHaveBeenCalled();
+      expect(register).toHaveBeenCalledWith("./sw.js", { scope: "./" });
+      if (success) expect(own.waiting.postMessage).toHaveBeenCalledWith("skip-waiting");
+      else expect(location.reload).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+});
 
 describe("newerBuild", () => {
   const page = (src: string) => `<head><script type="module" crossorigin src="${src}"></script></head>`;

@@ -1,41 +1,59 @@
 // 生产构建里注册 service worker：新版本装好后只提示，点了才接管并刷新。
-import { markUpdateReady } from "./store.ts";
+import { appUrl } from "./base-url.ts";
 
-export function registerServiceWorker(): void {
+let ownRegistration: Promise<ServiceWorkerRegistration | null> | undefined;
+
+function expectedScope(): string {
+  return new URL(appUrl("./"), typeof document === "undefined" ? location.href : document.baseURI).href;
+}
+
+/** getRegistration 会退回到父路径的注册，只有 scope 完全匹配才能操作。 */
+export async function hobRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === "undefined" || !navigator.serviceWorker) return null;
+  try {
+    const scope = expectedScope();
+    const registration = await (ownRegistration ?? navigator.serviceWorker.getRegistration(scope));
+    return registration?.scope === scope && registration.active ? registration : null;
+  } catch {
+    return null;
+  }
+}
+
+export function registerServiceWorker(markUpdateReady: () => void): void {
   if (!("serviceWorker" in navigator)) return;
   window.addEventListener("load", () => {
-    void navigator.serviceWorker
-      .register("/sw.js")
+    ownRegistration = navigator.serviceWorker
+      .register(appUrl("sw.js"), { scope: appUrl("./") })
       .then((registration) => {
+        if (registration.scope !== expectedScope()) return null;
         const watch = (worker: ServiceWorker | null) => {
           if (!worker) return;
           worker.addEventListener("statechange", () => {
-            // 已经有 SW 在管页面 = 这次是升级，等用户点「有新版本 · 刷新」
-            if (worker.state === "installed" && navigator.serviceWorker.controller) markUpdateReady();
+            // 父站也可能控制当前页面。已有本 scope 的活动版本才算升级。
+            if (worker.state === "installed" && registration.active) markUpdateReady();
           });
         };
         watch(registration.installing);
         registration.addEventListener("updatefound", () => watch(registration.installing));
         // sw.js 每次构建都一样，浏览器查不出「有新版本」；手机主屏应用又能在内存里一挂好几天。
         // 所以回到前台时取一次服务器上的首页，入口脚本换了就提示刷新
-        const current = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]')?.getAttribute("src") ?? "";
+        const current = document.querySelector<HTMLScriptElement>('script[type="module"][src*="assets/"]')?.getAttribute("src") ?? "";
         document.addEventListener("visibilitychange", () => {
           if (document.visibilityState !== "visible") return;
-          void fetch("/", { cache: "no-store" })
+          void fetch(appUrl("./"), { cache: "no-store" })
             .then((response) => (response.ok ? response.text() : ""))
             .then((html) => { if (newerBuild(html, current)) markUpdateReady(); })
             .catch(() => undefined);
         });
+        return registration;
       })
-      .catch(() => {
-        // 注册失败就当普通网页用，不弹任何东西
-      });
+      .catch(() => null);
   });
 }
 
 /** 服务器上的首页引用的入口脚本和正在跑的不一样：有新构建了。 */
 export function newerBuild(html: string, current: string): boolean {
-  const latest = html.match(/<script[^>]*type="module"[^>]*src="([^"]*\/assets\/[^"]+)"/)?.[1];
+  const latest = html.match(/<script[^>]*type="module"[^>]*src="((?:[^"]*\/)?assets\/[^"]+)"/)?.[1];
   return !!latest && !!current && latest !== current;
 }
 
@@ -45,7 +63,7 @@ export async function applyUpdate(): Promise<void> {
     location.reload();
     return;
   }
-  const registration = await navigator.serviceWorker.getRegistration();
+  const registration = await hobRegistration();
   if (!registration?.waiting) {
     location.reload();
     return;

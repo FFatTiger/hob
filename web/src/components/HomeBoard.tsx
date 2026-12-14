@@ -8,6 +8,7 @@ import type { AppSummary, Approval, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
 import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type HomeColumn, type HomeFeed, type HomeLayout, type HomeModuleId, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
+import { appUrl } from "../base-url.ts";
 import { prefersReducedMotion } from "../motion.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -162,7 +163,7 @@ function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
           {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
         <p className="hf-text">{post.text}</p>
-        {post.image ? <img className="hf-img" src={post.image} alt="" loading="lazy" /> : null}
+        {post.image ? <img className="hf-img" src={appUrl(post.image)} alt="" loading="lazy" /> : null}
         {post.link ? (
           <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">
             {post.link.image ? <img className="hf-link-img" src={post.link.image} alt="" loading="lazy" /> : null}

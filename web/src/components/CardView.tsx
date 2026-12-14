@@ -6,6 +6,7 @@ import type { CardActionRequest } from "../../../shared/cards.ts";
 import { cardButtonAction, cardIsQuickChoice, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices, trendXPositions } from "../../../shared/inline-cards.ts";
 import { answerCard, saveCardValues } from "../store.ts";
 import { ApiError } from "../api.ts";
+import { appUrl } from "../base-url.ts";
 import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -337,7 +338,7 @@ function fieldDefinitions(card: CardRecord["card"]): Map<string, { signature: st
 function PluginIcon({ pluginId }: { pluginId: string }) {
   const [failed, setFailed] = useState(false);
   if (failed) return <Icon name="plugin" size={16} />;
-  return <img src={`/api/plugins/${encodeURIComponent(pluginId)}/icon`} alt="" width={16} height={16} onError={() => setFailed(true)} />;
+  return <img src={appUrl(`api/plugins/${encodeURIComponent(pluginId)}/icon`)} alt="" width={16} height={16} onError={() => setFailed(true)} />;
 }
 
 function isFieldEmpty(element: any, values: Record<string, unknown>): boolean {

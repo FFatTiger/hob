@@ -380,7 +380,7 @@ async function openApp(viewport: { width: number; height: number }): Promise<Pag
 }
 
 async function openLoginDesktopAndWaitMine(page: Page, siteText = "portal.example.test") {
-  const card = page.locator(".b.q.qlogin", { hasText: siteText }).first();
+  const card = page.locator(".b.q.qhandoff", { hasText: siteText }).first();
   await card.locator(".qhandoff-bar", { hasText: "在浏览器打开" }).click();
   const primary = page.locator(".desktop-overlay .desktop-primary-btn");
   await primary.waitFor();
@@ -704,7 +704,7 @@ describe.skipIf(!CHROME)("前端登录卡交还逻辑（真实组件与延迟 HT
 
       // 服务端释放 sc-login 以便新卡视图接管，同时用户在左侧对话点开新卡 ap-2
       backend.owners.set("sc-login", null);
-      await page2.locator(".b.q.qlogin", { hasText: "new.example.test" }).locator(".qhandoff-bar").click();
+      await page2.locator(".b.q.qhandoff", { hasText: "new.example.test" }).locator(".qhandoff-bar").click();
       await expect.poll(() => backend.controlCalls.filter((c) => c.action === "take").length).toBe(2);
       await expect.poll(() => page2.locator(".desktop-overlay .desktop-primary-btn").textContent()).toBe("完成");
       await expect.poll(() => page2.locator(".desktop-overlay .desktop-primary-btn").isDisabled()).toBe(false);

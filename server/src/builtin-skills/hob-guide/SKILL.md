@@ -5,7 +5,7 @@ metadata:
   title: Hob 使用手册
   # 2026-12-14 核过：desktop_screen 对用不上的多余参数改为忽略并附「已忽略」说明，手册没写过拒绝多余参数的旧行为，说法照旧成立
   checked: 2026-12-14
-  sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/desktop-tools.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/login.ts server/src/login-flow.ts
+  sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/login.ts server/src/login-flow.ts
 ---
 
 按主题读取对应手册。写应用、卡片、页面、技能或检查脚本时读专门技能。
@@ -22,7 +22,7 @@ metadata:
 - **记忆**：本地、Kioku、Lore 与关闭、共享与自动提取、导入记忆 —— `references/memory.md`
 - **知识库**：管理、上传分类、绑定助手与向量检索 —— `references/knowledge.md`
 - **联网搜索与图像生成**：多服务商搜索抓取、兼容接口生图与测试 —— `references/search-and-image.md`
-- **云桌面与填写登录**：部署接管、多屏与保持运行、代理与区域、文件、窗口、命令与软件、登录与通行密钥 —— `references/desktop-and-login.md`
+- **云桌面与填写登录**：多屏、代理、文件、窗口、命令软件、登录与原生界面 —— `references/desktop-and-login.md`
 - **插件与市场**：安装搜索、自定义 MCP、服务商插件登录、多套配置与市场源 —— `references/plugins-and-market.md`
 - **应用**：长期服务与网页应用、状态日志、访问控制与四种对外地址 —— `references/apps.md`
 - **动态与主动联系**：动态页、关注清单、主动联系与安静时段、后台开关与花费 —— `references/feed-and-proactive.md`

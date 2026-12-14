@@ -11,6 +11,7 @@ import { applyPendingRestore, checkHobRunning, claimHobLock, formatHobRunningSta
 import { prepareHome } from "./layout.ts";
 import { createDesktopUpgrade } from "./desktop-control.ts";
 import { stopPasskeySessions } from "./passkey.ts";
+import { stopBrowserUiMonitors } from "./desktop-browser-ui.ts";
 import { createEventsUpgrade } from "./events-ws.ts";
 import { PiHost } from "./pi.ts";
 import { createRuntime, type HobRuntime } from "./runtime.ts";
@@ -175,6 +176,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
         runtime.desktopEvents.stop();
         runtime.desktopControl.dispose();
         stopPasskeySessions(runtime);
+        stopBrowserUiMonitors(runtime);
         runtime.routines.stop();
         runtime.proactive.stop();
         runtime.homeSuggestions.stop();

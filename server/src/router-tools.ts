@@ -26,6 +26,7 @@ import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, LOGIN_PARAM_DESCRIPTIONS, loginCard, loginSiteLabel, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { buildRouterDesktopScreenTool, formatStartJobDesktopNote, isDesktopEnabled, parseStartJobDesktopOption, START_JOB_DESKTOP_SCHEMA } from "./desktop-screen-tools.ts";
+import { DESKTOP_BROWSER_UI_DESCRIPTION, DESKTOP_BROWSER_UI_PARAMS, prepareDesktopBrowserUi } from "./desktop-browser-ui.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage, totpSetupAvailable } from "./totp-setup.ts";
@@ -788,6 +789,44 @@ export function buildRouterTools(
           if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
           await presentApproval(approval, signal);
           return endTurn(card.endTurn);
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : String(error));
+        }
+      },
+    }] : []),
+    ...(desktopEnabled && assistant().abilities?.exec !== false ? [{
+      name: "desktop_browser_ui",
+      label: "浏览器原生界面",
+      description: DESKTOP_BROWSER_UI_DESCRIPTION,
+      parameters: DESKTOP_BROWSER_UI_PARAMS,
+      execute: async (_id: string, params: any, signal?: AbortSignal) => {
+        try {
+          const screenId = activeScreenId();
+          const checkScreen = assertScreenUnchanged(screenId);
+          const prepared = await prepareDesktopBrowserUi(runtime, assistantId, screenId, params ?? {});
+          if (prepared.kind === "message") return ok(prepared.text);
+          if (prepared.kind === "failed") return fail(prepared.text);
+          checkScreen();
+          const { spec } = prepared;
+          const approval: Approval = {
+            id: newId("q-"),
+            assistantId,
+            title: spec.title,
+            detail: spec.detail,
+            options: spec.options,
+            ...(spec.recommended ? { recommended: spec.recommended } : {}),
+            status: "pending",
+            source: "router",
+            ...placeFields(place),
+            ...(spec.browserUi ? { browserUi: spec.browserUi } : {}),
+            ...(spec.browserHandoff ? { browserHandoff: spec.browserHandoff } : {}),
+            createdAt: new Date().toISOString(),
+          };
+          store.saveApproval(approval);
+          const delegationId = router.currentDelegation(assistantId, place);
+          if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
+          await presentApproval(approval, signal);
+          return endTurn(spec.endTurn);
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
         }

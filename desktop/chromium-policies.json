@@ -1,5 +1,9 @@
 {
   "TranslateEnabled": false,
   "DefaultBrowserSettingEnabled": false,
-  "CommandLineFlagSecurityWarningsEnabled": false
+  "CommandLineFlagSecurityWarningsEnabled": false,
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "DownloadBubbleEnabled": false
 }

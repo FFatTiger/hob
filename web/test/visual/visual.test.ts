@@ -63,6 +63,10 @@ const VIEWS: View[] = [
   { id: "chat-dark", scene: "act-dark", hash: "#/chat/hob", size: DESKTOP, ready: "main.chat .appcard" },
   { id: "chat-dark", scene: "act-dark", hash: "#/chat/hob", size: MOBILE, ready: "main.chat .appcard", mobileReady: ".mpane.chat .appcard" },
   ...[DESKTOP, MOBILE].flatMap(size => [false, true].map(dark => ({
+    id: dark ? "card-calc-dark" : "card-calc", scene: "charts-calc", query: dark ? "&dark=1" : "&light=1",
+    hash: "#/chat/hob", size, ready: ".hob-card .hc-trend-svg",
+  }))),
+  ...[DESKTOP, MOBILE].flatMap(size => [false, true].map(dark => ({
     id: dark ? "image-viewer-dark" : "image-viewer", scene: "image-viewer", query: dark ? "&dark=1" : "&light=1",
     hash: "#/chat/hob", size, click: ".imgcard[data-item-id='folio-food']", ready: ".iv .iv-count",
   }))),

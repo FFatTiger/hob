@@ -128,6 +128,55 @@ const edgeTimelineCard = [
 ].join("\n");
 
 export const CHARTS_SCENES: Record<string, ChartMockScene> = {
+  "charts-calc": {
+    user: "每册印刷费 12 元，制版费 80 元。让我调一下册数，看看每册摊下来多少钱。",
+    reply: `<card title="小册子印制预算" subtitle="含一次制版费 · 不含运费">
+<slider name="copies" label="印制数量" min="10" max="100" step="5" default="40" unit="册" />
+<calc name="total" value="{copies*12+80}" />
+<stats layout="grid">
+<stat label="总费用" value="{total}" unit="元" icon="book" />
+<stat label="每册成本" value="{round(total/copies,2)}" unit="元" />
+</stats>
+<trend title="平均成本随印量的变化" unit="元" x="copies" from="10" to="100"><series label="每册" value="{total/copies}" /></trend>
+<when test="{total>1000}"><callout tone="warning">总费用已超过一千元。</callout></when>
+</card>`,
+  },
+  "charts-survey": {
+    user: "我听完了两场室内乐，想逐项给演出打分。",
+    reply: `<card title="室内乐听后感" paged>
+<rating name="balance" label="声部平衡" required/>
+<rating name="rhythm" label="节奏表现" required/>
+<input name="comment" label="还有什么想记下来的？" />
+<button primary submit>保存评价</button>
+</card>`,
+  },
+  "charts-pack": {
+    user: "清晨去湿地写生，帮我列个能打勾的准备清单。",
+    reply: `<card title="湿地写生" subtitle="出发前对照行囊勾选">
+<checklist title="画具与随身物品">
+<toggle name="paper" label="速写本和铅笔" checked/>
+<toggle name="brush" label="水彩和储水笔" checked/>
+<toggle name="seat" label="折叠坐垫"/>
+<toggle name="coat" label="防水外套"/>
+</checklist>
+<callout tone="success" title="入园预约" badge="已确认">东门集合，早上七点半。</callout>
+</card>`,
+  },
+  "charts-review": {
+    user: "用两张翻卡考考我认识的云，再给个辨认提示。",
+    reply: `<card title="看云辨形">
+<flashcards><flash front="薄如羽毛，呈丝缕状" back="卷云"/><flash front="底部平坦，上部像花椰菜" back="积云"/></flashcards>
+<steps><step title="看轮廓">找出云朵边缘是清晰还是松散。</step><step title="看纹理">丝状和团块状是两种不同线索。</step></steps>
+</card>`,
+  },
+  "charts-ranges": {
+    user: "把上周两个菌房的温湿度范围分开列给我。",
+    reply: `<card title="菌房环境记录" subtitle="上周实测范围">
+<tabs><tab label="温度"><bars mode="range" unit="℃"><part label="一号房" min="16" max="21"/><part label="二号房" min="18" max="24"/></bars></tab>
+<tab label="湿度"><bars mode="range" unit="%"><part label="一号房" min="73" max="85"/><part label="二号房" min="78" max="90"/></bars></tab></tabs>
+<item title="数据完整率" value="100%" value-sub="连续七天" value-tone="good"/>
+</card>`,
+  },
   "charts-trend": {
     user: "植物园夜场这周每晚预约了多少人？给我看看趋势。",
     reply: trendCard,

@@ -25,7 +25,7 @@ import {
   handleHttpAuthOnCurrentPage,
 } from "./desktop-browser-ui.ts";
 import { DesktopScreenError } from "./desktop-screens.ts";
-import { candidateId, rememberLoginSuccess, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, pageInfo, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
+import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, pageInfo, presentPasskeyLogin, registerPasskey, rememberAutoLogin, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
 import { cancelLoginFlowForApproval, LoginTargetMismatchError, recheckSelfLoginOutcome } from "./login-flow.ts";
 import { disposePasskeySessionByKey, type PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
@@ -1196,7 +1196,7 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
           await disposePasskeySessionByKey(runtime, approval.id);
           return cancelled;
         }
-        rememberPasskeyApproval(runtime, candidate!, scope, allowAlways, screenId);
+        if (allowAlways) rememberAutoLogin(runtime,candidate!,scope,{methods:["passkey"],autoSubmit:false});
         nextFill = { ...nextFill, state: "filled", result: "通行密钥已挂上 · 等网站验证" };
         nextFlow = {
           phase: "approved",
@@ -1232,74 +1232,10 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
         if (cancelled) return cancelled;
         const flow = result.flow;
         nextFlow = flow;
-        if (flow?.phase === "completed") rememberLoginSuccess(runtime, { assistantId: approval.assistantId, screenId, scope: result.scope, candidate: candidate! });
-        if (!flow || flow.reason === "filled_only") {
-          nextFill = {
-            ...nextFill,
-            state: "filled",
-            result: result.kind === "username"
-              ? `已填好用户名 ${result.username}`
-              : result.kind === "totp"
-                ? `验证码已填好 · ${allowAlways ? "以后都允许" : "这次允许"}`
-                : allowAlways
-                  ? "已填好账号和密码 · 以后都允许"
-                  : "已填好账号和密码 · 这次允许",
-          };
-          if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope, grant);
-          reply = result.kind === "username"
-            ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
-            : result.kind === "totp"
-              ? `用户允许了在 ${fill.host} 填两步验证码，Hob 已填好，接下来点验证按钮。`
-              : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
-        } else if (flow.phase === "completed") {
-          nextFill = {
-            ...nextFill,
-            state: "filled",
-            result: result.kind === "totp"
-              ? (allowAlways ? "已提交验证，页面已离开验证页 · 以后都允许" : "已提交验证，页面已离开验证页 · 这次允许")
-              : (allowAlways ? "已提交登录，页面已离开登录页 · 以后都允许" : "已提交登录，页面已离开登录页 · 这次允许"),
-          };
-          if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope, grant);
-          reply = `用户允许了在 ${fill.host} 登录，${result.text}`;
-        } else if (flow.phase === "failed") {
-          nextFill = {
-            ...nextFill,
-            state: "failed",
-            result: flow.siteError ? `网站未通过验证：${flow.siteError}` : "网站未通过验证，请查看页面",
-          };
-          reply = `用户允许了在 ${fill.host} 登录，${result.text}`;
-        } else if (flow.phase === "cancelled") {
-          nextFill = {
-            ...nextFill,
-            state: "failed",
-            result: flow.reason === "user_takeover" ? "用户接管了云桌面，已暂停自动登录" : "已停止自动登录",
-          };
-          reply = result.text;
-        } else if (flow.phase === "needs_verification" || flow.phase === "needs_user") {
-          nextFill = {
-            ...nextFill,
-            state: "filled",
-            result: flow.reason === "totp_not_allowed"
-              ? "已提交密码 · 未开启代填两步验证码"
-              : flow.reason === "otp_source_not_totp"
-                ? "已提交密码 · 需非验证器验证码"
-                : "已提交密码 · 仍需进一步验证",
-          };
-          if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope, grant);
-          reply = `用户允许了在 ${fill.host} 登录，${result.text}`;
-        } else {
-          nextFill = {
-            ...nextFill,
-            state: "filled",
-            result: flow.reason === "unsafe_action"
-              ? "已填写，未点击非登录按钮"
-              : flow.reason === "submit_not_found"
-                ? "已填写，未找到明确提交按钮"
-                : "已提交登录 · 待核实页面状态",
-          };
-          if (allowAlways && flow.reason !== "unsafe_action") rememberAutoLogin(runtime, candidate!, result.scope, grant);
-          reply = `用户允许了在 ${fill.host} 登录，${result.text}`;
-        }
+        const failed = flow?.phase === "failed" || flow?.phase === "cancelled";
+        nextFill = {...nextFill,state:failed?"failed":"filled", result:failed?flow.siteError??"登录未完成":flow?.reason==="filled_only"?"已填写，未提交":"已提交登录 · 待核实页面状态"};
+        if (allowAlways && !failed) rememberAutoLogin(runtime,candidate!,result.scope,grant);
+        reply = result.text;
       } catch (error) {
         const cancelled = cancelIfJobStopped(runtime, approval);
         if (cancelled) return cancelled;
@@ -1459,7 +1395,7 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     }
     const cancelledBeforeFill = cancelIfJobStopped(runtime, approval);
     if (cancelledBeforeFill) return cancelledBeforeFill;
-    const candidate = { provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris: candidateUris };
+    const candidate = { service: provider.service, provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris: candidateUris };
     const autoSubmit = Boolean(entry.scope?.autoSubmit);
     try {
       const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl, {

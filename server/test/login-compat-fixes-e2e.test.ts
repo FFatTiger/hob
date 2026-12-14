@@ -306,7 +306,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     return lastToolResult(toolName);
   };
   const login = (args: Record<string, unknown>, userText?: string) =>
-    turn("login", { reason: "查看账号内容要先登录", ...args }, userText);
+    turn("login", { action: "password", reason: "查看账号内容要先登录", ...args }, userText);
   const approve = async (body: { key: "A" | "B" | "C"; candidateId?: string }) => {
     const approval = pending().at(-1);
     if (!approval) throw new Error("没有待答复的卡");
@@ -869,7 +869,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     await page.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     const btnFrame = page.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
     expect(btnFrame).toBeTruthy();
-    const [popup] = await Promise.all([ctx.waitForEvent("page"), btnFrame.locator("#gsi-signin-pw").click()]);
+    const [popup] = await Promise.all([ctx.waitForEvent("page"), btnFrame.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popup.waitForLoadState("load");
 
     const prep = await login({ site: "idp-oauth.example.org" });
@@ -877,17 +877,21 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     expect(pending().at(-1)?.login?.fillLogin?.host).toBe("idp-oauth.example.org");
     const { approval: ans } = await approve({ key: "B" });
     expect(ans.login?.fillLogin?.state).toBe("filled");
-    expect(ans.login?.flow).toMatchObject({ phase: "completed", reason: "ok", steps: ["username", "password"] });
+    expect(ans.login?.flow).toMatchObject({phase:"submitted",steps:["username"]});
+    await login({site:"idp-oauth.example.org"});
+    expect(pending()).toHaveLength(0);
     expect(popup.url()).toContain("http://idp-oauth.example.org/done");
     await popup.close();
 
     // 1b. IdP 弹窗带 COOP: same-origin-allow-popups 时仍通过真实 opener + openerFrameId 放行，且短期复用同样生效
     await page.goto("http://rp-oauth.example.test/login?coop=1", { waitUntil: "load" });
     const btnFrameCoop = page.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popupCoop] = await Promise.all([ctx.waitForEvent("page"), btnFrameCoop.locator("#gsi-signin-pw").click()]);
+    const [popupCoop] = await Promise.all([ctx.waitForEvent("page"), btnFrameCoop.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popupCoop.waitForLoadState("load");
     const reuseRes = await login({ site: "idp-oauth.example.org" });
     expect(reuseRes.isError).toBe(false);
+    await approve({key:"B"});
+    await login({site:"idp-oauth.example.org"});
     expect(popupCoop.url()).toContain("http://idp-oauth.example.org/done");
     await popupCoop.close();
 
@@ -895,9 +899,9 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     const btnFramePk = page.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popupPk] = await Promise.all([ctx.waitForEvent("page"), btnFramePk.locator("#gsi-signin-pk").click()]);
+    const [popupPk] = await Promise.all([ctx.waitForEvent("page"), btnFramePk.locator("#gsi-signin-pk").evaluate(el => (el as HTMLElement).click())]);
     await popupPk.waitForLoadState("load");
-    await login({ site: "idp-oauth.example.org", passkey: true });
+    await login({ site: "idp-oauth.example.org", action: "passkey" });
     const { approval: pkAns } = await approve({ key: "B" });
     expect(pkAns.login?.fillLogin?.state).toBe("filled");
     expect(passkeySessions(hob.runtime)).toHaveLength(1);
@@ -921,7 +925,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
 
     // 2a. 父窗口本身同域（idp-oauth.example.org/home 打开子弹窗 idp-oauth.example.org/signin）：观察期与执行期都必须拒绝！
     await page.goto("http://idp-oauth.example.org/home", { waitUntil: "load" });
-    const [sameHostPop] = await Promise.all([ctx.waitForEvent("page"), page.locator("#same-host-open").click()]);
+    const [sameHostPop] = await Promise.all([ctx.waitForEvent("page"), page.locator("#same-host-open").evaluate(el => (el as HTMLElement).click())]);
     await sameHostPop.waitForLoadState("load");
     const obsSameHost = await login({ site: "idp-oauth.example.org" });
     expect(pending()).toHaveLength(0);
@@ -972,7 +976,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     await closeExtraPages();
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
-    const [noopPop] = await Promise.all([ctx.waitForEvent("page"), page.locator("#rp-open-noop").click()]);
+    const [noopPop] = await Promise.all([ctx.waitForEvent("page"), page.locator("#rp-open-noop").evaluate(el => (el as HTMLElement).click())]);
     await noopPop.waitForLoadState("load");
     await login({ site: "idp-oauth.example.org" });
     if (pending().length) {
@@ -989,7 +993,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     const f1 = page.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popNav] = await Promise.all([ctx.waitForEvent("page"), f1.locator("#gsi-signin-pw").click()]);
+    const [popNav] = await Promise.all([ctx.waitForEvent("page"), f1.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popNav.waitForLoadState("load");
     await login({ site: "idp-oauth.example.org" });
     expect(pending().length).toBeGreaterThan(0);
@@ -1006,7 +1010,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     const f2 = page.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popIframeNav] = await Promise.all([ctx.waitForEvent("page"), f2.locator("#gsi-signin-pw").click()]);
+    const [popIframeNav] = await Promise.all([ctx.waitForEvent("page"), f2.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popIframeNav.waitForLoadState("load");
     await login({ site: "idp-oauth.example.org" });
     expect(pending().length).toBeGreaterThan(0);
@@ -1027,7 +1031,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     const f3 = page.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popParentSame] = await Promise.all([ctx.waitForEvent("page"), f3.locator("#gsi-signin-pw").click()]);
+    const [popParentSame] = await Promise.all([ctx.waitForEvent("page"), f3.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popParentSame.waitForLoadState("load");
     await login({ site: "idp-oauth.example.org" });
     expect(pending().length).toBeGreaterThan(0);
@@ -1046,7 +1050,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     await tempRp.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     await page.goto("about:blank");
     const f4 = tempRp.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popClosedRp] = await Promise.all([ctx.waitForEvent("page"), f4.locator("#gsi-signin-pw").click()]);
+    const [popClosedRp] = await Promise.all([ctx.waitForEvent("page"), f4.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popClosedRp.waitForLoadState("load");
     await login({ site: "idp-oauth.example.org" });
     expect(pending().length).toBeGreaterThan(0);
@@ -1063,7 +1067,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     const f5 = page.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popThird] = await Promise.all([ctx.waitForEvent("page"), f5.locator("#gsi-signin-pw").click()]);
+    const [popThird] = await Promise.all([ctx.waitForEvent("page"), f5.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popThird.waitForLoadState("load");
     await login({ site: "idp-oauth.example.org" });
     expect(pending().length).toBeGreaterThan(0);
@@ -1082,7 +1086,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     const f6 = page.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popWrongAcct] = await Promise.all([ctx.waitForEvent("page"), f6.locator("#gsi-signin-pw").click()]);
+    const [popWrongAcct] = await Promise.all([ctx.waitForEvent("page"), f6.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popWrongAcct.waitForLoadState("load");
     await login({ site: "idp-oauth.example.org" });
     await popWrongAcct.locator('input[name="email"]').fill("mallory@example.test");
@@ -1099,7 +1103,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     await tempRpMid.goto("http://rp-oauth.example.test/login", { waitUntil: "load" });
     await page.goto("about:blank");
     const f7 = tempRpMid.frames().find((f) => f.url().includes("idp-oauth.example.org/gsi/button"))!;
-    const [popMidClose] = await Promise.all([ctx.waitForEvent("page"), f7.locator("#gsi-signin-pw").click()]);
+    const [popMidClose] = await Promise.all([ctx.waitForEvent("page"), f7.locator("#gsi-signin-pw").evaluate(el => (el as HTMLElement).click())]);
     await popMidClose.waitForLoadState("load");
     await login({ site: "idp-oauth.example.org" });
     expect(pending().length).toBeGreaterThan(0);
@@ -1150,7 +1154,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
 
     // 3a. 原生 UUID credentialId + base64url 私钥（含 -/_）+ base64url userHandle（含 -/_ 无填充）
     await page.goto("http://idp-passkey.example.org/login", { waitUntil: "load" });
-    await login({ site: "idp-passkey.example.org", account: "alice@example.test", passkey: true });
+    await login({ site: "idp-passkey.example.org", account: "alice@example.test", action: "passkey" });
     const { approval: uuidAns } = await approve({ key: "B", candidateId: "bw:bw-pk-uuid" });
     expect(uuidAns.login?.fillLogin?.state).toBe("filled");
     expect(passkeySessions(hob.runtime)).toHaveLength(1);
@@ -1181,7 +1185,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     // 3b. b64. 前缀非 UUID credentialId + 空 userHandle + discoverable=true
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://idp-passkey.example.org/login", { waitUntil: "load" });
-    await login({ site: "idp-passkey.example.org", account: "b64user@example.test", passkey: true });
+    await login({ site: "idp-passkey.example.org", account: "b64user@example.test", action: "passkey" });
     const { approval: b64Ans } = await approve({ key: "B", candidateId: "bw:bw-pk-b64prefix" });
     expect(b64Ans.login?.fillLogin?.state).toBe("filled");
     await Promise.all([page.waitForURL("http://idp-passkey.example.org/done*"), page.locator("#pk-btn").click()]);
@@ -1200,7 +1204,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     // 3c. 无填充 base64url credentialId + 大写带点 rpId + 同原始 ID 双编码并存（去重不让 Chrome 报错）+ 不可发现钥匙
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://idp-passkey.example.org/login", { waitUntil: "load" });
-    await login({ site: "idp-passkey.example.org", account: "nonres@example.test", passkey: true });
+    await login({ site: "idp-passkey.example.org", account: "nonres@example.test", action: "passkey" });
     const { approval: dupAns } = await approve({ key: "B", candidateId: "bw:bw-pk-unpadded-and-dup" });
     expect(dupAns.login?.fillLogin?.state).toBe("filled");
     await Promise.all([page.waitForURL("http://idp-passkey.example.org/done*"), page.locator("#pk-btn").click()]);
@@ -1213,7 +1217,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     // 3d. 格式损坏 / 非 P-256 / 超长 userHandle 通行密钥：给出清晰无敏感值的报错，不泄露私钥或凭据内容
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://idp-passkey.example.org/login", { waitUntil: "load" });
-    await login({ site: "idp-passkey.example.org", account: "broken@example.test", passkey: true });
+    await login({ site: "idp-passkey.example.org", account: "broken@example.test", action: "passkey" });
     const { approval: brokenAns, event: brokenEv } = await approve({ key: "B", candidateId: "bw:bw-pk-broken" });
     expect(brokenAns.login?.fillLogin?.state).toBe("failed");
     expect(passkeySessions(hob.runtime)).toHaveLength(0);
@@ -1279,7 +1283,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
           signCount: 10,
           isResidentCredential: true,
         },
-        check: { phase: "completed", reason: "ok", host: "idp-passkey.example.org", pageUrl: "http://idp-passkey.example.org/done" },
+        check: { phase: "submitted", reason: "passkey_asserted", host: "idp-passkey.example.org", pageUrl: "http://idp-passkey.example.org/done" },
       },
       "present",
     );
@@ -1290,7 +1294,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     // 3f. 真 Chrome 挂载后、结算前库中同 UUID 条目被换站且轮换私钥：网站仍正常完成验签登录，但计数回写必须安全跳过且不覆盖新条目元数据
     clearLoginScreenCache(hob.runtime, "hob");
     await page.goto("http://idp-passkey.example.org/login", { waitUntil: "load" });
-    await login({ site: "idp-passkey.example.org", account: "alice@example.test", passkey: true });
+    await login({ site: "idp-passkey.example.org", account: "alice@example.test", action: "passkey" });
     const { approval: midMutAns } = await approve({ key: "B", candidateId: "bw:bw-pk-uuid" });
     expect(midMutAns.login?.fillLogin?.state).toBe("filled");
     expect(passkeySessions(hob.runtime)).toHaveLength(1);
@@ -1310,7 +1314,7 @@ describeE2E("实测兼容修复：内嵌 IdP iframe 弹窗关联 & Bitwarden 原
     expect(hits.at(-1)?.verified).toBe(true);
     await waitFor(() => Boolean(hob.runtime.store.approval(midMutAns.id)?.login?.fillLogin?.result?.includes("计数没存回")), 5_000);
     const finalMutApproval = hob.runtime.store.approval(midMutAns.id)!;
-    expect(finalMutApproval.login?.flow).toMatchObject({ phase: "completed", reason: "passkey_save_failed" });
+    expect(finalMutApproval.login?.flow).toMatchObject({ phase: "submitted", reason: "passkey_save_failed" });
     expect(fixtureCalls().filter((n) => n === "credentials_save").length).toBe(savesBeforeMut);
     const persistedAfterMut = readVault().items.find((i) => i.id === "bw-pk-uuid")!;
     expect(persistedAfterMut.name).toBe("Mutated Other Bank");

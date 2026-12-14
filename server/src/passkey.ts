@@ -1,4 +1,4 @@
-import { sanitizeObservedUrl } from "./desktop-browser-observe.ts";
+import { origin } from "./desktop-browser-observe.ts";
 import { createPrivateKey } from "node:crypto";
 import type { Browser, CDPSession, Page, Response } from "playwright-core";
 import type { CredentialUri, LoginTargetBinding, PasskeyCredential, Place } from "../../shared/types.ts";
@@ -304,7 +304,6 @@ export class PasskeySession {
           const resourceType = req.resourceType();
           if (resourceType !== "document" && resourceType !== "fetch" && resourceType !== "xhr") return;
           const resUrl = response.url();
-          if (/\/favicon\.ico(?:$|\?)/i.test(resUrl)) return;
           const parsed = parseUrl(resUrl);
           if (!parsed) return;
           const hostOk = hostsMatch(parsed.hostname.toLowerCase(), meta.expectedHost)
@@ -379,7 +378,7 @@ export class PasskeySession {
         readPageInfo: readInfo,
       });
     } catch {
-      check = { phase: "submitted", reason: "passkey_asserted", host: meta.expectedHost, pageUrl: sanitizeObservedUrl(meta.beforeUrl).sanitizedUrl };
+      check = { phase: "submitted", reason: "passkey_asserted", host: meta.expectedHost, pageUrl: origin(meta.beforeUrl) };
     }
     const original = meta.mountedOriginals.get(credential.credentialId)
       ?? [...meta.mountedOriginals.values()].find((item) => samePasskeyCredentialId(item.credentialId, credential.credentialId));

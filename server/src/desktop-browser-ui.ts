@@ -725,7 +725,7 @@ export async function inspectBrowserNativeUi(runtime: HobRuntime, assistantId: s
   }
 
   const passkeyHint = passkeysAvailable(runtime, assistantId)
-    ? "若网站主动弹出了「插入安全密钥」系统框，Chromium 无法在弹框打开后中途注入虚拟认证器；请先取消/刷新页面，再调 login(passkey=true) 或 add_passkey 由 Hob 批准后预挂认证器，再点击网站按钮。"
+    ? "若网站主动弹出了「插入安全密钥」系统框，Chromium 无法在弹框打开后中途注入虚拟认证器；请先取消/刷新页面，再调 login(action=passkey) 或 add_passkey 由 Hob 批准后预挂认证器，再点击网站按钮。"
     : "云桌面容器无物理安全密钥或蓝牙；若网站要求通行密钥，需在密码管理插件开启「使用通行密钥」并通过 login / add_passkey 预挂虚拟认证器。";
 
   return {

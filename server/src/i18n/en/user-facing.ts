@@ -225,6 +225,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "当前页面需要扫描二维码登录，请你在云桌面里完成扫码。": "Scan the QR code shown in the cloud desktop to sign in.",
   "请在手机或受信任设备上确认这次登录，操作后点「完成」交还。": "Confirm the sign-in on your phone or trusted device, then select Done to hand back control.",
   "Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。": "Hob will fill in and submit the sign-in form using only the selected account. Your assistant cannot see passwords or codes.",
+  "助手看不到通行密钥。": "Your assistant cannot see the passkey.",
   "用通行密钥登录 {site}": "Sign in to {site} with a passkey",
   "在 {site} 添加通行密钥": "Add a passkey for {site}",
   "Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 {providers} 里的这条登录，助手看不到私钥。": "Once you approve, Hob attaches a temporary authenticator to this page and the assistant clicks the site's “Add passkey”; when the site has created the key, Hob stores it in this login in {providers}. Assistants never see the private key.",

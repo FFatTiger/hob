@@ -292,22 +292,22 @@ describe("系统提示词", () => {
       expect(prompt).toContain("需要登录的网站，用 login 告诉「Hob」要登录哪个网站");
       // 399：登录那一段讲两步验证码的道理（存了密钥、开了代填 Hob 自己填；没存或没开照样出卡、卡上写明原因和开关在哪，开不开由用户定），没开代填的会话不提 save_2fa_secret
       const credentialsPrompt = loginLine(false);
-      expect(credentialsPrompt).toContain("网站要两步验证码的时候也是");
-      expect(credentialsPrompt).toContain("没存密钥或没开开关时 Hob 照样出卡请用户自己填，卡上写明是哪种原因、开关在哪");
+      expect(credentialsPrompt).toContain("password_totp");
+      expect(credentialsPrompt).toContain("能读的邮箱就自己去读");
+      expect(credentialsPrompt).toContain("网页授权用 ask_user");
+      expect(credentialsPrompt).toContain("手机扫码或确认");
       expect(credentialsPrompt).not.toContain("save_2fa_secret");
-      expect(loginLine(true)).toContain("用户要在网站上开两步验证时，打开它的设置页后调 save_2fa_secret");
+      expect(loginLine(true)).toContain("save_2fa_secret");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
       // 开了密码管理器，助手照样要知道网页上的事用浏览器命令做
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain("网页上的事用 playwright-cli 命令操作当前屏幕的浏览器");
       expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
       expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
-      // 400：有能存取通行密钥的插件时多讲通行密钥（也是交给 login；添加用 add_passkey；没存或没开开关照样出卡说明原因），没有时不提
       expect(credentialsPrompt).not.toContain("通行密钥");
       const passkeyPrompt = loginLine(false, true);
-      expect(passkeyPrompt).toContain("网站要用通行密钥或安全密钥登录的时候也交给 login");
-      expect(passkeyPrompt).toContain("没存通行密钥或没开开关时 Hob 照样出卡请用户自己登录，卡上写明原因和开关在哪");
-      expect(passkeyPrompt).toContain("打开它的添加页面后调 add_passkey");
+      expect(passkeyPrompt).toContain("action=passkey");
+      expect(passkeyPrompt).toContain("add_passkey");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
       expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
     } finally { hob.close(); }

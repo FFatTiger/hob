@@ -24,7 +24,7 @@ import { buildAdminTools } from "./admin-tools.ts";
 import { buildSettingsTools } from "./settings-tools.ts";
 import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
-import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, LOGIN_PARAM_DESCRIPTIONS, loginCard, loginSiteLabel, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginParameters, loginCard, loginSiteLabel, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { buildRouterDesktopScreenTool, formatStartJobDesktopNote, isDesktopEnabled, parseStartJobDesktopOption, START_JOB_DESKTOP_SCHEMA } from "./desktop-screen-tools.ts";
 import { DESKTOP_BROWSER_UI_DESCRIPTION, DESKTOP_BROWSER_UI_PARAMS, prepareDesktopBrowserUi } from "./desktop-browser-ui.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
@@ -698,11 +698,7 @@ export function buildRouterTools(
       name: "login",
       label: "登录",
       description: credentialsAvailable ? LOGIN_DESCRIPTION : LOGIN_DESCRIPTION_PLAIN,
-      parameters: Type.Object({
-        site: Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.site }),
-        reason: Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.reason }),
-        ...(credentialsAvailable ? { account: Type.Optional(Type.String({ description: LOGIN_PARAM_DESCRIPTIONS.account })), self: Type.Optional(Type.Boolean({ description: LOGIN_PARAM_DESCRIPTIONS.self })), passkey: Type.Optional(Type.Boolean({ description: LOGIN_PARAM_DESCRIPTIONS.passkey })) } : {}),
-      }),
+      parameters: loginParameters(credentialsAvailable),
       execute: async (_id: string, params: any, signal?: AbortSignal) => {
         const site = String(params.site ?? "").trim();
         const reason = String(params.reason ?? "").trim();
@@ -711,7 +707,7 @@ export function buildRouterTools(
         try {
           const screenId = activeScreenId();
           const checkScreen = assertScreenUnchanged(screenId);
-          const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, place, screenId, assertScreenUnchanged: checkScreen });
+          const prepared = await prepareLogin(runtime, assistantId, site, account, { action:params.action, form:params.form, usernameField:params.usernameField, codeField:params.codeField, submitter:params.submitter, submit:params.submit, place, screenId, assertScreenUnchanged: checkScreen });
           if (prepared.kind === "message") return ok(prepared.text);
           if (prepared.kind === "failed") return fail(prepared.text);
           checkScreen();

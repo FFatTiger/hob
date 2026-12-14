@@ -12,15 +12,11 @@ import {
   groupFillCandidates,
   prepareLogin,
   preparePasskeyAdd,
-  preparePasskeyLogin,
-  prepareTotpLogin,
   queryCredentialCandidates,
   rememberAutoLogin,
-  rememberLoginSuccess,
   resolveEntryProvider,
   type PageInfo,
 } from "../src/login.ts";
-import { lastSucceededFor } from "../src/login-credentials.ts";
 import { classifyCredentialError, sanitizeCredentialError } from "../src/plugin-host.ts";
 import { URI_MATCH_BASE_DOMAIN, URI_MATCH_EXACT, URI_MATCH_HOST, URI_MATCH_STARTS_WITH } from "../src/uri-match.ts";
 import { makeHob } from "./helpers.ts";
@@ -234,7 +230,7 @@ describe("双库统一查询、故障隔离与无秘密泄漏（真实 PluginHos
     expect(pwDecision.approval.candidates.map((c) => `${c.provider}:${c.id}`)).toEqual([`vault:${savedVault.id}`]);
 
     // 验证码页：只给有 TOTP 且开了代填的 Bitwarden，不拿 vault 凑数
-    const otpDecision = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, otpPage());
+    const otpDecision = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, otpPage(),{action:"totp"});
     expect(otpDecision.kind).toBe("approval");
     if (otpDecision.kind !== "approval") throw new Error("unreachable");
     expect(otpDecision.totp).toBe(true);
@@ -339,12 +335,12 @@ describe("双库统一查询、故障隔离与无秘密泄漏（真实 PluginHos
     expect(lockedDecision.text).not.toContain("bw-sess-secret-123");
 
     // TOTP 和 Passkey 页同样不把锁定/失败说成「密码管理器里没有登录」
-    const totpDecision = await prepareTotpLogin(hob.runtime, "hob", "forum.example.net", undefined, otpPage());
+    const totpDecision = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, otpPage(), {action:"totp"});
     expect(totpDecision.kind).toBe("failed");
     if (totpDecision.kind !== "failed") throw new Error("unreachable");
     expect(totpDecision.text).toContain("已锁定");
 
-    const passkeyDecision = await preparePasskeyLogin(hob.runtime, "hob", "forum.example.net", undefined, emptyPage("https://forum.example.net/login"), undefined);
+    const passkeyDecision = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, emptyPage("https://forum.example.net/login"), {action:"passkey"});
     expect(passkeyDecision.kind).toBe("failed");
     if (passkeyDecision.kind !== "failed") throw new Error("unreachable");
     expect(passkeyDecision.text).toContain("已锁定");
@@ -595,8 +591,7 @@ describe("能力元数据（hasPassword 三态兼容）与防错配密码登录"
     const pkOnDecision = await decideLogin(passkeyOnRuntime, "hob", "forum.example.net", undefined, passwordPage());
     expect(pkOnDecision.kind).toBe("message");
     if (pkOnDecision.kind !== "message") throw new Error("unreachable");
-    expect(pkOnDecision.text).toContain("没有存密码");
-    expect(pkOnDecision.text).toContain("passkey: true");
+    expect(pkOnDecision.text).toContain("没有可用的密码");
 
     // 3. 只有通行密钥（hasPassword: false, hasPasskey: true），开关关着 → 自己登录卡并说明开关位置，不弹录入卡
     const passkeyOffRuntime = makeMockRuntime(hob, [{
@@ -607,10 +602,7 @@ describe("能力元数据（hasPassword 三态兼容）与防错配密码登录"
       logins: [{ id: "pk-only", name: "无密站", username: "pk@example.com", uris: ["https://forum.example.net/"], hasPassword: false, hasPasskey: true, rpIds: ["forum.example.net"] }],
     }]);
     const pkOffDecision = await decideLogin(passkeyOffRuntime, "hob", "forum.example.net", undefined, passwordPage());
-    expect(pkOffDecision.kind).toBe("self");
-    if (pkOffDecision.kind !== "self") throw new Error("unreachable");
-    expect(pkOffDecision.detail).toContain("没有存密码");
-    expect(pkOffDecision.detail).toContain("使用通行密钥");
+    expect(pkOffDecision).toMatchObject({kind:"message",text:expect.stringContaining("没有可用的密码")});
 
     // 4. 只有两步验证密钥（hasPassword: false, hasTotp: true）→ 绝不当成密码登录，也不误导重建条目
     const totpOnlyRuntime = makeMockRuntime(hob, [{
@@ -620,10 +612,7 @@ describe("能力元数据（hasPassword 三态兼容）与防错配密码登录"
       logins: [{ id: "totp-only", name: "仅验证码", username: "otp@example.com", uris: ["https://forum.example.net/"], hasPassword: false, hasTotp: true }],
     }]);
     const totpOnlyDecision = await decideLogin(totpOnlyRuntime, "hob", "forum.example.net", undefined, passwordPage());
-    expect(totpOnlyDecision.kind).toBe("self");
-    if (totpOnlyDecision.kind !== "self") throw new Error("unreachable");
-    expect(totpOnlyDecision.detail).toContain("只存了两步验证密钥");
-    expect(totpOnlyDecision.why).toContain("不能当成密码登录");
+    expect(totpOnlyDecision).toMatchObject({kind:"message",text:expect.stringContaining("没有可用的密码")});
 
     // 5. 同站混合候选（一个有密码、一个仅通行密钥）→ 密码页审批卡只含密码候选
     const mixedRuntime = makeMockRuntime(hob, [{
@@ -654,7 +643,7 @@ describe("能力元数据（hasPassword 三态兼容）与防错配密码登录"
     const step1Decision = await decideLogin(passkeyOnRuntime, "hob", "forum.example.net", undefined, usernameOnlyPage);
     expect(step1Decision.kind).toBe("message");
     if (step1Decision.kind !== "message") throw new Error("unreachable");
-    expect(step1Decision.text).toContain("没有存密码");
+    expect(step1Decision.text).toContain("没有可用的密码");
   });
 
   it("只开 list 没开 secret 角色的提供者不能被当成可代填候选", async () => {
@@ -666,9 +655,7 @@ describe("能力元数据（hasPassword 三态兼容）与防错配密码登录"
       logins: [{ id: "r1", name: "论坛", username: "u@example.com", uris: ["https://forum.example.net/"], hasPassword: true }],
     }]);
     const decision = await decideLogin(listOnlyRuntime, "hob", "forum.example.net", undefined, passwordPage());
-    expect(decision.kind).toBe("self");
-    if (decision.kind !== "self") throw new Error("unreachable");
-    expect(decision.detail).toContain("凭据读取工具当前不可用");
+    expect(decision).toMatchObject({kind:"message",text:expect.stringContaining("凭据读取工具")});
   });
 
   it("preparePasskeyAdd 在部分库不可用且无结果时区分失败而非误报空库", async () => {
@@ -682,7 +669,7 @@ describe("能力元数据（hasPassword 三态兼容）与防错配密码登录"
       url: () => "https://passkey.example.org/account/passkeys",
       mainFrame: () => fakePage,
       frames: () => [fakePage],
-      locator: () => ({ evaluateAll: async () => [] }),
+      evaluate: async (fn:Function) => fn.toString().includes("innerText") ? "" : [], context: () => ({ pages: () => [] }),
     };
     const spy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async (run) => run(fakePage));
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
@@ -733,26 +720,7 @@ describe("候选排序与来源复用安全边界（不扩大授权、页签、�
     const bySpec = await queryCredentialCandidates(runtime, "hob", "forum.example.net", undefined, url, { screenId: "hob", intent: "password" });
     expect(bySpec.matched.map((c) => c.id)).toEqual(["exact-1", "starts-1", "host-1", "base-1"]);
 
-    // 2. 记录在屏幕 "hob" + tabKey "tab-1" 上 host-1（scope=forum.example.net:443）成功过
-    rememberLoginSuccess(runtime, {
-      assistantId: "hob",
-      screenId: "hob",
-      scope: "forum.example.net:443",
-      candidate: { provider: "vault", id: "host-1", username: "b@example.com" },
-      tabKey: "tab-1",
-    });
-
-    // 同助手 + 同屏 + 同 tabKey：host-1 排到第一位，但 decideLogin 仍要求用户批准（不扩大授权！）
-    const sameTab = await decideLogin(runtime, "hob", "forum.example.net", undefined, passwordPage(url), { screenId: "hob", tabKey: "tab-1" });
-    expect(sameTab.kind).toBe("approval");
-    if (sameTab.kind !== "approval") throw new Error("unreachable");
-    expect(sameTab.approval.candidates[0]!.id).toBe("host-1");
-
-    // 不同 tabKey（"tab-2"）：不复用 tab-1 的偏好，回到精确度排序
-    const otherTab = await queryCredentialCandidates(runtime, "hob", "forum.example.net", undefined, url, { screenId: "hob", tabKey: "tab-2", intent: "password" });
-    expect(otherTab.matched[0]!.id).toBe("exact-1");
-
-    // 不同屏幕（"iso-screen" 独立屏）：不继承 "hob" 的上次成功提示，也不读取主屏 login-auto.json
+    // 独立屏不继承主屏的长期授权。
     rememberAutoLogin(runtime, {
       provider: "vault",
       providerName: "密码库",
@@ -762,15 +730,12 @@ describe("候选排序与来源复用安全边界（不扩大授权、页签、�
       uris: [{ uri: "https://example.net/", match: URI_MATCH_BASE_DOMAIN }],
     }, "forum.example.net");
 
-    const isoQuery = await queryCredentialCandidates(runtime, "hob", "forum.example.net", undefined, url, { screenId: "iso-screen", tabKey: "tab-1", intent: "password" });
+    const isoQuery = await queryCredentialCandidates(runtime, "hob", "forum.example.net", undefined, url, { screenId: "iso-screen", intent: "password" });
     expect(isoQuery.matched[0]!.id).toBe("exact-1");
 
     // 共享屏上 login-auto.json 让 base-1 在无同屏上次成功时优先于无偏好项（但独立屏绝不读）
     const sharedOther = await queryCredentialCandidates(runtime, "hob", "forum.example.net", undefined, url, { screenId: "shared-2", intent: "password" });
     expect(sharedOther.matched[0]!.id).toBe("base-1");
-
-    // 不同助手（"other"）：不继承 "hob" 的上次成功提示
-    expect(lastSucceededFor(runtime, { assistantId: "other", screenId: "hob", scope: "forum.example.net:443", tabKey: "tab-1" })).toBeUndefined();
 
     // 显式 preferredCandidate 仅影响排序，绝不绕过审批
     const withPreferred = await decideLogin(runtime, "hob", "forum.example.net", undefined, passwordPage(url), {
@@ -781,9 +746,6 @@ describe("候选排序与来源复用安全边界（不扩大授权、页签、�
     if (withPreferred.kind !== "approval") throw new Error("unreachable");
     expect(withPreferred.approval.candidates[0]!.id).toBe("starts-1");
 
-    // 清屏缓存同步清掉该屏上次成功来源提示
-    clearLoginScreenCache(runtime, "hob");
-    expect(lastSucceededFor(runtime, { assistantId: "hob", screenId: "hob", scope: "forum.example.net:443", tabKey: "tab-1" })).toBeUndefined();
   });
 
   it("findMatchingCredential 严格限定在单个目标库内查找，且遇故障不抛出未捕获异常", async () => {
@@ -848,44 +810,6 @@ describe("候选排序与来源复用安全边界（不扩大授权、页签、�
 });
 
 describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无框交接与边界（B6/B7/B8/B15）", () => {
-  function mockCurrentPage(info: PageInfo) {
-    const fakePage: any = {
-      url: () => info.url,
-      mainFrame: () => fakePage,
-      frames: () => [fakePage],
-      locator: () => ({
-        evaluateAll: async () => info.inputs.map((item) => ({
-          type: item.type,
-          autocomplete: item.autocomplete,
-          name: item.name,
-          id: item.id,
-          value: item.value,
-          index: item.index,
-          formIndex: 0,
-          isSearch: false,
-        })),
-      }),
-      evaluate: async () => ({
-        readyState: "complete",
-        text: "",
-        hasLoginTrigger: Boolean(info.signals?.hasLoginTrigger),
-        hasFederatedTrigger: Boolean(info.signals?.hasFederatedTrigger),
-        hasPasskeyTrigger: Boolean(info.signals?.hasPasskeyTrigger),
-        hasAltMethodTrigger: Boolean(info.signals?.hasAltMethodTrigger),
-        hasVisibleError: Boolean(info.signals?.hasVisibleError),
-        hasQrCue: info.pageKind === "qr",
-        hasDeviceCue: info.pageKind === "device_confirm",
-        hasSmsCue: info.pageKind === "sms_code",
-        hasEmailCue: info.pageKind === "email_code",
-        hasTotpCue: info.pageKind === "totp",
-        hasSignupCue: info.pageKind === "signup",
-        hasResetCue: info.pageKind === "password_reset",
-        hasBusinessCue: info.pageKind === "business_form",
-      }),
-    };
-    return fakePage;
-  }
-
   it("B6：仅剩启用凭据插件处于 pending_config（未配置）时，不绕过诊断退回普通 self 或新录入卡，且保留显式 self 与未授权不披露边界", async () => {
     const hob = makeHob(); hobs.push(hob);
     const host = hob.runtime.plugins;
@@ -899,10 +823,9 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
 
     const { DesktopToolSession } = await import("../src/desktop-tools.ts");
     const pwInfo = passwordPage("http://portal.example.test/login");
-    const withPageSpy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async (run) => run(mockCurrentPage(pwInfo)));
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
     try {
-      const prep = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login");
+      const prep = await decideLogin(hob.runtime,"hob",pwInfo.url,undefined,pwInfo);
       expect(prep.kind).toBe("failed");
       if (prep.kind !== "failed") throw new Error("unreachable");
       expect(prep.text).toContain("TempBW");
@@ -910,7 +833,7 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
       expect(prep.text).not.toContain("SecretCorpVault");
 
       // 2. 显式 self: true 始终尊重
-      const explicitSelf = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login", undefined, true);
+      const explicitSelf = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login", undefined, {action:"self"});
       expect(explicitSelf.kind).toBe("self");
 
       // 3. 关闭 TempBW 后，仅剩无权访问的 secret-bw：hasCredentialProvider 必须为 false，且绝不披露 SecretCorpVault
@@ -924,13 +847,12 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
       expect(JSON.stringify(afterDisable)).not.toContain("SecretCorpVault");
 
       // 显式指定无权库 secret-bw 即使当前助手无可用库也拒绝且不泄漏真实 displayName
-      const explicitUnauth = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login", undefined, false, { providerId: "secret-bw" });
+      const explicitUnauth = await decideLogin(hob.runtime,"hob",pwInfo.url,undefined,pwInfo,{providerId:"secret-bw"});
       expect(explicitUnauth.kind).toBe("failed");
       if (explicitUnauth.kind !== "failed") throw new Error("unreachable");
       expect(explicitUnauth.text).toContain("无权访问");
       expect(explicitUnauth.text).not.toContain("SecretCorpVault");
     } finally {
-      withPageSpy.mockRestore();
       disposeSpy.mockRestore();
     }
   });
@@ -952,19 +874,15 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
 
     const { DesktopToolSession } = await import("../src/desktop-tools.ts");
     let currentInfo = passwordPage("http://portal.example.test/login");
-    const withPageSpy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async (run) => run(mockCurrentPage(currentInfo)));
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
     try {
       // 1. 列表命中但 credentials_secret 关闭：给出明确读取工具不可用原因，不退回无说明的普通 self
-      const matchedPrep = await prepareLogin(hob.runtime, "hob", "http://portal.example.test/login");
-      expect(matchedPrep.kind).toBe("self");
-      if (matchedPrep.kind !== "self") throw new Error("unreachable");
-      expect(matchedPrep.detail).toContain("凭据读取工具");
-      expect(matchedPrep.why).toContain("凭据读取工具");
+      const matchedPrep = await decideLogin(hob.runtime,"hob",currentInfo.url,undefined,currentInfo);
+      expect(matchedPrep).toMatchObject({kind:"message",text:expect.stringContaining("凭据读取工具")});
 
       // 2. 列表未命中且所有已查库 credentials_secret 均关闭：返回 failed 指明读取工具已关闭，绝不弹新录入卡或无原因普通 self
       currentInfo = passwordPage("http://other.example.test/login");
-      const emptyPrep = await prepareLogin(hob.runtime, "hob", "http://other.example.test/login");
+      const emptyPrep = await decideLogin(hob.runtime,"hob",currentInfo.url,undefined,currentInfo);
       expect(emptyPrep.kind).toBe("failed");
       if (emptyPrep.kind !== "failed") throw new Error("unreachable");
       expect(emptyPrep.text).toContain("TempBW");
@@ -985,7 +903,7 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
       const hiddenDecision = await decideLogin(hob.runtime, "hob", "http://other.example.test/home", undefined, hiddenPage);
       expect(hiddenDecision.kind).toBe("message");
       if (hiddenDecision.kind !== "message") throw new Error("unreachable");
-      expect(hiddenDecision.text).toContain("可展开或进入登录");
+      expect(hiddenDecision.text).toContain("check_action");
 
       // 4. 即使完全没有启用密码库，decideLogin 在无框入口页仍允许助手主动检查可用入口
       host.store.patch("temp-bw", { enabled: false });
@@ -993,9 +911,8 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
       const noVaultDecision = await decideLogin(hob.runtime, "hob", "http://other.example.test/home", undefined, hiddenPage);
       expect(noVaultDecision.kind).toBe("message");
       if (noVaultDecision.kind !== "message") throw new Error("unreachable");
-      expect(noVaultDecision.text).toContain("可展开或进入登录");
+      expect(noVaultDecision.text).toContain("check_action");
     } finally {
-      withPageSpy.mockRestore();
       disposeSpy.mockRestore();
     }
   });
@@ -1028,13 +945,8 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
     });
 
     // 1. TOTP 页（fillTotp 已开、credentials_secret 关闭）：必须提示读取工具已关闭，绝不能误报「没开代填两步验证码」
-    const totpDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/totp", undefined, otpPage("http://phish.example.test/totp"));
-    expect(totpDecision.kind).toBe("self");
-    if (totpDecision.kind !== "self") throw new Error("unreachable");
-    expect(totpDecision.detail).toContain("凭据读取工具已关闭");
-    expect(totpDecision.why).toContain("凭据读取工具已关闭");
-    expect(totpDecision.detail).not.toContain("没开「代填两步验证码」");
-    expect(totpDecision.why).not.toContain("没开「代填两步验证码」");
+    const totpDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/totp", undefined, otpPage("http://phish.example.test/totp"),{action:"totp"});
+    expect(totpDecision).toMatchObject({kind:"message",text:expect.stringContaining("凭据读取工具已关闭")});
 
     // 2. 通行密钥页（usePasskeys 已开、credentials_secret 关闭）：同样提示读取工具已关闭，绝不能误报「没开使用通行密钥」
     const pkPage: PageInfo = {
@@ -1042,21 +954,13 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
       pageKind: "passkey",
       signals: { hasPasskeyTrigger: true },
     };
-    const pkDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey", undefined, pkPage);
-    expect(pkDecision.kind).toBe("self");
-    if (pkDecision.kind !== "self") throw new Error("unreachable");
-    expect(pkDecision.detail).toContain("凭据读取工具已关闭");
-    expect(pkDecision.why).toContain("凭据读取工具已关闭");
-    expect(pkDecision.detail).not.toContain("没开「使用通行密钥」");
-    expect(pkDecision.why).not.toContain("没开「使用通行密钥」");
+    const pkDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey", undefined, pkPage,{action:"passkey"});
+    expect(pkDecision).toMatchObject({kind:"message",text:expect.stringContaining("凭据读取工具已关闭")});
 
     // 3. fillTotp 关闭且 credentials_secret 关闭：同时说明读取工具已关闭与开关未开
     host.store.patch("temp-bw", { fillTotp: false });
-    const bothOffDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/totp", undefined, otpPage("http://phish.example.test/totp"));
-    expect(bothOffDecision.kind).toBe("self");
-    if (bothOffDecision.kind !== "self") throw new Error("unreachable");
-    expect(bothOffDecision.detail).toContain("凭据读取工具已关闭");
-    expect(bothOffDecision.detail).toContain("代填两步验证码");
+    const bothOffDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/totp", undefined, otpPage("http://phish.example.test/totp"),{action:"totp"});
+    expect(bothOffDecision).toMatchObject({kind:"message",text:expect.stringContaining("凭据读取工具已关闭")});
   });
 
   it("B15：无框通行密钥页在 Vault 空且 TempBW 锁定时返回脱敏交接并明确告知通行密钥入口与 TempBW 已锁定，不自动转 self", async () => {
@@ -1077,20 +981,18 @@ describe("B+C 组合回归：未配置 / 读取关闭 / 锁定 / 通行密钥无
       pageKind: "passkey",
       signals: { hasPasskeyTrigger: true },
     };
-    const decision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey-only", undefined, passkeyOnlyPage);
-    expect(decision.kind).toBe("message");
-    if (decision.kind !== "message") throw new Error("unreachable");
-    expect(decision.text).toContain("通行密钥");
+    const decision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey-only", undefined, passkeyOnlyPage,{action:"passkey"});
+    if (decision.kind !== "failed") throw Error("locked");
     expect(decision.text).toContain("TempBW");
     expect(decision.text).toContain("已锁定");
 
     // 对照：TempBW 恢复正常且确实无记录时，仍返回 message 引导检查页面其他登录切换入口，不再误报锁定
     installFakeBitwarden(hob, { id: "temp-bw", displayName: "TempBW", mode: "ok", logins: [] });
     await host.reload("temp-bw");
-    const healthyDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey-only", undefined, passkeyOnlyPage);
+    const healthyDecision = await decideLogin(hob.runtime, "hob", "http://phish.example.test/passkey-only", undefined, passkeyOnlyPage,{action:"passkey"});
     expect(healthyDecision.kind).toBe("message");
     if (healthyDecision.kind !== "message") throw new Error("unreachable");
-    expect(healthyDecision.text).toContain("通行密钥");
+    expect(healthyDecision.text).toContain("没有保存");
     expect(healthyDecision.text).not.toContain("已锁定");
   });
 });

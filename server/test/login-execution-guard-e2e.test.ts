@@ -141,7 +141,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
     await hob.runtime.router.waitIdle("hob");
     return lastResult(toolName);
   };
-  const login = (args: Record<string, unknown>) => turn("login", { reason: "查看账单需要先登录", ...args });
+  const login = (args: Record<string, unknown>) => turn("login", { action: "password", reason: "查看账单需要先登录", ...args });
   const approve = async (body: { key: "A" | "B" | "C"; candidateId?: string }) => {
     const approval = pending().at(-1);
     if (!approval) throw new Error("没有待答复的卡");
@@ -343,6 +343,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
           return send(200, html("Guard · 第二步", `
             <p>正在登录：bob@example.test</p>
             <form method="post" action="/login">
+              <input type="hidden" autocomplete="username" value="bob@example.test">
               <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
               <button type="submit">登录</button>
             </form>
@@ -770,7 +771,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
 
     // 5a. OTP 页授权等待期间换文档 -> 拒绝填码
     await page.goto("http://guard.example.test/otp?nonce=OTP_PARAM_SECRET", { waitUntil: "domcontentloaded" });
-    await login({ site: "guard.example.test" });
+    await login({ action: "totp", site: "guard.example.test" });
     expect(JSON.stringify(pending().at(-1))).not.toContain("OTP_PARAM_SECRET");
     await page.reload({ waitUntil: "domcontentloaded" });
     const { approval: otpAns, event: otpEv } = await approve({ key: "B" });
@@ -780,7 +781,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
 
     // 5b. 通行密钥页：授权等待期间刷新换文档 -> 拒绝挂认证器且不读私钥
     await page.goto("http://passkey-guard.example.test/login?ticket=PK_SECRET_1&who=alice@example.test", { waitUntil: "domcontentloaded" });
-    await login({ site: "passkey-guard.example.test", passkey: true });
+    await login({ site: "passkey-guard.example.test", action: "passkey" });
     expect(JSON.stringify(pending().at(-1))).not.toContain("PK_SECRET_1");
     await page.reload({ waitUntil: "domcontentloaded" });
     const secretBeforePk = fixtureCalls().filter((n) => n === "credentials_secret").length;
@@ -792,7 +793,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
 
     // 5c. 通行密钥页：取凭据等待期间页面换账号（改为 bob@example.test）-> 二次校验拦住，不挂认证器
     await page.goto("http://passkey-guard.example.test/login?who=alice@example.test", { waitUntil: "domcontentloaded" });
-    await login({ site: "passkey-guard.example.test", passkey: true });
+    await login({ site: "passkey-guard.example.test", action: "passkey" });
     const origCall = hob.runtime.plugins.callCredential.bind(hob.runtime.plugins);
     const spyPkSwap = vi.spyOn(hob.runtime.plugins, "callCredential").mockImplementation(async (provider, args, opts) => {
       const res = await origCall(provider, args, opts);
@@ -814,7 +815,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
 
     // 5d. 通行密钥页：取凭据返回的 username 与批准的 candidate.username 不一致 -> 拒绝挂载
     await page.goto("http://passkey-guard.example.test/login?who=alice@example.test", { waitUntil: "domcontentloaded" });
-    await login({ site: "passkey-guard.example.test", passkey: true });
+    await login({ site: "passkey-guard.example.test", action: "passkey" });
     const spyPkWrongUser = vi.spyOn(hob.runtime.plugins, "callCredential").mockImplementation(async (provider, args, opts) => {
       const res = await origCall(provider, args, opts);
       if (provider.role === "secret") return { ...res, username: "other-pk@example.test" };
@@ -831,7 +832,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
 
     // 5e. 通行密钥页：授权等待期间新开同域标签页 -> 拒绝挂载且不读私钥
     await page.goto("http://passkey-guard.example.test/login?who=alice@example.test", { waitUntil: "domcontentloaded" });
-    await login({ site: "passkey-guard.example.test", passkey: true });
+    await login({ site: "passkey-guard.example.test", action: "passkey" });
     const pkTab2 = await page.context().newPage();
     await pkTab2.goto("http://passkey-guard.example.test/login?who=alice@example.test", { waitUntil: "domcontentloaded" });
     const secretBeforePkTab = fixtureCalls().filter((n) => n === "credentials_secret").length;
@@ -844,7 +845,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
 
     // 5f. 通行密钥页正常对照：页面未变更时成功挂载认证器
     await page.goto("http://passkey-guard.example.test/login?who=alice@example.test", { waitUntil: "domcontentloaded" });
-    await login({ site: "passkey-guard.example.test", passkey: true });
+    await login({ site: "passkey-guard.example.test", action: "passkey" });
     const { approval: pkOkAns } = await approve({ key: "B" });
     expect(pkOkAns.login?.fillLogin?.state).toBe("filled");
     expect(passkeySessions(hob.runtime)).toHaveLength(1);
@@ -860,7 +861,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
     });
     const { approval: regAcctAns, event: regAcctEv } = await approve({ key: "B" });
     expect(regAcctAns.login?.fillLogin?.state).toBe("failed");
-    expect(regAcctAns.login?.flow?.reason).toBe("account_mismatch");
+    expect(regAcctAns.login?.flow?.reason).toBe("target_changed");
     expect(regAcctEv).not.toContain("bob@example.test");
     expect(passkeySessions(hob.runtime)).toHaveLength(0);
     expectNoSecrets(["OTP_PARAM_SECRET", "PK_SECRET_1"]);
@@ -875,8 +876,10 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
     await login({ site: "guard.example.test" });
     const { approval: ok3, event: ev3 } = await approve({ key: "B" });
     expect(ok3.login?.fillLogin?.state).toBe("filled");
-    expect(ok3.login?.flow).toMatchObject({ phase: "completed", reason: "ok", steps: ["username", "password", "totp"] });
-    expect(ev3).toContain("用户名 → 密码 → 两步验证码");
+    expect(ok3.login?.flow).toMatchObject({phase:"submitted",steps:["username"]});
+    expect((await login({site:"guard.example.test"})).text).toContain("已提交password");
+    expect((await login({site:"guard.example.test",action:"totp"})).text).toContain("已提交totp");
+    expect(pending()).toHaveLength(0);
     expect(page.url()).toBe("http://guard.example.test/account");
 
     // 6b. 正常对照：跨源 iframe 登录框未变更时正常填入提交
@@ -893,7 +896,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
     await page.goto("http://guard.example.test/login", { waitUntil: "domcontentloaded" });
     const hitsBeforeLegacy = hits.length;
     const legacyRes = await login({ site: "guard.example.test" });
-    expect(legacyRes.text).toContain("填好 alice@example.test 的账号和密码，接下来点登录按钮");
+    expect(legacyRes.text).toContain("未提交");
     expect(hits.length).toBe(hitsBeforeLegacy);
     expect(await page.locator('input[name="password"]').inputValue()).toBe(PASSWORDS.alice);
     // 清掉老授权
@@ -905,8 +908,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
     await page.goto("http://guard.example.test/ambiguous-done", { waitUntil: "domcontentloaded" });
     await login({ site: "guard.example.test" });
     const { approval: ambAns, event: ambEv } = await approve({ key: "B" });
-    expect(ambAns.login?.flow).toMatchObject({ phase: "needs_assistant", reason: "identity_unconfirmed" });
-    expect(ambAns.login?.flow?.pageUrl).toBe("http://guard.example.test/generic-landing");
+    expect(ambAns.login?.flow).toMatchObject({phase:"submitted",pageUrl:"http://guard.example.test"});
     expect(ambEv).not.toContain("SENSITIVE_TOK_999");
 
     // 6e. 直接调用 fillCandidate 兼容对照（不带 targetBinding，仍安全完成）
@@ -919,7 +921,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
       "http://guard.example.test/login",
       { authorization: { autoSubmit: true, allowTotp: false, allowPassword: true } },
     );
-    expect(direct.flow).toMatchObject({ phase: "completed", reason: "ok" });
+    expect(direct.flow).toMatchObject({ phase: "submitted", reason: "password_submitted" });
 
     // 6f. 录入卡（entry）授权等待期间刷新换文档：保存凭据但拒绝填进已换文档的新页，且不泄露 URL 参数
     clearLoginScreenCache(hob.runtime, "hob");
@@ -974,7 +976,7 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
     expect(legacyRes2.status).toBe(200);
     await waitFor(() => logs.length > beforeLegacyLog, 15_000);
     await hob.runtime.router.waitIdle("hob");
-    expect(hob.runtime.store.approval(legacyCardId)?.login?.fillLogin).toMatchObject({ state: "filled", result: "已填好账号和密码 · 这次允许" });
+    expect(hob.runtime.store.approval(legacyCardId)?.login?.fillLogin).toMatchObject({ state: "filled", result: "已填写，未提交" });
     expect(hits.length).toBe(hitsBeforeLegacyCard);
     expect(await page.locator('input[name="password"]').inputValue()).toBe(PASSWORDS.alice);
 
@@ -983,14 +985,14 @@ describeE2E("执行期目标页面/文档/表单/账号一致性守卫（真 Chr
     await page.goto("http://guard.example.test/three-step", { waitUntil: "domcontentloaded" });
     await login({ site: "guard.example.test" });
     const { approval: okShort } = await approve({ key: "B" });
-    expect(okShort.login?.flow).toMatchObject({ phase: "completed", reason: "ok", steps: ["username", "password", "totp"] });
-    // 同屏 10 分钟内再次打开登录页：短期复用不弹新卡，直接推进完成
+    expect(okShort.login?.flow).toMatchObject({phase:"submitted",steps:["username"]});
+    // A new document reached outside the submitted step does not inherit the grant.
     await page.goto("http://guard.example.test/login", { waitUntil: "domcontentloaded" });
     const approvalsBeforeReuse = approvals().length;
     const reuseRes = await login({ site: "guard.example.test" });
     expect(reuseRes.isError).toBe(false);
-    expect(approvals().length).toBe(approvalsBeforeReuse);
-    expect(page.url()).toBe("http://guard.example.test/account");
+    expect(approvals().length).toBe(approvalsBeforeReuse+1);
+    expect(page.url()).toBe("http://guard.example.test/login");
 
     expectNoSecrets(["SENSITIVE_TOK_999", "ENTRY_TOK_42"]);
   }, 60_000);

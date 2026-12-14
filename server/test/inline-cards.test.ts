@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validateCard } from "../src/cards.ts";
+import { validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
 import {
   cardIsInteractive,
   cardIsLive,
@@ -21,7 +21,7 @@ import {
   replyCards,
   replyPlainText,
   type ReplySegment,
-} from "../../shared/inline-cards.ts";
+} from "../../packages/simple-intelligent-ui/src/index.ts";
 
 function cards(segments: ReplySegment[]) {
   return segments.filter((s): s is Extract<ReplySegment, { type: "card" }> => s.type === "card");

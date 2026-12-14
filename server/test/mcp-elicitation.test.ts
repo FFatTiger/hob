@@ -7,7 +7,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { McpError } from "@earendil-works/pi-mcp";
 import type { CardRecord } from "../../shared/types.ts";
 import { answerApproval, answerCard, retirePluginCards } from "../src/actions.ts";
-import { validateCard } from "../src/cards.ts";
+import { validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
 import { buildElicitationCard, parseElicitationRequest, resolveElicitationAction } from "../src/mcp-elicitation.ts";
 import { PluginHost, pluginToolsForAssistant } from "../src/plugin-host.ts";
 import { call, makeHob, seedPluginSource, text, waitFor, type TestHob } from "./helpers.ts";

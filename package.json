@@ -17,6 +17,10 @@
   },
   "files": [
     "bin",
+    "packages/simple-intelligent-ui/package.json",
+    "packages/simple-intelligent-ui/README.md",
+    "packages/simple-intelligent-ui/styles.css",
+    "packages/simple-intelligent-ui/src",
     "server/src",
     "server/mcp",
     "shared",

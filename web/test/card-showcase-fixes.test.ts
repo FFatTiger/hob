@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { launchTestBrowser } from "./chrome.ts";
-import { trendLabelIndices } from "../../shared/inline-cards.ts";
+import { trendLabelIndices } from "../../packages/simple-intelligent-ui/src/index.ts";
 
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1440, height: 900 };

@@ -118,7 +118,7 @@ function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defau
   return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
 }
 import { currentLocale } from "../../shared/i18n.ts";
-import { cardIsQuickChoice, cardNeedsRecord, parseReply } from "../../shared/inline-cards.ts";
+import { cardIsQuickChoice, cardNeedsRecord, parseReply } from "../../packages/simple-intelligent-ui/src/index.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";

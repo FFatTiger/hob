@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, CardRecord } from "../../../shared/types.ts";
-import { parseReply } from "../../../shared/inline-cards.ts";
+import { parseReply } from "../../../packages/simple-intelligent-ui/src/index.ts";
 
 vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => ({ ok: true })), saveCardValues: vi.fn(async () => ({ ok: true })) }));
 

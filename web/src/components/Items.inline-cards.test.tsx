@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { CardRecord, Item } from "../../../shared/types.ts";
-import { parseReply } from "../../../shared/inline-cards.ts";
+import { parseReply } from "../../../packages/simple-intelligent-ui/src/index.ts";
 
 const state = vi.hoisted(() => ({ cards: {} as Record<string, CardRecord> }));
 

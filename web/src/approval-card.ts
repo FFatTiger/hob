@@ -11,8 +11,10 @@ import type {
   CardRecord,
 } from "../../shared/types.ts";
 
+import { CUSTOM_OPTION_VALUE } from "../../packages/simple-intelligent-ui/src/index.ts";
+
 /** 多问题选择题切换到「自己写」时的内部选项值。 */
-export const CUSTOM_OPTION_VALUE = "__custom__";
+export { CUSTOM_OPTION_VALUE };
 
 function questionElement(question: ApprovalQuestion, index: number): CardElement {
   const name = `q${index}`;

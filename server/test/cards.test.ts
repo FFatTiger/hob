@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardTitle, validateCard } from "../src/cards.ts";
+import { cardTitle, validateCard } from "../../packages/simple-intelligent-ui/src/index.ts";
 
 describe("card JSON validation", () => {
   it("accepts the supported display and interaction elements", () => {

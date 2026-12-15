@@ -1233,6 +1233,8 @@ const ItemView = memo(function ItemView({
   touch,
   swipeDistance,
   swipeReady,
+  swipePart = 0,
+  swipeTop,
   onTouchStartItem,
   mentions,
   quoteSenderName,
@@ -1244,6 +1246,9 @@ const ItemView = memo(function ItemView({
   touch: boolean;
   swipeDistance: number;
   swipeReady: boolean;
+  /** 一条回复被卡片分成几块时，左滑的是第几块（`data-part`）；回复图标对齐到这块的顶上（`swipeTop`，相对这一行） */
+  swipePart?: number;
+  swipeTop?: number;
   onTouchStartItem?: (item: Item | GroupItem, event: React.PointerEvent) => void;
   /** 群里的成员名字：消息里的 @名字 标成强调色 */
   mentions?: string[];
@@ -1264,7 +1269,7 @@ const ItemView = memo(function ItemView({
   // 左滑回复：64px 之前 1:1 跟手，过了用橡皮筋越拖越沉；减弱动效时气泡不动，只看得到右边的回复图标
   const swipeStyle = swipeDistance && !prefersReducedMotion() ? { transform: `translateX(-${swipeOffset(swipeDistance, document.documentElement.clientWidth)}px)`, transition: "none" } : undefined;
   const progress = Math.min(1, swipeDistance / 48);
-  const swipeIcon = swipeDistance > 0 ? <span className={`swipe-reply${swipeReady ? " ready" : ""}`} style={{ opacity: progress, transform: `scale(${progress})` }}><span className="swipe-reply-inner"><Icon name="reply" size={18} /></span></span> : null;
+  const swipeIcon = swipeDistance > 0 ? <span className={`swipe-reply${swipeReady ? " ready" : ""}`} style={{ opacity: progress, transform: `scale(${progress})`, ...(swipeTop !== undefined ? { top: swipeTop + 8 } : {}) }}><span className="swipe-reply-inner"><Icon name="reply" size={18} /></span></span> : null;
   const pend = useAppSelect((s) => (item.kind === "user" ? pendingOf(s, pendingKeyOf(s), item.id) : undefined));
   const noteSel = useAppSelect((s) => (item.kind === "note" && item.targetTopicId ? s.sel : null));
 
@@ -1360,11 +1365,11 @@ const ItemView = memo(function ItemView({
               streaming={card.streaming}
             />
           ) : part.table ? (
-            <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
+            <div key={i} className="tablecard" data-part={i} ref={i === 0 ? bubble : undefined} style={i === swipePart ? swipeStyle : undefined}>
               <Markdown text={part.md} />
             </div>
           ) : (
-            <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
+            <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} data-part={i} ref={i === 0 ? bubble : undefined} style={i === swipePart ? swipeStyle : undefined}>
               {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
               <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
@@ -1488,9 +1493,9 @@ function useItemGestures() {
   const [closing, setClosing] = useState(false);
   const closeTimer = useRef(0);
   const [selected, setSelected] = useState<HTMLElement | null>(null);
-  const press = useRef<{ timer: number; pointerId: number; item: Item; text: string; anchor: HTMLElement; swipe: SwipeState; ready: boolean } | null>(null);
+  const press = useRef<{ timer: number; pointerId: number; item: Item; text: string; anchor: HTMLElement; part: number; top?: number; swipe: SwipeState; ready: boolean } | null>(null);
   const suppressClick = useRef(false);
-  const [swipe, setSwipe] = useState<{ id: string; distance: number; ready: boolean } | null>(null);
+  const [swipe, setSwipe] = useState<{ id: string; part: number; top?: number; distance: number; ready: boolean } | null>(null);
   const close = useCallback(() => {
     setClosing(true);
     window.clearTimeout(closeTimer.current);
@@ -1523,12 +1528,14 @@ function useItemGestures() {
       if (ready && !p.ready) navigator.vibrate?.(10);
       p.ready = ready;
       // 减弱动效时气泡不动（ItemView 不写 transform），图标照常显示进度和就绪；引不引用和正常模式一样，松手时才定
-      setSwipe({ id: p.item.id, distance: p.swipe.distance, ready });
+      setSwipe({ id: p.item.id, part: p.part, top: p.top, distance: p.swipe.distance, ready });
     };
     const up = (event: PointerEvent) => {
       const p = press.current;
       if (!p || p.pointerId !== event.pointerId) return;
-      if (swipeReply(p.swipe)) { setQuote({ itemId: p.item.id, text: plain(p.text).slice(0, 60) }); focusComposer(); }
+      // 被卡片分开的后几块：引用这一块自己的字，不是整条回复的开头
+      const partText = p.anchor.dataset.part && p.anchor.dataset.part !== "0" ? p.anchor.querySelector(":scope > div")?.textContent?.trim() : undefined;
+      if (swipeReply(p.swipe)) { setQuote({ itemId: p.item.id, text: (partText || plain(p.text)).slice(0, 60) }); focusComposer(); }
       cancel();
     };
     const scroll = () => { cancel(); if (popupRef.current) close(); if (selected) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); } };
@@ -1555,6 +1562,8 @@ function useItemGestures() {
     const interactive = target.closest("a,button,input,textarea,select,[contenteditable],.draft,.album-stack");
     const cardRoot = interactive && (interactive.matches(".filecard,.imgcard,.igen-img") && (item.kind === "file" || item.kind === "image"));
     if (interactive && !cardRoot) return;
+    // 回复正文里的卡片有自己的滑动和点按（轮播、标签页、翻卡），不接长按菜单和左滑回复
+    if (target.closest(".inline-card")) return;
     const row = event.currentTarget as HTMLElement;
     const anchor = target.closest<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video") ?? row.querySelector<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video");
     // 已经浮起来的那条再长按：交给系统选文字，不再弹我们的菜单
@@ -1572,7 +1581,9 @@ function useItemGestures() {
       setClosing(false);
       setPopup({ anchor, item, text, right: item.kind === "user" });
     }, HOLD_MS);
-    press.current = { timer, pointerId, item, text, anchor, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
+    const part = Number(anchor.dataset.part ?? 0);
+    const top = part ? anchor.getBoundingClientRect().top - row.getBoundingClientRect().top : undefined;
+    press.current = { timer, pointerId, item, text, anchor, part, top, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
   }, [selected]);
   const selectText = () => {
     if (!popup) return;
@@ -1707,6 +1718,8 @@ export const ItemList = memo(function ItemList({
               touch={touch}
               swipeDistance={swiping ? swipe.distance : 0}
               swipeReady={swiping ? swipe.ready : false}
+              swipePart={swiping ? swipe.part : 0}
+              swipeTop={swiping ? swipe.top : undefined}
               onTouchStartItem={onTouchStartItem}
               forwarded={item.kind === "user" ? item.forwardedFrom : undefined}
             />
@@ -1799,6 +1812,8 @@ export const GroupItemList = memo(function GroupItemList({
                 touch={touch}
                 swipeDistance={swiping ? swipe.distance : 0}
                 swipeReady={swiping ? swipe.ready : false}
+                swipePart={swiping ? swipe.part : 0}
+                swipeTop={swiping ? swipe.top : undefined}
                 onTouchStartItem={onTouchStartItem}
                 mentions={names}
                 quoteSenderName={quoteNames.get(item.id)}
@@ -1842,6 +1857,8 @@ export const GroupItemList = memo(function GroupItemList({
                       touch={touch}
                       swipeDistance={swiping ? swipe.distance : 0}
                       swipeReady={swiping ? swipe.ready : false}
+                      swipePart={swiping ? swipe.part : 0}
+                      swipeTop={swiping ? swipe.top : undefined}
                       onTouchStartItem={onTouchStartItem}
                       mentions={names}
                       quoteSenderName={quoteNames.get(entry.id)}

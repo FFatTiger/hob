@@ -10,9 +10,20 @@ import {
   type LoadExtensionsResult,
   type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
-import type { Model, Provider } from "@earendil-works/pi-ai";
+import {
+  createAssistantMessageEventStream,
+  type Api,
+  type AuthOperationOptions,
+  type Context,
+  type Credential,
+  type CredentialInfo,
+  type CredentialStore,
+  type Model,
+  type OAuthCredential,
+  type Provider,
+} from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionFactory, Skill, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,6 +37,7 @@ import { limitToolCalls } from "./tool-timeout.ts";
 import { repeatFailureGuard, type RepeatFailureLog } from "./tool-repeat.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
+import { isOAuthRefreshError, oauthReloginHint } from "./text.ts";
 import { protectedFileTools } from "./write-protection.ts";
 
 export { bundledPluginEntry };
@@ -264,6 +276,101 @@ function turnProgressFactExtension(
 }
 
 /**
+ * Hob 引擎专用 auth.json 存储（0600 原子写 + 进程内串行互斥）：
+ * 与本机 pi 的 ~/.pi/agent/auth.json 隔离，支持 pi-ai OAuth 自动 refresh 写回。
+ */
+class EngineAuthStore implements CredentialStore {
+  private chain: Promise<void> = Promise.resolve();
+  private seq = 0;
+
+  constructor(readonly authPath: string) {}
+
+  private readAllSync(): Record<string, Credential> {
+    if (!existsSync(this.authPath)) return {};
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.authPath, "utf8").replace(/^\uFEFF/, ""));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      return parsed as Record<string, Credential>;
+    } catch {
+      return {};
+    }
+  }
+
+  private writeAllSync(data: Record<string, Credential>): void {
+    mkdirSync(dirname(this.authPath), { recursive: true, mode: 0o700 });
+    const tmp = `${this.authPath}.${process.pid}.${++this.seq}.tmp`;
+    try {
+      writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, this.authPath);
+    } catch (error) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // 清理临时文件失败可忽略
+      }
+      throw error;
+    }
+  }
+
+  private enqueue<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    const prev = this.chain;
+    const op = (async () => {
+      await prev.catch(() => {});
+      signal?.throwIfAborted();
+      return fn();
+    })();
+    this.chain = op.then(() => undefined, () => undefined);
+    return op;
+  }
+
+  async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
+    options?.signal?.throwIfAborted();
+    await this.chain.catch(() => {});
+    options?.signal?.throwIfAborted();
+    const cred = this.readAllSync()[providerId];
+    return cred ? structuredClone(cred) : undefined;
+  }
+
+  async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
+    options?.signal?.throwIfAborted();
+    await this.chain.catch(() => {});
+    options?.signal?.throwIfAborted();
+    return Object.entries(this.readAllSync())
+      .filter(([, cred]) => cred && typeof cred === "object" && (cred.type === "oauth" || cred.type === "api_key"))
+      .map(([providerId, cred]) => ({ providerId, type: cred.type }));
+  }
+
+  async modify(
+    providerId: string,
+    fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+    options?: AuthOperationOptions,
+  ): Promise<Credential | undefined> {
+    return this.enqueue(async () => {
+      const all = this.readAllSync();
+      const current = all[providerId] ? structuredClone(all[providerId]) : undefined;
+      const next = await fn(current);
+      if (next === undefined) return current;
+      const cloned = structuredClone(next);
+      all[providerId] = cloned;
+      this.writeAllSync(all);
+      return structuredClone(cloned);
+    }, options?.signal);
+  }
+
+  async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
+    await this.enqueue(async () => {
+      if (!existsSync(this.authPath)) return;
+      const all = this.readAllSync();
+      if (!(providerId in all)) return;
+      delete all[providerId];
+      this.writeAllSync(all);
+    }, options?.signal);
+  }
+}
+
+/**
  * pi SDK 的宿主：模型运行时 + 会话工厂。不发现用户扩展、技能、AGENTS.md；
  * 扩展只有按记忆提供者挑出来的那一个捆绑插件。
  */
@@ -276,8 +383,15 @@ export class PiHost {
   memory: MemoryRegistry;
   /** 引擎的模型配置：只读 Hob 自己写的那份（内置服务商的思考档），不读别的工具的 models.json。 */
   readonly modelsPath: string;
+  /** 引擎的凭据文件（0600）：保存导入的 OAuth 凭据，与本机 pi 隔离。 */
+  readonly authPath: string;
   /** 服务商套进引擎（设 Key、注册兼容接口）；引擎建好、返回之前调一次。 */
   configure?: (runtime: ModelRuntime) => Promise<void>;
+  /** OAuth 刷新失败时的回调（通知 ProviderService 记录状态以便界面提示重新登录）。 */
+  onOAuthRefreshFailure?: (providerId: string, message: string) => void;
+  /** OAuth 调用成功时的回调（清除此前记录的刷新失败状态）。 */
+  onOAuthRefreshSuccess?: (providerId: string) => void;
+  private readonly authStore: EngineAuthStore;
   private runtimePromise?: Promise<ModelRuntime>;
   private claudeFactory?: ExtensionFactory;
   /** 外部记忆插件在 resources_discover 中注册的技能目录（按能力源标签分组）。 */
@@ -309,21 +423,113 @@ export class PiHost {
     this.home = options.home ?? dirname(dirname(options.engineDir));
     this.memory = options.memory ?? memoryRegistry;
     this.modelsPath = options.modelsPath ?? join(this.engineDir, "models.json");
+    this.authPath = join(this.engineDir, "auth.json");
+    this.authStore = new EngineAuthStore(this.authPath);
     this.configure = options.configure;
+  }
+
+  /** 读取 Hob 引擎 auth.json 中保存的凭据（不存在时不主动建文件）。 */
+  async readStoredCredential(providerId: string): Promise<Credential | undefined> {
+    return this.authStore.read(providerId);
+  }
+
+  /** 将 OAuth 凭据原样写入 Hob 引擎 auth.json（原子写入并强制 0600 权限）。 */
+  async writeOAuthCredential(providerId: string, credential: OAuthCredential): Promise<void> {
+    await this.authStore.modify(providerId, async () => structuredClone(credential));
+  }
+
+  /** 删除 Hob 引擎 auth.json 中某个服务商的凭据。 */
+  async deleteStoredCredential(providerId: string): Promise<void> {
+    await this.authStore.delete(providerId);
+  }
+
+  /** 等待正在进行的 OAuth 刷新写盘完成，避免退出时丢失轮换后的 refresh token。 */
+  async settleCredentialWrites(): Promise<void> {
+    if (!this.runtimePromise) return;
+    const runtime = await this.runtimePromise.catch(() => undefined);
+    await runtime?.settleCredentialWrites();
+  }
+
+  private wrapOAuthRefreshObserver(
+    runtime: ModelRuntime,
+    nextStreamSimple: ModelRuntime["streamSimple"],
+  ): ModelRuntime["streamSimple"] {
+    return (model: Model<Api>, context: Context, options?: Parameters<ModelRuntime["streamSimple"]>[2]) => {
+      if (!runtime.isUsingOAuth(model.provider)) {
+        return nextStreamSimple(model, context, options);
+      }
+      const inner = nextStreamSimple(model, context, options);
+      const output = createAssistantMessageEventStream();
+      void (async () => {
+        try {
+          for await (const event of inner) {
+            if (event.type === "error" && event.reason === "error" && isOAuthRefreshError(event.error.errorMessage)) {
+              const hint = oauthReloginHint(model.provider);
+              this.onOAuthRefreshFailure?.(model.provider, hint);
+              const patched = { ...event.error, errorMessage: hint };
+              output.push({ ...event, error: patched });
+              output.end(patched);
+              return;
+            }
+            if (event.type === "done") {
+              this.onOAuthRefreshSuccess?.(model.provider);
+            }
+            output.push(event);
+          }
+          const result = await inner.result();
+          if (result.stopReason === "error" && isOAuthRefreshError(result.errorMessage)) {
+            const hint = oauthReloginHint(model.provider);
+            this.onOAuthRefreshFailure?.(model.provider, hint);
+            output.end({ ...result, errorMessage: hint });
+            return;
+          }
+          if (result.stopReason !== "error" && result.stopReason !== "aborted") {
+            this.onOAuthRefreshSuccess?.(model.provider);
+          }
+          output.end(result);
+        } catch (error) {
+          const raw = error instanceof Error ? error.message : String(error);
+          const isOAuthErr = isOAuthRefreshError(raw);
+          const message = isOAuthErr ? oauthReloginHint(model.provider) : raw;
+          if (isOAuthErr) this.onOAuthRefreshFailure?.(model.provider, message);
+          const failed = {
+            role: "assistant" as const,
+            content: [],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: (options?.signal?.aborted ? "aborted" : "error") as "error" | "aborted",
+            errorMessage: message,
+            timestamp: Date.now(),
+          };
+          output.push({ type: "error", reason: failed.stopReason as "error" | "aborted", error: failed });
+          output.end(failed);
+        }
+      })();
+      return output;
+    };
   }
 
   runtime(): Promise<ModelRuntime> {
     this.runtimePromise ??= (async () => {
-      mkdirSync(this.engineDir, { recursive: true });
+      mkdirSync(this.engineDir, { recursive: true, mode: 0o700 });
       const runtime = await ModelRuntime.create({
-        authPath: join(this.engineDir, "auth.json"),
+        credentials: this.authStore,
         modelsPath: this.modelsPath,
         allowModelNetwork: false,
       });
       for (const provider of this.options.nativeProviders ?? []) runtime.registerNativeProvider(provider);
       await this.configure?.(runtime);
       const baseStreamSimple = runtime.streamSimple.bind(runtime);
-      runtime.streamSimple = wrapReasoningFallback(baseStreamSimple);
+      runtime.streamSimple = this.wrapOAuthRefreshObserver(runtime, wrapReasoningFallback(baseStreamSimple));
       return runtime;
     })();
     return this.runtimePromise;

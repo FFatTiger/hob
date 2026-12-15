@@ -52,6 +52,7 @@ import { cardInteractive, cardIsInteractive, cardNeedsRecord, cardSegmentCanActi
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
+import { degradedCards, repairCards } from "./card-repair.ts";
 import { modelCallFailureText, overflowCompactionFailureText } from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { createStreamRedactor, redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
@@ -1912,53 +1913,77 @@ export class RouterManager {
         if (!state.place.groupId) setTimeout(() => this.syncSessionHead(assistantId, state.place), 0);
         return;
       }
-      // 正文里写的卡片：要用户操作的那几张建记录，写法问题记给模型下一轮看；记录 id 追加在会话里，和这条回复对上
+      // 正文里写的卡片：有坏到用户看得出来的，先按「还在写」的样子占着位，后台让助手只重写这几张，写好原地换上再落定
       const stopReason = event.message.stopReason;
-      const parsed = parseReply(clean);
       const itemId = streaming?.itemId ?? `a-${this.assistantCount(assistantId, state.place)}`;
-      const interactiveIds: string[] = [];
-      let skippedDueToStop = false;
-      let cardIndex = 0;
-      const issues = [...parsed.issues];
-      const cards = parsed.segments.flatMap((s) => {
-        if (s.type !== "card") return [];
-        const index = cardIndex;
-        cardIndex += 1;
-        if (!cardNeedsRecord(s.card)) return [null];
-        if (!cardSegmentCanActivate(s, stopReason)) {
-          if (isAbnormalStopReason(stopReason)) skippedDueToStop = true;
-          return [null];
-        }
-        const recorded = this.recordInlineCard(assistantId, state.place, s.card, { itemId, cardIndex: index, digest: s.digest });
-        if (!recorded.ok) {
-          issues.push({ severity: "error", code: "card_invalid", message: `卡片「${cardTitle(s.card) || "未命名"}」未通过校验，已按只读显示：${recorded.error}` });
-          return [null];
-        }
-        if (cardIsInteractive(s.card)) interactiveIds.push(recorded.id);
-        return [recorded.id];
-      });
-      if (skippedDueToStop) {
-        const stopIssue = inlineCardStopIssue(stopReason);
-        if (stopIssue) issues.push(stopIssue);
+      const held = degradedCards(clean, stopReason);
+      if (!held.length) {
+        this.settleReplyCards(state, assistantId, itemId, clean, stopReason);
+        return;
       }
-      this.noteCardIssues(state, issues);
-      // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
-      if (interactiveIds.length) {
-        state.turnDispatched = true;
-        for (const id of interactiveIds) {
-          const record = this.store.card(id);
-          if (record) pushInteractiveCard({ push: this.runtime.push, store: this.store }, { assistantId, cardId: id, place: state.place, title: cardTitle(record.card) });
-        }
-      }
-      // pi 在 message_end 之后才把消息写进会话文件，等一拍再追加卡片记录的对应关系（要排在消息后面）并按条目发，内容和 id 才和刷新后一致
-      setTimeout(() => {
-        if (cards.some((id) => id !== null) && state.manager) {
-          state.manager.appendCustomEntry(ITEM_UPDATE_TYPE, { id: itemId, cards });
-          this.itemCache.delete(state.key);
-        }
-        this.emitSettledAssistant(assistantId, clean, itemId, state.place);
-      }, 0);
+      // 占位的卡片里有要用户操作的：这一轮已经交给用户了，收尾不推「做完了」
+      const heldCards = parseReply(clean).segments.filter((segment) => segment.type === "card").filter((_, index) => held.includes(index));
+      if (heldCards.some((segment) => segment.type === "card" && cardIsInteractive(segment.card))) state.turnDispatched = true;
+      setTimeout(() => this.emitSettledAssistant(assistantId, clean, itemId, state.place, held), 0);
+      void repairCards(this.runtime, assistantId, clean, held)
+        .catch(() => null)
+        .then((fixed) => {
+          if (state.disposed || this.disposed) return;
+          this.settleReplyCards(state, assistantId, itemId, fixed ?? clean, fixed ? "stop" : stopReason, clean);
+        });
     }
+  }
+
+  /**
+   * 一段回复里的卡片落定：要用户操作的建记录，写法问题记给模型下一轮看，记录 id 追加在会话里和这条回复对上。
+   * original 是重写卡片之前的原文：换过就把新正文一起记进条目更新，刷新后看到的也是修好的。
+   */
+  private settleReplyCards(state: RouterState, assistantId: string, itemId: string, text: string, stopReason: string | undefined, original?: string): void {
+    // 正文里写的卡片：要用户操作的那几张建记录，写法问题记给模型下一轮看；记录 id 追加在会话里，和这条回复对上
+    const parsed = parseReply(text);
+    const interactiveIds: string[] = [];
+    let skippedDueToStop = false;
+    let cardIndex = 0;
+    const issues = [...parsed.issues];
+    const cards = parsed.segments.flatMap((s) => {
+      if (s.type !== "card") return [];
+      const index = cardIndex;
+      cardIndex += 1;
+      if (!cardNeedsRecord(s.card)) return [null];
+      if (!cardSegmentCanActivate(s, stopReason)) {
+        if (isAbnormalStopReason(stopReason)) skippedDueToStop = true;
+        return [null];
+      }
+      const recorded = this.recordInlineCard(assistantId, state.place, s.card, { itemId, cardIndex: index, digest: s.digest });
+      if (!recorded.ok) {
+        issues.push({ severity: "error", code: "card_invalid", message: `卡片「${cardTitle(s.card) || "未命名"}」未通过校验，已按只读显示：${recorded.error}` });
+        return [null];
+      }
+      if (cardIsInteractive(s.card)) interactiveIds.push(recorded.id);
+      return [recorded.id];
+    });
+    if (skippedDueToStop) {
+      const stopIssue = inlineCardStopIssue(stopReason);
+      if (stopIssue) issues.push(stopIssue);
+    }
+    this.noteCardIssues(state, issues);
+    // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
+    if (interactiveIds.length) {
+      state.turnDispatched = true;
+      for (const id of interactiveIds) {
+        const record = this.store.card(id);
+        if (record) pushInteractiveCard({ push: this.runtime.push, store: this.store }, { assistantId, cardId: id, place: state.place, title: cardTitle(record.card) });
+      }
+    }
+    // pi 在 message_end 之后才把消息写进会话文件，等一拍再追加卡片记录的对应关系（要排在消息后面）并按条目发，内容和 id 才和刷新后一致
+    setTimeout(() => {
+      const rewritten = original !== undefined && text !== original;
+      if ((cards.some((id) => id !== null) || rewritten) && state.manager) {
+        state.manager.appendCustomEntry(ITEM_UPDATE_TYPE, { id: itemId, cards, ...(rewritten ? { text } : {}) });
+        this.itemCache.delete(state.key);
+      }
+      this.emitSettledAssistant(assistantId, text, itemId, state.place);
+    }, 0);
   }
 
   /** 一条系统提示：单聊进对话，群会话进群的时间线（发言人是这个成员）。 */
@@ -1981,10 +2006,10 @@ export class RouterManager {
     for (const label of calls.values()) await this.note(state, "info", t("「{tool}」执行失败", { tool: label }));
   }
 
-  private emitSettledAssistant(assistantId: string, text: string, expectedId?: string, place?: Place): void {
+  private emitSettledAssistant(assistantId: string, text: string, expectedId?: string, place?: Place, holdCards?: number[]): void {
     const list = this.tailCache(assistantId, place).items.filter((item) => item.kind === "assistant");
     const item = list.find((entry) => entry.id === expectedId) ?? list.filter((entry) => entry.text === text).pop();
-    if (item) this.emitItem(assistantId, item, place);
+    if (item) this.emitItem(assistantId, holdCards?.length && item.kind === "assistant" ? { ...item, holdCards } : item, place);
     this.syncSessionHead(assistantId, place);
     const state = this.routers.get(sessionKey(assistantId, place));
     if (state) this.touch(state);

@@ -34,6 +34,8 @@ export interface ImageUpdateData {
 export interface AssistantCardsUpdate {
   id: string;
   cards: (string | null)[];
+  /** 坏掉的卡片在后台重写过：换好之后的正文（会话里的原消息不动） */
+  text?: string;
 }
 
 export interface SessionHeadInfo {

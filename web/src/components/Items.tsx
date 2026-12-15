@@ -1356,13 +1356,13 @@ const ItemView = memo(function ItemView({
             <InlineCard
               key={`c${i}`}
               card={card.card}
-              recordId={item.cards?.[cardIndex] ?? null}
+              recordId={item.holdCards?.includes(cardIndex) ? null : item.cards?.[cardIndex] ?? null}
               itemId={item.id}
               cardIndex={cardIndex}
               digest={card.digest}
               closed={card.closed}
               interactionBroken={card.interactionBroken}
-              streaming={card.streaming}
+              streaming={card.streaming || Boolean(item.holdCards?.includes(cardIndex))}
             />
           ) : part.table ? (
             <div key={i} className="tablecard" data-part={i} ref={i === 0 ? bubble : undefined} style={i === swipePart ? swipeStyle : undefined}>

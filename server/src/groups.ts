@@ -31,6 +31,7 @@ import { extractMentions } from "../../shared/mention.ts";
 import { clearTodos, readTodos, todosBusy } from "./todos.ts";
 import { groupTodosPath } from "./config.ts";
 import { nowBlock } from "./now.ts";
+import { degradedCards, repairCards } from "./card-repair.ts";
 import { cardHistoryLine, cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, cardTitle, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, parseReply, prepareCardActions, recoverInlineCards, replyHistoryText, replyPlainText, validateCard } from "simple-intelligent-ui";
 import { checkAssistantModels } from "./models.ts";
 import type { EventText, NewItem, TurnOutcome } from "./router.ts";
@@ -1519,12 +1520,40 @@ export class GroupManager {
     const plain = replyPlainText(visible);
     turn.text = turn.text ? `${turn.text}\n${plain}` : plain;
     const itemId = id ?? this.nextId(gid);
+    // 有卡片坏到用户看得出来：先按「还在写」的样子占着位，后台让助手只重写这几张，写好原地换上再建记录
+    const held = degradedCards(visible, stopReason);
+    if (held.length) {
+      const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible }, itemId);
+      turn.lastId = item.id;
+      this.bus.emit({ type: "group-item", groupId: gid, item: { ...item, holdCards: held } as GroupItem });
+      this.publish(gid);
+      void repairCards(this.runtime, assistantId, visible, held)
+        .catch(() => null)
+        .then((fixed) => this.settleHeld(gid, assistantId, item, fixed ?? visible, fixed ? "stop" : stopReason));
+      const heldCards = parseReply(visible).segments.filter((segment) => segment.type === "card").filter((_, index) => held.includes(index));
+      return heldCards.some((segment) => segment.type === "card" && cardIsInteractive(segment.card));
+    }
     const { cards, interactive } = this.inlineCards(gid, assistantId, visible, itemId, stopReason);
     const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible, ...(cards.some((cid) => cid !== null) ? { cards } : {}) }, itemId);
     turn.lastId = item.id;
     this.bus.emit({ type: "group-item", groupId: gid, item });
     this.publish(gid);
     return interactive;
+  }
+
+  /** 占着位的那条回复重写完（或没修成）：同一个 id 再写一行，正文换成修好的，卡片照常建记录。 */
+  private settleHeld(gid: string, assistantId: string, item: GroupItem, text: string, stopReason?: string): void {
+    try {
+      this.group(gid);
+    } catch {
+      return;
+    }
+    const { cards } = this.inlineCards(gid, assistantId, text, item.id, stopReason);
+    const full = { ...item, text, ...(cards.some((cid) => cid !== null) ? { cards } : {}) } as GroupItem;
+    this.store.appendGroupItem(gid, full);
+    this.syncGroupHead(gid, full);
+    this.bus.emit({ type: "group-item", groupId: gid, item: full });
+    this.publish(gid);
   }
 
   /** 回复正文里的卡片：问题卡、快捷提问、活卡片都建记录（记下群 id，操作回到这个群）；只有问题卡/快捷提问算停下等用户。 */

@@ -5986,7 +5986,8 @@ button:not(:disabled):active {
 .providers-list > * + *::before { display: none; }
 .providers-list .note { margin-top: 0; }
 .provider-status-ok { color: var(--ok); font-size: var(--fs-sm); white-space: nowrap; }
-.provider-status-warn { color: var(--accent); font-size: var(--fs-sm); white-space: nowrap; }
+.provider-status-warn { color: var(--accent); font-size: var(--fs-sm); white-space: normal; overflow-wrap: anywhere; }
+.setting-row .provider-status-warn, .provider-heading .provider-status-warn { white-space: nowrap; }
 .provider-heading { display: flex; align-items: center; gap: var(--sp-6); margin: var(--sp-9) auto; }
 .provider-heading > .note { margin: 0; white-space: nowrap; }
 .provider-heading .rname { font-size: 18px; }

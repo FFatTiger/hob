@@ -23,7 +23,22 @@ import {
   type Provider,
 } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionFactory, Skill, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -38,6 +53,13 @@ import { repeatFailureGuard, type RepeatFailureLog } from "./tool-repeat.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
 import { isOAuthRefreshError, oauthReloginHint } from "./text.ts";
+import {
+  assertNotSymlink,
+  assertRegularFileOrMissing,
+  checkOAuthAdmission,
+  isCommandConfigString,
+  readRegularFileBounded,
+} from "./oauth-policy.ts";
 import { protectedFileTools } from "./write-protection.ts";
 
 export { bundledPluginEntry };
@@ -57,6 +79,8 @@ export interface PiHostOptions {
   configure?: (runtime: ModelRuntime) => Promise<void>;
   /** 引擎的重试预算：不给就是三次、间隔 2 秒起；测试把间隔调小，失败用例不用干等 */
   retry?: { maxRetries?: number; baseDelayMs?: number };
+  /** 显式开放白名单内的订阅 OAuth 服务商（默认关闭；google-ai-ultra 与 anthropic 永远阻断） */
+  allowedSubscriptionOAuth?: ReadonlySet<string>;
 }
 
 export interface OpenSessionOptions {
@@ -275,35 +299,107 @@ function turnProgressFactExtension(
   };
 }
 
+const MAX_AUTH_BYTES = 256 * 1024;
+
 /**
- * Hob 引擎专用 auth.json 存储（0600 原子写 + 进程内串行互斥）：
+ * Hob 引擎专用 auth.json 存储（0700 私有目录 + 0600 独占随机临时文件原子写 + 符号链接/非普通文件/损坏防护 + 进程内串行互斥）：
  * 与本机 pi 的 ~/.pi/agent/auth.json 隔离，支持 pi-ai OAuth 自动 refresh 写回。
  */
-class EngineAuthStore implements CredentialStore {
+export class EngineAuthStore implements CredentialStore {
   private chain: Promise<void> = Promise.resolve();
-  private seq = 0;
+  private closing = false;
 
-  constructor(readonly authPath: string) {}
+  constructor(
+    readonly authPath: string,
+    private readonly isOAuthAllowed: (providerId: string) => boolean = (providerId) =>
+      checkOAuthAdmission(providerId).allowed,
+  ) {}
+
+  private ensurePrivateDir(): string {
+    const dir = dirname(this.authPath);
+    assertNotSymlink(dir, "引擎目录");
+    try {
+      const st = lstatSync(dir);
+      if (!st.isDirectory()) {
+        throw new Error("引擎目录不是文件夹，已拒绝写入凭据。");
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      } else {
+        throw error;
+      }
+    }
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // Windows 等不支持 POSIX 权限的平台忽略
+    }
+    return dir;
+  }
 
   private readAllSync(): Record<string, Credential> {
-    if (!existsSync(this.authPath)) return {};
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(this.authPath, "utf8").replace(/^\uFEFF/, ""));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-      return parsed as Record<string, Credential>;
-    } catch {
-      return {};
+    assertNotSymlink(dirname(this.authPath), "引擎目录");
+    const result = readRegularFileBounded(this.authPath, MAX_AUTH_BYTES);
+    if (result.status === "missing") return {};
+    if (result.status === "error") {
+      throw new Error("凭据存储文件（auth.json）不可安全读取，已中止操作。");
     }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(result.content.replace(/^\uFEFF/, ""));
+    } catch {
+      throw new Error("凭据存储文件（auth.json）已损坏，已中止操作以防止覆盖现有凭据。");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("凭据存储文件（auth.json）格式无效，已中止操作以防止覆盖现有凭据。");
+    }
+    return parsed as Record<string, Credential>;
   }
 
   private writeAllSync(data: Record<string, Credential>): void {
-    mkdirSync(dirname(this.authPath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.authPath}.${process.pid}.${++this.seq}.tmp`;
+    const dir = this.ensurePrivateDir();
+    assertRegularFileOrMissing(this.authPath, "引擎凭据文件（auth.json）");
+    const tmp = join(dir, `.auth.${randomBytes(16).toString("hex")}.tmp`);
+    const payload = Buffer.from(`${JSON.stringify(data, null, 2)}\n`, "utf8");
+    const flags =
+      constants.O_WRONLY |
+      constants.O_CREAT |
+      constants.O_EXCL |
+      (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+    let fd: number | undefined;
     try {
-      writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-      chmodSync(tmp, 0o600);
+      fd = openSync(tmp, flags, 0o600);
+      let written = 0;
+      while (written < payload.length) {
+        written += writeSync(fd, payload, written, payload.length - written);
+      }
+      try {
+        fchmodSync(fd, 0o600);
+      } catch {
+        // ignore on non-POSIX filesystems
+      }
+      try {
+        fsyncSync(fd);
+      } catch {
+        // ignore fsync failure on virtual fs
+      }
+      closeSync(fd);
+      fd = undefined;
       renameSync(tmp, this.authPath);
+      try {
+        chmodSync(this.authPath, 0o600);
+      } catch {
+        // ignore on non-POSIX filesystems
+      }
     } catch (error) {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
       try {
         unlinkSync(tmp);
       } catch {
@@ -314,10 +410,14 @@ class EngineAuthStore implements CredentialStore {
   }
 
   private enqueue<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (this.closing) {
+      return Promise.reject(new Error("服务正在关闭，已停止写入凭据。"));
+    }
     signal?.throwIfAborted();
     const prev = this.chain;
     const op = (async () => {
       await prev.catch(() => {});
+      if (this.closing) throw new Error("服务正在关闭，已停止写入凭据。");
       signal?.throwIfAborted();
       return fn();
     })();
@@ -325,12 +425,69 @@ class EngineAuthStore implements CredentialStore {
     return op;
   }
 
+  private isCredentialUsable(providerId: string, cred: Credential | undefined): cred is Credential {
+    if (!cred || typeof cred !== "object") return false;
+    if (cred.type === "oauth") return this.isOAuthAllowed(providerId);
+    if (cred.type === "api_key") {
+      return typeof cred.key === "string" && cred.key.trim() !== "" && !isCommandConfigString(cred.key);
+    }
+    return false;
+  }
+
+  /** 校验 auth.json 当前是否可读且未损坏（批量导入预检使用）。 */
+  async verifyReadable(): Promise<void> {
+    await this.chain.catch(() => {});
+    this.readAllSync();
+  }
+
+  /** 停止接收新写入并等待所有进行中的持久化写盘完成。 */
+  async beginShutdownAndDrain(): Promise<void> {
+    this.closing = true;
+    await this.chain.catch(() => {});
+  }
+
+  /** 等待当前已入队的写入完成（不关闭后续写入）。 */
+  async drain(): Promise<void> {
+    await this.chain.catch(() => {});
+  }
+
+  /** 原始读取（不做准入过滤，仅供受控回滚快照使用）。 */
+  async readRaw(providerId: string): Promise<Credential | undefined> {
+    await this.chain.catch(() => {});
+    const cred = this.readAllSync()[providerId];
+    return cred ? structuredClone(cred) : undefined;
+  }
+
+  /** 仅在当前存储仍等于预期写入值时回滚到 previous，避免覆盖并发轮换出的新 OAuth 令牌。 */
+  async restoreIfUnchanged(
+    providerId: string,
+    expectedCurrent: Credential | undefined,
+    previous: Credential | undefined,
+  ): Promise<boolean> {
+    return this.enqueue(async () => {
+      const all = this.readAllSync();
+      const actual = all[providerId];
+      if (JSON.stringify(actual) !== JSON.stringify(expectedCurrent)) {
+        return false;
+      }
+      if (previous === undefined) {
+        if (!(providerId in all)) return true;
+        delete all[providerId];
+      } else {
+        all[providerId] = structuredClone(previous);
+      }
+      this.writeAllSync(all);
+      return true;
+    });
+  }
+
   async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
     options?.signal?.throwIfAborted();
     await this.chain.catch(() => {});
     options?.signal?.throwIfAborted();
     const cred = this.readAllSync()[providerId];
-    return cred ? structuredClone(cred) : undefined;
+    if (!this.isCredentialUsable(providerId, cred)) return undefined;
+    return structuredClone(cred);
   }
 
   async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
@@ -338,7 +495,7 @@ class EngineAuthStore implements CredentialStore {
     await this.chain.catch(() => {});
     options?.signal?.throwIfAborted();
     return Object.entries(this.readAllSync())
-      .filter(([, cred]) => cred && typeof cred === "object" && (cred.type === "oauth" || cred.type === "api_key"))
+      .filter(([providerId, cred]) => this.isCredentialUsable(providerId, cred))
       .map(([providerId, cred]) => ({ providerId, type: cred.type }));
   }
 
@@ -349,9 +506,16 @@ class EngineAuthStore implements CredentialStore {
   ): Promise<Credential | undefined> {
     return this.enqueue(async () => {
       const all = this.readAllSync();
-      const current = all[providerId] ? structuredClone(all[providerId]) : undefined;
+      const rawCurrent = all[providerId];
+      const current = this.isCredentialUsable(providerId, rawCurrent) ? structuredClone(rawCurrent) : undefined;
       const next = await fn(current);
       if (next === undefined) return current;
+      if (next.type === "oauth" && !this.isOAuthAllowed(providerId)) {
+        throw new Error(`服务商「${providerId}」的 OAuth 凭据未在允许名单内，已拒绝写入。`);
+      }
+      if (next.type === "api_key" && isCommandConfigString(next.key)) {
+        throw new Error("不支持命令型 API Key 配置。");
+      }
       const cloned = structuredClone(next);
       all[providerId] = cloned;
       this.writeAllSync(all);
@@ -361,7 +525,8 @@ class EngineAuthStore implements CredentialStore {
 
   async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
     await this.enqueue(async () => {
-      if (!existsSync(this.authPath)) return;
+      const result = readRegularFileBounded(this.authPath, MAX_AUTH_BYTES);
+      if (result.status === "missing") return;
       const all = this.readAllSync();
       if (!(providerId in all)) return;
       delete all[providerId];
@@ -424,13 +589,38 @@ export class PiHost {
     this.memory = options.memory ?? memoryRegistry;
     this.modelsPath = options.modelsPath ?? join(this.engineDir, "models.json");
     this.authPath = join(this.engineDir, "auth.json");
-    this.authStore = new EngineAuthStore(this.authPath);
+    this.authStore = new EngineAuthStore(this.authPath, (providerId) =>
+      checkOAuthAdmission(providerId, { allowedSubscriptionOAuth: options.allowedSubscriptionOAuth }).allowed,
+    );
     this.configure = options.configure;
   }
 
-  /** 读取 Hob 引擎 auth.json 中保存的凭据（不存在时不主动建文件）。 */
+  get allowedSubscriptionOAuth(): ReadonlySet<string> | undefined {
+    return this.options.allowedSubscriptionOAuth;
+  }
+
+  /** 校验引擎 auth.json 可安全读取（用于导入预检）。 */
+  async verifyAuthStoreReadable(): Promise<void> {
+    await this.authStore.verifyReadable();
+  }
+
+  /** 读取 Hob 引擎 auth.json 中保存的凭据（不存在时不主动建文件；未准入 OAuth 不返回）。 */
   async readStoredCredential(providerId: string): Promise<Credential | undefined> {
     return this.authStore.read(providerId);
+  }
+
+  /** 读取 Hob 引擎 auth.json 中的原始条目（仅供事务回滚快照使用）。 */
+  async readRawStoredCredential(providerId: string): Promise<Credential | undefined> {
+    return this.authStore.readRaw(providerId);
+  }
+
+  /** 仅在未被并发轮换覆盖时恢复某个服务商的 auth.json 条目。 */
+  async restoreStoredCredentialIfUnchanged(
+    providerId: string,
+    expectedCurrent: Credential | undefined,
+    previous: Credential | undefined,
+  ): Promise<boolean> {
+    return this.authStore.restoreIfUnchanged(providerId, expectedCurrent, previous);
   }
 
   /** 将 OAuth 凭据原样写入 Hob 引擎 auth.json（原子写入并强制 0600 权限）。 */
@@ -443,11 +633,11 @@ export class PiHost {
     await this.authStore.delete(providerId);
   }
 
-  /** 等待正在进行的 OAuth 刷新写盘完成，避免退出时丢失轮换后的 refresh token。 */
+  /** 停止接收新凭据写入并等待所有进行中的 OAuth 刷新与持久化写盘完成，避免退出时丢失轮换后的 refresh token。 */
   async settleCredentialWrites(): Promise<void> {
-    if (!this.runtimePromise) return;
-    const runtime = await this.runtimePromise.catch(() => undefined);
+    const runtime = this.runtimePromise ? await this.runtimePromise.catch(() => undefined) : undefined;
     await runtime?.settleCredentialWrites();
+    await this.authStore.beginShutdownAndDrain();
   }
 
   private wrapOAuthRefreshObserver(
@@ -520,12 +710,32 @@ export class PiHost {
 
   runtime(): Promise<ModelRuntime> {
     this.runtimePromise ??= (async () => {
+      assertNotSymlink(this.engineDir, "引擎目录");
       mkdirSync(this.engineDir, { recursive: true, mode: 0o700 });
+      try {
+        chmodSync(this.engineDir, 0o700);
+      } catch {
+        // ignore on non-POSIX filesystems
+      }
       const runtime = await ModelRuntime.create({
         credentials: this.authStore,
         modelsPath: this.modelsPath,
         allowModelNetwork: false,
       });
+      // 串行化所有 runtime.refresh()（含 registerProvider/unregisterProvider 内部触发的后台刷新），
+      // 防止并发重读 models.json / rebuildProviders 造成 modelOverrides 短暂回滚，并默认显式禁用后台目录联网。
+      let refreshChain: Promise<void> = Promise.resolve();
+      const baseRefresh = runtime.refresh.bind(runtime);
+      runtime.refresh = ((refreshOptions = {}) => {
+        const safeOptions = {
+          ...refreshOptions,
+          allowNetwork: refreshOptions.allowNetwork ?? false,
+        };
+        const prev = refreshChain;
+        const run = prev.catch(() => undefined).then(() => baseRefresh(safeOptions));
+        refreshChain = run.then(() => undefined, () => undefined);
+        return run;
+      }) as ModelRuntime["refresh"];
       for (const provider of this.options.nativeProviders ?? []) runtime.registerNativeProvider(provider);
       await this.configure?.(runtime);
       const baseStreamSimple = runtime.streamSimple.bind(runtime);
@@ -540,7 +750,9 @@ export class PiHost {
     const status = config?.enabled ? await claudeStatus(home, config.executable || undefined) : undefined;
     if (!config?.enabled || !status?.found || !status.loggedIn || !status.executable) {
       this.claudeFactory = undefined;
-      runtime.unregisterProvider("claude-bridge");
+      if (runtime.getRegisteredProviderConfig("claude-bridge") || runtime.getRegisteredNativeProvider("claude-bridge")) {
+        runtime.unregisterProvider("claude-bridge");
+      }
       return;
     }
     mkdirSync(this.engineDir, { recursive: true });

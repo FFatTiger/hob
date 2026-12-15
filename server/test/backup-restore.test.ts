@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -496,5 +496,118 @@ describe("hob restore CLI", () => {
         { log: () => undefined },
       ),
     ).rejects.toThrow(/用户名或密码不对/);
+  });
+
+  it("Blocker 9：未加密备份默认排除导入凭据；加密备份恢复后强制收紧权限、拒绝符号链接并清洗未准入 OAuth 与命令型配置", async () => {
+    const root = makeTmp();
+    const { home } = buildSampleHome(root);
+    const outDir = join(root, "backups");
+    const engineDir = join(home, "system", "engine");
+    mkdirSync(engineDir, { recursive: true, mode: 0o755 });
+    chmodSync(engineDir, 0o755);
+    const future = Date.now() + 3600_000;
+
+    writeFileSync(
+      join(engineDir, "auth.json"),
+      JSON.stringify({
+        "google-ai-ultra": { type: "oauth", access: "ultra-secret", refresh: "r", expires: future },
+        anthropic: { type: "oauth", access: "ant-sub-secret", refresh: "r", expires: future },
+        "openai-codex": { type: "oauth", access: "codex-sub-secret", refresh: "r", expires: future },
+        openrouter: { type: "oauth", access: "or-allowed-secret", refresh: "", expires: Number.MAX_SAFE_INTEGER },
+        "bad-cmd": { type: "api_key", key: "!cat /etc/passwd" },
+      }),
+      { mode: 0o644 },
+    );
+    chmodSync(join(engineDir, "auth.json"), 0o644);
+    writeFileSync(
+      join(home, "system", "secrets.json"),
+      JSON.stringify({
+        "provider:good": "sk-good-key",
+        "provider:cmd": "!echo pwned",
+        "provider-headers:good": JSON.stringify({ "x-ok": "val", "x-cmd": "!whoami" }),
+      }),
+      { mode: 0o644 },
+    );
+    chmodSync(join(home, "system", "secrets.json"), 0o644);
+
+    // 1. 未加密备份默认排除 system/engine/auth.json 与 system/secrets.json
+    const unenc = await writeBackupArchive({
+      home,
+      outputDir: outDir,
+      encrypt: false,
+      includeAssistantWork: false,
+      hobVersion: "1.24.1",
+    });
+    expect(unenc.manifest.credentialsExcluded).toBe(true);
+    const unencExtract = join(root, "unenc-extracted");
+    await stageRestoreFromArchive({
+      home: unencExtract,
+      archivePath: unenc.archivePath,
+      archiveName: unenc.archiveName,
+      categories: ["settings"],
+      currentVersion: "1.24.1",
+    });
+    expect(existsSync(join(unencExtract, ".restore-pending", "data", "home", "system", "engine", "auth.json"))).toBe(false);
+    expect(existsSync(join(unencExtract, ".restore-pending", "data", "home", "system", "secrets.json"))).toBe(false);
+
+    // 2. 加密备份包含凭据；恢复后重新校验权限（0700/0600）、准入名单与命令型配置
+    const enc = await writeBackupArchive({
+      home,
+      outputDir: outDir,
+      encrypt: true,
+      password: "strong-password",
+      includeAssistantWork: false,
+      hobVersion: "1.24.1",
+    });
+    expect(enc.manifest.credentialsExcluded).toBeUndefined();
+
+    const restoredHome = join(root, "restored-home");
+    mkdirSync(restoredHome, { recursive: true });
+    await stageRestoreFromArchive({
+      home: restoredHome,
+      archivePath: enc.archivePath,
+      archiveName: enc.archiveName,
+      password: "strong-password",
+      categories: ["settings"],
+      currentVersion: "1.24.1",
+    });
+    applyPendingRestore(restoredHome);
+
+    const rEngine = join(restoredHome, "system", "engine");
+    const rAuth = join(rEngine, "auth.json");
+    const rSecrets = join(restoredHome, "system", "secrets.json");
+    expect(statSync(rEngine).mode & 0o777).toBe(0o700);
+    expect(statSync(rAuth).mode & 0o777).toBe(0o600);
+    expect(statSync(rSecrets).mode & 0o777).toBe(0o600);
+
+    const restoredAuth = JSON.parse(readFileSync(rAuth, "utf8")) as Record<string, unknown>;
+    expect(restoredAuth["google-ai-ultra"]).toBeUndefined();
+    expect(restoredAuth.anthropic).toBeUndefined();
+    expect(restoredAuth["openai-codex"]).toBeUndefined();
+    expect(restoredAuth["bad-cmd"]).toBeUndefined();
+    expect(restoredAuth.openrouter).toMatchObject({ type: "oauth", access: "or-allowed-secret" });
+
+    const restoredSecrets = JSON.parse(readFileSync(rSecrets, "utf8")) as Record<string, string>;
+    expect(restoredSecrets["provider:good"]).toBe("sk-good-key");
+    expect(restoredSecrets["provider:cmd"]).toBeUndefined();
+    expect(JSON.parse(restoredSecrets["provider-headers:good"]!)).toEqual({ "x-ok": "val" });
+
+    // 3. 恢复目标或暂存区里存在敏感符号链接时拒绝恢复
+    const symlinkHome = join(root, "symlink-home");
+    mkdirSync(symlinkHome, { recursive: true });
+    await stageRestoreFromArchive({
+      home: symlinkHome,
+      archivePath: enc.archivePath,
+      archiveName: enc.archiveName,
+      password: "strong-password",
+      categories: ["settings"],
+      currentVersion: "1.24.1",
+    });
+    const stagedAuth = join(symlinkHome, ".restore-pending", "data", "home", "system", "engine", "auth.json");
+    const externalFile = join(root, "outside.json");
+    writeFileSync(externalFile, "{}");
+    rmSync(stagedAuth);
+    symlinkSync(externalFile, stagedAuth);
+    expect(() => applyPendingRestore(symlinkHome)).toThrow(/符号链接/);
   });
 });

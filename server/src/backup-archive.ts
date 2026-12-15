@@ -49,11 +49,24 @@ export interface CreateBackupStreamOptions {
   categories?: BackupCategory[];
   includeAssistantWork: boolean;
   includeJobWork?: boolean;
+  /** 未加密备份是否包含导入凭据（默认 false：排除 system/engine/auth.json 与 system/secrets.json）。 */
+  includeCredentialsInUnencryptedBackup?: boolean;
   excludeDirs?: string[];
   env?: NodeJS.ProcessEnv;
   hobVersion?: string;
   createdAt?: Date;
   preRestore?: boolean;
+}
+
+/** 含导入凭据与密钥的敏感文件：未加密备份默认不打包。 */
+export function isUnencryptedExcludedCredentialPath(relPosix: string): boolean {
+  return (
+    relPosix === "system/engine/auth.json" ||
+    relPosix.startsWith("system/engine/auth.json.") ||
+    relPosix.startsWith("system/engine/.auth.") ||
+    relPosix === "system/secrets.json" ||
+    relPosix.startsWith("system/secrets.json.")
+  );
 }
 
 export interface BackupStreamHandle {
@@ -125,7 +138,9 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
     });
   });
 
+  const excludeUnencryptedCredentials = !options.encrypt && !options.includeCredentialsInUnencryptedBackup;
   const shouldKeepHomeFile = (relPosix: string): boolean => {
+    if (excludeUnencryptedCredentials && isUnencryptedExcludedCredentialPath(relPosix)) return false;
     if (isJobWorkSubpath(relPosix)) return includeJobWork;
     if (isAssistantWorkSubpath(relPosix)) return options.includeAssistantWork;
     const cat = categoryForHomePath(relPosix);
@@ -291,6 +306,7 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
     rawBytes: homeRawBytes + appRawBytes,
     includeAssistantWork: options.includeAssistantWork,
     ...(includeJobWork ? { includeJobWork: true } : {}),
+    ...(excludeUnencryptedCredentials ? { credentialsExcluded: true } : {}),
     apps: manifestApps,
     ...(manifestDeliverables.length ? { deliverables: manifestDeliverables } : {}),
   };

@@ -617,15 +617,28 @@ export interface CustomProviderSettings {
 
 export type ProviderSettings = BuiltinProviderSettings | CustomProviderSettings;
 
+/** OAuth 状态错误码（供前端按语言本地化展示）。 */
+export type ProviderOAuthErrorCode =
+  | "refresh_failed"
+  | "expired_no_refresh"
+  | "expiring_soon_no_refresh"
+  | "blocked_provider";
+
 /** 服务商的 OAuth 凭据状态（不含令牌明文，只展示登录状态与过期时间）。 */
 export interface ProviderOAuthStatus {
   loggedIn: boolean;
   /** 过期时间（ISO 8601）；无固定过期时间时省略 */
   expiresAt?: Iso;
-  /** 当前是否已过期 */
+  /** 最早不可用时间（ISO 8601）：不可自动刷新凭据对齐 SDK 5 分钟刷新阈值 */
+  usableUntil?: Iso;
+  /** 当前是否已过期 / 进入不可刷新失效窗口 */
   expired: boolean;
+  /** 服务端判定的真实自动刷新能力（纯自定义或无 refresh token 为 false） */
+  canRefresh?: boolean;
   /** 最近一次自动刷新失败（需要重新登录并重新导入） */
   refreshFailed?: boolean;
+  /** 结构化错误码（不含令牌明文） */
+  errorCode?: ProviderOAuthErrorCode;
   /** 最近一次刷新失败的提示（不含令牌明文） */
   error?: string;
 }
@@ -693,6 +706,8 @@ export interface ProvidersView {
   settings: SettingsFile;
   /** 每个已配置服务商的模型和思考档，键是服务商 id；服务商详情里列模型、编辑思考档 */
   models: Record<string, ModelThinkingView[]>;
+  /** 本次批量导入的逐项结果（仅 POST /api/providers/import 返回） */
+  importResults?: ProviderImportResultItem[];
 }
 
 /** PUT /api/models/thinking：存一个模型的自定义思考档。 */
@@ -716,19 +731,59 @@ export interface DiscoveredModels {
 /** 导入时 Key / 凭据怎么来：字面值 / 环境变量 / 命令（不执行）/ OAuth 登录 / 没有。 */
 export type ProviderImportKey = "literal" | "env" | "command" | "oauth" | "none";
 
+/** 导入条目的结构化说明码（前端可按语言渲染）。 */
+export type ProviderImportNoteCode =
+  | "command_key"
+  | "env_consent_required"
+  | "env_not_allowed"
+  | "oauth_blocked_subscription"
+  | "oauth_subscription_disabled"
+  | "oauth_unsupported_builtin"
+  | "oauth_invalid"
+  | "oauth_expired_no_refresh"
+  | "oauth_custom_no_refresh"
+  | "oauth_rotation"
+  | "oauth_expired_rotation"
+  | "oauth_static_copy"
+  | "id_conflict_builtin"
+  | "id_conflict_plugin"
+  | "invalid_id"
+  | "missing_api"
+  | "missing_base_url"
+  | "invalid_base_url"
+  | "cross_origin_model_url"
+  | "missing_models"
+  | "unsupported_credential_type";
+
 /** GET /api/providers/import：本机配置里能导入的一个服务商（不带 Key/令牌明文）。 */
 export interface ProviderImportItem {
   id: string;
   kind: "custom" | "builtin";
   api?: ProviderApi;
   baseUrl?: string;
+  /** 规范化目标源（scheme + host + port），用于覆盖前核对接收方 */
+  targetOrigin?: string;
   models: number;
   key: ProviderImportKey;
+  /** 引用的环境变量名（预览仅返回引用名，不读取宿主 process.env） */
+  envVars?: string[];
+  /** 在独立白名单内、允许逐项同意读取的环境变量名 */
+  allowedEnvVars?: string[];
   /** OAuth 条目的登录状态与过期时间（不含令牌明文） */
   oauth?: ProviderOAuthStatus;
   exists: boolean; // 已经配置过，导入会覆盖
   selectable: boolean; // 不可选时 note 写原因
+  noteCode?: ProviderImportNoteCode;
   note?: string;
+}
+
+/** POST /api/providers/import：逐项导入结果。 */
+export interface ProviderImportResultItem {
+  id: string;
+  ok: boolean;
+  status: "imported" | "skipped" | "failed";
+  targetOrigin?: string;
+  error?: string;
 }
 
 /** GET /api/providers/import：本机能导入的服务商 + 来源目录（界面显示用）。 */
@@ -2928,6 +2983,8 @@ export interface BackupManifest {
   rawBytes: number;
   includeAssistantWork: boolean;
   includeJobWork?: boolean;
+  /** 未加密备份默认排除导入凭据（system/engine/auth.json 与 system/secrets.json） */
+  credentialsExcluded?: boolean;
   apps: BackupAppManifestEntry[];
   deliverables?: BackupDeliverableEntry[];
 }

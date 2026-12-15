@@ -38,7 +38,7 @@ import type { EventText, NewItem, TurnOutcome } from "./router.ts";
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { CWD_IMMUTABLE, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, topicCwdLockedByGroup, validateWorkspaceCwd } from "./workspace.ts";
-import { groupNodeOf, lockedByParent, resolveCwd } from "./ownership.ts";
+import { groupNodeOf, lockedByParent, resolveCwd, resolveReplyMode } from "./ownership.ts";
 
 /** 一条用户消息引出的助手回合上限：挡来回 @ 的死循环，不是限制正常协作。 */
 export const MAX_WAVE_TURNS = 20;
@@ -824,7 +824,7 @@ export class GroupManager {
     if (group.closedAt) throw new Error(TOPIC_CLOSED);
     const explicit = this.explicitTargetsOf(group, body.text, body.quote);
     const targets = explicit.length ? explicit : [group.ownerId];
-    const allReply = !explicit.length && group.replyMode === "all";
+    const allReply = !explicit.length && resolveReplyMode(groupNodeOf(group), this.store).value === "all";
     const recipients = allReply ? group.members : targets;
     for (const id of recipients) this.runtime.router.cancelPendingResume(id, { groupId: gid });
     // 被用户重新叫到的成员可以按新消息继续处理；其他成员仍在等自己问题卡的答复。
@@ -959,7 +959,7 @@ export class GroupManager {
     if (wave.pending > 0) return;
     if (!wave.stopped && wave.allReply && (this.epochs.get(gid) ?? 0) === wave.allReply.epoch) {
       const group = this.store.group(gid);
-      if (group && group.replyMode === "all") {
+      if (group && resolveReplyMode(groupNodeOf(group), this.store).value === "all") {
         const nextMember = group.members.find((id) => !wave.allReply!.participated.has(id));
         if (nextMember) {
           void this.schedule(gid, nextMember, wave, wave.allReply.triggerId, undefined, false, true);

@@ -1,4 +1,5 @@
-// 话题配置覆盖层：群话题和助手话题共用一套规则合成、配置叠加与恢复跟随逻辑。
+// 话题配置覆盖层：群话题和助手话题共用一套规则合成（归属树里的「合并」类：own / changed / hidden）、
+// 视图叠加与覆盖写入逻辑。继承/锁住类属性（模型、工作目录、回应方式）的生效解析由 ownership.ts 负责。
 import type {
   EffectiveRule,
   GroupReplyMode,
@@ -9,6 +10,7 @@ import type {
 } from "../../shared/types.ts";
 import { readGroupMemberModel } from "../../shared/group-models.ts";
 import { newId } from "./ids.ts";
+import { resolveChain } from "./ownership.ts";
 
 /** 适配器：由群话题或助手话题提供读写上级规则和覆盖层的方法。 */
 export interface TopicConfigHost {
@@ -184,7 +186,11 @@ export function layerOverrides<T extends LayerableConfig>(parent: T, overrides: 
   }
   const hasMemberModels = Object.keys(memberModels).length > 0;
 
-  const replyMode = overrides.replyMode ?? parent.replyMode;
+  const replyMode = resolveChain<GroupReplyMode | undefined, "topic" | "group">(
+    ["topic", "group"],
+    (layer) => (layer === "topic" ? overrides.replyMode : parent.replyMode),
+    { fallback: { value: undefined, source: "group" } },
+  ).value;
 
   const out: LayerableConfig = { ...parent };
   if (hasModels) out.models = models;

@@ -19,7 +19,7 @@ import { listAssistantSkills } from "./assistant-skills.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId } from "./place.ts";
-import { groupNodeOf, resolveCwd } from "./ownership.ts";
+import { groupNodeOf, resolveCwd, resolveReplyMode } from "./ownership.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { Store } from "./store.ts";
 import { clampDuty } from "./text.ts";
@@ -616,7 +616,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         if (params.replyMode !== undefined) {
           const mode = typeof params.replyMode === "string" ? params.replyMode.trim() : params.replyMode;
           if (mode !== "owner" && mode !== "all") return fail(`回应方式只能填 owner 或 all，收到「${String(params.replyMode)}」`);
-          if (mode !== (group.replyMode ?? "owner")) { patch.replyMode = mode; changes.push("回应方式"); }
+          if (mode !== resolveReplyMode(groupNodeOf(group), store).value) { patch.replyMode = mode; changes.push("回应方式"); }
         }
         if (!changes.length) return fail("没有要改的项：至少填一项和现在不一样的。");
         let next: Group;

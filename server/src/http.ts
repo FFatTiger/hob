@@ -83,7 +83,7 @@ import { imageConfigured, imageKey } from "./image.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { embeddingKey } from "./embedding.ts";
 import { groupDefaultModelPick, groupModelPick } from "./models.ts";
-import { groupNodeOf, resolveCwd } from "./ownership.ts";
+import { groupNodeOf, resolveCwd, resolveReplyMode } from "./ownership.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { verifyPassword } from "./password.ts";
 import { forwardedPrefix, requestOrigin } from "./apps.ts";
@@ -2669,9 +2669,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return [[id, groupModelPick(assistant, parent, runtime.models, settings, overrides)]];
     }));
     const hiddenRules = isTopic ? topicHiddenRules(store.groupParentRules(parent.id), store.groupRuleOverrides(selected.id)) : [];
+    const resolvedReplyMode = resolveReplyMode(groupNodeOf(selected), store);
     const replyMode = {
-      value: selected.replyMode ?? ("owner" as const),
-      source: isTopic && selected.overrides?.replyMode !== undefined ? ("topic" as const) : ("group" as const),
+      value: resolvedReplyMode.value,
+      source:
+        resolvedReplyMode.source !== "global" &&
+        resolvedReplyMode.source !== "default" &&
+        resolvedReplyMode.source.kind === "groupTopic"
+          ? ("topic" as const)
+          : ("group" as const),
     };
     const defaultModel = groupDefaultModelPick(parent, overrides, runtime.models, settings);
     return c.json({

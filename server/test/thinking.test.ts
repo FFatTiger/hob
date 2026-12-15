@@ -59,6 +59,9 @@ describe("思考档：默认规则", () => {
     const plan = thinkingPlan("gemini-4-pro", true, undefined, "google-generative-ai");
     expect(plan.levels).toContain("max");
     expect(plan.map).toEqual({ xhigh: "high", max: "high" });
+    const ultra = thinkingPlan("gemini-4-neon", true, undefined, "google-interactions");
+    expect(ultra.levels).toContain("max");
+    expect(ultra.map).toEqual({ xhigh: "high", max: "high" });
   });
 
   it("GET /api/models 用 Hob 的规则算档，引擎注册表里自带的映射不用", async () => {

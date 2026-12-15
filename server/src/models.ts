@@ -29,6 +29,17 @@ import {
   thinkingPlan,
 } from "../../shared/thinking.ts";
 import type { PiHost } from "./pi.ts";
+import {
+  chainOf,
+  nodeOf,
+  parentOf,
+  resolveChain,
+  type ChainNode,
+  type GroupNode,
+  type GroupTopicNode,
+  type OwnerNode,
+  type ValueSource,
+} from "./ownership.ts";
 
 // 思考档的规则（档位、默认范围、默认字符、规整）在 shared/thinking.ts：前后端和假后端共用一份。
 export { THINKING_LEVELS, isThinkingLevel };
@@ -148,6 +159,22 @@ export function nameOf(ref: string, catalog: ModelCatalog): string {
   return catalog.find(ref)?.name ?? ref;
 }
 
+function groupOwnershipChain(group: Group | undefined, isTopic: boolean): (GroupNode | GroupTopicNode)[] {
+  const groupId = group?.parentId ?? group?.id ?? "__group__";
+  if (!isTopic) {
+    const node: GroupNode = { kind: "group", groupId };
+    return chainOf(node, { group: () => undefined }).filter(
+      (entry): entry is GroupNode | GroupTopicNode => entry !== "global" && (entry.kind === "group" || entry.kind === "groupTopic"),
+    );
+  }
+  const topicId = group?.parentId ? group.id : `${groupId}:topic`;
+  const topicStub = { id: topicId, parentId: groupId } as Group;
+  const node: GroupTopicNode = { kind: "groupTopic", topicId };
+  return chainOf(node, { group: (id) => (id === topicId ? topicStub : undefined) }).filter(
+    (entry): entry is GroupNode | GroupTopicNode => entry !== "global" && (entry.kind === "group" || entry.kind === "groupTopic"),
+  );
+}
+
 export function groupModelPick(
   assistant: Assistant,
   group: Group | undefined,
@@ -157,41 +184,57 @@ export function groupModelPick(
 ): GroupMemberModel {
   const ov = overrides ?? group?.overrides;
   const isTopic = Boolean(group?.parentId || overrides !== undefined);
-  type Candidate = readonly [GroupMemberModel["source"], ModelPick | undefined];
-  const candidates: readonly Candidate[] = [
-    ...(isTopic ? ([["topicMember", readGroupMemberModel(ov?.memberModels?.[assistant.id])]] as const) : []),
-    ["member", readGroupMemberModel(group?.memberModels?.[assistant.id])],
-    ...(isTopic ? ([["topic", readGroupDefaultModel(ov?.models)]] as const) : []),
-    ["group", readGroupDefaultModel(group?.models)],
-    ["assistant", assistant.models?.conversation],
-    ["global", settings.conversation],
+  const groupChain = groupOwnershipChain(group, isTopic);
+  const assistantChain = chainOf({ kind: "assistant", assistantId: assistant.id }, { group: () => undefined });
+
+  const entries: readonly GroupMemberModel["source"][] = [
+    ...groupChain.map((node): GroupMemberModel["source"] => (node.kind === "groupTopic" ? "topicMember" : "member")),
+    ...groupChain.map((node): GroupMemberModel["source"] => (node.kind === "groupTopic" ? "topic" : "group")),
+    ...assistantChain.map((entry): GroupMemberModel["source"] => (entry === "global" ? "global" : "assistant")),
   ];
   const allowed = allowedRefs(settings.roster, assistant);
+  const isUsable = (pick: ModelPick | undefined): ModelPick | undefined =>
+    pick && catalog.find(pick.ref) && allowed.includes(pick.ref) ? pick : undefined;
 
-  const choose = (start: number): { source: GroupMemberModel["source"]; pick: ModelPick } => {
-    const found = candidates
-      .slice(start)
-      .find(
-        ([, pick]) =>
-          pick &&
-          catalog.find(pick.ref) &&
-          allowed.includes(pick.ref),
-      );
-    const source = found?.[0] ?? "global";
-    let pick = found?.[1] ?? settings.conversation;
-    try {
-      const effective = { ...assistant, models: { ...assistant.models, work: pick } };
-      pick = jobModel({ settings, assistant: effective, catalog }).model;
-    } catch { /* 没有可用模型时保留设置里的值供界面显示 */ }
-    return { source, pick };
-  };
-  const chosen = choose(0);
-  const inherited = choose(1);
+  const resolved = resolveChain<ModelPick, GroupMemberModel["source"]>(
+    entries,
+    (source) => {
+      switch (source) {
+        case "topicMember":
+          return isUsable(readGroupMemberModel(ov?.memberModels?.[assistant.id]));
+        case "member":
+          return isUsable(readGroupMemberModel(group?.memberModels?.[assistant.id]));
+        case "topic":
+          return isUsable(readGroupDefaultModel(ov?.models));
+        case "group":
+          return isUsable(readGroupDefaultModel(group?.models));
+        case "assistant":
+          return isUsable(assistant.models?.conversation);
+        case "global":
+          return isUsable(settings.conversation);
+      }
+    },
+    {
+      fallback: { value: settings.conversation, source: "global" },
+      transform: (pick) => {
+        try {
+          const effective = { ...assistant, models: { ...assistant.models, work: pick } };
+          return jobModel({ settings, assistant: effective, catalog }).model;
+        } catch {
+          /* 没有可用模型时保留设置里的值供界面显示 */
+          return pick;
+        }
+      },
+      skipForInherited: 1,
+    },
+  );
+  const inherited = resolved.inherited!;
   return {
-    ...chosen,
+    source: resolved.source,
+    pick: resolved.value,
     inherited: {
       source: (inherited.source === "topicMember" ? "global" : inherited.source) as InheritedGroupModel["source"],
-      pick: inherited.pick,
+      pick: inherited.value,
     },
   };
 }
@@ -205,22 +248,40 @@ export function groupDefaultModelPick(
 ): GroupDefaultModel {
   const ov = overrides ?? group.overrides;
   const isTopic = Boolean(group.parentId || overrides !== undefined);
+  const groupChain = groupOwnershipChain(group, isTopic);
   const fit = (raw: ModelPick | undefined): ModelPick | undefined => {
     if (!raw) return undefined;
     const info = catalog.find(raw.ref);
     if (!info) return undefined;
     return { ref: raw.ref, thinking: fitThinking(thinkingLevelsOf(info), raw.thinking) };
   };
-  const groupPick = fit(readGroupDefaultModel(group.models));
-  const topicPick = isTopic ? fit(readGroupDefaultModel(ov?.models)) : undefined;
-  if (topicPick) {
-    return {
-      source: "topic",
-      pick: topicPick,
-      ...(groupPick ? { inherited: { source: "group", pick: groupPick } } : {}),
-    };
+  const resolved = resolveChain<ModelPick | undefined, ValueSource>(
+    groupChain,
+    (entry) => {
+      if (entry === "global" || entry === "default") return undefined;
+      if (entry.kind === "groupTopic") return fit(readGroupDefaultModel(ov?.models));
+      if (entry.kind === "group") return fit(readGroupDefaultModel(group.models));
+      return undefined;
+    },
+    { fallback: { value: undefined, source: "default" }, skipForInherited: 1 },
+  );
+  if (resolved.value && resolved.source !== "global" && resolved.source !== "default") {
+    if (resolved.source.kind === "groupTopic") {
+      const inheritedPick =
+        resolved.inherited?.value &&
+        resolved.inherited.source !== "global" &&
+        resolved.inherited.source !== "default" &&
+        resolved.inherited.source.kind === "group"
+          ? resolved.inherited.value
+          : undefined;
+      return {
+        source: "topic",
+        pick: resolved.value,
+        ...(inheritedPick ? { inherited: { source: "group", pick: inheritedPick } } : {}),
+      };
+    }
+    return { source: "group", pick: resolved.value };
   }
-  if (groupPick) return { source: "group", pick: groupPick };
   return { source: "eachMember" };
 }
 
@@ -247,39 +308,47 @@ export function assistantTopicModelPick(
   settings: ModelSettings,
   key: "conversation" | "work",
 ): TopicConfigView["models"]["conversation"] {
-  type Candidate = readonly ["topic" | "assistant" | "global", ModelPick | undefined];
-  const candidates: readonly Candidate[] = [
-    ...(topic ? ([["topic", topic.overrides?.models?.[key]]] as const) : []),
-    ["assistant", assistant.models?.[key]],
-    ["global", settings[key]],
-  ];
-  const choose = (start: number): { source: "topic" | "assistant" | "global"; pick: ModelPick } => {
-    const found = candidates
-      .slice(start)
-      .find(
-        ([, pick]) =>
-          pick &&
-          catalog.find(pick.ref) &&
-          (key !== "work" || allowedRefs(settings.roster, assistant).includes(pick.ref)),
-      );
-    const source = found?.[0] ?? "global";
-    let pick = found?.[1] ?? settings[key];
-    if (key === "work") {
-      try {
-        const effective = { ...assistant, models: { ...assistant.models, work: pick } };
-        pick = jobModel({ settings, assistant: effective, catalog }).model;
-      } catch { /* 没有可用模型时保留设置里的值供界面显示 */ }
-    } else {
-      const info = catalog.find(pick.ref);
-      if (info) pick = { ref: pick.ref, thinking: fitThinking(thinkingLevelsOf(info), pick.thinking) };
-    }
-    return { source, pick };
-  };
-  const chosen = choose(0);
-  const inherited = choose(topic ? 1 : 0);
+  const node: OwnerNode = topic
+    ? { kind: "assistantTopic", assistantId: assistant.id, topicId: topic.id }
+    : { kind: "assistant", assistantId: assistant.id };
+  const chain = chainOf(node, { group: () => undefined });
+  const allowed = key === "work" ? allowedRefs(settings.roster, assistant) : undefined;
+  const isUsable = (pick: ModelPick | undefined): ModelPick | undefined =>
+    pick && catalog.find(pick.ref) && (!allowed || allowed.includes(pick.ref)) ? pick : undefined;
+
+  const resolved = resolveChain<ModelPick, ChainNode>(
+    chain,
+    (entry) => {
+      if (entry === "global") return isUsable(settings[key]);
+      if (entry.kind === "assistantTopic") return isUsable(topic?.overrides?.models?.[key]);
+      if (entry.kind === "assistant") return isUsable(assistant.models?.[key]);
+      return undefined;
+    },
+    {
+      fallback: { value: settings[key], source: "global" },
+      transform: (pick) => {
+        if (key === "work") {
+          try {
+            const effective = { ...assistant, models: { ...assistant.models, work: pick } };
+            return jobModel({ settings, assistant: effective, catalog }).model;
+          } catch {
+            /* 没有可用模型时保留设置里的值供界面显示 */
+            return pick;
+          }
+        }
+        const info = catalog.find(pick.ref);
+        return info ? { ref: pick.ref, thinking: fitThinking(thinkingLevelsOf(info), pick.thinking) } : pick;
+      },
+      skipForInherited: topic ? 1 : 0,
+    },
+  );
+  const toLabel = (entry: ChainNode): "topic" | "assistant" | "global" =>
+    entry === "global" ? "global" : entry.kind === "assistantTopic" ? "topic" : "assistant";
+  const inherited = resolved.inherited!;
   return {
-    ...chosen,
-    inherited: { source: inherited.source, pick: inherited.pick },
+    source: toLabel(resolved.source),
+    pick: resolved.value,
+    inherited: { source: toLabel(inherited.source), pick: inherited.value },
   };
 }
 
@@ -304,13 +373,16 @@ export function assistantForPlace(
   catalog: ModelCatalog,
   settings: ModelSettings,
 ): Assistant {
-  if (place?.groupId) {
-    const group = store.group(place.groupId);
-    const parent = group?.parentId ? store.group(group.parentId) : undefined;
+  const node = nodeOf(assistant.id, place, store);
+  if (node.kind === "group" || node.kind === "groupTopic") {
+    const id = node.kind === "group" ? node.groupId : node.topicId;
+    const group = store.group(id);
+    const parentNode = parentOf(node, store);
+    const parent = parentNode !== "global" && parentNode.kind === "group" ? store.group(parentNode.groupId) : undefined;
     return assistantInGroup(assistant, group, catalog, settings, parent);
   }
-  if (place?.topicId) {
-    const topic = store.assistantTopic(assistant.id, place.topicId);
+  if (node.kind === "assistantTopic") {
+    const topic = store.assistantTopic(node.assistantId, node.topicId);
     return assistantInTopic(assistant, topic, catalog, settings);
   }
   return assistant;

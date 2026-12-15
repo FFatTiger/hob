@@ -1845,11 +1845,22 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.get("/api/providers/import", async (c) => c.json(await runtime.providers.importView()));
 
   app.post("/api/providers/import", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown; allowEnv?: unknown };
     const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === "string") : [];
     if (!ids.length) return c.json({ error: "请选择要导入的服务商。" }, 400);
+    let allowEnv: Record<string, string[]> | undefined;
+    if (body.allowEnv && typeof body.allowEnv === "object" && !Array.isArray(body.allowEnv)) {
+      const parsed: Record<string, string[]> = {};
+      for (const [k, v] of Object.entries(body.allowEnv as Record<string, unknown>)) {
+        if (Array.isArray(v)) {
+          const names = v.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+          if (names.length) parsed[k] = names;
+        }
+      }
+      if (Object.keys(parsed).length) allowEnv = parsed;
+    }
     try {
-      const view = await runtime.providers.importFromLocal(ids);
+      const view = await runtime.providers.importFromLocal(ids, allowEnv ? { allowEnv } : undefined);
       router.releaseSessions();
       return c.json(view);
     } catch (error) {

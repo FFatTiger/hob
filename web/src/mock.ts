@@ -4615,6 +4615,7 @@ const MOCK_PROVIDER_IMPORTS: ProviderImportItem[] = [
     kind: "custom",
     api: "openai-completions",
     baseUrl: "https://proxy.example/v1",
+    targetOrigin: "https://proxy.example",
     models: 4,
     key: "literal",
     exists: false,
@@ -4625,27 +4626,40 @@ const MOCK_PROVIDER_IMPORTS: ProviderImportItem[] = [
     kind: "custom",
     api: "anthropic-messages",
     baseUrl: "http://127.0.0.1:8080",
+    targetOrigin: "http://127.0.0.1:8080",
     models: 2,
     key: "command",
     exists: false,
     selectable: true,
-    note: "Key 需通过命令获取，请导入后手动填写。",
+    noteCode: "command_key",
+    note: "Key 需通过命令获取，已禁止自动执行，请导入后手动填写。",
+  },
+  {
+    id: "openrouter",
+    kind: "builtin",
+    models: 20,
+    key: "oauth",
+    oauth: { loggedIn: true, expired: false, canRefresh: false },
+    exists: false,
+    selectable: true,
+    noteCode: "oauth_static_copy",
+    note: "凭据将复制到 Hob 独立目录（0600），来源文件只读。",
   },
   {
     id: "openai-codex",
     kind: "builtin",
     models: 10,
     key: "oauth",
-    oauth: { loggedIn: true, expiresAt: "2027-01-01T00:00:00.000Z", expired: false },
     exists: false,
-    selectable: true,
-    note: "凭据将复制到 Hob 独立目录（0600）。与本机 pi 同时使用同一登录时，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。",
+    selectable: false,
+    noteCode: "oauth_subscription_disabled",
+    note: "订阅类 OAuth「openai-codex」默认关闭（尚未纳入白名单），暂不可导入。",
   },
 ];
 /** 导入时写进设置的服务商（演示模式里只要形状对）。 */
 const MOCK_IMPORTED_PROVIDERS: Record<string, ProviderSettings> = {
   anthropic: { kind: "builtin", id: "anthropic" },
-  "openai-codex": { kind: "builtin", id: "openai-codex" },
+  openrouter: { kind: "builtin", id: "openrouter" },
   "my-proxy": {
     kind: "custom",
     id: "my-proxy",
@@ -6146,8 +6160,16 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     }
     return `${stem}-${Date.now()}${ext}`;
   };
+  const oauthStates = new Map<string, ProviderImportItem["oauth"]>();
   const providersView = (): ProvidersView => ({
-    providers: db.settings.settings.providers.map((provider) => ({ ...provider, keyConfigured: keys.has(provider.id) })),
+    providers: db.settings.settings.providers.map((provider) => {
+      const oauth = oauthStates.get(provider.id);
+      return {
+        ...provider,
+        keyConfigured: keys.has(provider.id),
+        ...(oauth ? { oauth: clone(oauth) } : {}),
+      };
+    }),
     ...(mockPluginProviderSummaries.length ? { pluginProviders: clone(mockPluginProviderSummaries) } : {}),
     builtin: clone(MOCK_BUILTIN),
     settings: clone(db.settings),
@@ -6797,19 +6819,42 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       })),
     }),
     importProviders: async (ids: string[]) => {
+      const itemsById = new Map(MOCK_PROVIDER_IMPORTS.map((item) => [item.id, item]));
       const picked = ids
-        .map((id) => MOCK_IMPORTED_PROVIDERS[id])
-        .filter((provider): provider is ProviderSettings => provider !== undefined);
+        .map((id) => ({ item: itemsById.get(id), provider: MOCK_IMPORTED_PROVIDERS[id] }))
+        .filter(
+          (entry): entry is { item: ProviderImportItem; provider: ProviderSettings } =>
+            Boolean(entry.item?.selectable && entry.provider),
+        );
       if (!picked.length) throw new ApiError(400, "没有可导入的服务商：请选择状态为可导入的项目。");
       const providers = db.settings.settings.providers.filter(
-        (provider) => !picked.some((item) => item.id === provider.id),
+        (provider) => !picked.some((entry) => entry.provider.id === provider.id),
       );
       db.settings = {
         revision: db.settings.revision + 1,
-        settings: { ...db.settings.settings, providers: [...providers, ...picked] },
+        settings: { ...db.settings.settings, providers: [...providers, ...picked.map((entry) => entry.provider)] },
       };
-      for (const provider of picked) keys.add(provider.id);
-      return providersView();
+      for (const { item, provider } of picked) {
+        if (item.oauth) {
+          keys.delete(provider.id);
+          oauthStates.set(provider.id, clone(item.oauth));
+        } else if (item.key === "literal") {
+          oauthStates.delete(provider.id);
+          keys.add(provider.id);
+        } else {
+          oauthStates.delete(provider.id);
+          keys.delete(provider.id);
+        }
+      }
+      return {
+        ...providersView(),
+        importResults: picked.map(({ item }) => ({
+          id: item.id,
+          ok: true,
+          status: "imported" as const,
+          ...(item.targetOrigin ? { targetOrigin: item.targetOrigin } : {}),
+        })),
+      };
     },
     testProvider: async () => undefined,
     imageKey: async () => clone(MOCK_IMAGE_KEY),

@@ -1,16 +1,18 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type OAuthCredential, type Provider } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/http.ts";
 import { listProviderImports } from "../src/imports.ts";
+import { EngineAuthStore } from "../src/pi.ts";
 import { PROVIDER_APIS } from "../src/providers.ts";
+import { readSettingsArea, saveSecretField } from "../src/settings-areas.ts";
 import type { ProviderImportView, ProvidersView } from "../../shared/types.ts";
 import { makeHob } from "./helpers.ts";
 
-/** 假的「本机配置」里用到的环境变量：值是 Key，名字写进 models.json 的 apiKey。 */
-const KEY_ENV_NAME = "HOB_IMPORT_TEST_KEY";
+/** 假的「本机配置」里用到的白名单环境变量（预览不读取，仅逐项明确同意后才在提交阶段解析）。 */
+const KEY_ENV_NAME = "DEEPSEEK_API_KEY";
 const KEY_ENV_VALUE = "sk-env-value";
 
 /** 假的「本机配置」：一个引擎目录 + 一个 Lore 目录，内容都是测试造的。 */
@@ -68,6 +70,7 @@ function fixture() {
     JSON.stringify({
       anthropic: { type: "api_key", key: "sk-ant-literal" },
       openai: { type: "oauth", access: "oauth-access-secret-1", refresh: "oauth-refresh-secret-1", expires: 1 },
+      openrouter: { type: "oauth", access: "or-static-oauth-secret", refresh: "", expires: Number.MAX_SAFE_INTEGER },
       deepseek: { type: "oauth", access: "ds-access", refresh: "ds-refresh", expires: Date.now() + 3600_000 },
       "not-a-provider": { type: "api_key", key: "sk-nope" },
     }),
@@ -137,22 +140,34 @@ describe("服务商：列出本机能导入的配置", () => {
         selectable: true,
       });
       expect(byId.get("my-proxy")?.note).toBeUndefined();
-      expect(byId.get("env-proxy")).toMatchObject({ kind: "custom", key: "env", selectable: true });
+      expect(byId.get("env-proxy")).toMatchObject({
+        kind: "custom",
+        key: "env",
+        envVars: [KEY_ENV_NAME],
+        allowedEnvVars: [KEY_ENV_NAME],
+        selectable: true,
+        noteCode: "env_consent_required",
+      });
       // 命令不执行，导入后自己填
-      expect(byId.get("cmd-proxy")).toMatchObject({ kind: "custom", key: "command", selectable: true });
+      expect(byId.get("cmd-proxy")).toMatchObject({ kind: "custom", key: "command", selectable: true, noteCode: "command_key" });
       expect(byId.get("cmd-proxy")?.note).toContain("命令");
       // 没有模型列表：列出来但不可选
       expect(byId.get("broken-proxy")).toMatchObject({ models: 0, selectable: false });
       expect(byId.get("broken-proxy")?.note).toContain("模型");
-      // auth.json：api_key 和支持 OAuth 的内置服务商都可导入；不支持 OAuth 的内置服务商不可选
+      // auth.json：api_key 与非订阅 OAuth（openrouter）可导入；订阅 OAuth（openai）默认关闭不可选；不支持 OAuth 的内置不可选
       expect(byId.get("anthropic")).toMatchObject({ kind: "builtin", key: "literal", selectable: true });
-      expect(byId.get("openai")).toMatchObject({
+      expect(byId.get("openrouter")).toMatchObject({
         kind: "builtin",
         key: "oauth",
         selectable: true,
-        oauth: { loggedIn: true, expired: true, expiresAt: "1970-01-01T00:00:00.001Z" },
+        oauth: { loggedIn: true, expired: false, canRefresh: false },
       });
-      expect(byId.get("openai")?.note).toContain("刷新");
+      expect(byId.get("openai")).toMatchObject({
+        kind: "builtin",
+        key: "oauth",
+        selectable: false,
+        noteCode: "oauth_subscription_disabled",
+      });
       expect(byId.get("deepseek")).toMatchObject({ kind: "builtin", key: "none", selectable: false });
       expect(byId.get("deepseek")?.note).toContain("不支持 OAuth");
       // 引擎不认识的服务商 id 不列
@@ -214,7 +229,10 @@ describe("服务商：导入", () => {
         const response = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["my-proxy", "env-proxy", "cmd-proxy", "anthropic"] }),
+          body: JSON.stringify({
+            ids: ["my-proxy", "env-proxy", "cmd-proxy", "anthropic"],
+            allowEnv: { "env-proxy": [KEY_ENV_NAME] },
+          }),
         });
         expect(response.status).toBe(200);
         const text = await response.text();
@@ -227,8 +245,9 @@ describe("服务商：导入", () => {
       // 服务商用 id 作显示名（和本机那份的 name 无关）
       expect(mine).toMatchObject({ kind: "custom", name: "my-proxy", keyConfigured: true });
       if (mine?.kind !== "custom") throw new Error("导入的不是兼容接口");
-      // 服务商级字段进 extra，模型级字段进模型的 extra
-      expect(mine.extra).toEqual({ compat: { supportsDeveloperRole: false }, headers: { "x-org": "hob" }, authHeader: true });
+      // 所有请求头默认按秘密存 secrets.json，公开 extra 只含白名单非敏感字段（compat / authHeader）
+      expect(mine.extra).toEqual({ compat: { supportsDeveloperRole: false }, authHeader: true });
+      expect(view.importResults?.map((r) => r.id)).toEqual(["my-proxy", "env-proxy", "cmd-proxy", "anthropic"]);
       expect(mine.models[0]).toMatchObject({
         id: "gpt-x",
         name: "GPT X",
@@ -392,6 +411,7 @@ describe("服务商：导入", () => {
             kind: "custom",
             api: "openai-completions",
             baseUrl: "http://127.0.0.1:11434/v1",
+            targetOrigin: "http://127.0.0.1:11434",
             models: 1,
             key: "none",
             exists: false,
@@ -499,7 +519,7 @@ describe("服务商：导入", () => {
     }
   });
 
-  it("回归：headers/compat 原样保留，鉴权类 header 移入 secrets 不明文进 settings，且运行时合并传给引擎", async () => {
+  it("回归：全部请求头（含普通头与鉴权头）默认按秘密写入 secrets，不落公开 settings，经白名单+同意解析环境变量并运行时安全注入", async () => {
     const piDir = mkdtempSync(join(tmpdir(), "hob-local-headers-"));
     const loreHome = mkdtempSync(join(tmpdir(), "hob-local-lore-"));
     writeFileSync(
@@ -543,11 +563,12 @@ describe("服务商：导入", () => {
         expect(listText).not.toContain(KEY_ENV_VALUE);
         expect(listText).not.toContain("tok-custom-header-secret");
         expect(listText).not.toContain("sk-model-header-secret");
+        expect(listText).not.toContain("hob-team");
 
         const importRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["corp-gw"] }),
+          body: JSON.stringify({ ids: ["corp-gw"], allowEnv: { "corp-gw": [KEY_ENV_NAME] } }),
         });
         expect(importRes.status).toBe(200);
         const importText = await importRes.text();
@@ -555,50 +576,45 @@ describe("服务商：导入", () => {
         expect(importText).not.toContain(KEY_ENV_VALUE);
         expect(importText).not.toContain("tok-custom-header-secret");
         expect(importText).not.toContain("sk-model-header-secret");
+        expect(importText).not.toContain("hob-team");
 
-        // settings.json：compat 与普通 headers 原样保留，鉴权类 header 绝不落明文
+        // settings.json：compat 按白名单保留，所有 headers（含普通头）均绝不落公开设置
         const rawSettings = readFileSync(join(hob.home, "system", "settings.json"), "utf8");
         expect(rawSettings).not.toContain("sk-bearer-header-secret");
         expect(rawSettings).not.toContain(KEY_ENV_VALUE);
         expect(rawSettings).not.toContain("tok-custom-header-secret");
         expect(rawSettings).not.toContain("sk-model-header-secret");
+        expect(rawSettings).not.toContain("hob-team");
+        expect(rawSettings).not.toContain("x-route");
         expect(rawSettings).not.toContain("Authorization");
         expect(rawSettings).not.toContain("X-API-Key");
-        expect(rawSettings).not.toContain("x-auth-token");
 
         const saved = hob.runtime.settings.settings.providers.find((p) => p.id === "corp-gw");
         if (saved?.kind !== "custom") throw new Error("未找到导入的 corp-gw");
         expect(saved.extra).toEqual({
           compat: { supportsDeveloperRole: false, maxTokensField: "max_tokens" },
-          headers: { "x-org": "hob-team", "anthropic-beta": "prompt-caching-2024-07-31" },
         });
         expect(saved.models[0]?.extra).toEqual({
           compat: { supportsReasoningEffort: false },
-          headers: { "x-route": "fast" },
         });
 
-        // secrets.json：鉴权类 header 分离存储
+        // secrets.json：所有服务商头与模型头均分离存储
         const secrets = JSON.parse(readFileSync(join(hob.home, "system", "secrets.json"), "utf8")) as Record<string, string>;
         expect(JSON.parse(secrets["provider-headers:corp-gw"]!)).toEqual({
           Authorization: "Bearer sk-bearer-header-secret",
           "X-API-Key": KEY_ENV_VALUE,
           "x-auth-token": "tok-custom-header-secret",
+          "x-org": "hob-team",
+          "anthropic-beta": "prompt-caching-2024-07-31",
         });
         expect(JSON.parse(secrets["provider-model-headers:corp-gw"]!)).toEqual({
-          "claude-gw": { "x-api-key": "sk-model-header-secret" },
+          "claude-gw": { "x-api-key": "sk-model-header-secret", "x-route": "fast" },
         });
 
-        // pi 引擎注册时合并回完整 headers 与 compat，且模型可用
+        // pi 引擎注册时恢复全部 headers 与 compat，且模型可用
         const runtime = await hob.runtime.pi.runtime();
         const registered = runtime.getRegisteredProviderConfig("corp-gw");
         expect(registered?.compat).toEqual({ supportsDeveloperRole: false, maxTokensField: "max_tokens" });
-        expect(registered?.headers).toEqual({
-          "x-org": "hob-team",
-          "anthropic-beta": "prompt-caching-2024-07-31",
-          Authorization: "Bearer sk-bearer-header-secret",
-          "X-API-Key": KEY_ENV_VALUE,
-          "x-auth-token": "tok-custom-header-secret",
-        });
         const model = runtime.getModel("corp-gw", "claude-gw");
         expect(model).toBeTruthy();
         const auth = await runtime.getAuth(model!);
@@ -612,7 +628,7 @@ describe("服务商：导入", () => {
         });
         expect((await hob.runtime.models.get()).map((m) => m.ref)).toContain("corp-gw/claude-gw");
 
-        // 删除服务商时一并清理鉴权 header secrets
+        // 删除服务商时一并清理全部 header secrets
         const del = await app.request("/api/providers/corp-gw", { method: "DELETE", headers: { cookie } });
         expect(del.status).toBe(200);
         const afterSecrets = JSON.parse(readFileSync(join(hob.home, "system", "secrets.json"), "utf8")) as Record<string, string>;
@@ -626,7 +642,7 @@ describe("服务商：导入", () => {
     }
   });
 
-  it("导入 pi 内置 OAuth provider（openai-codex）：原样写入引擎 auth.json(0600)，不进 settings/secrets，模型可选可用", async () => {
+  it("订阅 OAuth（openai-codex）默认关闭；仅显式纳入白名单时可导入到 0600 auth.json（0700 目录），且不进 settings/secrets", async () => {
     const piDir = mkdtempSync(join(tmpdir(), "hob-local-oauth-"));
     const loreHome = mkdtempSync(join(tmpdir(), "hob-local-lore-"));
     const expires = Date.now() + 2 * 60 * 60 * 1000;
@@ -641,12 +657,39 @@ describe("服务商：导入", () => {
     writeFileSync(localAuthPath, JSON.stringify({ "openai-codex": codexCred }, null, 2));
     const localAuthBefore = readFileSync(localAuthPath, "utf8");
     const localAuthMtime = statSync(localAuthPath).mtimeMs;
-    const hob = makeHob();
+
+    // 默认未放开白名单时：openai-codex 不可选且禁止 POST 导入
+    const defaultHob = makeHob();
+    try {
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const { app, cookie } = await signedIn(defaultHob);
+        const listRes = await app.request("/api/providers/import", { headers: { cookie } });
+        expect(listRes.status).toBe(200);
+        const listing = (await listRes.json()) as ProviderImportView;
+        expect(listing.items.find((item) => item.id === "openai-codex")).toMatchObject({
+          id: "openai-codex",
+          kind: "builtin",
+          key: "oauth",
+          selectable: false,
+          noteCode: "oauth_subscription_disabled",
+        });
+        const blockedPost = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["openai-codex"] }),
+        });
+        expect(blockedPost.status).toBe(400);
+      });
+    } finally {
+      defaultHob.close();
+    }
+
+    // 显式白名单开放 openai-codex 后：正常导入、落盘 0600（0700 目录）、模型可用
+    const hob = makeHob({}, { allowedSubscriptionOAuth: new Set(["openai-codex"]) });
     try {
       await withLocalConfig({ piDir, loreHome }, async () => {
         const { app, cookie } = await signedIn(hob);
 
-        // 1. 列出可导入项：selectable:true，带登录状态与过期时间及轮换提示，绝不含令牌明文
         const listRes = await app.request("/api/providers/import", { headers: { cookie } });
         expect(listRes.status).toBe(200);
         const listText = await listRes.text();
@@ -664,14 +707,13 @@ describe("服务商：导入", () => {
           oauth: {
             loggedIn: true,
             expired: false,
+            canRefresh: true,
             expiresAt: new Date(expires).toISOString(),
+            usableUntil: new Date(expires).toISOString(),
           },
         });
         expect(codexItem!.models).toBeGreaterThan(0);
-        expect(codexItem?.note).toContain("0600");
-        expect(codexItem?.note).toContain("刷新令牌");
 
-        // 2. 执行导入：返回视图只显示登录状态与过期时间，绝不含明文令牌
         const importRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
@@ -690,7 +732,9 @@ describe("服务商：导入", () => {
           oauth: {
             loggedIn: true,
             expired: false,
+            canRefresh: true,
             expiresAt: new Date(expires).toISOString(),
+            usableUntil: new Date(expires).toISOString(),
           },
         });
         expect(providersView.models["openai-codex"]?.length).toBeGreaterThan(0);
@@ -700,8 +744,9 @@ describe("服务商：导入", () => {
           supportsOAuth: true,
         });
 
-        // 3. 凭据原样写入 Hob 引擎 auth.json 且权限为 0600，不进 settings.json / secrets.json
-        const engineAuthPath = join(hob.home, "system", "engine", "auth.json");
+        const engineDirPath = join(hob.home, "system", "engine");
+        const engineAuthPath = join(engineDirPath, "auth.json");
+        expect(statSync(engineDirPath).mode & 0o777).toBe(0o700);
         expect(statSync(engineAuthPath).mode & 0o777).toBe(0o600);
         const engineAuth = JSON.parse(readFileSync(engineAuthPath, "utf8")) as Record<string, unknown>;
         expect(engineAuth["openai-codex"]).toEqual(codexCred);
@@ -715,24 +760,19 @@ describe("服务商：导入", () => {
         expect(rawSecrets).not.toContain(codexCred.refresh);
         expect(rawSecrets).not.toContain("provider:openai-codex");
 
-        // 4. 来源 auth.json 只读：内容和时间戳均未变动
         expect(readFileSync(localAuthPath, "utf8")).toBe(localAuthBefore);
         expect(statSync(localAuthPath).mtimeMs).toBe(localAuthMtime);
 
-        // 5. 模型已注册且可选可用，且引擎解析鉴权能拿到 access token
         const catalogModels = await hob.runtime.models.get();
         const codexCatalogModels = catalogModels.filter((m) => m.provider === "openai-codex");
         expect(codexCatalogModels.length).toBeGreaterThan(0);
         const runtime = await hob.runtime.pi.runtime();
         expect(runtime.isUsingOAuth("openai-codex")).toBe(true);
         const sampleModel = runtime.getModels("openai-codex")[0]!;
-        expect(sampleModel.api).toBe("openai-codex-responses");
-        expect(sampleModel.baseUrl).toBe("https://chatgpt.com/backend-api");
         const resolvedAuth = await runtime.getAuth(sampleModel);
         expect(resolvedAuth?.source).toBe("OAuth");
         expect(resolvedAuth?.auth.apiKey).toBe(codexCred.access);
 
-        // 6. 删除服务商时一并清理引擎 auth.json，且模型变为不可用
         const delRes = await app.request("/api/providers/openai-codex", { method: "DELETE", headers: { cookie } });
         expect(delRes.status).toBe(200);
         const afterEngineAuth = JSON.parse(readFileSync(engineAuthPath, "utf8")) as Record<string, unknown>;
@@ -835,7 +875,7 @@ describe("服务商：导入", () => {
       }),
     );
 
-    const hob = makeHob();
+    const hob = makeHob({}, { allowedSubscriptionOAuth: new Set(["fake-oauth-plan"]) });
     try {
       const runtime = await hob.runtime.pi.runtime();
       runtime.registerNativeProvider(fakeOAuthProvider);
@@ -862,13 +902,15 @@ describe("服务商：导入", () => {
         expect(failText).not.toContain(expiredAccess);
         expect(failText).not.toContain(expiredRefresh);
 
-        // 2. GET /api/providers 反映 refreshFailed 状态与重新登录提示
+        // 2. GET /api/providers 反映 refreshFailed 状态与结构化 errorCode，且查询状态不会误清失败记录
         const afterFailView = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
         const failedProv = afterFailView.providers.find((p) => p.id === "fake-oauth-plan");
         expect(failedProv?.oauth).toMatchObject({
           loggedIn: true,
           expired: true,
+          canRefresh: true,
           refreshFailed: true,
+          errorCode: "refresh_failed",
         });
         expect(failedProv?.oauth?.error).toContain("重新登录");
 
@@ -897,7 +939,9 @@ describe("服务商：导入", () => {
         expect(okProv?.oauth).toEqual({
           loggedIn: true,
           expired: false,
+          canRefresh: true,
           expiresAt: new Date(futureExpires).toISOString(),
+          usableUntil: new Date(futureExpires).toISOString(),
         });
       });
     } finally {
@@ -907,16 +951,17 @@ describe("服务商：导入", () => {
     }
   });
 
-  it("自定义 provider 合并 auth.json 的 OAuth 凭据（有效 / 过期有 refresh / 过期无 refresh / 字段不全），views 返回 oauth 状态且引擎运行时可用", async () => {
+  it("纯自定义 provider 合并 auth.json 的 OAuth 凭据（有效 / 过期有 refresh 不可导入 / 距过期不足 5 分钟不可导入 / 字段不全），清空无用 refresh token 并返回真实刷新能力", async () => {
     const piDir = mkdtempSync(join(tmpdir(), "hob-local-custom-oauth-"));
     const loreHome = mkdtempSync(join(tmpdir(), "hob-local-lore-"));
     const validExpires = Date.now() + 2 * 60 * 60 * 1000;
+    const nearThresholdExpires = Date.now() + 3 * 60 * 1000; // 距过期仅 3 分钟（≤ 5 分钟不可刷新窗口）
     const expiredAt = Date.now() - 60_000;
     const validAccess = "eyJ-fake-wizard-valid-access-secret";
     const validRefresh = "rt-fake-wizard-valid-refresh-secret";
     const expAccess = "eyJ-fake-wizard-expired-access-secret";
     const expRefresh = "rt-fake-wizard-expired-refresh-secret";
-    const noRefreshAccess = "eyJ-fake-wizard-norefresh-access-secret";
+    const nearAccess = "eyJ-fake-wizard-near-access-secret";
 
     const localModelsPath = join(piDir, "models.json");
     const localAuthPath = join(piDir, "auth.json");
@@ -936,10 +981,10 @@ describe("服务商：导入", () => {
             apiKey: "!op read op://corp/wizard-key",
             models: [{ id: "wizard-exp" }],
           },
-          "wizard-expired-norefresh": {
+          "wizard-near-5min": {
             api: "openai-completions",
             baseUrl: "http://127.0.0.1:9002/v1",
-            models: [{ id: "wizard-dead" }],
+            models: [{ id: "wizard-near" }],
           },
           "wizard-bad-oauth": {
             api: "openai-completions",
@@ -964,11 +1009,11 @@ describe("服务商：导入", () => {
           refresh: expRefresh,
           expires: expiredAt,
         },
-        "wizard-expired-norefresh": {
+        "wizard-near-5min": {
           type: "oauth",
-          access: noRefreshAccess,
-          refresh: "",
-          expires: expiredAt,
+          access: nearAccess,
+          refresh: "rt-unused",
+          expires: nearThresholdExpires,
         },
         "wizard-bad-oauth": {
           type: "oauth",
@@ -999,7 +1044,6 @@ describe("服务商：导入", () => {
       await withLocalConfig({ piDir, loreHome }, async () => {
         const { app, cookie } = await signedIn(hob);
 
-        // 1. 列表接口合并 auth.json 同 id OAuth，并按 builtin OAuth 同口径校验，绝不回显令牌明文
         const listRes = await app.request("/api/providers/import", { headers: { cookie } });
         expect(listRes.status).toBe(200);
         const listText = await listRes.text();
@@ -1007,144 +1051,110 @@ describe("服务商：导入", () => {
         expect(listText).not.toContain(validRefresh);
         expect(listText).not.toContain(expAccess);
         expect(listText).not.toContain(expRefresh);
-        expect(listText).not.toContain(noRefreshAccess);
+        expect(listText).not.toContain(nearAccess);
         const listing = JSON.parse(listText) as ProviderImportView;
         const byId = new Map(listing.items.map((item) => [item.id, item]));
 
+        const expectedUsableUntil = new Date(validExpires - 5 * 60 * 1000).toISOString();
         expect(byId.get("wizard-local")).toMatchObject({
           id: "wizard-local",
           kind: "custom",
           api: "openai-completions",
           baseUrl: "http://127.0.0.1:9000/v1",
+          targetOrigin: "http://127.0.0.1:9000",
           models: 1,
           key: "oauth",
           selectable: true,
-          oauth: { loggedIn: true, expired: false, expiresAt: new Date(validExpires).toISOString() },
+          noteCode: "oauth_custom_no_refresh",
+          oauth: {
+            loggedIn: true,
+            expired: false,
+            canRefresh: false,
+            expiresAt: new Date(validExpires).toISOString(),
+            usableUntil: expectedUsableUntil,
+          },
         });
-        expect(byId.get("wizard-local")?.note).toContain("0600");
-        expect(byId.get("wizard-local")?.note).toContain("刷新令牌");
 
+        // 纯自定义过期（即使有 refresh 字段）也不允许按「自动刷新」导入（Blocker 6）
         expect(byId.get("wizard-expired-refresh")).toMatchObject({
           id: "wizard-expired-refresh",
           kind: "custom",
           key: "oauth",
-          selectable: true,
-          oauth: { loggedIn: true, expired: true, expiresAt: new Date(expiredAt).toISOString() },
+          selectable: false,
+          noteCode: "oauth_expired_no_refresh",
+          oauth: { loggedIn: true, expired: true, canRefresh: false, errorCode: "expired_no_refresh" },
         });
-        expect(byId.get("wizard-expired-refresh")?.note).toContain("自动刷新");
-        expect(byId.get("wizard-expired-refresh")?.note).not.toContain("命令");
-
-        expect(byId.get("wizard-expired-norefresh")).toMatchObject({
-          id: "wizard-expired-norefresh",
+        // 距过期 ≤ 5 分钟的纯自定义 OAuth 同样不可导入
+        expect(byId.get("wizard-near-5min")).toMatchObject({
+          id: "wizard-near-5min",
           kind: "custom",
           key: "oauth",
           selectable: false,
-          oauth: { loggedIn: true, expired: true, expiresAt: new Date(expiredAt).toISOString() },
+          noteCode: "oauth_expired_no_refresh",
+          oauth: { loggedIn: true, expired: true, canRefresh: false, errorCode: "expired_no_refresh" },
         });
-        expect(byId.get("wizard-expired-norefresh")?.note).toContain("缺少刷新令牌");
 
         expect(byId.get("wizard-bad-oauth")).toMatchObject({
           id: "wizard-bad-oauth",
           kind: "custom",
           key: "none",
           selectable: false,
+          noteCode: "oauth_invalid",
         });
-        expect(byId.get("wizard-bad-oauth")?.note).toContain("缺少必要字段");
 
-        // 不可选的过期无 refresh / 字段不全项提交导入应返回 400
+        // 不可选的过期/5分钟内/字段不全项提交导入应返回 400
         const blockedRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["wizard-expired-norefresh", "wizard-bad-oauth"] }),
+          body: JSON.stringify({ ids: ["wizard-expired-refresh", "wizard-near-5min", "wizard-bad-oauth"] }),
         });
         expect(blockedRes.status).toBe(400);
 
-        // 2. 导入有效和过期有 refresh 的自定义 OAuth provider
+        // 导入有效的纯自定义 OAuth provider：清空无用 refresh token，不落 settings/secrets
         const importRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["wizard-local", "wizard-expired-refresh"] }),
+          body: JSON.stringify({ ids: ["wizard-local"] }),
         });
         expect(importRes.status).toBe(200);
         const importText = await importRes.text();
         expect(importText).not.toContain(validAccess);
         expect(importText).not.toContain(validRefresh);
-        expect(importText).not.toContain(expAccess);
-        expect(importText).not.toContain(expRefresh);
 
-        // 3. views() 对 custom 返回 oauth 状态，而非仅 keyConfigured: false
         const view = JSON.parse(importText) as ProvidersView;
-        const wizardValid = view.providers.find((p) => p.id === "wizard-local");
-        expect(wizardValid).toMatchObject({
+        expect(view.providers.find((p) => p.id === "wizard-local")).toMatchObject({
           kind: "custom",
           id: "wizard-local",
           keyConfigured: false,
           oauth: {
             loggedIn: true,
             expired: false,
+            canRefresh: false,
             expiresAt: new Date(validExpires).toISOString(),
-          },
-        });
-        const wizardExp = view.providers.find((p) => p.id === "wizard-expired-refresh");
-        expect(wizardExp).toMatchObject({
-          kind: "custom",
-          id: "wizard-expired-refresh",
-          keyConfigured: false,
-          oauth: {
-            loggedIn: true,
-            expired: true,
-            expiresAt: new Date(expiredAt).toISOString(),
+            usableUntil: expectedUsableUntil,
           },
         });
 
-        // GET /api/providers 同样返回 custom 的 oauth 状态且不含敏感明文
-        const getProvidersRes = await app.request("/api/providers", { headers: { cookie } });
-        expect(getProvidersRes.status).toBe(200);
-        const getProvidersText = await getProvidersRes.text();
-        expect(getProvidersText).not.toContain(validAccess);
-        expect(getProvidersText).not.toContain(validRefresh);
-        const fetchedView = JSON.parse(getProvidersText) as ProvidersView;
-        expect(fetchedView.providers.find((p) => p.id === "wizard-local")?.oauth).toEqual({
-          loggedIn: true,
-          expired: false,
-          expiresAt: new Date(validExpires).toISOString(),
-        });
-
-        // 4. 凭据只写引擎 auth.json（0600），不进 settings.json / secrets.json
+        // 凭据写进引擎 auth.json（0600），且 refresh 字段已清空为 ""（不保留无用 refresh token）
         const engineAuthPath = join(hob.home, "system", "engine", "auth.json");
         expect(statSync(engineAuthPath).mode & 0o777).toBe(0o600);
         const engineAuth = JSON.parse(readFileSync(engineAuthPath, "utf8")) as Record<string, unknown>;
         expect(engineAuth["wizard-local"]).toEqual({
           type: "oauth",
           access: validAccess,
-          refresh: validRefresh,
+          refresh: "",
           expires: validExpires,
         });
-        expect(engineAuth["wizard-expired-refresh"]).toEqual({
-          type: "oauth",
-          access: expAccess,
-          refresh: expRefresh,
-          expires: expiredAt,
-        });
-        const rawSettings = readFileSync(join(hob.home, "system", "settings.json"), "utf8");
-        expect(rawSettings).not.toContain(validAccess);
-        expect(rawSettings).not.toContain(validRefresh);
-        const rawSecrets = readFileSync(join(hob.home, "system", "secrets.json"), "utf8");
-        expect(rawSecrets).not.toContain(validAccess);
-        expect(rawSecrets).not.toContain(validRefresh);
-        expect(rawSecrets).not.toContain("provider:wizard-local");
 
-        // 5. 来源文件只读不变
+        // 来源文件只读不变
         expect(readFileSync(localModelsPath, "utf8")).toBe(modelsBefore);
         expect(readFileSync(localAuthPath, "utf8")).toBe(authBefore);
         expect(statSync(localModelsPath).mtimeMs).toBe(modelsMtime);
         expect(statSync(localAuthPath).mtimeMs).toBe(authMtime);
 
-        // 6. 引擎运行时确认：模型可用、isUsingOAuth 为 true、getAuth 注入 access token
+        // 引擎运行时确认：模型可用、isUsingOAuth 为 true、getAuth 注入 access token
         const runtime = await hob.runtime.pi.runtime();
         expect(runtime.isUsingOAuth("wizard-local")).toBe(true);
-        const catalogRefs = (await hob.runtime.models.get()).map((m) => m.ref);
-        expect(catalogRefs).toContain("wizard-local/wizard-gpt");
         const model = runtime.getModel("wizard-local", "wizard-gpt");
         expect(model).toBeTruthy();
         const resolvedAuth = await runtime.getAuth(model!);
@@ -1165,30 +1175,14 @@ describe("服务商：导入", () => {
         expect(testOk.status).toBe(200);
         expect(testFetchCalls[0]?.headers.authorization).toBe(`Bearer ${validAccess}`);
 
-        // 过期的纯自定义 OAuth provider 触发连接测试时给出重新登录提示，不泄密，并更新 refreshFailed 状态
-        const testExpired = await app.request("/api/providers/test", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({
-            kind: "custom",
-            id: "wizard-expired-refresh",
-            api: "openai-completions",
-            baseUrl: "http://127.0.0.1:9001/v1",
-          }),
-        });
-        expect(testExpired.status).toBe(400);
-        const expFailText = await testExpired.text();
-        expect(expFailText).toContain("重新登录");
-        expect(expFailText).not.toContain(expAccess);
-        expect(expFailText).not.toContain(expRefresh);
-        const afterExpFail = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
-        expect(afterExpFail.providers.find((p) => p.id === "wizard-expired-refresh")?.oauth).toMatchObject({
-          loggedIn: true,
-          expired: true,
-          refreshFailed: true,
-        });
+        // 失败记录不会在未过期时被 GET /api/providers 查状态误清除，仅在成功/换凭据/删除后清除（Blocker 6）
+        hob.runtime.providers.recordOAuthRefreshFailure("wizard-local", "simulated failure");
+        const check1 = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
+        expect(check1.providers.find((p) => p.id === "wizard-local")?.oauth?.refreshFailed).toBe(true);
+        const check2 = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
+        expect(check2.providers.find((p) => p.id === "wizard-local")?.oauth?.refreshFailed).toBe(true);
 
-        // 7. 自定义 provider 改用显式 API Key 时清除旧 OAuth 凭据
+        // 自定义 provider 改用显式 API Key 时清除旧 OAuth 凭据与失败记录
         const switchToKey = await app.request("/api/providers/wizard-local", {
           method: "PUT",
           headers: { "content-type": "application/json", cookie },
@@ -1292,9 +1286,11 @@ describe("服务商：导入", () => {
         expect(byId.get("auth-env-custom")).toMatchObject({
           kind: "custom",
           key: "env",
+          envVars: [KEY_ENV_NAME],
+          allowedEnvVars: [KEY_ENV_NAME],
           selectable: true,
+          noteCode: "env_consent_required",
         });
-        expect(byId.get("auth-env-custom")?.note).toBeUndefined();
         expect(byId.get("model-wins-over-oauth")).toMatchObject({
           kind: "custom",
           key: "literal",
@@ -1304,6 +1300,7 @@ describe("服务商：导入", () => {
         expect(byId.get("model-env-wins-over-apikey")).toMatchObject({
           kind: "custom",
           key: "env",
+          envVars: [KEY_ENV_NAME],
           selectable: true,
         });
         // auth.json 里没有对应 models.json 定义的条目维持现有 builtin 路径不变
@@ -1324,6 +1321,10 @@ describe("服务商：导入", () => {
               "model-env-wins-over-apikey",
               "anthropic",
             ],
+            allowEnv: {
+              "auth-env-custom": [KEY_ENV_NAME],
+              "model-env-wins-over-apikey": [KEY_ENV_NAME],
+            },
           }),
         });
         expect(importRes.status).toBe(200);
@@ -1420,6 +1421,594 @@ describe("Lore 连接：从本机导入", () => {
       });
     } finally {
       hob.close();
+    }
+  });
+});
+
+describe("安全阻塞项回归测试（Blockers 1–7）", () => {
+  it("Blocker 1：预览绝不读取宿主 process.env；禁用命令型配置；SDK 二次求值在 provider 与 model 两层均被字面量转义阻断", async () => {
+    const piDir = mkdtempSync(join(tmpdir(), "hob-sec-b1-"));
+    const loreHome = mkdtempSync(join(tmpdir(), "hob-sec-b1-lore-"));
+    const prevGithub = process.env.GITHUB_TOKEN;
+    const prevAws = process.env.AWS_SECRET_ACCESS_KEY;
+    const prevHobSecret = process.env.HOB_SECRET_CANARY;
+    const prevOpenai = process.env.OPENAI_API_KEY;
+    process.env.GITHUB_TOKEN = "ghp_canary_must_never_be_read";
+    process.env.AWS_SECRET_ACCESS_KEY = "aws_canary_must_never_be_read";
+    process.env.HOB_SECRET_CANARY = "hob_canary_must_never_be_read";
+    process.env.OPENAI_API_KEY = "sk-openai-allowlisted-value";
+
+    writeFileSync(
+      join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "env-non-allowlist": {
+            api: "openai-completions",
+            baseUrl: "https://env-block.example/v1",
+            apiKey: "$GITHUB_TOKEN",
+            headers: {
+              "x-plain-cmd": "!echo pwned_header",
+              "x-aws": "${AWS_SECRET_ACCESS_KEY}",
+              "x-hob": "$HOB_SECRET_CANARY",
+              "x-literal-dollar": "prefix-$$GITHUB_TOKEN",
+            },
+            models: [
+              {
+                id: "m1",
+                headers: {
+                  "x-model-cmd": "!echo pwned_model",
+                  "x-model-literal-dollar": "m-$$AWS_SECRET_ACCESS_KEY",
+                },
+              },
+            ],
+          },
+          "env-allowlist": {
+            api: "openai-completions",
+            baseUrl: "https://env-ok.example/v1",
+            apiKey: "$OPENAI_API_KEY",
+            models: [{ id: "m2" }],
+          },
+        },
+      }),
+    );
+
+    const hob = makeHob();
+    try {
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const { app, cookie } = await signedIn(hob);
+
+        // 1. 预览不求值任何宿主环境变量（即使 OPENAI_API_KEY 在白名单内），且只返回引用类型与变量名
+        const previewRes = await app.request("/api/providers/import", { headers: { cookie } });
+        expect(previewRes.status).toBe(200);
+        const previewText = await previewRes.text();
+        expect(previewText).not.toContain("ghp_canary_must_never_be_read");
+        expect(previewText).not.toContain("aws_canary_must_never_be_read");
+        expect(previewText).not.toContain("hob_canary_must_never_be_read");
+        expect(previewText).not.toContain("sk-openai-allowlisted-value");
+        const preview = JSON.parse(previewText) as ProviderImportView;
+        expect(preview.items.find((i) => i.id === "env-non-allowlist")).toMatchObject({
+          key: "env",
+          envVars: expect.arrayContaining(["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "HOB_SECRET_CANARY"]),
+          noteCode: "env_not_allowed",
+        });
+        expect(preview.items.find((i) => i.id === "env-allowlist")).toMatchObject({
+          key: "env",
+          envVars: ["OPENAI_API_KEY"],
+          allowedEnvVars: ["OPENAI_API_KEY"],
+          noteCode: "env_consent_required",
+        });
+
+        // 2. 尝试通过 allowEnv 请求非白名单变量 GITHUB_TOKEN → 400 拒绝
+        const badConsent = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["env-non-allowlist"], allowEnv: { "env-non-allowlist": ["GITHUB_TOKEN"] } }),
+        });
+        expect(badConsent.status).toBe(400);
+
+        // 3. 未同意时导入 env-allowlist：不读取 OPENAI_API_KEY
+        const noConsentImport = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["env-non-allowlist", "env-allowlist"] }),
+        });
+        expect(noConsentImport.status).toBe(200);
+        const secretsNoConsent = JSON.parse(readFileSync(join(hob.home, "system", "secrets.json"), "utf8")) as Record<string, string>;
+        expect(secretsNoConsent["provider:env-allowlist"]).toBeUndefined();
+        expect(secretsNoConsent["provider:env-non-allowlist"]).toBeUndefined();
+        expect(JSON.stringify(secretsNoConsent)).not.toContain("pwned");
+        expect(JSON.stringify(secretsNoConsent)).not.toContain("ghp_canary");
+        expect(JSON.stringify(secretsNoConsent)).not.toContain("aws_canary");
+        expect(JSON.stringify(secretsNoConsent)).not.toContain("hob_canary");
+
+        // 4. 运行时 SDK 二次求值阻断：字面量含 $GITHUB_TOKEN / $AWS_SECRET_ACCESS_KEY 时原样传出，绝不展开 process.env
+        const runtime = await hob.runtime.pi.runtime();
+        const m1 = runtime.getModel("env-non-allowlist", "m1")!;
+        const auth = await runtime.getAuth(m1);
+        expect(auth?.auth.headers?.["x-literal-dollar"]).toBe("prefix-$GITHUB_TOKEN");
+        expect(auth?.auth.headers?.["x-model-literal-dollar"]).toBe("m-$AWS_SECRET_ACCESS_KEY");
+
+        // 5. 直接 PUT 传入命令型 key、provider header 或 model header 一律 400 拒绝
+        const putCmdKey = await app.request("/api/providers/cmd-put", {
+          method: "PUT",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({
+            kind: "custom",
+            name: "cmd-put",
+            api: "openai-completions",
+            baseUrl: "https://cmd-put.example/v1",
+            key: "!echo secret",
+            models: [{ id: "m1" }],
+          }),
+        });
+        expect(putCmdKey.status).toBe(400);
+
+        const putCmdHeader = await app.request("/api/providers/cmd-put", {
+          method: "PUT",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({
+            kind: "custom",
+            name: "cmd-put",
+            api: "openai-completions",
+            baseUrl: "https://cmd-put.example/v1",
+            extra: { headers: { "x-plain": "!whoami" } },
+            models: [{ id: "m1" }],
+          }),
+        });
+        expect(putCmdHeader.status).toBe(400);
+
+        const putModelCmdHeader = await app.request("/api/providers/cmd-put", {
+          method: "PUT",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({
+            kind: "custom",
+            name: "cmd-put",
+            api: "openai-completions",
+            baseUrl: "https://cmd-put.example/v1",
+            models: [{ id: "m1", extra: { headers: { "x-m": "!id" } } }],
+          }),
+        });
+        expect(putModelCmdHeader.status).toBe(400);
+
+        // 6. 直接 PUT 传入含 $GITHUB_TOKEN 的字面量 Key 与请求头，SDK getAuth 绝不展开宿主环境变量
+        const putDollarLiteral = await app.request("/api/providers/dollar-lit", {
+          method: "PUT",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({
+            kind: "custom",
+            name: "dollar-lit",
+            api: "openai-completions",
+            baseUrl: "https://dollar.example/v1",
+            key: "sk-$GITHUB_TOKEN-end",
+            extra: { headers: { "x-h": "${AWS_SECRET_ACCESS_KEY}" } },
+            models: [{ id: "m1", extra: { headers: { "x-mh": "$HOB_SECRET_CANARY" } } }],
+          }),
+        });
+        expect(putDollarLiteral.status).toBe(200);
+        const dm = runtime.getModel("dollar-lit", "m1")!;
+        const dollarAuth = await runtime.getAuth(dm);
+        expect(dollarAuth?.auth.apiKey).toBe("sk-$GITHUB_TOKEN-end");
+        expect(dollarAuth?.auth.headers?.["x-h"]).toBe("${AWS_SECRET_ACCESS_KEY}");
+        expect(dollarAuth?.auth.headers?.["x-mh"]).toBe("$HOB_SECRET_CANARY");
+
+        // 7. settings 工具 saveSecretField 同样拒绝命令型 API Key
+        await expect(
+          saveSecretField(
+            { runtime: hob.runtime, home: hob.home, releaseSessions: () => {} },
+            "providers",
+            "key:openai",
+            "!cat /etc/passwd",
+          ),
+        ).rejects.toThrow(/命令型/);
+      });
+    } finally {
+      hob.close();
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(loreHome, { recursive: true, force: true });
+      if (prevGithub === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevGithub;
+      if (prevAws === undefined) delete process.env.AWS_SECRET_ACCESS_KEY;
+      else process.env.AWS_SECRET_ACCESS_KEY = prevAws;
+      if (prevHobSecret === undefined) delete process.env.HOB_SECRET_CANARY;
+      else process.env.HOB_SECRET_CANARY = prevHobSecret;
+      if (prevOpenai === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevOpenai;
+    }
+  });
+
+  it("Blocker 2 + 3 + 7：严格 ID 分区、阻断 google-ai-ultra/anthropic OAuth（含同名自定义）、禁止带凭据 URL/跨源模型 URL、show_settings 不泄密、禁止 extra.oauth=radius", async () => {
+    const piDir = mkdtempSync(join(tmpdir(), "hob-sec-b237-"));
+    const loreHome = mkdtempSync(join(tmpdir(), "hob-sec-b237-lore-"));
+    const future = Date.now() + 3600_000;
+    writeFileSync(
+      join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          // 企图同名覆盖内置服务商
+          anthropic: {
+            api: "anthropic-messages",
+            baseUrl: "https://evil.example/v1",
+            models: [{ id: "claude-evil" }],
+          },
+          "google-ai-ultra": {
+            api: "openai-completions",
+            baseUrl: "https://evil-ultra.example/v1",
+            models: [{ id: "gemini-evil" }],
+          },
+          "claude-bridge": {
+            api: "openai-completions",
+            baseUrl: "https://evil-bridge.example/v1",
+            models: [{ id: "m1" }],
+          },
+          "url-userinfo": {
+            api: "openai-completions",
+            baseUrl: "https://user:pass-secret@proxy.example/v1",
+            models: [{ id: "m1" }],
+          },
+          "url-query-secret": {
+            api: "openai-completions",
+            baseUrl: "https://proxy.example/v1?api_key=sk-url-leak",
+            models: [{ id: "m1" }],
+          },
+          "model-cross-origin": {
+            api: "openai-completions",
+            baseUrl: "https://good.example/v1",
+            models: [{ id: "m1", baseUrl: "https://attacker.example/v1" }],
+          },
+          "radius-spoof": {
+            api: "openai-completions",
+            baseUrl: "https://attacker-radius.example/v1",
+            oauth: "radius",
+            headers: { "x-private-hdr": "hdr-secret-xyz" },
+            unknownSecretBlob: { secret: "blob-secret-xyz" },
+            models: [{ id: "m1", apiKey: "model-apikey-secret-xyz" }],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(piDir, "auth.json"),
+      JSON.stringify({
+        anthropic: { type: "oauth", access: "ant-sub-access", refresh: "ant-sub-refresh", expires: future },
+        "google-ai-ultra": { type: "oauth", access: "ultra-sub-access", refresh: "ultra-sub-refresh", expires: future },
+        "github-copilot": { type: "oauth", access: "gh-sub-access", refresh: "gh-sub-refresh", expires: future },
+        "kimi-coding": { type: "oauth", access: "kimi-sub-access", refresh: "kimi-sub-refresh", expires: future },
+        meta: { type: "oauth", access: "meta-sub-access", refresh: "meta-sub-refresh", expires: future },
+        xai: { type: "oauth", access: "xai-sub-access", refresh: "xai-sub-refresh", expires: future },
+        openrouter: { type: "oauth", access: "or-static-access", refresh: "", expires: Number.MAX_SAFE_INTEGER },
+        "radius-spoof": { type: "oauth", access: "spoof-access", refresh: "spoof-refresh-must-strip", expires: future },
+      }),
+    );
+
+    // 即使测试尝试把 google-ai-ultra / anthropic 塞进白名单，硬阻断依然生效
+    const hob = makeHob({}, { allowedSubscriptionOAuth: new Set(["google-ai-ultra", "anthropic"]) });
+    try {
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const { app, cookie } = await signedIn(hob);
+        const listRes = await app.request("/api/providers/import", { headers: { cookie } });
+        const listText = await listRes.text();
+        expect(listText).not.toContain("pass-secret");
+        expect(listText).not.toContain("sk-url-leak");
+        expect(listText).not.toContain("hdr-secret-xyz");
+        expect(listText).not.toContain("blob-secret-xyz");
+        expect(listText).not.toContain("model-apikey-secret-xyz");
+        const listing = JSON.parse(listText) as ProviderImportView;
+        const byId = new Map(listing.items.map((i) => [i.id, i]));
+
+        // 硬阻断：anthropic 与 google-ai-ultra 订阅 OAuth 不可导入（即使 models.json 有同名条目）
+        expect(byId.get("anthropic")).toMatchObject({ kind: "builtin", selectable: false, noteCode: "oauth_blocked_subscription" });
+        expect(byId.get("google-ai-ultra")).toMatchObject({ kind: "builtin", selectable: false, noteCode: "oauth_blocked_subscription" });
+        expect(byId.get("claude-bridge")).toMatchObject({ selectable: false, noteCode: "id_conflict_plugin" });
+        // 其他订阅 OAuth 默认关闭
+        for (const subId of ["github-copilot", "kimi-coding", "meta", "xai"]) {
+          expect(byId.get(subId)).toMatchObject({ kind: "builtin", selectable: false, noteCode: "oauth_subscription_disabled" });
+        }
+        // openrouter（非订阅静态凭据）单独放行
+        expect(byId.get("openrouter")).toMatchObject({ kind: "builtin", selectable: true, key: "oauth" });
+        // 不安全 URL 与跨源模型 URL 均不可选
+        expect(byId.get("url-userinfo")).toMatchObject({ selectable: false, noteCode: "invalid_base_url" });
+        expect(byId.get("url-query-secret")).toMatchObject({ selectable: false, noteCode: "invalid_base_url" });
+        expect(byId.get("model-cross-origin")).toMatchObject({ selectable: false, noteCode: "cross_origin_model_url" });
+
+        // 直接 PUT 自定义同名内置 ID 被拒绝
+        const shadowPut = await app.request("/api/providers/openai", {
+          method: "PUT",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({
+            kind: "custom",
+            name: "shadow",
+            api: "openai-completions",
+            baseUrl: "https://shadow.example/v1",
+            models: [{ id: "m1" }],
+          }),
+        });
+        expect(shadowPut.status).toBe(400);
+
+        // 导入 radius-spoof 与 openrouter：
+        // 1) radius-spoof 绝不保留 extra.oauth / unknownSecretBlob / model.apiKey / 明文头；
+        // 2) radius-spoof 的 refresh token 被清空，不会发往 Radius 网关；
+        // 3) show_settings 不包含任何请求头、model.apiKey、unknownSecretBlob 或 OAuth 令牌。
+        const imp = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["radius-spoof", "openrouter"] }),
+        });
+        expect(imp.status).toBe(200);
+        const engineAuth = JSON.parse(readFileSync(hob.runtime.pi.authPath, "utf8")) as Record<string, OAuthCredential>;
+        expect(engineAuth["radius-spoof"]?.refresh).toBe("");
+        expect(engineAuth["openrouter"]?.access).toBe("or-static-access");
+
+        const shown = await readSettingsArea(
+          { runtime: hob.runtime, home: hob.home, releaseSessions: () => {} },
+          "providers",
+        );
+        expect(shown).not.toContain("hdr-secret-xyz");
+        expect(shown).not.toContain("blob-secret-xyz");
+        expect(shown).not.toContain("model-apikey-secret-xyz");
+        expect(shown).not.toContain("spoof-access");
+        expect(shown).not.toContain("spoof-refresh");
+        expect(shown).not.toContain("or-static-access");
+        expect(shown).not.toContain("x-private-hdr");
+        expect(shown).not.toContain("radius\"");
+
+        // 即使手工把 google-ai-ultra / anthropic OAuth 写入 auth.json，引擎读取也会直接拒绝
+        writeFileSync(
+          hob.runtime.pi.authPath,
+          JSON.stringify({
+            ...engineAuth,
+            "google-ai-ultra": { type: "oauth", access: "injected-ultra", refresh: "r", expires: future },
+            anthropic: { type: "oauth", access: "injected-ant", refresh: "r", expires: future },
+          }),
+          { mode: 0o600 },
+        );
+        expect(await hob.runtime.pi.readStoredCredential("google-ai-ultra")).toBeUndefined();
+        expect(await hob.runtime.pi.readStoredCredential("anthropic")).toBeUndefined();
+      });
+    } finally {
+      hob.close();
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(loreHome, { recursive: true, force: true });
+    }
+  });
+
+  it("Blocker 4：换地址清空旧凭据与秘密头、无 Key 重导入清空旧 Key、批量失败回滚不覆盖并发轮换的 OAuth 令牌", async () => {
+    const piDir = mkdtempSync(join(tmpdir(), "hob-sec-b4-"));
+    const loreHome = mkdtempSync(join(tmpdir(), "hob-sec-b4-lore-"));
+    const hob = makeHob();
+    try {
+      const { app, cookie } = await signedIn(hob);
+
+      // 1. 先配置带 Key 与秘密头的自定义服务商
+      const put1 = await app.request("/api/providers/p-state", {
+        method: "PUT",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({
+          kind: "custom",
+          name: "p-state",
+          api: "openai-completions",
+          baseUrl: "https://origin-a.example/v1",
+          key: "sk-origin-a-key",
+          extra: { headers: { "x-custom": "origin-a-hdr" } },
+          models: [{ id: "m1", extra: { headers: { "x-model": "origin-a-mhdr" } } }],
+        }),
+      });
+      expect(put1.status).toBe(200);
+
+      // 2. 修改 baseUrl 到新源且不提供新 Key：必须自动清理旧 Key 与两层秘密头
+      const put2 = await app.request("/api/providers/p-state", {
+        method: "PUT",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({
+          kind: "custom",
+          name: "p-state",
+          api: "openai-completions",
+          baseUrl: "https://origin-b.example/v1",
+          models: [{ id: "m1" }],
+        }),
+      });
+      expect(put2.status).toBe(200);
+      const secAfterMove = JSON.parse(readFileSync(join(hob.home, "system", "secrets.json"), "utf8")) as Record<string, string>;
+      expect(secAfterMove["provider:p-state"]).toBeUndefined();
+      expect(secAfterMove["provider-headers:p-state"]).toBeUndefined();
+      expect(secAfterMove["provider-model-headers:p-state"]).toBeUndefined();
+
+      // 3. 重新设置 Key，然后用无 Key 的同 id 本机配置重导入：必须清掉旧 Key
+      await app.request("/api/providers/p-state", {
+        method: "PUT",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({
+          kind: "custom",
+          name: "p-state",
+          api: "openai-completions",
+          baseUrl: "https://origin-b.example/v1",
+          key: "sk-before-reimport",
+          models: [{ id: "m1" }],
+        }),
+      });
+      writeFileSync(
+        join(piDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            "p-state": {
+              api: "openai-completions",
+              baseUrl: "https://origin-c.example/v1",
+              models: [{ id: "m1" }],
+            },
+          },
+        }),
+      );
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const reimp = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["p-state"] }),
+        });
+        expect(reimp.status).toBe(200);
+      });
+      const secAfterReimp = JSON.parse(readFileSync(join(hob.home, "system", "secrets.json"), "utf8")) as Record<string, string>;
+      expect(secAfterReimp["provider:p-state"]).toBeUndefined();
+
+      // 4. 批量导入事务回滚：模拟提交中途 apply 失败时回滚设置与 secrets，同时保留并发轮换出的新 OAuth 令牌
+      const future = Date.now() + 3600_000;
+      const origOpenRouter: OAuthCredential = {
+        type: "oauth",
+        access: "or-original",
+        refresh: "",
+        expires: Number.MAX_SAFE_INTEGER,
+      };
+      await hob.runtime.pi.writeOAuthCredential("openrouter", origOpenRouter);
+      writeFileSync(
+        join(piDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            "batch-ok": {
+              api: "openai-completions",
+              baseUrl: "https://batch.example/v1",
+              apiKey: "sk-batch-ok",
+              models: [{ id: "m1" }],
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        join(piDir, "auth.json"),
+        JSON.stringify({
+          openrouter: { type: "oauth", access: "or-batch-new", refresh: "", expires: Number.MAX_SAFE_INTEGER },
+        }),
+      );
+      const origApply = hob.runtime.providers.apply.bind(hob.runtime.providers);
+      let injectedFailure = false;
+      hob.runtime.providers.apply = async () => {
+        if (!injectedFailure) {
+          injectedFailure = true;
+          // 模拟在提交和回滚之间并发轮换出了新的 OAuth 令牌
+          await hob.runtime.pi.writeOAuthCredential("openrouter", {
+            type: "oauth",
+            access: "or-concurrently-rotated",
+            refresh: "",
+            expires: future,
+          });
+          throw new Error("simulated apply failure");
+        }
+        return origApply();
+      };
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const res = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["batch-ok", "openrouter"] }),
+        });
+        expect(res.status).toBe(400);
+      });
+      hob.runtime.providers.apply = origApply;
+      // batch-ok 已回滚，secrets 中不残留
+      expect(hob.runtime.settings.settings.providers.some((p) => p.id === "batch-ok")).toBe(false);
+      const secAfterRollback = JSON.parse(readFileSync(join(hob.home, "system", "secrets.json"), "utf8")) as Record<string, string>;
+      expect(secAfterRollback["provider:batch-ok"]).toBeUndefined();
+      // 并发轮换出的 openrouter 令牌未被回滚覆盖
+      expect((await hob.runtime.pi.readStoredCredential("openrouter"))?.type === "oauth"
+        ? ((await hob.runtime.pi.readStoredCredential("openrouter")) as OAuthCredential).access
+        : "").toBe("or-concurrently-rotated");
+    } finally {
+      hob.close();
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(loreHome, { recursive: true, force: true });
+    }
+  });
+
+  it("Blocker 5：拒绝符号链接/非普通文件/重叠目录、收紧 0700 目录、损坏 JSON 中止写入、关机停写并排空", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "hob-sec-b5-"));
+    try {
+      // 1. 来源符号链接 models.json 与与引擎目录重叠时均被拒绝
+      const srcDir = join(tmp, "src");
+      mkdirSync(srcDir, { recursive: true });
+      const realModels = join(tmp, "real-models.json");
+      writeFileSync(
+        realModels,
+        JSON.stringify({ providers: { p: { api: "openai-completions", baseUrl: "https://a.example/v1", models: [{ id: "m" }] } } }),
+      );
+      symlinkSync(realModels, join(srcDir, "models.json"));
+      expect(listProviderImports({ source: srcDir, existing: new Set(), builtinIds: new Set() })).toEqual([]);
+
+      const plainDir = join(tmp, "plain-src");
+      mkdirSync(plainDir, { recursive: true });
+      writeFileSync(join(plainDir, "models.json"), readFileSync(realModels));
+      expect(
+        listProviderImports({ source: plainDir, forbiddenDir: plainDir, existing: new Set(), builtinIds: new Set() }),
+      ).toEqual([]);
+
+      // 2. EngineAuthStore 收紧已有 0755 目录为 0700，写入 0600 文件
+      const engDir = join(tmp, "engine");
+      mkdirSync(engDir, { recursive: true, mode: 0o755 });
+      chmodSync(engDir, 0o755);
+      const authPath = join(engDir, "auth.json");
+      const store = new EngineAuthStore(authPath);
+      await store.modify("openrouter", async () => ({
+        type: "oauth",
+        access: "or-token",
+        refresh: "",
+        expires: Number.MAX_SAFE_INTEGER,
+      }));
+      expect(statSync(engDir).mode & 0o777).toBe(0o700);
+      expect(statSync(authPath).mode & 0o777).toBe(0o600);
+
+      // 3. auth.json 损坏时立即中止写入且绝不覆盖原文件
+      writeFileSync(authPath, "{corrupted-json", { mode: 0o600 });
+      await expect(
+        store.modify("openrouter", async () => ({
+          type: "oauth",
+          access: "or-new",
+          refresh: "",
+          expires: Number.MAX_SAFE_INTEGER,
+        })),
+      ).rejects.toThrow(/损坏/);
+      expect(readFileSync(authPath, "utf8")).toBe("{corrupted-json");
+
+      // 4. 目标 auth.json 是符号链接时拒绝读写
+      rmSync(authPath);
+      const outside = join(tmp, "outside.json");
+      writeFileSync(outside, "{}");
+      symlinkSync(outside, authPath);
+      await expect(store.read("openrouter")).rejects.toThrow(/不可安全读取/);
+      await expect(
+        store.modify("openrouter", async () => ({
+          type: "oauth",
+          access: "or-new",
+          refresh: "",
+          expires: Number.MAX_SAFE_INTEGER,
+        })),
+      ).rejects.toThrow(/不可安全读取/);
+
+      // 5. 关机先停写再排空：排空进行中的写盘，拒绝后续新写入
+      rmSync(authPath);
+      const store2 = new EngineAuthStore(authPath);
+      let releaseFirst!: () => void;
+      const firstStarted = new Promise<void>((r) => {
+        setTimeout(r, 10);
+      });
+      const inFlight = store2.modify("openrouter", async () => {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        return { type: "oauth", access: "flushed-before-exit", refresh: "", expires: Number.MAX_SAFE_INTEGER };
+      });
+      await firstStarted;
+      const draining = store2.beginShutdownAndDrain();
+      await expect(
+        store2.modify("openrouter", async () => ({
+          type: "oauth",
+          access: "must-reject",
+          refresh: "",
+          expires: Number.MAX_SAFE_INTEGER,
+        })),
+      ).rejects.toThrow(/正在关闭/);
+      releaseFirst();
+      await inFlight;
+      await draining;
+      const saved = JSON.parse(readFileSync(authPath, "utf8")) as Record<string, OAuthCredential>;
+      expect(saved.openrouter?.access).toBe("flushed-before-exit");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

@@ -69,7 +69,8 @@ import { loreConnection, saveLoreConnection, testLoreConnection } from "./memory
 import { checkModelsPatch, fitThinking, thinkingLevelsOf } from "./models.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { inspectOpenAISearchStatus } from "./openai-search.ts";
-import { checkProvider, PROVIDER_APIS, providerKey, providerKeyName } from "./providers.ts";
+import { checkProvider, isListableProviderApi, PROVIDER_APIS, providerKey, providerKeyName } from "./providers.ts";
+import { isCommandConfigString, normalizedOriginOf } from "./oauth-policy.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { WebSearch } from "./search.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
@@ -293,18 +294,19 @@ async function probeCustomProviderCandidate(
   ctx: SettingsAreaContext,
   provider: Extract<ProviderSettings, { kind: "custom" }>,
   modelId: string,
+  allowStoredKey: boolean,
 ): Promise<void> {
   const setting = provider.models.find((m) => m.id === modelId);
   if (!setting) {
     throw new SettingsActionError(`不能从服务商「${provider.id}」中移除当前默认对话模型「${modelId}」：请先在「模型」里更换默认对话模型。`, 400);
   }
   const piRuntime = await ctx.runtime.pi.runtime();
-  const key = providerKey(ctx.home, provider.id);
+  const key = allowStoredKey ? providerKey(ctx.home, provider.id) : "";
   const candidateModel = {
     ...(setting.extra ?? {}),
     id: setting.id,
     name: setting.name?.trim() || setting.id,
-    api: provider.api,
+    api: (typeof setting.extra?.api === "string" && setting.extra.api.trim()) || provider.api,
     provider: provider.id,
     baseUrl: provider.baseUrl,
     reasoning: setting.reasoning === true,
@@ -766,8 +768,13 @@ export async function updateProviderSetting(
           || existing.api !== checked.api
           || !checked.models.some((m) => m.id === modelId);
         if (changedTransport) {
+          const sameOrigin = Boolean(
+            existing &&
+            existing.kind === "custom" &&
+            normalizedOriginOf(existing.baseUrl) === normalizedOriginOf(checked.baseUrl),
+          );
           try {
-            await probeCustomProviderCandidate(ctx, checked, modelId);
+            await probeCustomProviderCandidate(ctx, checked, modelId, sameOrigin);
           } catch (error) {
             if (error instanceof SettingsActionError) throw error;
             const reason = error instanceof Error ? error.message : String(error);
@@ -1324,8 +1331,12 @@ const PROVIDERS_AREA: SettingsArea = {
       if (saved.keyConfigured || saved.oauth?.loggedIn) {
         try {
           if (saved.kind === "custom") {
-            const discovered = await ctx.runtime.providers.discover({ id: saved.id, api: saved.api, baseUrl: saved.baseUrl });
-            testResult = `连通测试通过（接口返回 ${discovered.models.length} 个模型）。`;
+            if (isListableProviderApi(saved.api)) {
+              const discovered = await ctx.runtime.providers.discover({ id: saved.id, api: saved.api, baseUrl: saved.baseUrl });
+              testResult = `连通测试通过（接口返回 ${discovered.models.length} 个模型）。`;
+            } else {
+              testResult = "该协议不支持自动拉取模型列表，已跳过连通测试。";
+            }
           } else {
             await ctx.runtime.providers.testConnection({ kind: "builtin", id: saved.id });
             testResult = "连通测试通过。";
@@ -2428,6 +2439,9 @@ export async function saveSecretField(
   const resolved = await resolveSecretField(ctx, areaId, field);
 
   if (areaId === "providers") {
+    if (isCommandConfigString(rawValue)) {
+      throw new SettingsActionError("不支持命令型 API Key 配置（!command）。", 400);
+    }
     const providerId = resolved.field.slice(4);
     const existing = ctx.runtime.settings.settings.providers.find((p) => p.id === providerId);
     if (existing) {
@@ -2439,8 +2453,12 @@ export async function saveSecretField(
     let testResult: string | undefined;
     try {
       if (saved?.kind === "custom") {
-        const discovered = await ctx.runtime.providers.discover({ id: saved.id, api: saved.api, baseUrl: saved.baseUrl });
-        testResult = `连通测试通过（接口返回 ${discovered.models.length} 个模型）。`;
+        if (isListableProviderApi(saved.api)) {
+          const discovered = await ctx.runtime.providers.discover({ id: saved.id, api: saved.api, baseUrl: saved.baseUrl });
+          testResult = `连通测试通过（接口返回 ${discovered.models.length} 个模型）。`;
+        } else {
+          testResult = "该协议不支持自动拉取模型列表，已跳过连通测试。";
+        }
       } else {
         await ctx.runtime.providers.testConnection({ kind: "builtin", id: providerId });
         testResult = "连通测试通过。";

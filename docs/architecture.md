@@ -568,11 +568,12 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 用户主动点才导入；只读来源文件，绝不写回、不改它们的权限和时间戳。任何接口都不返回 Key / Token 明文。来源目录是启动时记下的 `HOB_LOCAL_PI_DIR` / `HOB_LOCAL_KIOKU_CONFIG_DIR` / `HOB_LOCAL_LORE_HOME`。
 
-- **服务商**（`server/src/imports.ts`）：读 `HOB_LOCAL_PI_DIR/models.json` 和 `auth.json`。
-  - `models.json` 的 `providers.<id>` → 兼容接口：回显示名用 id；模型里 `id / name / input / reasoning / contextWindow / maxTokens` 映射成设置的字段，`thinkingLevelMap` 进 Hob 的自定义思考档（`settings.models.thinking[<ref>]`），其它字段（`compat`、`cost`、模型级 `api`…）原样进模型的 `extra`；服务商级的 `compat`、`headers`、`authHeader` 等进 `CustomProviderSettings.extra`，注册进引擎时原样透传（模型级同名字段优先，和引擎的规则一致）。界面不编辑 extra。
-  - Key：字面值直接用；值是环境变量引用（`$NAME` / `${NAME}`）时取变量值，变量不存在就不带 Key；`!` 开头的是命令，**不执行**，导入时不带 Key。
-  - `auth.json` 里 `type: "api_key"` 的条目 → 内置服务商（引擎认识这个 id 才列出）；`oauth` 的列出来但不可选。
-  - 同一 id 只列一次（models.json 先）；导入同 id 覆盖，Key 写进 `secrets.json` 的 `provider:<id>`，然后套进引擎。
+- **服务商**（`server/src/imports.ts`）：读 `HOB_LOCAL_PI_DIR/models.json` 和 `auth.json`（按文件句柄限量 256 KiB 读取，拒绝符号链接、非普通文件及与 Hob 引擎目录重叠的路径）。
+  - **严格分区**：内置、插件（含 `claude-bridge`）与自定义服务商 ID 严格隔离；`models.json` 中与内置/插件同名的条目禁止作为兼容接口导入或覆盖内置凭据。
+  - `models.json` 的 `providers.<id>` → 兼容接口：公开配置按字段白名单构造（`compat`、`authHeader`、模型级 `api` / `cost` 等），**所有请求头（服务商级与模型级）默认按秘密写入 `secrets.json`**，不落入 `settings.json` 与前端 DTO；模型级 `apiKey` 不落公开配置；禁止带用户名/密码或秘密查询参数的 `baseUrl` 及跨源模型级 `baseUrl`；注册进引擎时所有字面量值均转义以阻断 SDK 二次求值。
+  - **Key 与环境变量**：字面值直接用；`!` 开头的命令型配置在导入、PUT、设置工具与恢复路径统一禁用；`$NAME` / `${NAME}` 预览阶段仅返回引用类型与变量名，**默认不读取宿主 `process.env`**，仅对独立白名单内变量且经用户逐项明确同意时才在提交阶段取值。
+  - **OAuth 准入边界**：`auth.json` 里 `type: "api_key"` 正常导入（内置服务商或同 id 自定义服务商合并）；`type: "oauth"` 受统一准入策略约束——硬阻断 `google-ai-ultra` 与 `anthropic` 订阅 OAuth（覆盖导入、使用、恢复与同名自定义），其余订阅类 OAuth（`openai`、`openai-codex`、`github-copilot`、`kimi-coding`、`meta`、`xai`）默认关闭、须白名单显式开放；`openrouter`（静态凭据）与 `radius`（企业网关）与订阅 OAuth 区分对待；纯自定义 OAuth 不具备自动刷新能力、对齐 SDK 5 分钟刷新阈值、不保留无用 refresh token，已过期或进入 5 分钟窗口不可导入。准入的 OAuth 凭据复制到 `HOB_HOME/system/engine/auth.json`（`0700` 目录内 `0600` 独占随机临时文件原子写）。
+  - 导入全量预校验后串行提交，失败整体回滚且采用 CAS 保护避免覆盖并发轮换的新 OAuth 令牌；导入凭据默认不进入未加密备份，恢复后重新校验权限、符号链接、命令配置与准入名单。
 - **Kioku 配置**：读 `HOB_LOCAL_KIOKU_CONFIG_DIR`（默认 `~/.config/kioku`）中的 profile 配置（接口仅列 profile 名、地址与 `keyPresent`，不带明文 Key），导入所选 profile 写入 `HOB_HOME/system/kioku/config.json`，来源文件不动。
 - **Lore 连接**：读 `HOB_LOCAL_LORE_HOME/config.json` 的 `base_url` / `api_token`，写进 `HOB_HOME/system/lore/config.json`（和保存 Lore 连接同一条路径），来源文件不动。
 

@@ -41,8 +41,11 @@ import {
   ImportProviders,
   ProviderDetail,
   importKeyLabel,
+  isListableProviderApi,
   isNonOpenAiImportItem,
   isOpenAiProviderApi,
+  localizedImportNote,
+  localizedOAuthError,
   providerStatusBadge,
 } from "../src/components/Settings.tsx";
 
@@ -280,8 +283,14 @@ describe("设置页导入列表：key:none 与非 OpenAI 协议标注", () => {
 
     expect(importKeyLabel("none")).toBe("无 Key（key:none）");
     expect(importKeyLabel("literal")).toBe("包含 Key");
+    expect(importKeyLabel("env")).toBe("环境变量引用");
     expect(importKeyLabel("command")).toBe("需手动填写");
     expect(importKeyLabel("oauth")).toBe("OAuth 登录");
+
+    expect(isListableProviderApi("openai-completions")).toBe(true);
+    expect(isListableProviderApi("anthropic-messages")).toBe(true);
+    expect(isListableProviderApi("bedrock-converse-stream")).toBe(false);
+    expect(isListableProviderApi("mistral-conversations")).toBe(false);
 
     expect(providerStatusBadge({ keyConfigured: false, oauth: { loggedIn: true, expired: false } })).toEqual({
       cls: "provider-status-ok",
@@ -300,7 +309,14 @@ describe("设置页导入列表：key:none 与非 OpenAI 协议标注", () => {
 
     setLocale("en");
     expect(importKeyLabel("none")).toBe("No key (key:none)");
+    expect(importKeyLabel("env")).toBe("Env var reference");
     expect(importKeyLabel("oauth")).toBe("OAuth sign-in");
+    expect(
+      localizedImportNote({ id: "google-ai-ultra", noteCode: "oauth_blocked_subscription", note: "中文回退" }),
+    ).toContain("blocked");
+    expect(
+      localizedOAuthError({ loggedIn: true, expired: true, refreshFailed: true, errorCode: "refresh_failed", error: "中文错误" }),
+    ).toContain("Sign-in expired");
   });
 
   it("ImportProviders 对 key:none（含带 note 的缺失环境变量）和非 OpenAI 协议展示警示标签", async () => {
@@ -384,6 +400,12 @@ describe("设置页导入列表：key:none 与非 OpenAI 协议标注", () => {
     expect(row3Proto?.className).toBe("hob-tag bad");
     expect(row3Proto?.textContent).toBe("非 OpenAI 协议：google-gemini-cli");
 
+    // 通用导入弹窗默认不自动全选任何新项（非阻塞改进）
+    for (const row of rows) {
+      const cb = row.findAll((el) => el.tagName === "INPUT")[0];
+      expect(cb?.checked).toBe(false);
+    }
+
     await dom.unmount();
 
     // Verify English locale rendering too
@@ -451,6 +473,12 @@ describe("设置页导入列表：key:none 与非 OpenAI 协议标注", () => {
     const row1OAuth = rows[1]!.findAll((el) => el.getAttribute("data-import-oauth-status") === "expired")[0];
     expect(row1OAuth?.className).toBe("hob-tag bad");
     expect(row1OAuth?.textContent).toContain("已过期");
+
+    // 通用导入弹窗默认不自动全选任何新项（非阻塞改进）
+    for (const row of rows) {
+      const cb = row.findAll((el) => el.tagName === "INPUT")[0];
+      expect(cb?.checked).toBe(false);
+    }
 
     await dom.unmount();
   });
@@ -587,5 +615,59 @@ describe("设置页导入列表：key:none 与非 OpenAI 协议标注", () => {
     expect(nearEnEl?.textContent).toContain("Expiring soon");
     expect(nearEnEl?.textContent).toContain("cannot auto-refresh in Hob");
     await soonEnDom.unmount();
+  });
+
+  it("非阻塞改进：重新导入限定目标服务商并展示目标域名，英文界面按结构化 noteCode/errorCode 本地化渲染", async () => {
+    const view: ProviderImportView = {
+      source: "/home/user/.pi/agent",
+      items: [
+        {
+          id: "proxy-a",
+          kind: "custom",
+          api: "openai-completions",
+          baseUrl: "https://a.example.com/v1",
+          targetOrigin: "https://a.example.com",
+          models: 2,
+          key: "env",
+          envVars: ["OPENAI_API_KEY"],
+          allowedEnvVars: ["OPENAI_API_KEY"],
+          exists: true,
+          selectable: true,
+          noteCode: "env_consent_required",
+          note: "中文原文不应在英文界面出现",
+        },
+        {
+          id: "proxy-b",
+          kind: "custom",
+          api: "openai-completions",
+          baseUrl: "https://b.example.com/v1",
+          targetOrigin: "https://b.example.com",
+          models: 1,
+          key: "literal",
+          exists: false,
+          selectable: true,
+        },
+      ],
+    };
+    storeMocks.loadProviderImports.mockResolvedValue({ ok: true, view });
+
+    // 限定 targetId="proxy-a" 时只渲染目标项，自动预选该项，并展示安全目标域名与环境变量授权复选框
+    const dom = await installFakeDom();
+    await dom.render(createElement(ImportProviders, { targetId: "proxy-a", onSaved: () => {} }));
+    const originEl = dom.container.findAll((el) => el.getAttribute("data-import-target-origin") === "https://a.example.com")[0];
+    expect(originEl?.textContent).toContain("https://a.example.com");
+    expect(dom.container.textContent).not.toContain("proxy-b");
+    expect(dom.container.textContent).toContain("OPENAI_API_KEY");
+    expect(dom.container.textContent).toContain("授权读取宿主环境变量 OPENAI_API_KEY");
+    await dom.unmount();
+
+    // 英文界面：按 noteCode 渲染英文，不混排中文原文
+    setLocale("en");
+    const enDom = await installFakeDom();
+    await enDom.render(createElement(ImportProviders, { targetId: "proxy-a", onSaved: () => {} }));
+    expect(enDom.container.textContent).toContain("Target origin: https://a.example.com");
+    expect(enDom.container.textContent).toContain("Host environment variables are not read by default");
+    expect(enDom.container.textContent).not.toContain("中文原文不应在英文界面出现");
+    await enDom.unmount();
   });
 });

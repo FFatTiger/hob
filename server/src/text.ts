@@ -35,8 +35,8 @@ export function isOAuthRefreshError(raw: string | undefined): boolean {
 export function oauthReloginHint(providerId?: string): string {
   const id = providerId?.trim();
   return id
-    ? `${id} 的 OAuth 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。`
-    : "OAuth 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。";
+    ? t("{provider} 的 OAuth 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。", { provider: id })
+    : t("OAuth 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
 }
 
 /** 拼出模型调用失败的用户提示：带模型名（有的话）和简短原因；forReply 为 true 时用于对话里「未能回复：…」。 */

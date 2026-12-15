@@ -142,7 +142,7 @@ export type SettingsSub =
   | { kind: "addModels"; title: string }
   | { kind: "provider"; id: string; title: string }
   | { kind: "addProvider"; title: string }
-  | { kind: "importProviders"; title: string }
+  | { kind: "importProviders"; title: string; targetId?: string }
   | { kind: "skill"; key: string; title: string }
   | { kind: "importSkills"; title: string }
   | { kind: "searchProvider"; name: SearchProviderName; title: string }
@@ -1167,9 +1167,10 @@ export async function loadProviderImports(): Promise<
 /** 导入所选的服务商（同 id 覆盖，Key 由服务端写进密钥文件）。 */
 export async function importProviders(
   ids: string[],
+  allowEnv?: Record<string, string[]>,
 ): Promise<{ ok: true; view: ProvidersView } | { ok: false; error: string }> {
   try {
-    return { ok: true, view: await adoptProviders(await api.importProviders(ids)) };
+    return { ok: true, view: await adoptProviders(await api.importProviders(ids, allowEnv)) };
   } catch (e) {
     return { ok: false, error: errText(e) };
   }

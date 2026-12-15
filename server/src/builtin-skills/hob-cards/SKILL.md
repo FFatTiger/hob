@@ -9,7 +9,8 @@ metadata:
   # 2026-12-14 核过：包内导入改成 .js 扩展名以便编译发布，卡片写法没变
   # 2026-12-14 核过：卡片包改由 npm 安装（simple-intelligent-ui），正文仍由测试锁定与包内 CARD_GUIDE_ZH 一致
   # 438 核过：助手卡按字段存值和提交，计算结果由字段快照推导。正文与 simple-intelligent-ui 0.2.2 一致。
-  checked: 2026-12-14
+  # 442 核过：actions.ts 仅在归档助手时解绑渠道线路，不影响卡片写法或交互语义。
+  checked: 2026-12-15
   sources: server/src/cards.ts server/src/actions.ts
 ---
 

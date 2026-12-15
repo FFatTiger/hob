@@ -5,7 +5,8 @@ metadata:
   title: 写检查脚本
   # 2026-12-14 核过：routines.ts 仅基于 buildRouterTools 过滤 scriptToolList，检查脚本不含任何云桌面工具（含 desktop_browser_ui 及 browserHandoff）或浏览器环境，不为定时检查开云桌面权限
   # 434 核过：登录仍只供对话和任务使用，例行检查脚本不提供云桌面工具。
-  checked: 2026-12-14
+  # 442 核过：441 在 router-tools.ts 将工作目录解析改为归属树，不影响定时检查脚本接口与行为。
+  checked: 2026-12-15
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

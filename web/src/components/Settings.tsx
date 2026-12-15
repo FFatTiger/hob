@@ -1039,6 +1039,7 @@ function providerApiLabel(api: ProviderApi): string {
     case "openai-responses": return t("OpenAI Responses 兼容");
     case "anthropic-messages": return t("Anthropic 兼容");
     case "google-generative-ai": return t("Google 兼容");
+    default: return api;
   }
 }
 
@@ -1063,10 +1064,58 @@ const slugOf = (value: string) =>
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
 
-function importKeyLabel(key: ProviderImportItem["key"]): string {
+const OPENAI_PROVIDER_APIS = new Set<string>(["openai-completions", "openai-responses"]);
+const PURE_CUSTOM_OAUTH_NEAR_EXPIRY_MS = 60 * 60 * 1000;
+
+export function isOpenAiProviderApi(api?: ProviderApi): boolean {
+  return typeof api === "string" && OPENAI_PROVIDER_APIS.has(api.trim());
+}
+
+export function isNonOpenAiImportItem(item: Pick<ProviderImportItem, "kind" | "api">): boolean {
+  const api = typeof item.api === "string" ? item.api.trim() : "";
+  return item.kind === "custom" && api !== "" && !isOpenAiProviderApi(api);
+}
+
+export function importKeyLabel(key: ProviderImportItem["key"]): string {
   if (key === "literal" || key === "env") return t("包含 Key");
   if (key === "command") return t("需手动填写");
-  return t("无 Key");
+  if (key === "oauth") return t("OAuth 登录");
+  return t("无 Key（key:none）");
+}
+
+export function formatOAuthExpiry(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+export function providerStatusBadge(
+  provider: Pick<ProviderView, "keyConfigured" | "oauth"> | undefined,
+  connectionStatus?: "connected" | "failed",
+): { cls: string; text: string } {
+  if (provider?.oauth?.loggedIn) {
+    if (provider.oauth.refreshFailed) return { cls: "badline", text: t("需要重新登录") };
+    if (connectionStatus === "failed") return { cls: "badline", text: t("连接失败") };
+    if (provider.oauth.expired) return { cls: "provider-status-warn", text: t("已过期") };
+    if (connectionStatus === "connected") return { cls: "provider-status-ok", text: t("已连接") };
+    return { cls: "provider-status-ok", text: t("已登录") };
+  }
+  if (provider?.keyConfigured && connectionStatus !== "failed") {
+    return connectionStatus === "connected"
+      ? { cls: "provider-status-ok", text: t("已连接") }
+      : { cls: "note", text: t("未验证") };
+  }
+  return {
+    cls: "badline",
+    text: provider?.keyConfigured ? t("连接失败") : t("未填 Key"),
+  };
 }
 
 /** 设置 → 服务商：三层。服务商列表 → 服务商详情 / 添加服务商 / 从本机导入。 */
@@ -1206,23 +1255,24 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
         <Group>
           <div className="lbl">{t("已配置的服务商")}</div>
           <div className="group-card settings-card providers-list">
-            {view.providers.map((provider) => (
-              <button
-                className="hob-row setting-row"
-                key={provider.id}
-                onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}
-              >
-                <BrandIcon brand={providerBrand(provider.id, label(provider), view.models[provider.id])} />
-                <div className="rmain">
-                  <div className="rname">{label(provider)}</div>
-                  <div className="rprov">{provider.kind === "builtin" ? t("内置服务商") : t("兼容接口")} · {t("{n} 个模型", { n: view.models[provider.id]?.length ?? 0 })}</div>
-                </div>
-                <span className={provider.keyConfigured && connectionStatus[provider.id] !== "failed" ? (connectionStatus[provider.id] === "connected" ? "provider-status-ok" : "note") : "badline"}>
-                  {provider.keyConfigured ? (connectionStatus[provider.id] === "connected" ? t("已连接") : connectionStatus[provider.id] === "failed" ? t("连接失败") : t("未验证")) : t("未填 Key")}
-                </span>
-                <Icon name="chev" size={15} className="rgo" />
-              </button>
-            ))}
+            {view.providers.map((provider) => {
+              const badge = providerStatusBadge(provider, connectionStatus[provider.id]);
+              return (
+                <button
+                  className="hob-row setting-row"
+                  key={provider.id}
+                  onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}
+                >
+                  <BrandIcon brand={providerBrand(provider.id, label(provider), view.models[provider.id])} />
+                  <div className="rmain">
+                    <div className="rname">{label(provider)}</div>
+                    <div className="rprov">{provider.kind === "builtin" ? t("内置服务商") : t("兼容接口")} · {t("{n} 个模型", { n: view.models[provider.id]?.length ?? 0 })}</div>
+                  </div>
+                  <span className={badge.cls}>{badge.text}</span>
+                  <Icon name="chev" size={15} className="rgo" />
+                </button>
+              );
+            })}
             {pluginProviders.map((provider) => {
               const st = pluginProviderStatus(provider);
               return (
@@ -1331,7 +1381,7 @@ function ClaudeProviderCard() {
 }
 
 /** 服务商详情：改字段、从接口获取模型列表、保存；页底删除。 */
-function ProviderDetail({
+export function ProviderDetail({
   id,
   view,
   onView,
@@ -1446,7 +1496,7 @@ function AddProvider({
 }
 
 /** 从本机导入：读本机配置，列出能导入的服务商（不显示 Key）。 */
-function ImportProviders({ onSaved }: { onSaved: (view: ProvidersView, message: string) => void }) {
+export function ImportProviders({ onSaved }: { onSaved: (view: ProvidersView, message: string) => void }) {
   const [view, setView] = useState<ProviderImportView | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -1524,9 +1574,31 @@ function ImportProviders({ onSaved }: { onSaved: (view: ProvidersView, message: 
                     </div>
                     {item.baseUrl ? <div className="rprov">{item.baseUrl}</div> : null}
                     <div className="rfoot">
-                      <span className={item.key === "none" && !item.note ? "hob-tag bad" : "hob-tag"}>
+                      <span
+                        className={item.key === "none" ? "hob-tag bad" : "hob-tag"}
+                        data-import-key={item.key}
+                      >
                         {importKeyLabel(item.key)}
                       </span>
+                      {item.oauth ? (
+                        <span
+                          className={item.oauth.expired ? "hob-tag bad" : "hob-tag"}
+                          data-import-oauth-status={item.oauth.expired ? "expired" : "logged-in"}
+                        >
+                          {item.oauth.expired
+                            ? (item.oauth.expiresAt
+                                ? t("已过期 · {time}", { time: formatOAuthExpiry(item.oauth.expiresAt) })
+                                : t("已过期"))
+                            : (item.oauth.expiresAt
+                                ? t("已登录 · 有效期至 {time}", { time: formatOAuthExpiry(item.oauth.expiresAt) })
+                                : t("已登录"))}
+                        </span>
+                      ) : null}
+                      {isNonOpenAiImportItem(item) ? (
+                        <span className="hob-tag bad" data-import-protocol="non-openai">
+                          {t("非 OpenAI 协议：{api}", { api: item.api! })}
+                        </span>
+                      ) : null}
                     </div>
                     {item.note ? <div className="note">{item.note}</div> : null}
                   </div>
@@ -1631,7 +1703,10 @@ function ProviderForm({
     return () => clearTimeout(timer);
   }, [rosterNotice]);
   const [found, setFound] = useState<{ id: string; name?: string }[]>([]);
-  const [changingKey, setChangingKey] = useState(initial.isNew || !view.providers.find((provider) => provider.id === initial.id)?.keyConfigured);
+  const currentProvider = view.providers.find((provider) => provider.id === initial.id);
+  const [changingKey, setChangingKey] = useState(
+    initial.isNew || (!currentProvider?.keyConfigured && !currentProvider?.oauth?.loggedIn),
+  );
   const [tested, setTested] = useState<string | null>(null);
   const [testStatus, setTestStatus] = useState<string | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
@@ -1658,6 +1733,11 @@ function ProviderForm({
     const result = await testProviderConnection(connection);
     setBusy(false);
     if (!dirty && draft.id) onConnection(draft.id, result ? "failed" : "connected");
+    if (view.providers.find((provider) => provider.id === draft.id)?.oauth?.loggedIn && onView) {
+      void loadProviders().then((reloaded) => {
+        if (reloaded.ok) onView(reloaded.view);
+      });
+    }
     if (result) { setTested(null); setTestError(result); return; }
     setTested(fingerprint);
     setTestStatus(t("连接成功"));
@@ -1723,7 +1803,7 @@ function ProviderForm({
     const hadModel = hasConfiguredChatModel(s.settings.settings.models);
     setBusy(true);
     setError(null);
-    const { id, keyConfigured, ...body } = existing;
+    const { id, keyConfigured, oauth: _oauth, ...body } = existing;
     const result = await saveProvider(id, { ...body, models });
     setBusy(false);
     if (!result.ok) { setError(result.error); return; }
@@ -1870,13 +1950,35 @@ function ProviderForm({
       ]
     : [];
 
+  const activeProvider = view.providers.find((provider) => provider.id === draft.id);
+  const activeBuiltin = draft.kind === "builtin" ? view.builtin.find((item) => item.id === draft.id) : undefined;
+  const oauthStatus = activeProvider?.oauth;
+  const headerBadge = !draft.isNew ? providerStatusBadge(activeProvider, connectionStatus) : null;
+  const oauthOnlyNewBuiltin =
+    draft.kind === "builtin" &&
+    draft.isNew &&
+    activeBuiltin?.supportsApiKey === false &&
+    activeBuiltin?.supportsOAuth === true;
+  const isPureCustomOAuth =
+    draft.kind === "custom" &&
+    activeProvider?.kind === "custom" &&
+    activeProvider.extra?.oauth !== "radius";
+  const customOAuthExpiresMs = oauthStatus?.expiresAt ? Date.parse(oauthStatus.expiresAt) : Number.NaN;
+  const customOAuthNearExpiry =
+    isPureCustomOAuth &&
+    Boolean(oauthStatus?.loggedIn) &&
+    !oauthStatus?.expired &&
+    !oauthStatus?.refreshFailed &&
+    Number.isFinite(customOAuthExpiresMs) &&
+    customOAuthExpiresMs - Date.now() <= PURE_CUSTOM_OAUTH_NEAR_EXPIRY_MS;
+
   return (
     <>
       <SubBack label={t("服务商")} />
       <div className="provider-heading">
         <BrandIcon size={48} brand={providerBrand(draft.id, title, view.models[draft.id])} />
         <div className="rmain"><div className="rname">{title}</div><div className="rprov">{draft.kind === "builtin" ? t("内置服务商") : <>{t("兼容接口")} · {providerApiLabel(draft.api)}{idText ? ` · ${t("标识 {id}", { id: idText })}` : ""}</>}</div></div>
-        {!draft.isNew ? <span className={connectionStatus === "failed" || !view.providers.find((provider) => provider.id === draft.id)?.keyConfigured ? "badline" : "note"}>{connectionStatus === "connected" ? t("已连接") : connectionStatus === "failed" ? t("连接失败") : view.providers.find((provider) => provider.id === draft.id)?.keyConfigured ? t("未验证") : t("未填 Key")}</span> : null}
+        {headerBadge ? <span className={headerBadge.cls}>{headerBadge.text}</span> : null}
         {extra}
       </div>
 
@@ -1887,22 +1989,68 @@ function ProviderForm({
           <div className="ctl">
             <Select className="grow" value={draft.id} onChange={(value) => patch({ id: value })} disabled options={view.builtin.filter((item) => !draft.isNew || !configured.has(item.id)).map((item) => ({ value: item.id, label: `${item.name}${configured.has(item.id) ? t("（已配置）") : ""}` }))} />
           </div>
-          <div className="lbl sub">API Key</div>
-          {!changingKey ? <div className="ctl"><span className="note">{t("已保存")}</span><button className="hob-btn" onClick={() => setChangingKey(true)}>{t("更换")}</button></div> : <div className="field">
-            <input
-              type="password"
-              value={draft.key}
-              placeholder={
-                view.providers.find((provider) => provider.id === draft.id)?.keyConfigured
-                  ? t("已保存，留空不变")
-                  : "sk-…"
-              }
-              onChange={(e) => patch({ key: e.target.value })}
-              disabled={busy}
-            />
-          </div>}
-          <div className="ctl"><button className="hob-btn" disabled={busy} onClick={() => void runConnectionTest()}>{t("测试连接")}</button><span className="note">{t("测试会请求模型，可能产生费用。")}</span>{testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}{testError ? <span className="badline" role="status">{testError}</span> : null}</div>
-          <ProviderFoot busy={busy} error={error} dirty={dirty} showUnsaved={!draft.isNew} onCancel={closeSub} onSave={() => void commit()} />
+          {oauthStatus?.loggedIn && !changingKey ? (
+            <>
+              <div className="lbl sub">{t("登录状态")}</div>
+              <div
+                className={oauthStatus.refreshFailed ? "badline" : oauthStatus.expired ? "provider-status-warn" : "okline"}
+                role="status"
+                data-provider-oauth-status={oauthStatus.refreshFailed ? "refresh-failed" : oauthStatus.expired ? "expired" : "logged-in"}
+              >
+                {oauthStatus.refreshFailed
+                  ? (oauthStatus.error || t("登录已过期且自动刷新失败，请先在本机 pi 重新登录后重新导入。"))
+                  : oauthStatus.expired
+                    ? t("已过期（使用时将自动刷新；若失败请先在本机 pi 重新登录后重新导入）")
+                    : t("已登录（OAuth）")}
+              </div>
+              {oauthStatus.expiresAt ? (
+                <div className="note" data-provider-oauth-expires={oauthStatus.expiresAt}>
+                  {t("过期时间：{time}", { time: formatOAuthExpiry(oauthStatus.expiresAt) })}
+                </div>
+              ) : null}
+              <div className="note">
+                {t("凭据已复制到 Hob 独立目录（0600）。若同时在本机 pi 使用同一账号，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。")}
+              </div>
+              <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button className="hob-btn" disabled={busy} onClick={() => openSub({ kind: "importProviders", title: t("从本机导入") })}>{t("从本机重新导入")}</button>
+                <button className="hob-btn" disabled={busy} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
+                {activeBuiltin?.supportsApiKey !== false ? (
+                  <button className="hob-btn" disabled={busy} onClick={() => setChangingKey(true)}>{t("改用 API Key")}</button>
+                ) : null}
+                {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
+                {testError ? <span className="badline" role="status">{testError}</span> : null}
+              </div>
+            </>
+          ) : oauthOnlyNewBuiltin ? (
+            <>
+              <div className="note">
+                {t("该服务商使用 OAuth 登录，不支持 API Key。请先在本机 pi 登录后，通过「从本机导入」添加。")}
+              </div>
+              <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button className="hob-btn hob-btn-primary" onClick={() => openSub({ kind: "importProviders", title: t("从本机导入") })}>{t("前往从本机导入")}</button>
+                <button className="hob-btn" onClick={closeSub}>{t("取消")}</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="lbl sub">API Key</div>
+              {!changingKey ? <div className="ctl"><span className="note">{t("已保存")}</span><button className="hob-btn" onClick={() => setChangingKey(true)}>{t("更换")}</button></div> : <div className="field">
+                <input
+                  type="password"
+                  value={draft.key}
+                  placeholder={
+                    activeProvider?.keyConfigured
+                      ? t("已保存，留空不变")
+                      : "sk-…"
+                  }
+                  onChange={(e) => patch({ key: e.target.value })}
+                  disabled={busy}
+                />
+              </div>}
+              <div className="ctl"><button className="hob-btn" disabled={busy} onClick={() => void runConnectionTest()}>{t("测试连接")}</button><span className="note">{t("测试会请求模型，可能产生费用。")}</span>{testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}{testError ? <span className="badline" role="status">{testError}</span> : null}</div>
+              <ProviderFoot busy={busy} error={error} dirty={dirty} showUnsaved={!draft.isNew} onCancel={closeSub} onSave={() => void commit()} />
+            </>
+          )}
           </div>
         </Group>
       ) : (
@@ -1920,7 +2068,16 @@ function ProviderForm({
             </div>
             <div className="lbl sub">{t("协议")}</div>
             <div className="ctl">
-              <Select className="grow" value={draft.api} onChange={(value) => patch({ api: value as ProviderApi })} disabled={busy} options={PROVIDER_APIS.map((item) => ({ value: item.key, label: providerApiLabel(item.key) }))} />
+              <Select
+                className="grow"
+                value={draft.api}
+                onChange={(value) => patch({ api: value as ProviderApi })}
+                disabled={busy}
+                options={[
+                  ...PROVIDER_APIS.map((item) => ({ value: item.key, label: providerApiLabel(item.key) })),
+                  ...(PROVIDER_APIS.some((item) => item.key === draft.api) ? [] : [{ value: draft.api, label: providerApiLabel(draft.api) }]),
+                ]}
+              />
             </div>
             <div className="lbl sub">{t("服务地址")}</div>
             <div className="field">
@@ -1931,25 +2088,68 @@ function ProviderForm({
                 disabled={busy}
               />
             </div>
-            <div className="lbl sub">API Key</div>
-            {!changingKey ? <div className="ctl"><span className="note">{t("已保存")}</span><button className="hob-btn" onClick={() => setChangingKey(true)}>{t("更换")}</button></div> : <div className="field">
-              <input
-                type="password"
-                value={draft.key}
-                placeholder={
-                  view.providers.find((provider) => provider.id === draft.id)?.keyConfigured
-                    ? t("已保存，留空不变")
-                    : "sk-…"
-                }
-                onChange={(e) => patch({ key: e.target.value })}
-                disabled={busy}
-              />
-            </div>}
-            <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
-              <button className="hob-btn" disabled={busy || !draft.baseUrl.trim()} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
-              {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
-              {testError ? <span className="badline" role="status">{testError}</span> : null}
-            </div>
+            {oauthStatus?.loggedIn && !changingKey ? (
+              <>
+                <div className="lbl sub">{t("登录状态")}</div>
+                <div
+                  className={oauthStatus.refreshFailed ? "badline" : oauthStatus.expired ? "provider-status-warn" : "okline"}
+                  role="status"
+                  data-provider-oauth-status={oauthStatus.refreshFailed ? "refresh-failed" : oauthStatus.expired ? "expired" : "logged-in"}
+                >
+                  {oauthStatus.refreshFailed
+                    ? (oauthStatus.error || t("登录已过期且自动刷新失败，请先在本机 pi 重新登录后重新导入。"))
+                    : oauthStatus.expired
+                      ? (isPureCustomOAuth
+                          ? t("已过期（自定义服务商的 OAuth 凭据无法在 Hob 内自动刷新，请先在本机 pi 重新登录后重新导入）")
+                          : t("已过期（使用时将自动刷新；若失败请先在本机 pi 重新登录后重新导入）"))
+                      : t("已登录（OAuth）")}
+                </div>
+                {customOAuthNearExpiry ? (
+                  <div className="provider-status-warn" role="status" data-provider-oauth-near-expiry="true">
+                    {t("即将过期：自定义服务商的 OAuth 令牌无法在 Hob 内自动刷新，请先在本机 pi 重新登录后重新导入。")}
+                  </div>
+                ) : null}
+                {oauthStatus.expiresAt ? (
+                  <div className="note" data-provider-oauth-expires={oauthStatus.expiresAt}>
+                    {t("过期时间：{time}", { time: formatOAuthExpiry(oauthStatus.expiresAt) })}
+                  </div>
+                ) : null}
+                <div className="note">
+                  {isPureCustomOAuth
+                    ? t("凭据已复制到 Hob 独立目录（0600）。自定义服务商的 OAuth 令牌无法在 Hob 内自动刷新，临近或到达过期时间前请先在本机 pi 重新登录后重新导入。")
+                    : t("凭据已复制到 Hob 独立目录（0600）。若同时在本机 pi 使用同一账号，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。")}
+                </div>
+                <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
+                  <button className="hob-btn" disabled={busy} onClick={() => openSub({ kind: "importProviders", title: t("从本机导入") })}>{t("从本机重新导入")}</button>
+                  <button className="hob-btn" disabled={busy || !draft.baseUrl.trim()} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
+                  <button className="hob-btn" disabled={busy} onClick={() => setChangingKey(true)}>{t("改用 API Key")}</button>
+                  {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
+                  {testError ? <span className="badline" role="status">{testError}</span> : null}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="lbl sub">API Key</div>
+                {!changingKey ? <div className="ctl"><span className="note">{t("已保存")}</span><button className="hob-btn" onClick={() => setChangingKey(true)}>{t("更换")}</button></div> : <div className="field">
+                  <input
+                    type="password"
+                    value={draft.key}
+                    placeholder={
+                      activeProvider?.keyConfigured
+                        ? t("已保存，留空不变")
+                        : "sk-…"
+                    }
+                    onChange={(e) => patch({ key: e.target.value })}
+                    disabled={busy}
+                  />
+                </div>}
+                <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
+                  <button className="hob-btn" disabled={busy || !draft.baseUrl.trim()} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
+                  {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
+                  {testError ? <span className="badline" role="status">{testError}</span> : null}
+                </div>
+              </>
+            )}
             </div>
           </Group>
 

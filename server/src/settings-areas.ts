@@ -1266,12 +1266,14 @@ const PROVIDERS_AREA: SettingsArea = {
         builtinProviders: view.builtin.map((b) => `${b.id}（${b.name}）`),
         api: [...PROVIDER_APIS],
       },
-      secrets: view.providers.map((p) => ({
-        field: `key:${p.id}`,
-        label: p.kind === "custom" ? `服务商「${p.name}」的 API Key` : `内置服务商「${p.id}」的 API Key`,
-        configured: p.keyConfigured,
-        description: `使用 request_secret(area="providers", field="key:${p.id}", reason="...") 请用户填写`,
-      })),
+      secrets: view.providers
+        .filter((p) => !p.oauth?.loggedIn)
+        .map((p) => ({
+          field: `key:${p.id}`,
+          label: p.kind === "custom" ? `服务商「${p.name}」的 API Key` : `内置服务商「${p.id}」的 API Key`,
+          configured: p.keyConfigured,
+          description: `使用 request_secret(area="providers", field="key:${p.id}", reason="...") 请用户填写`,
+        })),
     };
   },
   update: async (ctx, changes, options) => {
@@ -1319,7 +1321,7 @@ const PROVIDERS_AREA: SettingsArea = {
     const saved = view.providers.find((p) => p.id === id);
     let testResult: string | undefined;
     if (saved) {
-      if (saved.keyConfigured) {
+      if (saved.keyConfigured || saved.oauth?.loggedIn) {
         try {
           if (saved.kind === "custom") {
             const discovered = await ctx.runtime.providers.discover({ id: saved.id, api: saved.api, baseUrl: saved.baseUrl });

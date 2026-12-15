@@ -524,8 +524,9 @@ export interface ModelsView {
   roster: (RosterEntry & { unavailable?: boolean })[]; // 名单（unavailable 表示服务商删了或者没有 Key）
 }
 
-/** 兼容接口的协议。 */
-export type ProviderApi = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+/** 兼容接口的常用协议（界面预设选项）；完整协议由 pi 引擎决定，允许透传任意字符串。 */
+export type KnownProviderApi = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+export type ProviderApi = KnownProviderApi | (string & {});
 
 /** 兼容接口里的一个模型；extra 原样透传给引擎的模型配置（compat、thinkingLevelMap 之类）。 */
 export interface ProviderModelSetting {
@@ -558,8 +559,24 @@ export interface CustomProviderSettings {
 
 export type ProviderSettings = BuiltinProviderSettings | CustomProviderSettings;
 
-/** 已配的服务商（Key 只报配没配，永不回显）。 */
-export type ProviderView = ProviderSettings & { keyConfigured: boolean };
+/** 服务商的 OAuth 凭据状态（不含令牌明文，只展示登录状态与过期时间）。 */
+export interface ProviderOAuthStatus {
+  loggedIn: boolean;
+  /** 过期时间（ISO 8601）；无固定过期时间时省略 */
+  expiresAt?: Iso;
+  /** 当前是否已过期 */
+  expired: boolean;
+  /** 最近一次自动刷新失败（需要重新登录并重新导入） */
+  refreshFailed?: boolean;
+  /** 最近一次刷新失败的提示（不含令牌明文） */
+  error?: string;
+}
+
+/** 已配的服务商（Key 只报配没配，OAuth 只报登录状态与过期时间，永不回显明文）。 */
+export type ProviderView = ProviderSettings & {
+  keyConfigured: boolean;
+  oauth?: ProviderOAuthStatus;
+};
 
 /** 一个模型现在的思考档：档位 + 发给服务商的字符（自定义或默认，Hob 算出来的）。 */
 export interface ModelThinkingView {
@@ -614,7 +631,7 @@ export interface ProvidersView {
   providers: ProviderView[];
   /** 来自插件的模型服务商（不在 settings.providers 中编辑） */
   pluginProviders?: PluginProviderSummary[];
-  builtin: { id: string; name: string }[];
+  builtin: { id: string; name: string; supportsApiKey?: boolean; supportsOAuth?: boolean }[];
   settings: SettingsFile;
   /** 每个已配置服务商的模型和思考档，键是服务商 id；服务商详情里列模型、编辑思考档 */
   models: Record<string, ModelThinkingView[]>;
@@ -638,10 +655,10 @@ export interface DiscoveredModels {
   models: { id: string; name?: string }[];
 }
 
-/** 导入时 Key 怎么来：字面值 / 环境变量 / 命令（不执行）/ 没有。 */
-export type ProviderImportKey = "literal" | "env" | "command" | "none";
+/** 导入时 Key / 凭据怎么来：字面值 / 环境变量 / 命令（不执行）/ OAuth 登录 / 没有。 */
+export type ProviderImportKey = "literal" | "env" | "command" | "oauth" | "none";
 
-/** GET /api/providers/import：本机配置里能导入的一个服务商（不带 Key 明文）。 */
+/** GET /api/providers/import：本机配置里能导入的一个服务商（不带 Key/令牌明文）。 */
 export interface ProviderImportItem {
   id: string;
   kind: "custom" | "builtin";
@@ -649,6 +666,8 @@ export interface ProviderImportItem {
   baseUrl?: string;
   models: number;
   key: ProviderImportKey;
+  /** OAuth 条目的登录状态与过期时间（不含令牌明文） */
+  oauth?: ProviderOAuthStatus;
   exists: boolean; // 已经配置过，导入会覆盖
   selectable: boolean; // 不可选时 note 写原因
   note?: string;

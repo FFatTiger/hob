@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -269,10 +269,146 @@ describe("拉模型列表", () => {
       expect((await discover({ api: "openai-completions", baseUrl: "http://old.test/v1", apiKey: "sk" })).error).toContain(
         "未提供模型列表接口（404）",
       );
-      // 未填写 API Key
-      expect((await discover({ api: "openai-completions", baseUrl: "http://g.test/v1" })).error).toContain(
-        "尚未填写 API Key",
+      // 未填写 API Key 时直接尝试请求（不再强制拦截），服务端返回 401 时提示需要认证
+      expect((await discover({ api: "openai-completions", baseUrl: "http://deny.test/v1" })).error).toContain(
+        "需要认证（401）",
       );
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("回归：无 key 时 discover 和 testConnection 不带 Authorization 直接试", async () => {
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, headers: { ...((init?.headers ?? {}) as Record<string, string>) } });
+      if (url.includes("/v1beta/models")) {
+        return new Response(JSON.stringify({ models: [{ name: "models/gemini-local" }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: [{ id: "local-llm" }] }), { status: 200 });
+    }) as typeof fetch;
+    const hob = makeHob({}, { fetchImpl });
+    try {
+      const app = createApp(hob.runtime, { home: hob.home });
+      const cookie = await signIn(app);
+
+      // OpenAI 兼容：无 key 不带 authorization，直接拉通
+      const openai = await app.request("/api/providers/discover", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ api: "openai-completions", baseUrl: "http://127.0.0.1:11434/v1" }),
+      });
+      expect(openai.status).toBe(200);
+      expect((await openai.json()) as DiscoveredModels).toEqual({ models: [{ id: "local-llm" }] });
+      expect(calls[0]).toEqual({ url: "http://127.0.0.1:11434/v1/models", headers: {} });
+
+      // Anthropic 兼容：无 key 只带 anthropic-version，不带 x-api-key / authorization
+      const anthropic = await app.request("/api/providers/discover", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ api: "anthropic-messages", baseUrl: "http://127.0.0.1:8080" }),
+      });
+      expect(anthropic.status).toBe(200);
+      expect(calls[1]).toEqual({ url: "http://127.0.0.1:8080/v1/models", headers: { "anthropic-version": "2023-06-01" } });
+
+      // Google 兼容：无 key 不带 x-goog-api-key / authorization
+      const google = await app.request("/api/providers/discover", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ api: "google-generative-ai", baseUrl: "http://127.0.0.1:8080/v1beta" }),
+      });
+      expect(google.status).toBe(200);
+      expect((await google.json()) as DiscoveredModels).toEqual({ models: [{ id: "gemini-local" }] });
+      expect(calls[2]).toEqual({ url: "http://127.0.0.1:8080/v1beta/models", headers: {} });
+
+      // testConnection (custom)：无 key 直接试并成功
+      const testRes = await app.request("/api/providers/test", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ kind: "custom", api: "openai-completions", baseUrl: "http://127.0.0.1:11434/v1" }),
+      });
+      expect(testRes.status).toBe(200);
+      expect(calls[3]).toEqual({ url: "http://127.0.0.1:11434/v1/models", headers: {} });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("回归：无 key 自定义 provider、非白名单 api、PUT headers 鉴权分离与 discover 复用", async () => {
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, headers: { ...((init?.headers ?? {}) as Record<string, string>) } });
+      if (url.includes("fail.test")) {
+        return new Response(JSON.stringify({ error: { message: "bad token sk-put-header-secret" } }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ data: [{ id: "gw-model" }] }), { status: 200 });
+    }) as typeof fetch;
+    const hob = makeHob({}, { fetchImpl });
+    try {
+      const app = createApp(hob.runtime, { home: hob.home });
+      const cookie = await signIn(app);
+
+      // 1. 非白名单 api（pi 引擎支持）注册成功
+      const mistralRes = await app.request("/api/providers/mistral-custom", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "custom",
+          name: "Mistral Custom",
+          api: "mistral-conversations",
+          baseUrl: "https://mistral.example/v1",
+          models: [{ id: "mistral-large" }],
+        }),
+      });
+      expect(mistralRes.status).toBe(200);
+      const runtime = await hob.runtime.pi.runtime();
+      expect(runtime.getModel("mistral-custom", "mistral-large")?.api).toBe("mistral-conversations");
+      expect((await hob.runtime.models.get()).map((m) => m.ref)).toContain("mistral-custom/mistral-large");
+
+      // 2. PUT 提交包含鉴权 header 的无 key provider：鉴权头入 secrets、普通头与 compat 留 settings
+      const gwRes = await app.request("/api/providers/gw-proxy", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "custom",
+          name: "GW Proxy",
+          api: "openai-completions",
+          baseUrl: "http://gw.test/v1",
+          extra: {
+            compat: { supportsDeveloperRole: false },
+            headers: { Authorization: "Bearer sk-put-header-secret", "x-tenant": "t1" },
+          },
+          models: [{ id: "gw-model" }],
+        }),
+      });
+      expect(gwRes.status).toBe(200);
+      expect(await gwRes.text()).not.toContain("sk-put-header-secret");
+      const rawSettings = readFileSync(join(hob.home, "system", "settings.json"), "utf8");
+      expect(rawSettings).not.toContain("sk-put-header-secret");
+      expect(rawSettings).toContain("x-tenant");
+      expect(rawSettings).toContain("supportsDeveloperRole");
+
+      // discover 复用保存的鉴权 header + 普通 header
+      const discOk = await app.request("/api/providers/discover", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ id: "gw-proxy", api: "openai-completions", baseUrl: "http://gw.test/v1" }),
+      });
+      expect(discOk.status).toBe(200);
+      expect(calls[0]?.headers).toEqual({ "x-tenant": "t1", Authorization: "Bearer sk-put-header-secret" });
+
+      // 错误信息遮掉 secret header 的值
+      const discFail = await app.request("/api/providers/discover", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ id: "gw-proxy", api: "openai-completions", baseUrl: "http://fail.test/v1" }),
+      });
+      expect(discFail.status).toBe(400);
+      const errText = await discFail.text();
+      expect(errText).toContain("[已隐藏]");
+      expect(errText).not.toContain("sk-put-header-secret");
     } finally {
       hob.close();
     }
@@ -331,6 +467,13 @@ describe("连接测试", () => {
       expect(success.status).toBe(200);
       expect(complete).toHaveBeenCalledTimes(2);
       expect(hob.runtime.settings.settings.providers).toEqual([]);
+
+      // 内置服务商无 key 时不再强制提示「请填写 API Key」，直接发起测试请求
+      complete.mockResolvedValueOnce({ stopReason: "stop" } as never);
+      const keyless = await app.request("/api/providers/test", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ kind: "builtin", id: "openai" }) });
+      expect(keyless.status).toBe(200);
+      expect(complete).toHaveBeenCalledTimes(3);
+      expect(complete.mock.calls[2]?.[2]).not.toHaveProperty("apiKey");
     } finally { hob.close(); }
   });
 });
@@ -454,6 +597,114 @@ describe("引擎目录", () => {
       if (saved === undefined) delete process.env.PI_MEMORY_DIR;
       else process.env.PI_MEMORY_DIR = saved;
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("google-ai-ultra（pi 1.10 内置 OAuth 服务商）：自动出现在内置目录、可从本机导入（保留 DPoP 字段）并可选模型", async () => {
+    const localDir = mkdtempSync(join(tmpdir(), "hob-local-pi-ultra-"));
+    const beforeLocalDir = process.env.HOB_LOCAL_PI_DIR;
+    process.env.HOB_LOCAL_PI_DIR = localDir;
+    const ultraCred = {
+      type: "oauth" as const,
+      access: "ya29.ultra-access-token-secret",
+      refresh: "1//ultra-refresh-token-secret",
+      expires: Date.now() + 3600_000,
+      dpopKey: { kty: "EC", crv: "P-256", x: "test-x", y: "test-y", d: "test-d" },
+      dpopNonce: "nonce-123",
+    };
+    writeFileSync(join(localDir, "auth.json"), JSON.stringify({ "google-ai-ultra": ultraCred }, null, 2));
+    const hob = makeHob();
+    try {
+      const app = createApp(hob.runtime, { home: hob.home });
+      const cookie = await signIn(app);
+
+      // 1. 内置目录自动包含 google-ai-ultra（仅 OAuth，不支持 API Key）
+      const beforeView = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
+      expect(beforeView.builtin.find((p) => p.id === "google-ai-ultra")).toMatchObject({
+        id: "google-ai-ultra",
+        name: "Google AI Ultra plan",
+        supportsApiKey: false,
+        supportsOAuth: true,
+      });
+
+      // 2. 从本机导入候选列出 google-ai-ultra 且可选
+      const importsRes = await app.request("/api/providers/import", { headers: { cookie } });
+      expect(importsRes.status).toBe(200);
+      const listing = (await importsRes.json()) as { items: Array<{ id: string; kind: string; key: string; models: number; selectable: boolean }> };
+      const ultraItem = listing.items.find((item) => item.id === "google-ai-ultra");
+      expect(ultraItem).toMatchObject({
+        id: "google-ai-ultra",
+        kind: "builtin",
+        key: "oauth",
+        selectable: true,
+      });
+      expect(ultraItem!.models).toBeGreaterThanOrEqual(4);
+
+      // 3. 执行导入：凭据（含 dpopKey / dpopNonce）原样落到引擎 auth.json，不进 secrets/响应
+      const importRes = await app.request("/api/providers/import", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ ids: ["google-ai-ultra"] }),
+      });
+      expect(importRes.status).toBe(200);
+      const rawBody = await importRes.text();
+      expect(rawBody).not.toContain(ultraCred.access);
+      expect(rawBody).not.toContain(ultraCred.refresh);
+      const afterView = JSON.parse(rawBody) as ProvidersView;
+      expect(afterView.providers.find((p) => p.id === "google-ai-ultra")).toMatchObject({
+        kind: "builtin",
+        id: "google-ai-ultra",
+        keyConfigured: false,
+        oauth: { loggedIn: true, expired: false },
+      });
+      expect(afterView.models["google-ai-ultra"]?.map((m) => m.id)).toContain("gemini-4-neon");
+
+      const storedAuth = JSON.parse(readFileSync(hob.runtime.pi.authPath, "utf8")) as Record<string, unknown>;
+      expect(storedAuth["google-ai-ultra"]).toEqual(ultraCred);
+
+      // 4. 模型目录出现 google-ai-ultra 模型且可选进 roster，thinkingLevelMap 对 google-interactions 合法
+      const modelsView = (await (await app.request("/api/models", { headers: { cookie } })).json()) as ModelsView;
+      const ultraModels = modelsView.models.filter((m) => m.provider === "google-ai-ultra");
+      expect(ultraModels.map((m) => m.id)).toEqual(
+        expect.arrayContaining(["gemini-3.5-flash-lite", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"]),
+      );
+
+      const engineRuntime = await hob.runtime.pi.runtime();
+      expect(engineRuntime.isUsingOAuth("google-ai-ultra")).toBe(true);
+      const neon = engineRuntime.getModel("google-ai-ultra", "gemini-4-neon");
+      expect(neon?.api).toBe("google-interactions");
+      expect(neon?.thinkingLevelMap?.max).toBe("high");
+      expect(neon?.thinkingLevelMap?.xhigh).toBe("high");
+
+      const { revision } = hob.runtime.settings.get();
+      const pickRes = await app.request("/api/settings", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          revision,
+          patch: {
+            models: {
+              roster: [
+                ...hob.runtime.settings.settings.models.roster,
+                { ref: "google-ai-ultra/gemini-4-neon", note: "" },
+              ],
+            },
+          },
+        }),
+      });
+      expect(pickRes.status).toBe(200);
+
+      // 5. 删除服务商时一并清理引擎 auth.json 与可用模型
+      const delRes = await app.request("/api/providers/google-ai-ultra", { method: "DELETE", headers: { cookie } });
+      expect(delRes.status).toBe(200);
+      const afterDeleteAuth = JSON.parse(readFileSync(hob.runtime.pi.authPath, "utf8")) as Record<string, unknown>;
+      expect(afterDeleteAuth["google-ai-ultra"]).toBeUndefined();
+      expect((await hob.runtime.models.get()).some((m) => m.provider === "google-ai-ultra")).toBe(false);
+    } finally {
+      hob.close();
+      if (beforeLocalDir === undefined) delete process.env.HOB_LOCAL_PI_DIR;
+      else process.env.HOB_LOCAL_PI_DIR = beforeLocalDir;
+      rmSync(localDir, { recursive: true, force: true });
     }
   });
 });

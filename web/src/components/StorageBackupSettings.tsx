@@ -1153,6 +1153,9 @@ export function StorageBackupSettingsSection() {
       <div className="note">
         {draft.encrypt ? t("已开启 AES-256-GCM 加密") : t("未加密，备份包将以明文 .tar.gz 保存")}
       </div>
+      <div className="note" data-backup-credential-notice="true">
+        {t("未加密备份默认排除 system/engine/auth.json 和 system/secrets.json。加密备份包含设置时可能包含凭据。恢复后可能需要重新登录或重新导入。")}
+      </div>
       {draft.encrypt ? (
         <>
           <div className="lbl sub">{t("备份口令")}</div>

@@ -6657,6 +6657,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     return `${stem}-${Date.now()}${ext}`;
   };
   const oauthStates = new Map<string, ProviderImportItem["oauth"]>();
+  const mockImportPreviews = new Map<string, { revision: number; expiresAt: number }>();
   const providersView = (): ProvidersView => ({
     providers: db.settings.settings.providers.map((provider) => {
       const oauth = oauthStates.get(provider.id);
@@ -7389,16 +7390,58 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         { id: "gpt-x-vision" },
       ],
     }),
-    providersImport: async () => ({
-      source: MOCK_IMPORT_SOURCE,
-      items: MOCK_PROVIDER_IMPORTS.map((item) => ({
-        ...item,
-        exists:
-          item.exists || db.settings.settings.providers.some((provider) => provider.id === item.id),
-      })),
-    }),
-    importProviders: async (ids: string[]) => {
+    providersImport: async () => {
+      const previewId = `mock-preview-${db.settings.revision}-${Date.now()}`;
+      mockImportPreviews.set(previewId, { revision: db.settings.revision, expiresAt: Date.now() + 10 * 60 * 1000 });
+      return {
+        previewId,
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+        source: MOCK_IMPORT_SOURCE,
+        items: MOCK_PROVIDER_IMPORTS.map((item) => {
+          const existing = db.settings.settings.providers.find((provider) => provider.id === item.id);
+          const exists = item.exists || Boolean(existing);
+          const existingAuthenticated = Boolean(existing && (keys.has(existing.id) || oauthStates.has(existing.id)));
+          const hasWithoutConsent = item.key === "literal" || Boolean(item.oauth);
+          const configOnlyOverwrite = Boolean(
+            item.configOnlyOverwrite || (exists && existingAuthenticated && !hasWithoutConsent),
+          );
+          return {
+            ...item,
+            exists,
+            ...(existing?.kind === "custom" ? { existingBaseUrl: existing.baseUrl } : {}),
+            ...(configOnlyOverwrite ? { configOnlyOverwrite: true } : {}),
+          };
+        }),
+      };
+    },
+    importProviders: async (
+      ids: string[],
+      options: {
+        previewId: string;
+        allowEnv?: Record<string, string[]>;
+        confirmInsecureHttpIds?: string[];
+        confirmConfigOnlyIds?: string[];
+      },
+    ) => {
+      const preview = options?.previewId ? mockImportPreviews.get(options.previewId) : undefined;
+      if (!preview || preview.expiresAt <= Date.now()) {
+        throw new ApiError(400, "导入预览已失效或已使用，请重新预览后再导入。");
+      }
+      mockImportPreviews.delete(options.previewId);
+      if (preview.revision !== db.settings.revision) {
+        throw new ApiError(400, "当前 Hob 服务商设置已在预览后发生变化，请重新预览核对目标后再导入。");
+      }
+      const selectedSet = new Set(ids);
+      if (options.allowEnv) {
+        for (const k of Object.keys(options.allowEnv)) {
+          if (!selectedSet.has(k)) {
+            throw new ApiError(400, `未选中的服务商「${k}」不能携带环境变量授权，请重新选择后再导入。`);
+          }
+        }
+      }
       const itemsById = new Map(MOCK_PROVIDER_IMPORTS.map((item) => [item.id, item]));
+      const confirmHttpSet = new Set(options.confirmInsecureHttpIds ?? []);
+      const confirmConfigOnlySet = new Set(options.confirmConfigOnlyIds ?? []);
       const picked = ids
         .map((id) => ({ item: itemsById.get(id), provider: MOCK_IMPORTED_PROVIDERS[id] }))
         .filter(
@@ -7406,6 +7449,28 @@ export function createMock(scene: SceneId = "s1"): HobApi {
             Boolean(entry.item?.selectable && entry.provider),
         );
       if (!picked.length) throw new ApiError(400, "没有可导入的服务商：请选择状态为可导入的项目。");
+      for (const { item, provider } of picked) {
+        const willCarryCredentials = Boolean(
+          item.oauth ||
+          item.key === "literal" ||
+          (item.key === "env" && (options.allowEnv?.[provider.id]?.length ?? 0) > 0),
+        );
+        if (willCarryCredentials && item.insecureHttpWarning && !confirmHttpSet.has(provider.id)) {
+          throw new ApiError(
+            400,
+            `服务商「${provider.id}」使用非本地 HTTP 地址（${item.targetOrigin ?? item.baseUrl ?? ""}）且将携带凭据，请显式确认风险或改用 HTTPS。`,
+          );
+        }
+        const existing = db.settings.settings.providers.find((p) => p.id === provider.id);
+        const existingAuthenticated = Boolean(existing && (keys.has(existing.id) || oauthStates.has(existing.id)));
+        const isConfigOnlyOverwrite = Boolean(item.configOnlyOverwrite || (existing && existingAuthenticated));
+        if (isConfigOnlyOverwrite && !willCarryCredentials && !confirmConfigOnlySet.has(provider.id)) {
+          throw new ApiError(
+            400,
+            `服务商「${provider.id}」将覆盖已配置凭据的现有项但未携带新凭据，请勾选授权环境变量、提供凭据或明确选择仅配置覆盖后再导入。`,
+          );
+        }
+      }
       const providers = db.settings.settings.providers.filter(
         (provider) => !picked.some((entry) => entry.provider.id === provider.id),
       );
@@ -7417,7 +7482,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         if (item.oauth) {
           keys.delete(provider.id);
           oauthStates.set(provider.id, clone(item.oauth));
-        } else if (item.key === "literal") {
+        } else if (item.key === "literal" || (item.key === "env" && options.allowEnv?.[provider.id]?.length)) {
           oauthStates.delete(provider.id);
           keys.add(provider.id);
         } else {

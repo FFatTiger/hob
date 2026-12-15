@@ -219,8 +219,17 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   });
   // 引擎建好、拿到之前把服务商套进去（内置的设 Key、兼容接口注册成 provider）
   options.pi.configure = (runtime) => providers.applyTo(runtime);
-  options.pi.onOAuthRefreshFailure = (providerId, message) => providers.recordOAuthRefreshFailure(providerId, message);
-  options.pi.onOAuthRefreshSuccess = (providerId) => providers.clearOAuthRefreshFailure(providerId);
+  options.pi.setCredentialAuthorizer((providerId, credential) =>
+    providers.authorizeStoredCredential(providerId, credential),
+  );
+  options.pi.getIdentityGeneration = (providerId) => providers.getIdentityGeneration(providerId);
+  options.pi.collectKnownSecrets = (providerId) => providers.collectKnownSecrets(providerId);
+  options.pi.verifyRequestTarget = (model) => providers.verifyRequestTarget(model);
+  options.pi.onOAuthRefreshFailure = (providerId, message, errorCode, generation) =>
+    providers.recordOAuthRefreshFailure(providerId, message, errorCode, generation);
+  options.pi.onOAuthRefreshSuccess = (providerId, generation) =>
+    providers.clearOAuthRefreshFailure(providerId, generation);
+  models.providerUsability = () => providers.providerUsabilityDeadlines();
   const envIdleMs = Number(process.env.HOB_PLUGIN_IDLE_MS);
   const plugins = new PluginHost(
     options.home,
@@ -246,6 +255,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     },
     getThinkingSettings: () => settings.settings.models.thinking,
     onProvidersChanged: () => providers.apply(),
+    hasConflictingProvider: (hobProviderId) => providers.hasConflictingConfiguredProvider(hobProviderId),
     ...(options.providerPlugins ?? {}),
   });
   providers.setProviderPlugins(providerPlugins);

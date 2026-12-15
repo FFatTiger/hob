@@ -69,8 +69,15 @@ import { loreConnection, saveLoreConnection, testLoreConnection } from "./memory
 import { checkModelsPatch, fitThinking, thinkingLevelsOf } from "./models.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { inspectOpenAISearchStatus } from "./openai-search.ts";
-import { checkProvider, isListableProviderApi, PROVIDER_APIS, providerKey, providerKeyName } from "./providers.ts";
-import { isCommandConfigString, normalizedOriginOf } from "./oauth-policy.ts";
+import { isListableProviderApi, PROVIDER_APIS } from "./providers.ts";
+import {
+  OAUTH_ONLY_BUILTIN_PROVIDERS,
+  isCommandConfigString,
+  isDisguisedSubscriptionOAuthToken,
+  isReservedProviderId,
+  normalizedOriginOf,
+} from "./oauth-policy.ts";
+import { sanitizeErrorSummary, sanitizeModelErrorMessage } from "./text.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { WebSearch } from "./search.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
@@ -271,62 +278,36 @@ async function probeModel(
 ): Promise<void> {
   const piRuntime = await ctx.runtime.pi.runtime();
   const model = await ctx.runtime.pi.model(ref);
+  await ctx.runtime.providers.assertAuthorizedForModel(model.provider);
   const info = ctx.runtime.models.find(ref);
   const effective = fitThinking(thinkingLevelsOf(info), thinking);
-  const key = providerKey(ctx.home, model.provider);
-  const result = await piRuntime.completeSimple(
-    model,
-    { messages: [{ role: "user", content: "Hi", timestamp: Date.now() }] },
-    {
-      ...(key ? { apiKey: key } : {}),
-      maxTokens: 8,
-      ...(effective === "off" ? {} : { reasoning: effective }),
-      signal: AbortSignal.timeout(15_000),
-      disableContinuation: true,
-    } as Parameters<typeof piRuntime.completeSimple>[2],
-  );
-  if (result.stopReason === "error" || result.stopReason === "aborted") {
-    throw new Error(result.errorMessage || "请求未完成。");
-  }
-}
-
-async function probeCustomProviderCandidate(
-  ctx: SettingsAreaContext,
-  provider: Extract<ProviderSettings, { kind: "custom" }>,
-  modelId: string,
-  allowStoredKey: boolean,
-): Promise<void> {
-  const setting = provider.models.find((m) => m.id === modelId);
-  if (!setting) {
-    throw new SettingsActionError(`不能从服务商「${provider.id}」中移除当前默认对话模型「${modelId}」：请先在「模型」里更换默认对话模型。`, 400);
-  }
-  const piRuntime = await ctx.runtime.pi.runtime();
-  const key = allowStoredKey ? providerKey(ctx.home, provider.id) : "";
-  const candidateModel = {
-    ...(setting.extra ?? {}),
-    id: setting.id,
-    name: setting.name?.trim() || setting.id,
-    api: (typeof setting.extra?.api === "string" && setting.extra.api.trim()) || provider.api,
-    provider: provider.id,
-    baseUrl: provider.baseUrl,
-    reasoning: setting.reasoning === true,
-    input: setting.input?.length ? setting.input : (["text"] as ("text" | "image")[]),
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: setting.contextWindow ?? 128_000,
-    maxTokens: setting.maxTokens ?? 8_192,
-  };
-  const result = await piRuntime.completeSimple(
-    candidateModel as Parameters<typeof piRuntime.completeSimple>[0],
-    { messages: [{ role: "user", content: "Hi", timestamp: Date.now() }] },
-    {
-      ...(key ? { apiKey: key } : {}),
-      maxTokens: 8,
-      signal: AbortSignal.timeout(15_000),
-      disableContinuation: true,
-    } as Parameters<typeof piRuntime.completeSimple>[2],
-  );
-  if (result.stopReason === "error" || result.stopReason === "aborted") {
-    throw new Error(result.errorMessage || "请求未完成。");
+  const knownSecrets = ctx.runtime.providers.collectKnownSecrets(model.provider);
+  try {
+    const result = await piRuntime.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "Hi", timestamp: Date.now() }] },
+      {
+        maxTokens: 8,
+        ...(effective === "off" ? {} : { reasoning: effective }),
+        signal: AbortSignal.timeout(15_000),
+        disableContinuation: true,
+      } as Parameters<typeof piRuntime.completeSimple>[2],
+    );
+    if (result.stopReason === "error" || result.stopReason === "aborted") {
+      throw new Error(
+        sanitizeModelErrorMessage(result.errorMessage || "请求未完成。", {
+          providerId: model.provider,
+          knownSecrets,
+        }),
+      );
+    }
+  } catch (error) {
+    throw new Error(
+      sanitizeModelErrorMessage(error instanceof Error ? error.message : String(error), {
+        providerId: model.provider,
+        knownSecrets,
+      }),
+    );
   }
 }
 
@@ -358,7 +339,7 @@ export async function applySettingsPatch(
         try {
           await probeModel(ctx, nextConv.ref, nextConv.thinking);
         } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
+          const reason = sanitizeErrorSummary(error, { fallback: "模型连通检查失败。" });
           throw new SettingsActionError(`对话模型 ${nextConv.ref} 连通检查未通过，已取消保存：${reason}`, 400);
         }
       }
@@ -756,31 +737,49 @@ export async function updateProviderSetting(
   body: unknown,
   options: { probeConversation?: boolean } = {},
 ): Promise<ProvidersView> {
-  const checked = checkProvider(id, body);
+  // 先统一校验分区、协议、目标与凭据资格，任何非法请求在触发任何探测前即直接拒绝
+  const validated = await ctx.runtime.providers.validateProviderUpdate(id, body);
   if (options.probeConversation) {
     const convRef = ctx.runtime.settings.settings.models.conversation.ref;
-    if (convRef.startsWith(`${checked.id}/`)) {
-      const modelId = convRef.slice(checked.id.length + 1);
-      const existing = ctx.runtime.settings.settings.providers.find((item) => item.id === checked.id);
-      if (checked.kind === "custom") {
-        const changedTransport = !existing || existing.kind !== "custom"
-          || existing.baseUrl !== checked.baseUrl
-          || existing.api !== checked.api
-          || !checked.models.some((m) => m.id === modelId);
-        if (changedTransport) {
-          const sameOrigin = Boolean(
-            existing &&
-            existing.kind === "custom" &&
-            normalizedOriginOf(existing.baseUrl) === normalizedOriginOf(checked.baseUrl),
+    if (convRef.startsWith(`${validated.next.id}/`)) {
+      const modelId = convRef.slice(validated.next.id.length + 1);
+      if (validated.next.kind === "custom") {
+        if (!validated.next.models.some((m) => m.id === modelId)) {
+          throw new SettingsActionError(
+            `不能从服务商「${validated.next.id}」中移除当前默认对话模型「${modelId}」：请先在「模型」里更换默认对话模型。`,
+            400,
           );
+        }
+        const destinationOrProtocolChanged =
+          validated.willClearExistingAuth ||
+          validated.modelEffectiveApiChanged(modelId);
+        if (destinationOrProtocolChanged) {
+          if (!validated.hasExplicitNewAuthForModel(modelId)) {
+            // 绝不在保存前把旧凭据/旧注册探测到新目标、新协议或已清密状态，直接拒绝并引导先切默认模型或去设置页重新授权
+            throw new SettingsActionError(
+              `不能在不重新授权的情况下直接更改当前默认对话服务商「${validated.next.id}」的目标地址、协议、模型路由或清空凭据：请先在「模型」里切换默认对话模型，或在「设置 → 服务商」中重新填写凭据并保存。`,
+              400,
+            );
+          }
+          const modelProbeHeaders = validated.effectiveSubmittedHeadersForModel(modelId);
           try {
-            await probeCustomProviderCandidate(ctx, checked, modelId, sameOrigin);
+            await ctx.runtime.providers.probeIsolatedCustomCandidate({
+              provider: validated.next,
+              modelId,
+              ...(validated.explicitKey ? { apiKey: validated.explicitKey } : {}),
+              ...(modelProbeHeaders ? { headers: modelProbeHeaders } : {}),
+            });
           } catch (error) {
             if (error instanceof SettingsActionError) throw error;
-            const reason = error instanceof Error ? error.message : String(error);
+            const reason = sanitizeErrorSummary(error, { fallback: "连接检查失败。" });
             throw new SettingsActionError(`新配置无法连接当前对话模型 ${convRef}，已取消保存：${reason}`, 400);
           }
         }
+      } else if (validated.kindChanged || (validated.willClearExistingAuth && !validated.explicitKey)) {
+        throw new SettingsActionError(
+          `不能在不重新授权的情况下直接更改当前默认对话服务商「${validated.next.id}」的类型或清空凭据：请先在「模型」里切换默认对话模型，或在「设置 → 服务商」中重新配置。`,
+          400,
+        );
       }
     }
   }
@@ -1262,19 +1261,74 @@ const PROVIDERS_AREA: SettingsArea = {
   ],
   read: async (ctx) => {
     const view = await ctx.runtime.providers.view();
-    const claude = await claudeStatus(ctx.home, ctx.runtime.settings.settings.claude?.executable || undefined);
+    const claudeCfg = ctx.runtime.settings.settings.claude ?? { enabled: false, plan: "pro" as const, executable: "" };
+    const claude = await claudeStatus(ctx.home, claudeCfg.executable || undefined);
+    const builtinById = new Map(view.builtin.map((b) => [b.id, b]));
+    // 专用安全 DTO：只返回模型选择与配置状态所需最小字段，去掉本机可执行路径、邮箱与任意嵌套 extra
+    const configured = view.providers.map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      keyConfigured: p.keyConfigured,
+      ...(p.credentialReconfirmRequired ? { credentialReconfirmRequired: true } : {}),
+      ...(p.kind === "custom"
+        ? {
+            name: p.name,
+            api: p.api,
+            origin: normalizedOriginOf(p.baseUrl),
+            baseUrl: p.baseUrl,
+            models: p.models.map((m) => ({
+              id: m.id,
+              ...(m.name ? { name: m.name } : {}),
+              ...(typeof m.reasoning === "boolean" ? { reasoning: m.reasoning } : {}),
+              ...(typeof m.extra?.api === "string" ? { api: m.extra.api } : {}),
+            })),
+          }
+        : {}),
+      ...(p.oauth
+        ? {
+            oauth: {
+              loggedIn: p.oauth.loggedIn,
+              expired: p.oauth.expired,
+              ...(typeof p.oauth.canRefresh === "boolean" ? { canRefresh: p.oauth.canRefresh } : {}),
+              ...(p.oauth.expiresAt ? { expiresAt: p.oauth.expiresAt } : {}),
+              ...(p.oauth.usableUntil ? { usableUntil: p.oauth.usableUntil } : {}),
+              ...(p.oauth.refreshFailed ? { refreshFailed: true } : {}),
+              ...(p.oauth.errorCode ? { errorCode: p.oauth.errorCode } : {}),
+            },
+          }
+        : {}),
+    }));
+    const safeClaude = {
+      enabled: Boolean(claudeCfg.enabled),
+      plan: claudeCfg.plan,
+      executableConfigured: Boolean(claudeCfg.executable?.trim()),
+    };
+    const safeClaudeStatus = {
+      found: claude.found,
+      loggedIn: claude.loggedIn,
+      ...(claude.version ? { version: claude.version } : {}),
+      ...(claude.plan ? { plan: claude.plan } : {}),
+      ...(claude.error ? { error: claude.error } : {}),
+    };
     return {
       values: {
-        configured: view.providers,
-        claude: ctx.runtime.settings.settings.claude ?? { enabled: false, plan: "pro", executable: "" },
-        claudeStatus: claude,
+        configured,
+        claude: safeClaude,
+        claudeStatus: safeClaudeStatus,
       },
       dynamicOptions: {
         builtinProviders: view.builtin.map((b) => `${b.id}（${b.name}）`),
         api: [...PROVIDER_APIS],
       },
       secrets: view.providers
-        .filter((p) => !p.oauth?.loggedIn)
+        .filter((p) => {
+          if (p.oauth?.loggedIn) return false;
+          if (p.kind === "builtin") {
+            if (OAUTH_ONLY_BUILTIN_PROVIDERS.has(p.id)) return false;
+            if (builtinById.get(p.id)?.supportsApiKey === false) return false;
+          }
+          return true;
+        })
         .map((p) => ({
           field: `key:${p.id}`,
           label: p.kind === "custom" ? `服务商「${p.name}」的 API Key` : `内置服务商「${p.id}」的 API Key`,
@@ -1318,6 +1372,13 @@ const PROVIDERS_AREA: SettingsArea = {
 
     const id = typeof changes.id === "string" ? changes.id.trim().toLowerCase() : "";
     if (!id) throw new SettingsActionError("请指定服务商 id（如 my-proxy 或 deepseek）。", 400);
+    const forbiddenHeaderPath = findProviderHeaderField(changes);
+    if (forbiddenHeaderPath) {
+      throw new SettingsActionError(
+        `敏感请求头字段（${forbiddenHeaderPath}）不能通过 update_settings 传入，请在「设置 → 服务商」页面操作。`,
+        400,
+      );
+    }
     const existing = ctx.runtime.settings.settings.providers.find((p) => p.id === id);
     const merged = existing
       ? { ...existing, ...changes, id }
@@ -1342,7 +1403,7 @@ const PROVIDERS_AREA: SettingsArea = {
             testResult = "连通测试通过。";
           }
         } catch (error) {
-          testResult = `连通测试未通过：${error instanceof Error ? error.message : String(error)}`;
+          testResult = `连通测试未通过：${sanitizeErrorSummary(error, { fallback: "连接失败。" })}`;
         }
       } else {
         testResult = `尚未填写 API Key，请使用 request_secret(area="providers", field="key:${saved.id}", reason="...") 请用户填写。`;
@@ -2257,6 +2318,28 @@ function findSecretKeyInChanges(value: unknown, path = ""): string | undefined {
   return undefined;
 }
 
+/** 递归拦截 providers 区域变更中的任意 headers / clearHeaders / headersMode / clearKey 字段，防敏感请求头或凭据控制项经工具入参泄露。 */
+function findProviderHeaderField(value: unknown, path = ""): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const hit = findProviderHeaderField(value[i], `${path}[${i}]`);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const full = path ? `${path}.${k}` : k;
+    const lower = k.toLowerCase();
+    if (lower === "headers" || lower === "clearheaders" || lower === "headersmode" || lower === "clearkey") {
+      return full;
+    }
+    const nested = findProviderHeaderField(v, full);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
 export async function readSettingsArea(ctx: SettingsAreaContext, areaId: string): Promise<string> {
   const area = getSettingsArea(areaId);
   if (!area) {
@@ -2364,14 +2447,26 @@ export async function resolveSecretField(
     if (!rawId) {
       throw new SettingsActionError("providers 的 field 请写成 key:<服务商id>，例如 key:my-proxy 或 key:openai。", 400);
     }
+    if (isReservedProviderId(rawId)) {
+      throw new SettingsActionError(`服务商「${rawId}」属于插件或系统保留标识，不能填写 API Key。`, 400);
+    }
     const existing = ctx.runtime.settings.settings.providers.find((p) => p.id === rawId);
+    const piRuntime = await ctx.runtime.pi.runtime();
     if (existing) {
+      if (existing.kind === "builtin") {
+        const builtin = piRuntime.getProvider(rawId);
+        if (OAUTH_ONLY_BUILTIN_PROVIDERS.has(rawId) || !builtin?.auth.apiKey) {
+          throw new SettingsActionError(`内置服务商「${rawId}」不支持 API Key 认证。`, 400);
+        }
+      }
       const label = existing.kind === "custom" ? `服务商「${existing.name}」的 API Key` : `服务商「${existing.id}」的 API Key`;
       return { area, field: `key:${rawId}`, label };
     }
-    const piRuntime = await ctx.runtime.pi.runtime();
     const builtin = piRuntime.getProvider(rawId);
-    if (builtin && rawId !== "claude-bridge") {
+    if (builtin && !isReservedProviderId(rawId)) {
+      if (OAUTH_ONLY_BUILTIN_PROVIDERS.has(rawId) || !builtin.auth.apiKey) {
+        throw new SettingsActionError(`内置服务商「${rawId}」不支持 API Key 认证。`, 400);
+      }
       return { area, field: `key:${rawId}`, label: `服务商「${builtin.name}」的 API Key` };
     }
     throw new SettingsActionError(
@@ -2442,6 +2537,9 @@ export async function saveSecretField(
     if (isCommandConfigString(rawValue)) {
       throw new SettingsActionError("不支持命令型 API Key 配置（!command）。", 400);
     }
+    if (isDisguisedSubscriptionOAuthToken(rawValue)) {
+      throw new SettingsActionError("检测到被禁用的订阅 OAuth 令牌特征，已拒绝作为 API Key 保存。", 400);
+    }
     const providerId = resolved.field.slice(4);
     const existing = ctx.runtime.settings.settings.providers.find((p) => p.id === providerId);
     if (existing) {
@@ -2464,7 +2562,7 @@ export async function saveSecretField(
         testResult = "连通测试通过。";
       }
     } catch (error) {
-      testResult = `连通测试未通过：${error instanceof Error ? error.message : String(error)}`;
+      testResult = `连通测试未通过：${sanitizeErrorSummary(error, { fallback: "连接失败。" })}`;
     }
     return { label: resolved.label, testResult };
   }

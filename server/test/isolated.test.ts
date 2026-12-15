@@ -111,10 +111,13 @@ describe("不碰本机的 pi / lore 配置", () => {
         body: JSON.stringify({ password: "test" }),
       });
       const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const previewRes = await app.request("/api/providers/import", { headers: { cookie } });
+      expect(previewRes.status).toBe(200);
+      const preview = (await previewRes.json()) as { previewId: string };
       const imported = await app.request("/api/providers/import", {
         method: "POST",
         headers: { "content-type": "application/json", cookie },
-        body: JSON.stringify({ ids: ["home-proxy"] }),
+        body: JSON.stringify({ previewId: preview.previewId, ids: ["home-proxy"] }),
       });
       expect(imported.status).toBe(200);
       const lore = await app.request("/api/memory/lore/import", { method: "POST", headers: { cookie } });

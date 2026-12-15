@@ -7,7 +7,7 @@ metadata:
   sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts
 ---
 
-按主题读取对应手册。写应用、卡片、页面、技能或检查脚本时读专门技能。
+按主题读手册。写应用、卡片、页面、技能或检查脚本读专门技能。
 
 - **首页、导航与收藏**：桌面与手机首页、左栏/底栏、置顶、搜索与收藏 `references/home-and-nav.md`
 - **服务商与模型**：内置服务商、导入、Claude 订阅、默认模型与思考档 `references/models-and-providers.md`

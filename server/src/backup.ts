@@ -447,7 +447,7 @@ export class BackupService {
     const target = this.buildTarget();
     const stream = await target.getStream(archiveName);
     const pw = password || this.encryptionPassword() || undefined;
-    return await inspectStreamForRestore(stream, archiveName.endsWith(".enc"), pw);
+    return await inspectStreamForRestore(stream, undefined, pw);
   }
 
   async stageRestore(body: BackupRestoreBody): Promise<{
@@ -476,7 +476,6 @@ export class BackupService {
     const pending = await stageRestoreFromArchive({
       home: this.home,
       archiveStream: stream,
-      encrypted: body.archiveName.endsWith(".enc"),
       archiveName: body.archiveName,
       password: pw,
       categories,

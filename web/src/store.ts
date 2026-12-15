@@ -1176,13 +1176,18 @@ export async function loadProviderImports(): Promise<
   }
 }
 
-/** 导入所选的服务商（同 id 覆盖，Key 由服务端写进密钥文件）。 */
+/** 导入所选的服务商（同 id 覆盖，绑定一次性 previewId，Key 由服务端写进密钥文件）。 */
 export async function importProviders(
   ids: string[],
-  allowEnv?: Record<string, string[]>,
+  options: {
+    previewId: string;
+    allowEnv?: Record<string, string[]>;
+    confirmInsecureHttpIds?: string[];
+    confirmConfigOnlyIds?: string[];
+  },
 ): Promise<{ ok: true; view: ProvidersView } | { ok: false; error: string }> {
   try {
-    return { ok: true, view: await adoptProviders(await api.importProviders(ids, allowEnv)) };
+    return { ok: true, view: await adoptProviders(await api.importProviders(ids, options)) };
   } catch (e) {
     return { ok: false, error: errText(e) };
   }

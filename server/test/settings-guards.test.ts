@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { bindingForProvider, providerBindingSecretName } from "../src/providers.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -19,8 +20,9 @@ function listen(handler: Parameters<typeof createServer>[0]): Promise<number> {
 
 const outText = (res: { content: Array<{ type: string; text?: string }> }) => res.content.map((c) => c.text ?? "").join("\n");
 
-function openAIChatServer(ok: boolean) {
+function openAIChatServer(ok: boolean, onRequest?: (req: Parameters<Parameters<typeof createServer>[0]>[0]) => void) {
   return listen((req, res) => {
+    onRequest?.(req);
     if (req.url === "/v1/chat/completions") {
       if (!ok) {
         res.writeHead(500, { "content-type": "application/json" });
@@ -47,7 +49,8 @@ function openAIChatServer(ok: boolean) {
 describe("设置工具的三类代码防护", () => {
   it("把自己锁在外面：对话模型改成不通的时不保存并返回原因，改成通的时保存", async () => {
     const okPort = await openAIChatServer(true);
-    const badPort = await openAIChatServer(false);
+    let badHits = 0;
+    const badPort = await openAIChatServer(false, () => { badHits += 1; });
     const hob = makeHob({}, {
       providers: [
         {
@@ -80,8 +83,12 @@ describe("设置工具的三类代码防护", () => {
       },
     });
     try {
+      const okProv = hob.runtime.settings.settings.providers.find((p) => p.id === "ok-srv")!;
+      const badProv = hob.runtime.settings.settings.providers.find((p) => p.id === "bad-srv")!;
       writeSecret(hob.home, "provider:ok-srv", "sk-ok");
+      writeSecret(hob.home, providerBindingSecretName("ok-srv"), JSON.stringify(bindingForProvider(okProv)));
       writeSecret(hob.home, "provider:bad-srv", "sk-bad");
+      writeSecret(hob.home, providerBindingSecretName("bad-srv"), JSON.stringify(bindingForProvider(badProv)));
       await hob.runtime.providers.apply();
 
       const update = buildRouterTools(hob.runtime, "hob").find((t) => t.name === "update_settings")!;
@@ -103,13 +110,15 @@ describe("设置工具的三类代码防护", () => {
       expect(okRes.isError).toBeUndefined();
       expect(hob.runtime.settings.settings.models.conversation.ref).toBe("ok-srv/chat-ok");
 
-      // 改当前对话模型所在服务商的地址为不通的地址：不保存，返回原因
+      // P0-1：改当前对话模型所在服务商的地址且无新授权 → 在发起任何网络探测前直接拒绝，badPort 收到 0 次请求，原配置完好
+      const badHitsBefore = badHits;
       const badProvRes = await update.execute("c3", {
         area: "providers",
         changes: { id: "ok-srv", baseUrl: `http://127.0.0.1:${badPort}/v1` },
       });
       expect(badProvRes.isError).toBe(true);
-      expect(outText(badProvRes)).toContain("无法连接当前对话模型");
+      expect(outText(badProvRes)).toMatch(/目标源|协议|重新授权|切换默认对话模型/);
+      expect(badHits).toBe(badHitsBefore);
       const savedProv = hob.runtime.settings.settings.providers.find((p) => p.id === "ok-srv")!;
       expect(savedProv.kind === "custom" ? savedProv.baseUrl : "").toBe(`http://127.0.0.1:${okPort}/v1`);
 

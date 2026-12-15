@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { sanitizeErrorSummary } from "./text.ts";
 import { userError } from "./user-facing.ts";
 import { t } from "../../shared/i18n.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -301,7 +302,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   const settingsCtx: SettingsAreaContext = { runtime, home: options.home, releaseSessions: () => router.releaseSessions() };
   const settingsErr = (c: Context, error: unknown, fallback = 400) => {
     const status = error instanceof SettingsActionError ? error.status : fallback;
-    return c.json({ error: error instanceof Error ? error.message : String(error) }, status as 400);
+    return c.json({ error: sanitizeErrorSummary(error, { fallback: "操作失败，请稍后重试。" }) }, status as 400);
   };
   const app = new Hono();
   app.use("*", async (c, next) => {
@@ -1816,7 +1817,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       view = await runtime.providers.remove(c.req.param("id"));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return c.json({ error: sanitizeErrorSummary(error, { fallback: "删除服务商失败，请稍后重试。" }) }, 400);
     }
     if (!view) return c.json({ error: "服务商不存在" }, 404);
     router.releaseSessions();
@@ -1840,15 +1841,26 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       return c.json(await runtime.providers.discover(body));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return c.json({ error: sanitizeErrorSummary(error, { fallback: "拉取模型列表失败，请检查地址与凭据。" }) }, 400);
     }
   });
 
-  // 从本机已有的配置导入服务商：只读来源文件，返回里没有 Key 明文
-  app.get("/api/providers/import", async (c) => c.json(await runtime.providers.importView()));
+  // 从本机已有的配置导入服务商：只读来源文件，返回短期一次性 previewId 且没有 Key 明文
+  app.get("/api/providers/import", async (c) => {
+    c.header("cache-control", "no-store");
+    return c.json(await runtime.providers.importView());
+  });
 
   app.post("/api/providers/import", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown; allowEnv?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      previewId?: unknown;
+      ids?: unknown;
+      allowEnv?: unknown;
+      confirmInsecureHttpIds?: unknown;
+      confirmConfigOnlyIds?: unknown;
+    };
+    const previewId = typeof body.previewId === "string" ? body.previewId.trim() : "";
+    if (!previewId) return c.json({ error: "缺少导入预览标识（previewId），请重新预览后再导入。" }, 400);
     const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === "string") : [];
     if (!ids.length) return c.json({ error: "请选择要导入的服务商。" }, 400);
     let allowEnv: Record<string, string[]> | undefined;
@@ -1862,12 +1874,23 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       }
       if (Object.keys(parsed).length) allowEnv = parsed;
     }
+    const confirmInsecureHttpIds = Array.isArray(body.confirmInsecureHttpIds)
+      ? body.confirmInsecureHttpIds.filter((id): id is string => typeof id === "string" && id.trim() !== "")
+      : undefined;
+    const confirmConfigOnlyIds = Array.isArray(body.confirmConfigOnlyIds)
+      ? body.confirmConfigOnlyIds.filter((id): id is string => typeof id === "string" && id.trim() !== "")
+      : undefined;
     try {
-      const view = await runtime.providers.importFromLocal(ids, allowEnv ? { allowEnv } : undefined);
+      const view = await runtime.providers.importFromLocal(ids, {
+        previewId,
+        ...(allowEnv ? { allowEnv } : {}),
+        ...(confirmInsecureHttpIds?.length ? { confirmInsecureHttpIds } : {}),
+        ...(confirmConfigOnlyIds?.length ? { confirmConfigOnlyIds } : {}),
+      });
       router.releaseSessions();
       return c.json(view);
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return c.json({ error: sanitizeErrorSummary(error, { fallback: "导入失败，请重新预览后再试。" }) }, 400);
     }
   });
 

@@ -4,15 +4,17 @@ import { join } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type OAuthCredential, type Provider } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/http.ts";
-import { listProviderImports } from "../src/imports.ts";
+import { evaluateOAuthCredential, listProviderImports, parseConfigTemplate, scanProviderImports } from "../src/imports.ts";
+import { MAX_ENGINE_AUTH_BYTES, pathsOverlap } from "../src/oauth-policy.ts";
 import { EngineAuthStore } from "../src/pi.ts";
 import { PROVIDER_APIS } from "../src/providers.ts";
+import { readSecrets, writeSecret } from "../src/secrets.ts";
 import { readSettingsArea, saveSecretField } from "../src/settings-areas.ts";
 import type { ProviderImportView, ProvidersView } from "../../shared/types.ts";
 import { makeHob } from "./helpers.ts";
 
-/** 假的「本机配置」里用到的白名单环境变量（预览不读取，仅逐项明确同意后才在提交阶段解析）。 */
-const KEY_ENV_NAME = "DEEPSEEK_API_KEY";
+/** 假的「本机配置」里用到的白名单环境变量（不在 boot.ts 启动清理集合中；预览不读取，仅逐项明确同意后才在提交阶段解析）。 */
+const KEY_ENV_NAME = "ZAI_API_KEY";
 const KEY_ENV_VALUE = "sk-env-value";
 
 /** 假的「本机配置」：一个引擎目录 + 一个 Lore 目录，内容都是测试造的。 */
@@ -109,6 +111,20 @@ async function signedIn(hob: ReturnType<typeof makeHob>) {
   return { app, cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "" };
 }
 
+async function importWithPreview(
+  app: ReturnType<typeof createApp>,
+  cookie: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const previewRes = await app.request("/api/providers/import", { headers: { cookie } });
+  const preview = (await previewRes.json()) as ProviderImportView;
+  return app.request("/api/providers/import", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ previewId: preview.previewId, ...body }),
+  });
+}
+
 describe("服务商：列出本机能导入的配置", () => {
   it("字段映射、三种 Key、支持 OAuth 的内置服务商可选、不支持 OAuth 或未知内置服务商不可选/不列出", async () => {
     const dirs = fixture();
@@ -185,7 +201,9 @@ describe("服务商：列出本机能导入的配置", () => {
         const { app, cookie } = await signedIn(hob);
         return (await (await app.request("/api/providers/import", { headers: { cookie } })).json()) as ProviderImportView;
       });
-      expect(view).toEqual({ source: empty, items: [] });
+      expect(view).toMatchObject({ source: empty, items: [] });
+      expect(typeof view.previewId).toBe("string");
+      expect(view.previewId!.length).toBeGreaterThan(0);
     } finally {
       hob.close();
     }
@@ -226,13 +244,9 @@ describe("服务商：导入", () => {
     try {
       const view = await withLocalConfig(dirs, async () => {
         const { app, cookie } = await signedIn(hob);
-        const response = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({
-            ids: ["my-proxy", "env-proxy", "cmd-proxy", "anthropic"],
-            allowEnv: { "env-proxy": [KEY_ENV_NAME] },
-          }),
+        const response = await importWithPreview(app, cookie, {
+          ids: ["my-proxy", "env-proxy", "cmd-proxy", "anthropic"],
+          allowEnv: { "env-proxy": [KEY_ENV_NAME] },
         });
         expect(response.status).toBe(200);
         const text = await response.text();
@@ -333,7 +347,7 @@ describe("服务商：导入", () => {
         const response = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["my-proxy"] }),
+          body: JSON.stringify({ previewId: listing.previewId, ids: ["my-proxy"] }),
         });
         expect(response.status).toBe(200);
       });
@@ -363,12 +377,7 @@ describe("服务商：导入", () => {
     const hob = makeHob();
     try {
       const { app, cookie } = await signedIn(hob);
-      const post = (body: unknown) =>
-        app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify(body),
-        });
+      const post = (body: Record<string, unknown>) => importWithPreview(app, cookie, body);
       expect((await post({ ids: [] })).status).toBe(400);
       await withLocalConfig(dirs, async () => {
         const empty = await post({ ids: [] });
@@ -422,7 +431,7 @@ describe("服务商：导入", () => {
         const res = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["local-ollama"] }),
+          body: JSON.stringify({ previewId: listing.previewId, ids: ["local-ollama"] }),
         });
         expect(res.status).toBe(200);
         const view = (await res.json()) as ProvidersView;
@@ -492,7 +501,7 @@ describe("服务商：导入", () => {
         const ok = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["mistral-gw"] }),
+          body: JSON.stringify({ previewId: listing.previewId, ids: ["mistral-gw"] }),
         });
         expect(ok.status).toBe(200);
         const runtime = await hob.runtime.pi.runtime();
@@ -500,11 +509,7 @@ describe("服务商：导入", () => {
         expect((await hob.runtime.models.get()).map((m) => m.ref)).toContain("mistral-gw/mistral-large-latest");
 
         // 引擎不认识的协议：注册报错并给出可执行提示，且不污染 settings
-        const bad = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["unknown-proto"] }),
-        });
+        const bad = await importWithPreview(app, cookie, { ids: ["unknown-proto"] });
         expect(bad.status).toBe(400);
         const err = ((await bad.json()) as { error: string }).error;
         expect(err).toContain("acme-custom-v9");
@@ -565,10 +570,9 @@ describe("服务商：导入", () => {
         expect(listText).not.toContain("sk-model-header-secret");
         expect(listText).not.toContain("hob-team");
 
-        const importRes = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["corp-gw"], allowEnv: { "corp-gw": [KEY_ENV_NAME] } }),
+        const importRes = await importWithPreview(app, cookie, {
+          ids: ["corp-gw"],
+          allowEnv: { "corp-gw": [KEY_ENV_NAME] },
         });
         expect(importRes.status).toBe(200);
         const importText = await importRes.text();
@@ -717,7 +721,7 @@ describe("服务商：导入", () => {
         const importRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["openai-codex"] }),
+          body: JSON.stringify({ previewId: listing.previewId, ids: ["openai-codex"] }),
         });
         expect(importRes.status).toBe(200);
         const importText = await importRes.text();
@@ -882,11 +886,7 @@ describe("服务商：导入", () => {
 
       await withLocalConfig({ piDir, loreHome }, async () => {
         const { app, cookie } = await signedIn(hob);
-        const importRes = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["fake-oauth-plan"] }),
-        });
+        const importRes = await importWithPreview(app, cookie, { ids: ["fake-oauth-plan"] });
         expect(importRes.status).toBe(200);
 
         // 1. 过期且 refresh 失败：testConnection 返回重新登录提示，绝不暴露 access/refresh 明文
@@ -910,7 +910,7 @@ describe("服务商：导入", () => {
           expired: true,
           canRefresh: true,
           refreshFailed: true,
-          errorCode: "refresh_failed",
+          errorCode: "refresh_revoked",
         });
         expect(failedProv?.oauth?.error).toContain("重新登录");
 
@@ -978,7 +978,6 @@ describe("服务商：导入", () => {
           "wizard-expired-refresh": {
             api: "openai-completions",
             baseUrl: "http://127.0.0.1:9001/v1",
-            apiKey: "!op read op://corp/wizard-key",
             models: [{ id: "wizard-exp" }],
           },
           "wizard-near-5min": {
@@ -1106,16 +1105,15 @@ describe("服务商：导入", () => {
         const blockedRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["wizard-expired-refresh", "wizard-near-5min", "wizard-bad-oauth"] }),
+          body: JSON.stringify({
+            previewId: listing.previewId,
+            ids: ["wizard-expired-refresh", "wizard-near-5min", "wizard-bad-oauth"],
+          }),
         });
         expect(blockedRes.status).toBe(400);
 
         // 导入有效的纯自定义 OAuth provider：清空无用 refresh token，不落 settings/secrets
-        const importRes = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["wizard-local"] }),
-        });
+        const importRes = await importWithPreview(app, cookie, { ids: ["wizard-local"] });
         expect(importRes.status).toBe(200);
         const importText = await importRes.text();
         expect(importText).not.toContain(validAccess);
@@ -1227,7 +1225,6 @@ describe("服务商：导入", () => {
           "auth-env-custom": {
             api: "openai-completions",
             baseUrl: "https://auth-env.example/v1",
-            apiKey: "!op read op://corp/fallback",
             models: [{ id: "m-env" }],
           },
           "model-wins-over-oauth": {
@@ -1310,22 +1307,18 @@ describe("服务商：导入", () => {
           selectable: true,
         });
 
-        const importRes = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({
-            ids: [
-              "auth-literal-custom",
-              "auth-env-custom",
-              "model-wins-over-oauth",
-              "model-env-wins-over-apikey",
-              "anthropic",
-            ],
-            allowEnv: {
-              "auth-env-custom": [KEY_ENV_NAME],
-              "model-env-wins-over-apikey": [KEY_ENV_NAME],
-            },
-          }),
+        const importRes = await importWithPreview(app, cookie, {
+          ids: [
+            "auth-literal-custom",
+            "auth-env-custom",
+            "model-wins-over-oauth",
+            "model-env-wins-over-apikey",
+            "anthropic",
+          ],
+          allowEnv: {
+            "auth-env-custom": [KEY_ENV_NAME],
+            "model-env-wins-over-apikey": [KEY_ENV_NAME],
+          },
         });
         expect(importRes.status).toBe(200);
         const view = (await importRes.json()) as ProvidersView;
@@ -1432,11 +1425,11 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
     const prevGithub = process.env.GITHUB_TOKEN;
     const prevAws = process.env.AWS_SECRET_ACCESS_KEY;
     const prevHobSecret = process.env.HOB_SECRET_CANARY;
-    const prevOpenai = process.env.OPENAI_API_KEY;
+    const prevMoonshot = process.env.MOONSHOT_API_KEY;
     process.env.GITHUB_TOKEN = "ghp_canary_must_never_be_read";
     process.env.AWS_SECRET_ACCESS_KEY = "aws_canary_must_never_be_read";
     process.env.HOB_SECRET_CANARY = "hob_canary_must_never_be_read";
-    process.env.OPENAI_API_KEY = "sk-openai-allowlisted-value";
+    process.env.MOONSHOT_API_KEY = "sk-moonshot-allowlisted-value";
 
     writeFileSync(
       join(piDir, "models.json"),
@@ -1465,7 +1458,7 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
           "env-allowlist": {
             api: "openai-completions",
             baseUrl: "https://env-ok.example/v1",
-            apiKey: "$OPENAI_API_KEY",
+            apiKey: "$MOONSHOT_API_KEY",
             models: [{ id: "m2" }],
           },
         },
@@ -1477,14 +1470,14 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
       await withLocalConfig({ piDir, loreHome }, async () => {
         const { app, cookie } = await signedIn(hob);
 
-        // 1. 预览不求值任何宿主环境变量（即使 OPENAI_API_KEY 在白名单内），且只返回引用类型与变量名
+        // 1. 预览不求值任何宿主环境变量（即使 MOONSHOT_API_KEY 在白名单内），且只返回引用类型与变量名
         const previewRes = await app.request("/api/providers/import", { headers: { cookie } });
         expect(previewRes.status).toBe(200);
         const previewText = await previewRes.text();
         expect(previewText).not.toContain("ghp_canary_must_never_be_read");
         expect(previewText).not.toContain("aws_canary_must_never_be_read");
         expect(previewText).not.toContain("hob_canary_must_never_be_read");
-        expect(previewText).not.toContain("sk-openai-allowlisted-value");
+        expect(previewText).not.toContain("sk-moonshot-allowlisted-value");
         const preview = JSON.parse(previewText) as ProviderImportView;
         expect(preview.items.find((i) => i.id === "env-non-allowlist")).toMatchObject({
           key: "env",
@@ -1493,24 +1486,21 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
         });
         expect(preview.items.find((i) => i.id === "env-allowlist")).toMatchObject({
           key: "env",
-          envVars: ["OPENAI_API_KEY"],
-          allowedEnvVars: ["OPENAI_API_KEY"],
+          envVars: ["MOONSHOT_API_KEY"],
+          allowedEnvVars: ["MOONSHOT_API_KEY"],
           noteCode: "env_consent_required",
         });
 
         // 2. 尝试通过 allowEnv 请求非白名单变量 GITHUB_TOKEN → 400 拒绝
-        const badConsent = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["env-non-allowlist"], allowEnv: { "env-non-allowlist": ["GITHUB_TOKEN"] } }),
+        const badConsent = await importWithPreview(app, cookie, {
+          ids: ["env-non-allowlist"],
+          allowEnv: { "env-non-allowlist": ["GITHUB_TOKEN"] },
         });
         expect(badConsent.status).toBe(400);
 
-        // 3. 未同意时导入 env-allowlist：不读取 OPENAI_API_KEY
-        const noConsentImport = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["env-non-allowlist", "env-allowlist"] }),
+        // 3. 未同意时导入 env-allowlist：不读取 MOONSHOT_API_KEY
+        const noConsentImport = await importWithPreview(app, cookie, {
+          ids: ["env-non-allowlist", "env-allowlist"],
         });
         expect(noConsentImport.status).toBe(200);
         const secretsNoConsent = JSON.parse(readFileSync(join(hob.home, "system", "secrets.json"), "utf8")) as Record<string, string>;
@@ -1611,8 +1601,8 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
       else process.env.AWS_SECRET_ACCESS_KEY = prevAws;
       if (prevHobSecret === undefined) delete process.env.HOB_SECRET_CANARY;
       else process.env.HOB_SECRET_CANARY = prevHobSecret;
-      if (prevOpenai === undefined) delete process.env.OPENAI_API_KEY;
-      else process.env.OPENAI_API_KEY = prevOpenai;
+      if (prevMoonshot === undefined) delete process.env.MOONSHOT_API_KEY;
+      else process.env.MOONSHOT_API_KEY = prevMoonshot;
     }
   });
 
@@ -1728,11 +1718,7 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
         // 1) radius-spoof 绝不保留 extra.oauth / unknownSecretBlob / model.apiKey / 明文头；
         // 2) radius-spoof 的 refresh token 被清空，不会发往 Radius 网关；
         // 3) show_settings 不包含任何请求头、model.apiKey、unknownSecretBlob 或 OAuth 令牌。
-        const imp = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["radius-spoof", "openrouter"] }),
-        });
+        const imp = await importWithPreview(app, cookie, { ids: ["radius-spoof", "openrouter"] });
         expect(imp.status).toBe(200);
         const engineAuth = JSON.parse(readFileSync(hob.runtime.pi.authPath, "utf8")) as Record<string, OAuthCredential>;
         expect(engineAuth["radius-spoof"]?.refresh).toBe("");
@@ -1838,10 +1824,13 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
         }),
       );
       await withLocalConfig({ piDir, loreHome }, async () => {
-        const reimp = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["p-state"] }),
+        // 未明确确认仅配置覆盖时拒绝清空已有凭据
+        const unconfirmed = await importWithPreview(app, cookie, { ids: ["p-state"] });
+        expect(unconfirmed.status).toBe(400);
+        // 明确确认 config-only overwrite 后才覆盖并清空旧 Key
+        const reimp = await importWithPreview(app, cookie, {
+          ids: ["p-state"],
+          confirmConfigOnlyIds: ["p-state"],
         });
         expect(reimp.status).toBe(200);
       });
@@ -1876,9 +1865,10 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
           openrouter: { type: "oauth", access: "or-batch-new", refresh: "", expires: Number.MAX_SAFE_INTEGER },
         }),
       );
-      const origApply = hob.runtime.providers.apply.bind(hob.runtime.providers);
+      const providersInternal = hob.runtime.providers as unknown as { applyInternal: () => Promise<void> };
+      const origApplyInternal = providersInternal.applyInternal.bind(hob.runtime.providers);
       let injectedFailure = false;
-      hob.runtime.providers.apply = async () => {
+      providersInternal.applyInternal = async () => {
         if (!injectedFailure) {
           injectedFailure = true;
           // 模拟在提交和回滚之间并发轮换出了新的 OAuth 令牌
@@ -1890,25 +1880,21 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
           });
           throw new Error("simulated apply failure");
         }
-        return origApply();
+        return origApplyInternal();
       };
       await withLocalConfig({ piDir, loreHome }, async () => {
-        const res = await app.request("/api/providers/import", {
-          method: "POST",
-          headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["batch-ok", "openrouter"] }),
-        });
+        const res = await importWithPreview(app, cookie, { ids: ["batch-ok", "openrouter"] });
         expect(res.status).toBe(400);
       });
-      hob.runtime.providers.apply = origApply;
+      providersInternal.applyInternal = origApplyInternal;
       // batch-ok 已回滚，secrets 中不残留
       expect(hob.runtime.settings.settings.providers.some((p) => p.id === "batch-ok")).toBe(false);
       const secAfterRollback = JSON.parse(readFileSync(join(hob.home, "system", "secrets.json"), "utf8")) as Record<string, string>;
       expect(secAfterRollback["provider:batch-ok"]).toBeUndefined();
-      // 并发轮换出的 openrouter 令牌未被回滚覆盖
-      expect((await hob.runtime.pi.readStoredCredential("openrouter"))?.type === "oauth"
-        ? ((await hob.runtime.pi.readStoredCredential("openrouter")) as OAuthCredential).access
-        : "").toBe("or-concurrently-rotated");
+      // 并发轮换出的 openrouter 令牌在磁盘未被回滚覆盖，同时未绑定的孤儿凭据不会在运行时被授权使用
+      const rawAfterRollback = await hob.runtime.pi.readRawStoredCredential("openrouter");
+      expect(rawAfterRollback?.type === "oauth" ? rawAfterRollback.access : "").toBe("or-concurrently-rotated");
+      expect(await hob.runtime.pi.readStoredCredential("openrouter")).toBeUndefined();
     } finally {
       hob.close();
       rmSync(piDir, { recursive: true, force: true });
@@ -2009,6 +1995,439 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
       expect(saved.openrouter?.access).toBe("flushed-before-exit");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("P0-2 & P0-4：previewId 一次性与来源漂移拦截、未勾选 allowEnv 拒绝、缺失授权变量整批拒绝、!command 不静默回退 auth.json、非本地 HTTP 确认、$!x 字面量闭环与 compat 白名单投影", async () => {
+    const piDir = mkdtempSync(join(tmpdir(), "hob-p02-imp-"));
+    const loreHome = mkdtempSync(join(tmpdir(), "hob-p02-lore-"));
+    const future = Date.now() + 3600_000;
+    writeFileSync(
+      join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "bang-lit": {
+            api: "openai-completions",
+            baseUrl: "https://bang.example/v1",
+            apiKey: "$!literal-bang-secret",
+            compat: {
+              supportsDeveloperRole: false,
+              accessToken: "compat-secret-must-drop",
+              refreshToken: "compat-refresh-must-drop",
+              privateKey: "compat-pk-must-drop",
+            },
+            models: [{ id: "m1" }],
+          },
+          "cmd-no-fallback": {
+            api: "openai-completions",
+            baseUrl: "https://cmd.example/v1",
+            apiKey: "!op read op://corp/key",
+            models: [{ id: "m1" }],
+          },
+          "remote-http": {
+            api: "openai-completions",
+            baseUrl: "http://remote-gw.example:8080/v1",
+            apiKey: "sk-remote-http",
+            models: [{ id: "m1" }],
+          },
+          "missing-env-p": {
+            api: "openai-completions",
+            baseUrl: "https://missing.example/v1",
+            apiKey: "$MOONSHOT_API_KEY",
+            models: [{ id: "m1" }],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(piDir, "auth.json"),
+      JSON.stringify({
+        "cmd-no-fallback": { type: "oauth", access: "should-never-swap", refresh: "", expires: future },
+        "missing-env-p": { type: "oauth", access: "should-never-swap-2", refresh: "", expires: future },
+      }),
+    );
+
+    // 1. parseConfigTemplate 词法与 SDK 对齐：非法 ${foo$BAR} 原样保留，$!literal 解出字面量 !literal
+    expect(parseConfigTemplate("${foo$BAR}")).toEqual({
+      kind: "template",
+      parts: [{ type: "literal", value: "${foo$BAR}" }],
+      envVars: [],
+    });
+    expect(parseConfigTemplate("$!literal-bang-secret")).toEqual({
+      kind: "template",
+      parts: [{ type: "literal", value: "!literal-bang-secret" }],
+      envVars: [],
+    });
+
+    const prevMoonshot = process.env.MOONSHOT_API_KEY;
+    delete process.env.MOONSHOT_API_KEY;
+    const hob = makeHob();
+    try {
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const { app, cookie } = await signedIn(hob);
+        const p1 = (await (await app.request("/api/providers/import", { headers: { cookie } })).json()) as ProviderImportView;
+        expect(p1.previewId).toBeTruthy();
+
+        const byId = new Map(p1.items.map((i) => [i.id, i]));
+        // !command 不静默回退 auth.json 的 OAuth
+        expect(byId.get("cmd-no-fallback")).toMatchObject({ key: "command", noteCode: "command_key" });
+        expect(byId.get("cmd-no-fallback")?.oauth).toBeUndefined();
+        // 非本地 HTTP 携密标出告警
+        expect(byId.get("remote-http")?.insecureHttpWarning).toBe(true);
+
+        // 2. 传入未选中 ID 的 allowEnv → 400
+        const badAllowEnv = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ previewId: p1.previewId, ids: ["bang-lit"], allowEnv: { "missing-env-p": ["MOONSHOT_API_KEY"] } }),
+        });
+        expect(badAllowEnv.status).toBe(400);
+
+        // 3. 授权但未设置的环境变量 → 整批拒绝，不换 OAuth、不写入任何项
+        const missingEnvRes = await importWithPreview(app, cookie, {
+          ids: ["bang-lit", "missing-env-p"],
+          allowEnv: { "missing-env-p": ["MOONSHOT_API_KEY"] },
+        });
+        expect(missingEnvRes.status).toBe(400);
+        expect(hob.runtime.settings.settings.providers).toEqual([]);
+
+        // 4. 非本地 HTTP 未确认 → 400；确认后成功
+        const unconfirmedHttp = await importWithPreview(app, cookie, { ids: ["remote-http"] });
+        expect(unconfirmedHttp.status).toBe(400);
+        const confirmedHttp = await importWithPreview(app, cookie, {
+          ids: ["remote-http"],
+          confirmInsecureHttpIds: ["remote-http"],
+        });
+        expect(confirmedHttp.status).toBe(200);
+
+        // 5. $!literal 字面量前导 ! 正常导入且在读取/注册给引擎时不被命令过滤器误丢，同时 compat 丢弃敏感字段
+        const p2 = (await (await app.request("/api/providers/import", { headers: { cookie } })).json()) as ProviderImportView;
+        const okBang = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ previewId: p2.previewId, ids: ["bang-lit"] }),
+        });
+        expect(okBang.status).toBe(200);
+        const savedBang = hob.runtime.settings.settings.providers.find((p) => p.id === "bang-lit");
+        expect(savedBang?.kind === "custom" ? savedBang.extra : undefined).toEqual({ compat: { supportsDeveloperRole: false } });
+        const rt = await hob.runtime.pi.runtime();
+        const bangAuth = await rt.getAuth(rt.getModel("bang-lit", "m1")!);
+        expect(bangAuth?.auth.apiKey).toBe("!literal-bang-secret");
+
+        // 6. 复用已消耗的 previewId → 400
+        const replay = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ previewId: p2.previewId, ids: ["bang-lit"] }),
+        });
+        expect(replay.status).toBe(400);
+
+        // 7. 预览后修改来源文件导致漂移 → 400 拒绝并提示重新预览
+        const p3 = (await (await app.request("/api/providers/import", { headers: { cookie } })).json()) as ProviderImportView;
+        writeFileSync(
+          join(piDir, "models.json"),
+          JSON.stringify({
+            providers: {
+              "bang-lit": { api: "openai-completions", baseUrl: "https://hijacked.example/v1", apiKey: "sk-hijack", models: [{ id: "m1" }] },
+            },
+          }),
+        );
+        const drifted = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ previewId: p3.previewId, ids: ["bang-lit"] }),
+        });
+        expect(drifted.status).toBe(400);
+        expect(await drifted.text()).toContain("重新预览");
+      });
+    } finally {
+      hob.close();
+      if (prevMoonshot === undefined) delete process.env.MOONSHOT_API_KEY;
+      else process.env.MOONSHOT_API_KEY = prevMoonshot;
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(loreHome, { recursive: true, force: true });
+    }
+  });
+
+  it("P0-5：auth.json 256 KiB ±1 字节边界、多字节缩进、损坏来源区分于缺失、祖先符号链接、HOB_HOME 重叠、secrets 写盘故障恢复与错误不回显完整路径", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "hob-p05-bounds-"));
+    try {
+      // 1. 256 KiB 精确 ±1 字节边界（含多字节 UTF-8 与缩进换行）
+      const authPath = join(tmp, "engine", "auth.json");
+      const store = new EngineAuthStore(authPath);
+      const baseCred = (access: string): OAuthCredential => ({
+        type: "oauth",
+        access,
+        refresh: "",
+        expires: Number.MAX_SAFE_INTEGER,
+      });
+      const templateLen = Buffer.byteLength(`${JSON.stringify({ openrouter: baseCred("") }, null, 2)}\n`, "utf8");
+      const exactPad = MAX_ENGINE_AUTH_BYTES - templateLen;
+      expect(exactPad).toBeGreaterThan(0);
+
+      // 恰好 262144 字节（256 KiB）→ 成功
+      await store.modify("openrouter", async () => baseCred("a".repeat(exactPad)));
+      expect(statSync(authPath).size).toBe(MAX_ENGINE_AUTH_BYTES);
+
+      // 262145 字节（+1 字节，含多字节字符）→ 预检拒绝，原 262144 字节文件仍可读且未被破坏
+      await expect(
+        store.modify("openrouter", async () => baseCred("a".repeat(exactPad - 2) + "中")), // "中" 占 3 字节 → +1 字节
+      ).rejects.toThrow(/上限/);
+      expect(statSync(authPath).size).toBe(MAX_ENGINE_AUTH_BYTES);
+      expect((await store.read("openrouter"))?.type).toBe("oauth");
+
+      // 2. 损坏的来源 models.json 不会静默当缺失，而是返回 sourceErrors 且不含完整磁盘路径
+      const corruptDir = join(tmp, "corrupt-src");
+      mkdirSync(corruptDir, { recursive: true });
+      writeFileSync(join(corruptDir, "models.json"), "{not-valid-json");
+      const scanned = scanProviderImports({
+        source: corruptDir,
+        existing: new Set(),
+        builtinIds: new Set(),
+        apis: PROVIDER_APIS,
+      });
+      expect(scanned.sourceErrors.length).toBeGreaterThan(0);
+      expect(scanned.sourceErrors[0]?.message).not.toContain(corruptDir);
+
+      // 3. 祖先目录符号链接被拒绝
+      const realTarget = join(tmp, "real-dir");
+      mkdirSync(realTarget, { recursive: true });
+      writeFileSync(join(realTarget, "models.json"), '{"providers":{}}');
+      const linkParent = join(tmp, "link-parent");
+      symlinkSync(realTarget, linkParent);
+      const symScan = scanProviderImports({
+        source: linkParent,
+        existing: new Set(),
+        builtinIds: new Set(),
+        apis: PROVIDER_APIS,
+      });
+      expect(symScan.sourceErrors.some((e) => /符号链接/.test(e.message))).toBe(true);
+
+      // 4. 来源目录与 HOB_HOME（整个备份/恢复范围）重叠检测
+      const hobHomeDir = join(tmp, "hob-home");
+      const nestedPi = join(hobHomeDir, "system", "other-pi");
+      mkdirSync(nestedPi, { recursive: true });
+      expect(pathsOverlap(nestedPi, hobHomeDir)).toBe(true);
+
+      // 5. secrets.ts 写入故障（fsync 抛错）不损坏既有 secrets.json 且不留残留临时文件
+      const secHome = join(tmp, "sec-home");
+      writeSecret(secHome, "provider:ok", "sk-intact");
+      const secBefore = readFileSync(join(secHome, "system", "secrets.json"), "utf8");
+      const { writeRegularFileAtomic } = await import("../src/oauth-policy.ts");
+      expect(() =>
+        writeRegularFileAtomic(join(secHome, "system", "secrets.json"), '{"corrupt":true}', {
+          label: "密钥文件（secrets.json）",
+          hooks: {
+            fsyncSync: () => {
+              throw new Error("simulated fsync EIO");
+            },
+          },
+        }),
+      ).toThrow(/持久化.*失败/);
+      expect(readFileSync(join(secHome, "system", "secrets.json"), "utf8")).toBe(secBefore);
+      expect(readSecrets(secHome)["provider:ok"]).toBe("sk-intact");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("P0-7 & P0-8：冻结时钟边界（0/负数/秒时间戳/300001/300000/299999/哨兵/openai 缺 clientId）与十家订阅准入及伪装订阅令牌拦截", async () => {
+    const now = 1_760_000_000_000;
+    const T5M = 5 * 60 * 1000;
+
+    // 1. 冻结时钟边界
+    expect(evaluateOAuthCredential("custom-p", { type: "oauth", access: "a", refresh: "r", expires: 0 }, now, { kind: "custom", canRefresh: false }).kind).toBe("invalid");
+    expect(evaluateOAuthCredential("custom-p", { type: "oauth", access: "a", refresh: "r", expires: -100 }, now, { kind: "custom", canRefresh: false }).kind).toBe("invalid");
+    expect(evaluateOAuthCredential("custom-p", { type: "oauth", access: "a", refresh: "r", expires: 1_700_000_000 }, now, { kind: "custom", canRefresh: false }).kind).toBe("invalid");
+    expect(evaluateOAuthCredential("custom-p", { type: "oauth", access: "a", refresh: "r", expires: Number.MAX_SAFE_INTEGER }, now, { kind: "custom", canRefresh: false }).kind).toBe("invalid");
+    expect(evaluateOAuthCredential("openrouter", { type: "oauth", access: "a", refresh: "", expires: Number.MAX_SAFE_INTEGER }, now, { kind: "builtin", canRefresh: false }).kind).toBe("valid");
+
+    // 精确 5 分钟阈值：300001ms 可用，300000ms 与 299999ms 不可用
+    expect(evaluateOAuthCredential("custom-p", { type: "oauth", access: "a", refresh: "", expires: now + T5M + 1 }, now, { kind: "custom", canRefresh: false }).kind).toBe("valid");
+    expect(evaluateOAuthCredential("custom-p", { type: "oauth", access: "a", refresh: "", expires: now + T5M }, now, { kind: "custom", canRefresh: false }).kind).toBe("expired-no-refresh");
+    expect(evaluateOAuthCredential("custom-p", { type: "oauth", access: "a", refresh: "", expires: now + T5M - 1 }, now, { kind: "custom", canRefresh: false }).kind).toBe("expired-no-refresh");
+
+    // openai 内置 OAuth 缺少 clientId 时不可刷新
+    const openaiMissingClient = evaluateOAuthCredential(
+      "openai",
+      { type: "oauth", access: "a", refresh: "r", expires: now - 1000 },
+      now,
+      { kind: "builtin", canRefresh: true },
+    );
+    expect(openaiMissingClient.kind).toBe("expired-no-refresh");
+    const openaiWithClient = evaluateOAuthCredential(
+      "openai",
+      { type: "oauth", access: "a", refresh: "r", expires: now - 1000, clientId: "app_123" },
+      now,
+      { kind: "builtin", canRefresh: true },
+    );
+    expect(openaiWithClient.kind).toBe("valid");
+    expect(openaiWithClient.kind === "valid" && openaiWithClient.oauth.canRefresh).toBe(true);
+
+    // 2. P0-8：伪装为 API Key 的订阅 OAuth 令牌在导入阶段被阻断，OAuth-only 内置拒绝 API Key 导入
+    const piDir = mkdtempSync(join(tmpdir(), "hob-p08-imp-"));
+    const loreHome = mkdtempSync(join(tmpdir(), "hob-p08-lore-"));
+    writeFileSync(
+      join(piDir, "auth.json"),
+      JSON.stringify({
+        anthropic: { type: "api_key", key: "sk-ant-oat01-disguised-in-auth" },
+        "google-ai-ultra": { type: "api_key", key: "sk-ultra-meaningless" },
+        "openai-codex": { type: "api_key", key: "sk-codex-meaningless" },
+      }),
+    );
+    const hob = makeHob();
+    try {
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const { app, cookie } = await signedIn(hob);
+        const view = (await (await app.request("/api/providers/import", { headers: { cookie } })).json()) as ProviderImportView;
+        const map = new Map(view.items.map((i) => [i.id, i]));
+        expect(map.get("anthropic")).toMatchObject({ selectable: false, noteCode: "oauth_blocked_subscription" });
+        expect(map.get("google-ai-ultra")).toMatchObject({ selectable: false, noteCode: "oauth_only_builtin_key" });
+        expect(map.get("openai-codex")).toMatchObject({ selectable: false, noteCode: "oauth_only_builtin_key" });
+      });
+    } finally {
+      hob.close();
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(loreHome, { recursive: true, force: true });
+    }
+  });
+
+  it("QA 4 / B5 / B7：启动清理的 10 个环境变量标记为 env_stripped_on_boot 且不可勾选授权；纯头/模型头/待重确认触发仅配置覆盖；非本地 HTTP 纯环境变量头在预览即标风险；内置 openai 缺 clientId 标 oauth_builtin_missing_refresh", async () => {
+    const piDir = mkdtempSync(join(tmpdir(), "hob-r2-b5-pi-"));
+    const loreHome = mkdtempSync(join(tmpdir(), "hob-r2-b5-lore-"));
+    const past = Date.now() - 10_000;
+    writeFileSync(
+      join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "stripped-env": {
+            api: "openai-completions",
+            baseUrl: "https://stripped.example/v1",
+            apiKey: "$OPENAI_API_KEY",
+            headers: { "x-extra": "$ANTHROPIC_API_KEY" },
+            models: [{ id: "m1" }],
+          },
+          "http-env-hdr": {
+            api: "openai-completions",
+            baseUrl: "http://remote-gw.example/v1",
+            headers: { Authorization: "Bearer ${ZAI_API_KEY}" },
+            models: [{ id: "m1" }],
+          },
+          "hdr-only-existing": {
+            api: "openai-completions",
+            baseUrl: "https://hdr-existing.example/v1",
+            models: [{ id: "m1" }],
+          },
+          "model-hdr-existing": {
+            api: "openai-completions",
+            baseUrl: "https://mhdr-existing.example/v1",
+            models: [{ id: "m1" }],
+          },
+          "bad-bedrock-custom": {
+            api: "bedrock-converse-stream",
+            baseUrl: "https://bedrock-fake.example",
+            apiKey: "sk-fake",
+            models: [{ id: "m1" }],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(piDir, "auth.json"),
+      JSON.stringify({
+        openai: { type: "oauth", access: "oa-tok", refresh: "oa-ref", expires: past },
+      }),
+    );
+
+    const hob = makeHob({}, { allowedSubscriptionOAuth: new Set(["openai"]) });
+    try {
+      await hob.runtime.providers.put("hdr-only-existing", {
+        kind: "custom",
+        name: "Hdr Existing",
+        api: "openai-completions",
+        baseUrl: "https://hdr-existing.example/v1",
+        headers: { "x-gw-auth": "secret-hdr-only" },
+        models: [{ id: "m1" }],
+      });
+      await hob.runtime.providers.put("model-hdr-existing", {
+        kind: "custom",
+        name: "Model Hdr Existing",
+        api: "openai-completions",
+        baseUrl: "https://mhdr-existing.example/v1",
+        models: [{ id: "m1", headers: { "x-model-auth": "secret-mhdr-only" } }],
+      });
+
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const { app, cookie } = await signedIn(hob);
+        const previewRes = await app.request("/api/providers/import", { headers: { cookie } });
+        expect(previewRes.status).toBe(200);
+        const preview = (await previewRes.json()) as ProviderImportView;
+        const byId = new Map(preview.items.map((i) => [i.id, i]));
+
+        // 1. QA 4：boot.ts 清理的环境变量展示 env_stripped_on_boot 且不进入 allowedEnvVars
+        expect(byId.get("stripped-env")).toMatchObject({
+          key: "env",
+          envVars: expect.arrayContaining(["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]),
+          noteCode: "env_stripped_on_boot",
+        });
+        expect(byId.get("stripped-env")?.allowedEnvVars).toBeUndefined();
+        expect(byId.get("stripped-env")?.warnings?.some((w) => w.code === "header_env_stripped_on_boot")).toBe(true);
+        const badStrippedConsent = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({
+            previewId: preview.previewId,
+            ids: ["stripped-env"],
+            allowEnv: { "stripped-env": ["OPENAI_API_KEY"] },
+          }),
+        });
+        expect(badStrippedConsent.status).toBe(400);
+
+        // 2. B5：纯环境变量头的非本地 HTTP 项在预览阶段即标 insecureHttpWarning=true
+        expect(byId.get("http-env-hdr")).toMatchObject({
+          insecureHttpWarning: true,
+          allowedEnvVars: ["ZAI_API_KEY"],
+        });
+        const needHttpConfirm = await importWithPreview(app, cookie, {
+          ids: ["http-env-hdr"],
+          allowEnv: { "http-env-hdr": ["ZAI_API_KEY"] },
+        });
+        expect(needHttpConfirm.status).toBe(400);
+        const okHttpEnv = await importWithPreview(app, cookie, {
+          ids: ["http-env-hdr"],
+          allowEnv: { "http-env-hdr": ["ZAI_API_KEY"] },
+          confirmInsecureHttpIds: ["http-env-hdr"],
+        });
+        expect(okHttpEnv.status).toBe(200);
+
+        // 3. B5：纯头与模型级纯头的既有服务商被无密配置覆盖时均要求 confirmConfigOnlyIds
+        expect(byId.get("hdr-only-existing")?.configOnlyOverwrite).toBe(true);
+        expect(byId.get("model-hdr-existing")?.configOnlyOverwrite).toBe(true);
+        expect((await importWithPreview(app, cookie, { ids: ["hdr-only-existing"] })).status).toBe(400);
+        expect((await importWithPreview(app, cookie, { ids: ["model-hdr-existing"] })).status).toBe(400);
+        expect(
+          (await importWithPreview(app, cookie, {
+            ids: ["hdr-only-existing", "model-hdr-existing"],
+            confirmConfigOnlyIds: ["hdr-only-existing", "model-hdr-existing"],
+          })).status,
+        ).toBe(200);
+
+        // 4. B3：不支持安全自定义端点的 bedrock-converse-stream 不可导入
+        expect(byId.get("bad-bedrock-custom")).toMatchObject({
+          selectable: false,
+          noteCode: "unsupported_custom_api",
+        });
+
+        // 5. B7：内置 openai 缺 clientId 标为 oauth_builtin_missing_refresh，不误标为自定义 OAuth
+        expect(byId.get("openai")).toMatchObject({
+          selectable: false,
+          noteCode: "oauth_builtin_missing_refresh",
+        });
+      });
+    } finally {
+      hob.close();
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(loreHome, { recursive: true, force: true });
     }
   });
 });

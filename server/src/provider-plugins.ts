@@ -114,6 +114,8 @@ export interface ProviderPluginManagerOptions {
   proxy?: () => ProxyEnvironmentSettings;
   getThinkingSettings?: () => Record<string, ThinkingLevelMapSetting> | undefined;
   onProvidersChanged?: () => Promise<void>;
+  /** 检查是否已有同名非插件用户服务商，避免插件启用时覆盖旧注册 */
+  hasConflictingProvider?: (hobProviderId: string) => boolean;
   /** 公开模型目录（models.dev）里这个模型 id 的上下文窗口和单次最多输出；插件没给这两项时用它补 */
   catalogLimits?: (modelId: string) => { context: number; output: number } | undefined;
   bunOptions?: Omit<BunRuntimeOptions, "home" | "proxy">;
@@ -906,9 +908,28 @@ export class ProviderPluginManager {
     this.options.bus.emit({ type: "plugin-providers", pluginId, providerId });
   }
 
-  /** 返回当前所有已注册的插件服务商 id（供 builtin 列表过滤）。 */
+  /** 返回当前所有已安装或已应用插件声明的服务商 id（避免初次启用前滞后）。 */
   registeredHobProviderIds(): Set<string> {
-    return new Set(this.appliedProviderIds);
+    const ids = new Set<string>(this.appliedProviderIds);
+    const doc = this.readDoc();
+    for (const [pluginId, pluginState] of Object.entries(doc.plugins)) {
+      const providerIds = Object.keys(pluginState.providers);
+      for (const providerId of providerIds) {
+        ids.add(hobProviderIdFor(pluginId, providerId, providerIds.length));
+      }
+    }
+    for (const installed of this.options.store.list()) {
+      let manifest: Record<string, unknown>;
+      try {
+        manifest = this.options.store.files(installed.id).manifest;
+      } catch {
+        continue;
+      }
+      if (providerDeclarations(manifest).length > 0) {
+        ids.add(hobProviderIdFor(installed.id, installed.id, 1));
+      }
+    }
+    return ids;
   }
 
   // ---- 模型列表拉取与缓存 --------------------------------------------------
@@ -1735,6 +1756,13 @@ export class ProviderPluginManager {
       }
     }
     for (const entry of toRegister) {
+      if (this.options.hasConflictingProvider?.(entry.hobProviderId)) {
+        throw new Error(`插件服务商「${entry.hobProviderId}」与现有非插件服务商冲突，已拒绝加载。`);
+      }
+      // 先撤销旧注册，避免 SDK registerProvider 保留未指定的旧字段
+      if (runtime.getRegisteredProviderConfig(entry.hobProviderId) || runtime.getRegisteredNativeProvider(entry.hobProviderId)) {
+        runtime.unregisterProvider(entry.hobProviderId);
+      }
       runtime.registerProvider(entry.hobProviderId, entry.config);
     }
     this.appliedProviderIds = nextIds;

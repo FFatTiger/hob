@@ -32,7 +32,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ### 工作目录（`server/src/workspace.ts`）
 
-非主助手、群、群话题、助手话题可以在创建时绑一个项目目录（`cwd`），创建后不能改（不进入随时可改的话题覆盖层）。在哪个会话里就用哪个会话的目录，全部经 `resolveWorkspaceCwd(store, home, assistantId, place)` 解析：
+非主助手、群、群话题、助手话题可以在创建时绑一个项目目录（`cwd`），创建后不能改（不进入随时可改的话题覆盖层）。工作目录属于归属树里的「继承，上级定了就锁住」属性（见下文「核心对象 → 归属树」）：会话目录解析经 `resolveWorkspaceCwd(store, home, assistantId, place)` 委托给 `ownership.ts` 的 `resolveCwd`，建话题时的上级锁定检查走 `lockedByParent`：
 
 - 群和群话题：群绑了，群和它所有话题都用群的，话题不能另绑；群没绑，话题创建时可以绑自己的；都没绑就是没绑定。成员助手自己的 `cwd` 在群里不生效。
 - 助手和助手话题：非主助手绑了，主对话和所有助手话题都沿用助手的，话题不能另绑；助手没绑，话题创建时可以绑自己的；都没绑就是没绑定。主助手不支持绑定。
@@ -172,6 +172,19 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 ## 核心对象（契约在 `shared/types.ts`，前后端共用，改它要两边一起改）
 
 - **`Place`（会话地址，`server/src/place.ts`）**：`{ groupId?: string; topicId?: string }`，统一表达一件事属于哪个会话——都不填是助手的主对话（单会话助手即单聊），`groupId` 是群的综合或群话题，`topicId` 是助手自己的话题；两者不同时存在。`Job`、`Approval`、`CardRecord`、`Routine`、`PageLive`、`DesktopScreenUser` 和相关实时事件都据此定位会话和回流；`Delegation` 另记 `fromTopicId` / `toTopicId`，`TopicHandover` 记 `fromTopicId`。
+- **归属树（`server/src/ownership.ts`）**：统一表达「全局 → 助手 / 群 → 话题」的归属关系与配置继承。
+  - **节点**：树根 `"global"`，以及四种可序列化对话节点 `OwnerNode`（带稳定字符串键）：助手（`assistant`，`a:<aid>`，单会话助手单聊或多话题助手主对话）、助手话题（`assistantTopic`，`at:<aid>:<tid>`，父节点为助手）、群（`group`，`g:<gid>`，群的综合）、群话题（`groupTopic`，`gt:<tid>`，父节点为群）。
+  - **属性分类与生效规则**：
+
+    | 类 | 规则 | 属性 |
+    |---|---|---|
+    | 继承，可覆盖 | 自己设了用自己的，没设往上找，一直找到全局或默认 | 助手话题模型（`topic` > `assistant` > `global`，对话与任务分别叠加）；群/群话题成员模型（六层，对话与任务共用：`topicMember` > `member` > `topic` > `group` > `assistant` > `global`）；群话题的回应方式（`replyMode`：`groupTopic` > `group` > 默认 `owner`） |
+    | 继承，上级定了就锁住 | 上级设了，下级只能跟随；上级没设，下级可以自己设 | 工作目录（`cwd`，另有：只在创建时能设，之后不能改）；渠道（后续接入） |
+    | 合并 | 上级的加本级的，本级可以改写、停用上级某条 | 规则（`own` / `changed` / `hidden` 有独立语义，由 `server/src/topic-config.ts` 负责，不硬塞进归属树） |
+    | 在哪建归哪 | 用 `Place` 记出处，结果回到那里 | 定时、任务、应用、卡片、提问 |
+    | 固定在一层 | 不往话题以外继承 | 技能、记忆、补充提示词、名字形象职责、能力开关、知识库、通知、插件（这些在助手上；群自己的技能在群上） |
+
+  - **接口**：`nodeKey` / `parseNodeKey` / `sameNode` 做节点键互转；`nodeOf(assistantId, place, store)` 与 `placeOfNode(node)`（及 `groupNodeOf`）在会话地址与节点间互转（群节点不依赖助手）；`parentOf(node, store)`、`chainOf(node, store)` 从当前节点一路遍历到 `"global"`；解析结果统一为 `ResolvedValue<T>`（`{ value, source, inherited? }`，`source` 为生效节点或 `"global"` / `"default"`，`inherited` 为不算当前层时的值与来源），通用求值走 `resolveChain`；锁住类属性用 `lockedBy(node, prop, store)`（及建下级前的 `lockedByParent(parent, prop, store)`）返回锁住它的上级节点。`models.ts`、`workspace.ts`、`groups.ts`、`assistant-topics.ts`、`http.ts`、`topic-config.ts` 统一经此求值。
 - **Assistant（助手）**：主助手 `id = "hob"` 唯一内置，首次启动自动创建；其余都是用户数据。首次启动另外带上「敏捷团队」：5 个收起的助手（产品负责人、架构师、开发、测试、发布）和一个默认群，只建一次，标记写在 `system/seeded.json`，用户删了、归档了都不补回来；这 5 个是 `hidden`（收起的助手），老用户已经占了同名 id（`po`、`dev`…）就换一个不冲突的，不覆盖原来的助手。`duty` 是职责简介，`dutyLong` 是详细职责；创建助手时从草稿复制，旧助手启动时从对应的已创建草稿幂等回填。`topics?: { enabledAt: Iso }` 是多话题模式的单向开关：存在即为多话题模式，缺失为单会话；只能开启不能关回，主助手不支持。`look?: { emblem?, error? }` 是头像特征（标志物），只在画头像时用、不进任何给模型的上下文（见下文“助手的头像特征”）。长期记忆不属于某个助手（见下文“记忆”）。
 - **AssistantTopic（助手话题）**：多话题助手名下的独立会话（id 为 `tp-` + 6 位），记录 `id`、`assistantId`、`name`（最多 40 字）、`nameAuto`（未指定标题时自动生成，改名后去掉）、`cwd`（助手未绑定目录时可在创建时绑定）、`overrides`、`createdAt`、`createdBy`、`closedAt`、`closeNote`；主对话仍是原 `router.jsonl`。摘要类型 `AssistantTopicSummary` 附带 `last`、`unread`、`readAt`、`busy`、`activity`、`todos`、`suggestions`。
 - **话题覆盖层（`TopicOverrides` / `RuleOverrides`）**：群话题和助手话题共用。`TopicOverrides` 存话题自己改过的配置：助手话题用 `models?: { conversation?: ModelPick; work?: ModelPick }`，群话题用 `models?: { default?: ModelPick }`、`memberModels?: Record<string, { model?: ModelPick }>`（每位成员单设一个模型，对话和任务共用）和 `replyMode?: GroupReplyMode`；未写的项跟随上级。`RuleOverrides`（存 `rule-overrides.json`）记录 `own: Rule[]`（仅本话题规则）、`changed`（对上级某条规则文字的覆盖）和 `hidden`（本话题停用的上级规则）。每条 `Rule` 只含 `id`、`text`、`changedAt`，是一行完整的话；读旧数据时把残留的 `mode` 就地拼成「执行前确认：…」或「直接执行：…」，下次保存写回新格式。
@@ -327,11 +340,9 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - 进行中的群话题支持置顶（`PATCH /api/groups/:id { pinned }` 写/清 `pinnedAt`，已关闭的话题拒绝置顶；关闭或重开时清除 `pinnedAt`）。二级页进行中话题按置顶时间降序排前，其余按最近活跃排。
   - 关了的话题不能再发消息，能重新打开；关闭时暂停名下定时任务（见下文「定时」），关闭说明在话题卡上。群归档时话题一起搬进 `archive/groups/<gid>-<时间>/topics/`。话题不用归档，用关闭。
   - **话题配置覆盖层（`server/src/topic-config.ts`，群话题和助手话题共用）**：
-    - 技能、长期记忆、补充提示词、群成员与群主（或助手的身份、能力开关与知识库绑定）由上级共用；规则、模型偏好、群话题的回应方式（`replyMode`）和定时任务归话题自己，以「上级默认值 + 话题覆盖层」叠加生效。上级修改时，未覆盖的话题自动跟随，覆盖过的不受影响。
+    - 各属性的继承、锁定、合并与固定归属规则统一见上文「核心对象 → 归属树」；本模块负责「合并」类的规则合成与覆盖层读写（`patchOverrides` / `layerOverrides`），继承与锁住类属性（模型、工作目录、回应方式）的生效解析均走 `server/src/ownership.ts`。
     - **规则层（`rule-overrides.json` + `effectiveRules`）**：`RuleOverrides` 记 `own`（本话题新增）、`changed`（覆盖上级某条规则的文字）和 `hidden`（本话题停用的上级规则）。合成顺序为未停用的上级规则（应用 `changed`）在前、`own` 在后；上级已删除规则在 `changed`/`hidden` 中的孤儿记录读取时忽略、写入时清理。支持单条恢复跟随（`resetTopicRule` 移除 `changed`/`hidden`）。话题内调 `set_rule` / `remove_rule` 须传 `scope`（`"topic"` 写或停用话题层，`"group"` 或 `"assistant"` 写回或删自上级）；提问卡（`ask_user`）带 `always` 的选项记成「直接执行：…」写进提卡的那一层（话题内写话题层，综合写群层，单聊/主对话写助手层），若该层已有「执行前确认：…」或同文字规则则原地替换。系统提示词和任务提示词均使用当前会话合成后的规则。
-    - **模型层（`overrides.models` / `overrides.memberModels` + `server/src/models.ts`）**：群和群话题中每位成员不再区分对话模型和任务模型，统一用同一个模型。`Store.saveGroup` 写入时清理老字段 `conversation` / `work`，只写 `models.default` 与 `memberModels[*].model`。生效优先级：
-      - 群/群话题成员模型（六层，对话与任务共用，`groupModelPick`）：话题内该成员模型（`overrides.memberModels[aid].model`，`topicMember`）→ 群内该成员模型（`group.memberModels[aid].model`，`member`）→ 话题成员默认模型（`overrides.models.default`，`topic`）→ 群成员默认模型（`group.models.default`，`group`）→ 助手对话模型（`assistant.models.conversation`，`assistant`）→ 全局对话模型（`config.models.conversation`，`global`）；读取老数据时 `memberModels` 依次兜底 `model` → `work`，`models` 依次兜底 `default` → `conversation` → `work`。
-      - 助手话题模型（三层）：话题覆盖（`overrides.models[conversation|work]`）→ 助手自身模型 → 全局模型（`assistantTopicModelPick`）。各层传 `null` 删除对应覆盖键以恢复跟随。
+    - **模型层与老数据兼容（`overrides.models` / `overrides.memberModels` + `server/src/models.ts`）**：生效优先级见上文「核心对象 → 归属树」（`groupModelPick`、`groupDefaultModelPick`、`assistantTopicModelPick`、`assistantForPlace` 均基于 `ownership.ts` 的 `chainOf` / `resolveChain` 求值；各层传 `null` 删除对应覆盖键以恢复跟随）。群和群话题中每位成员不再区分对话模型和任务模型，`Store.saveGroup` 写入时清理老字段 `conversation` / `work`，只写 `models.default` 与 `memberModels[*].model`；读取老数据时 `memberModels` 依次兜底 `model` → `work`，`models` 依次兜底 `default` → `conversation` → `work`。
     - **不固化继承值与老数据迁移**：`Store.saveGroup` 存群话题时只写话题自身字段与 `overrides` 原值，绝不把读视图里叠出的继承 `replyMode`/`models`/`memberModels` 固化回文件，因此改话题名、置顶或开关话题不会产生多余覆盖。启动时 `Store.migrateTopicOverrides()` 为尚无 `overrides` 键的旧群话题做一次幂等迁移（顶层 `replyMode` 与父群不同才迁入 `overrides.replyMode`，相同或缺失写 `{}` 并移除顶层 `replyMode`）。
   - **助手或助手话题交来的话题**：任何助手用 `message_group` 在群里开话题交给群主，话题上记着 `handover`（谁交的、什么时候；若从助手话题发起还记 `fromTopicId`）。转进去的第一条是交接说明和附带文件，`forwardedFrom` 记着来源，界面上方标明转来出处；给群主的交接事件和空结论报错都写明实际交接助手的名字。话题进行中，若非群主成员在非全员回应、非用户单独点名该成员的波次里正常发言结束且话题无未结任务、待答提问或其他忙碌成员，代码向群主送一条写事实的事件（「群成员已结束这一轮发言。」），由群主自行判断继续处理、关闭话题或回 `NO_REPLY`（用户叫停、成员仅回 `NO_REPLY`、成员本轮报错或已触发 `MAX_WAVE_TURNS` 停下时不触发）。交来的话题关的时候要写结论（`close_topic` 没写报错），关了会把结论与当时本话题已交付的文件、已完成图片和已完成任务产物（经 `checkSensitivePath` 过滤并按路径去重，排除失败/已停止任务与关闭后新增文件）一起写入 `handover.result` / `resultFiles` 并送回发起方原会话（若原助手话题已关闭则先自动重开；视觉模型图片内联走 `safeImageFiles`）：写了结论的带结论，用户在界面上没写结论关的说明这一点。先记下要送的话与文件快照再送，结论落入目标会话后记下 `deliveredAt`，重启补送没送到的同一批结论和文件；同一次关闭按 `(handoverTopicId, handoverAt)` 去重只送一次，通过 `message_group` 填 `topic` 再次转入并关闭时因刷新 `handover.at` 会送回新一次结论。
 - **待办（所有会话通用）**：每个会话（单聊、群的综合、每个话题）一份待办，`TodoItem { text, status }`，`status` 只有 `todo`、`doing`、`done`。存在单聊的 `assistants/<id>/todos.json` 和群（综合、话题）的 `groups/<gid>/todos.json`。待办只归助手，任务没有：交给后台任务的一步就是助手那份里的一项。只有模型调 `update_todos` 改，每次传完整的一份整份替换，同一份谁后写以谁为准；不跟任务状态联动、不自动开任务。

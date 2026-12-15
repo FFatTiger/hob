@@ -4,10 +4,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { ActivityLine, Approval, AssistantSummary, Job } from "../../../shared/types.ts";
-import { answerHere, whereOf, type HomeResumeItem, type HomeStarter } from "../home.ts";
+import { appUrl } from "../base-url.ts";
+import { answerHere, whereOf, type HomeFeedPreviewItem, type HomeResumeItem, type HomeStarter } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openJob, openJobs, select, selectGroup, useApp } from "../store.ts";
+import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openFeed, openJob, openJobs, select, selectGroup, useApp } from "../store.ts";
 import { fmtElapsed, fmtWhen } from "../util.ts";
 import { GroupCluster } from "./Groups.tsx";
 import { openJobRow } from "./HomeSections.tsx";
@@ -287,6 +288,71 @@ export function ResumeSection({
       <div className="hs-resume-list">
         {items.map((item) => (
           <ResumeRow key={item.id} item={item} assistants={assistants} now={now} />
+        ))}
+      </div>
+    </HomeSec>
+  );
+}
+
+/** 闲时首页的一条动态预览：纯只读预览，不触发 seenFeed、不改未读数、不直接拉起外链；点击跳到动态页定位到对应完整内容。 */
+export function FeedPreviewCard({ item, now }: { item: HomeFeedPreviewItem; now: number }) {
+  const { post, assistant } = item;
+  const when = fmtWhen(post.at, new Date(now));
+  const thumb = post.image ? appUrl(post.image) : post.link?.image;
+  const linkLabel = post.link ? [post.link.site, post.link.title].filter(Boolean).join(" · ") : "";
+  return (
+    <button
+      type="button"
+      className={`hs-feed-card${thumb ? " has-thumb" : ""}`}
+      data-feed-preview={post.id}
+      onClick={() => openFeed(post.id)}
+    >
+      <span className="hs-feed-head">
+        <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={20} />
+        <span className="hs-feed-who">{assistant.name}</span>
+        {post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
+        <span className="hs-time">{when}</span>
+      </span>
+      <span className="hs-feed-body">
+        <span className="hs-feed-copy">
+          <span className={`hs-feed-text${linkLabel ? " clamped-2" : ""}`}>{post.text}</span>
+          {linkLabel ? (
+            <span className="hs-feed-src">
+              <Icon name="globe" size={12} />
+              <span className="hs-feed-src-text">{linkLabel}</span>
+            </span>
+          ) : null}
+        </span>
+        {thumb ? (
+          <span className="hs-feed-thumb" aria-hidden="true">
+            <img src={thumb} alt="" loading="lazy" />
+          </span>
+        ) : null}
+      </span>
+    </button>
+  );
+}
+
+/** 闲时主区：动态预览（1–2 条助手最近发现的内容 + 「全部」入口）。 */
+export function HomeFeedSection({
+  items,
+  now,
+  part,
+}: {
+  items: HomeFeedPreviewItem[];
+  now: number;
+  part?: string;
+}) {
+  if (!items.length) return null;
+  return (
+    <HomeSec
+      part={part}
+      title={t("动态")}
+      aside={<button type="button" className="hs-link" onClick={() => openFeed()}>{t("全部")}</button>}
+    >
+      <div className="hs-feed-list">
+        {items.map((item) => (
+          <FeedPreviewCard key={item.post.id} item={item} now={now} />
         ))}
       </div>
     </HomeSec>

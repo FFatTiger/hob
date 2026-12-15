@@ -2,19 +2,19 @@
 // 从上往下：问候和日期；三个数字小方块（等你处理、进行中、今天做完），点了跳到下面那一块；
 // 跟助手说话的入口和推荐胶囊；等你处理一张张横着滑，选项直接点；进行中一行一件；今天接下来的定时和做完的。
 // 方块、区段、行和卡都是两端共用的（HomeBits），这里只排顺序和间距。
-import { memo, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
-import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeResume, homeStarters, homeSuggestions, type HomeFeed, type HomeStarter } from "../home.ts";
+import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeFeedPreview, homeResume, homeStarters, homeSuggestions, isHomeFeedEnabled, RESUME_LIMIT, RESUME_WITH_FEED_LIMIT, type HomeFeed, type HomeStarter } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { composerDraft, focusComposer, getState, openJob, openRoutine, select, send, setNotice, setText, shallow, useAppSelect, type State } from "../store.ts";
+import { composerDraft, ensureHomeFeed, focusComposer, getState, openJob, openRoutine, select, send, setNotice, setText, shallow, useAppSelect, type State } from "../store.ts";
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { greeting } from "./Home.tsx";
-import { AskCard, HomeModelCard, HomeSec, HomeTiles, LiveRow, ResumeSection, StarterSection, type HomeTile } from "./HomeBits.tsx";
+import { AskCard, HomeFeedSection, HomeModelCard, HomeSec, HomeTiles, LiveRow, ResumeSection, StarterSection, type HomeTile } from "./HomeBits.tsx";
 import { HomeScene } from "./HomeScene.tsx";
 
-type Part = "asks" | "live" | "today" | "resume";
+type Part = "asks" | "live" | "today" | "resume" | "feed";
 
 const pickPhoneHome = (s: State) => ({
   assistants: s.assistants,
@@ -24,6 +24,7 @@ const pickPhoneHome = (s: State) => ({
   approvals: s.approvals,
   routines: s.routines,
   apps: s.apps,
+  feed: s.feed,
   query: s.query,
   homeSuggestions: s.homeSuggestions,
   settings: s.settings,
@@ -82,20 +83,30 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
     [data.done],
   );
   const isIdle = ready && data.asks.length === 0 && data.live.length === 0;
+  const feedEnabled = isHomeFeedEnabled(s.settings?.settings?.general);
+  const needHomeFeed = Boolean(active && isIdle && feedEnabled);
+  useEffect(() => {
+    if (needHomeFeed) ensureHomeFeed();
+  }, [needHomeFeed]);
+  const feedPreview = useMemo(
+    () => (active && isIdle ? homeFeedPreview({ feed: s.feed, assistants: s.assistants, feedEnabled }) : []),
+    [active, isIdle, s.feed, s.assistants, feedEnabled],
+  );
+  const resumeLimit = feedPreview.length > 0 ? RESUME_WITH_FEED_LIMIT : RESUME_LIMIT;
   const resume = useMemo(
-    () => (active && isIdle ? homeResume(s, excludeTodayDone) : []),
-    [active, isIdle, s.assistants, s.assistantTopics, s.groups, s.jobs, excludeTodayDone],
+    () => (active && isIdle ? homeResume(s, excludeTodayDone, resumeLimit) : []),
+    [active, isIdle, s.assistants, s.assistantTopics, s.groups, s.jobs, excludeTodayDone, resumeLimit],
   );
   const hasHistory = useMemo(
     () => (active ? hasHomeHistory(s) : true),
     [active, s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
   );
   const starters = useMemo(
-    () => (active && isIdle && resume.length === 0 && !hasHistory ? homeStarters() : []),
-    [active, isIdle, resume.length, hasHistory],
+    () => (active && isIdle && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters() : []),
+    [active, isIdle, resume.length, feedPreview.length, hasHistory],
   );
   const showStarters = starters.length > 0;
-  const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0)
+  const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)
     ? t("暂无待处理")
     : undefined;
 
@@ -153,6 +164,10 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
 
       {isIdle && resume.length ? (
         <ResumeSection part="resume" items={resume} assistants={s.assistants} now={now} />
+      ) : null}
+
+      {isIdle && feedPreview.length ? (
+        <HomeFeedSection part="feed" items={feedPreview} now={now} />
       ) : null}
 
       {showStarters ? (

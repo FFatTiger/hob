@@ -5,10 +5,10 @@
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
-import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeResume, homeStarters, homeSuggestions, idleSlotPosition, type HomeLayout, type HomeModuleId, type HomeStarter, type HomeSuggestion } from "../home.ts";
+import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeFeedPreview, homeResume, homeStarters, homeSuggestions, idleSlotPosition, isHomeFeedEnabled, RESUME_LIMIT, RESUME_WITH_FEED_LIMIT, type HomeLayout, type HomeModuleId, type HomeStarter, type HomeSuggestion } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { loadHomeLayout, openRoutine, saveHomeLayout, select, send, setNotice, shallow, useAppSelect, type State } from "../store.ts";
+import { ensureHomeFeed, loadHomeLayout, openRoutine, saveHomeLayout, select, send, setNotice, shallow, useAppSelect, type State } from "../store.ts";
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
@@ -24,6 +24,7 @@ const pickHomePage = (s: State) => ({
   approvals: s.approvals,
   routines: s.routines,
   apps: s.apps,
+  feed: s.feed,
   query: s.query,
   homeSuggestions: s.homeSuggestions,
   settings: s.settings,
@@ -146,23 +147,33 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
   );
   const isIdle = ready && !editing && !hasModule.asks && !hasModule.live;
   const idleSlot = isIdle ? idleSlotPosition(layout) : null;
+  const feedEnabled = isHomeFeedEnabled(s.settings?.settings?.general);
+  const needHomeFeed = Boolean(!covered && isIdle && idleSlot && feedEnabled);
+  useEffect(() => {
+    if (needHomeFeed) ensureHomeFeed();
+  }, [needHomeFeed]);
+  const feedPreview = useMemo(
+    () => (isIdle && idleSlot ? homeFeedPreview({ feed: s.feed, assistants: s.assistants, feedEnabled }) : []),
+    [isIdle, idleSlot, s.feed, s.assistants, feedEnabled],
+  );
+  const resumeLimit = feedPreview.length > 0 ? RESUME_WITH_FEED_LIMIT : RESUME_LIMIT;
   const resume = useMemo(
-    () => (isIdle && idleSlot ? homeResume(s, excludeTodayDone) : []),
-    [isIdle, idleSlot, s.assistants, s.assistantTopics, s.groups, s.jobs, excludeTodayDone],
+    () => (isIdle && idleSlot ? homeResume(s, excludeTodayDone, resumeLimit) : []),
+    [isIdle, idleSlot, s.assistants, s.assistantTopics, s.groups, s.jobs, excludeTodayDone, resumeLimit],
   );
   const hasHistory = useMemo(
     () => hasHomeHistory(s),
     [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
   );
   const starters = useMemo(
-    () => (isIdle && idleSlot && resume.length === 0 && !hasHistory ? homeStarters() : []),
-    [isIdle, idleSlot, resume.length, hasHistory],
+    () => (isIdle && idleSlot && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters() : []),
+    [isIdle, idleSlot, resume.length, feedPreview.length, hasHistory],
   );
   const showStarters = starters.length > 0;
-  const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0)
+  const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)
     ? t("暂无待处理")
     : undefined;
-  const hasIdleContent = Boolean(idleSlot && (resume.length > 0 || showStarters));
+  const hasIdleContent = Boolean(idleSlot && (resume.length > 0 || feedPreview.length > 0 || showStarters));
   const shownCols = editing
     ? 2
     : (["main", "side"] as const).filter(
@@ -228,6 +239,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
             feed={data}
             assistants={s.assistants}
             resume={resume}
+            feedPreview={feedPreview}
             starters={starters}
             onPickStarter={pickStarter}
             now={now}

@@ -17,6 +17,10 @@ type Probe = {
   sel: () => string | null;
   gsel: () => string | null;
   tsel: () => string | null;
+  page: () => string;
+  feedFocusId: () => string | null;
+  feedUnreadCount: () => number;
+  feedLoaded: () => boolean;
   notice: () => string | null;
   saved: () => unknown;
   panelTop: () => { kind?: string; id?: string } | null;
@@ -53,10 +57,10 @@ afterAll(async () => {
   if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
 });
 
-async function fixture(scene: string, keep = false) {
+async function fixture(scene: string, keep = false, extra = "") {
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-  await page.goto(`http://127.0.0.1:${address.port}/test/home-feed-fixture.html?mock=1&scene=${scene}${keep ? "&keep=1" : ""}`);
+  await page.goto(`http://127.0.0.1:${address.port}/test/home-feed-fixture.html?mock=1&scene=${scene}${keep ? "&keep=1" : ""}${extra ? `&${extra}` : ""}`);
   await page.waitForFunction(() => Boolean((window as unknown as { __homeFeed?: Probe }).__homeFeed));
   // 首页头部总在；等待 HomeBoard 下一帧挂载完成再探针（含首次上手和闲时继续上次）
   await page.waitForFunction(
@@ -154,22 +158,37 @@ describe("电脑首页的模块", () => {
     expect(await probe((p) => p.notice())).toBe("输入框已有内容，未覆盖草稿");
   }, BROWSER_TEST_TIMEOUT);
 
-  it("纯闲时有历史：展示继续上次、过滤隐藏助手和已关闭话题、不泄露私密正文，点击直达任务结果或原话题", async () => {
+  it("纯闲时有历史：展示继续上次与动态预览、过滤隐藏助手和不感兴趣项、不改未读数，点击跳动态定位", async () => {
     await fixture("home-idle");
+    // 冷启动按需加载动态预览
+    await page.waitForSelector('[data-home-idle="feed"] .hs-feed-card');
     expect(await probe((p) => p.columns())).toEqual({ main: [], side: [] });
     expect(await page.locator('[data-home-idle="resume"]').count()).toBe(1);
-    expect(await page.locator(".hs-resume-row").count()).toBe(4);
+    expect(await page.locator('[data-home-idle="feed"]').count()).toBe(1);
+    // 有动态预览时「继续上次」自动收紧到 3 条，动态展示 2 条
+    expect(await page.locator(".hs-resume-row").count()).toBe(3);
+    expect(await page.locator(".hs-feed-card").count()).toBe(2);
+    const previewIds = await page.locator(".hs-feed-card").evaluateAll((els) => els.map((el) => el.getAttribute("data-feed-preview")));
+    expect(previewIds).toEqual(["feed-fish", "feed-retrieval"]);
+
+    const unreadBefore = await probe((p) => p.feedUnreadCount());
+    expect(unreadBefore).toBeGreaterThan(0);
+
     const homeText = await page.locator("main.home").innerText();
     expect(homeText).toContain("整理季度复盘提纲");
     expect(homeText).toContain("核对机房备份日志");
     expect(homeText).toContain("周末扩容方案");
-    // 不暴露隐藏助手、已关闭话题、私密聊天正文、任务摘要或文件路径
+    expect(homeText).toContain("剁椒鱼头");
+    // 不暴露隐藏助手、已关闭话题、不感兴趣的动态、私密聊天正文、任务摘要或文件路径
     expect(homeText).not.toContain("整理本月书摘索引");
     expect(homeText).not.toContain("旧版备份方案");
     expect(homeText).not.toContain("先做好盘位记录");
-    expect(homeText).not.toContain("餐饮比上月低一成");
+    expect(homeText).not.toContain("读书方法论");
+    expect(homeText).not.toContain("山里白天 18 度");
     expect(homeText).not.toContain("已完成季度复盘提纲");
     expect(homeText).not.toContain("/data/");
+    // 首页预览不触发 seenFeed，未读数不变
+    expect(await probe((p) => p.feedUnreadCount())).toBe(unreadBefore);
 
     // 点已完成任务直达任务详情面板，不切会话
     await page.locator(".hs-resume-row", { hasText: "整理季度复盘提纲" }).click();
@@ -180,12 +199,46 @@ describe("电脑首页的模块", () => {
     // 点开放群话题准确回到该话题
     await page.locator(".hs-resume-row", { hasText: "周末扩容方案" }).click();
     expect(await probe((p) => p.gsel())).toBe("t-idle-expand");
+
+    // 重进后点单条动态预览：打开动态页并记录定位目标，不发消息、不改未读数
+    await fixture("home-idle");
+    await page.waitForSelector('[data-home-idle="feed"] .hs-feed-card');
+    await page.locator('.hs-feed-card[data-feed-preview="feed-fish"]').click();
+    expect(await probe((p) => p.page())).toBe("feed");
+    expect(await probe((p) => p.feedFocusId())).toBe("feed-fish");
+    expect(await probe((p) => p.feedUnreadCount())).toBe(unreadBefore);
+    expect(await probe((p) => p.sel())).toBeNull();
+
+    // 点「全部」进入动态页且不强加定位目标
+    await fixture("home-idle");
+    await page.waitForSelector('[data-home-idle="feed"] .hs-link');
+    await page.locator('[data-home-idle="feed"] .hs-link').click();
+    expect(await probe((p) => p.page())).toBe("feed");
+    expect(await probe((p) => p.feedFocusId())).toBeNull();
+  }, BROWSER_TEST_TIMEOUT);
+
+  it("动态关闭、为空或加载失败时首页稳定降级，「继续上次」恢复 4 条；仅有动态时直接展示动态且不退回新手引导", async () => {
+    for (const mode of ["feed=off", "feed=empty", "feed=error"]) {
+      await fixture("home-idle", false, mode);
+      await page.waitForTimeout(150);
+      expect(await page.locator('[data-home-idle="feed"]').count()).toBe(0);
+      expect(await page.locator('[data-home-idle="resume"] .hs-resume-row').count()).toBe(4);
+    }
+
+    // 仅有动态、没有历史任务/对话时：展示动态，不误退回「可以这样开始」
+    await fixture("home-feed-only");
+    await page.waitForSelector('[data-home-idle="feed"] .hs-feed-card');
+    expect(await page.locator('[data-home-idle="resume"]').count()).toBe(0);
+    expect(await page.locator('[data-home-idle="starters"]').count()).toBe(0);
+    expect(await page.locator('[data-home-idle="feed"] .hs-feed-card').count()).toBe(2);
   }, BROWSER_TEST_TIMEOUT);
 
   it("闲时有今天日程和应用：保留右栏模块，编辑与隐藏两块主模块均被尊重", async () => {
     await fixture("home-idle-day");
+    await page.waitForSelector('[data-home-idle="feed"] .hs-feed-card');
     expect(await probe((p) => p.columns())).toEqual({ main: [], side: ["today", "apps"] });
     expect(await page.locator('.hcol-main [data-home-idle="resume"]').count()).toBe(1);
+    expect(await page.locator('.hcol-main [data-home-idle="feed"]').count()).toBe(1);
     expect((await page.locator(".hs-calm-prefix").innerText()).trim()).toBe("暂无待处理");
 
     // 进编辑模式：照常列出 4 个真实模块，不受闲时主区干扰
@@ -193,7 +246,7 @@ describe("电脑首页的模块", () => {
     expect(await probe((p) => p.columns())).toEqual({ main: ["asks", "live"], side: ["today", "apps"] });
     expect(await page.locator("[data-home-idle]").count()).toBe(0);
 
-    // 隐藏等你处理与进行中后，退出编辑尊重用户隐藏，不再强行插闲时主区
+    // 隐藏等你处理与进行中后，退出编辑尊重用户隐藏，不再强行插闲时继续上次或动态
     await page.getByRole("button", { name: "从首页收起「等你处理」" }).click();
     await page.getByRole("button", { name: "从首页收起「进行中」" }).click();
     await page.getByRole("button", { name: "完成" }).click();
@@ -201,16 +254,17 @@ describe("电脑首页的模块", () => {
     expect(await probe((p) => p.columns())).toEqual({ main: [], side: ["today", "apps"] });
   }, BROWSER_TEST_TIMEOUT);
 
-  it("从忙切回闲：答完最后一条待审批后主区自然切回继续上次，今天和应用稳定保留", async () => {
+  it("从忙切回闲：答完最后一条待审批后主区自然切回继续上次与动态，今天和应用稳定保留", async () => {
     await fixture("home-one-ask");
     expect(await probe((p) => p.columns())).toEqual({ main: ["asks"], side: ["today", "apps"] });
     expect(await page.locator(".hs-ask").count()).toBe(1);
     expect(await page.locator("[data-home-idle]").count()).toBe(0);
 
     await page.locator(".hs-ask .hs-opt").first().click();
-    await page.waitForFunction(() => document.querySelectorAll(".hs-ask").length === 0 && document.querySelectorAll('[data-home-idle="resume"] .hs-resume-row').length > 0);
+    await page.waitForFunction(() => document.querySelectorAll(".hs-ask").length === 0 && document.querySelectorAll('[data-home-idle="feed"] .hs-feed-card').length === 2);
     expect(await probe((p) => p.columns())).toEqual({ main: [], side: ["today", "apps"] });
-    expect(await page.locator('[data-home-idle="resume"] .hs-resume-row').count()).toBe(4);
+    expect(await page.locator('[data-home-idle="resume"] .hs-resume-row').count()).toBe(3);
+    expect(await page.locator('[data-home-idle="feed"] .hs-feed-card').count()).toBe(2);
   }, BROWSER_TEST_TIMEOUT);
 
   it("输入框左上角换了助手，这句话就发给那个助手", async () => {

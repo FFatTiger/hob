@@ -199,8 +199,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
   | "proactive" | "proactive-mobile" | "proactive-routines"
-  // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的；另补日常空闲、跨天有日程和从忙到闲场景
-  | "home-empty" | "home-asks" | "home-idle" | "home-idle-day" | "home-one-ask"
+  // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的；另补日常空闲、跨天有日程、仅动态和从忙到闲场景
+  | "home-empty" | "home-asks" | "home-idle" | "home-idle-day" | "home-feed-only" | "home-one-ask"
   // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
   | "cards-380-single-pending" | "cards-380-single-answered" | "cards-380-single-expired"
   | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
@@ -351,6 +351,7 @@ export const SCENE_UI: Record<
   "home-asks": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   "home-idle": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   "home-idle-day": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-feed-only": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   "home-one-ask": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   s1: { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   s2: { sel: "bird", panel: "routine:r-daily", collapsed: false, dark: false, mobile: "list" },
@@ -1043,7 +1044,7 @@ interface Db {
  * 演示数据按界面语言出两份。只有 README 截图用到的场景有英文版：界面英文时这些场景的数据
  * 也换成英文，免得截图里一半英文一半中文。别的场景照旧只有中文数据。
  */
-const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "home-empty", "home-idle", "home-idle-day", "home-one-ask", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
+const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "home-empty", "home-idle", "home-idle-day", "home-feed-only", "home-one-ask", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
 
 function englishDemo(scene: SceneId): boolean {
   return currentLocale() === "en" && ENGLISH_DEMO_SCENES.includes(scene);
@@ -4703,8 +4704,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       ]
     : [];
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
-  // 337：首页空状态与纯空闲历史场景不挂演示应用
-  const appList = scene === "home-empty" || scene === "home-idle" ? [] : demoApps(at, minsAgo, scene, L);
+  // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
+  const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
   // 图标（票 359）：打卡页自带图标，小店订单用的是预设、家庭账本是用户上传的照片；其余和服务端一样，是通用的「应用」预设
   const defaultIcon = (app: AppSummary): AppSummary["icon"] => ({ kind: "preset", name: DEFAULT_APP_ICON, color: appIconTint(app.id) });
   for (const app of appList) app.icon ??= defaultIcon(app);
@@ -4729,8 +4730,21 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ];
   }
   for (const app of appList) app.last = demoAppLog(app.id, at, minsAgo, L).at(-1);
+  const feedMode = typeof location !== "undefined" ? new URLSearchParams(location.search).get("feed") : null;
+  if (feedMode === "off") {
+    db.settings.settings.general.feed = { enabled: false, dailyLimit: 5, searchBudget: 30 };
+  }
   // 首页的动态：几个助手按聊过的事找来的东西，有链接、有图；一条标了不感兴趣，一条收藏了；README 和空状态里没有
-  const feedPosts: FeedPost[] = scene === "home-empty" || scene.startsWith("readme") ? [] : [
+  const feedPosts: FeedPost[] = scene === "home-empty" || scene.startsWith("readme") || feedMode === "empty" ? [] : [
+    ...(scene === "home-idle" || scene === "home-idle-day" || scene === "home-feed-only" || scene === "home-one-ask"
+      ? [{
+          id: "feed-hidden-book",
+          assistantId: "book",
+          at: minsAgo(15),
+          unread: true,
+          text: L("一本新出的读书方法论整理好了，按章节列了要点。", "Organized notes on a new reading methodology book, grouped by chapter."),
+        }]
+      : []),
     {
       id: "feed-hike", assistantId: "travel", at: minsAgo(40), unread: true, reaction: "less",
       text: L("周末两天都是晴，山里白天 18 度，早上有雾。带上外套就不用赶早，十点出发正好。", "Both weekend days are sunny, 18°C in the hills with fog in the morning. Bring a jacket and there's no need to leave early; 10 am works."),
@@ -4757,8 +4771,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       link: { site: L("基金公告", "Fund notice"), title: L("申购费率调整公告", "Notice of fee changes"), url: "https://funds.example.test/notice/fee" },
     },
   ];
-  if (scene === "home-empty") {
-    // 337：刚装好、还没有活干过：没有任务、问题、定时，也没有应用；对话和群都还没说过话
+  if (scene === "home-empty" || scene === "home-feed-only") {
+    // 337：刚装好、还没有活干过（或仅留动态无历史）：没有任务、问题、定时，也没有应用；对话和群都还没说过话
     db.jobs = {};
     db.approvals = {};
     db.delegations = {};
@@ -6549,7 +6563,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "stars" });
       return { ok: true };
     },
-    feed: async () => ({ posts: clone(feedPosts) }),
+    feed: async () => {
+      if (feedMode === "error") throw new ApiError(503, "模拟动态服务暂不可用");
+      return { posts: clone(feedPosts) };
+    },
     feedWatch: async () => ({ groups: clone(watchGroups) }),
     unwatchFeed: async (assistantId, itemId) => {
       const groupIndex = watchGroups.findIndex((g) => g.assistantId === assistantId);

@@ -22,7 +22,8 @@ function makeApp(index: number): AppSummary {
     status: "running",
     since: "2026-01-01T00:00:00.000Z",
     autostart: true,
-    ...(index % 2 === 0 ? { visitsToday: index + 1 } : {}),
+    ...(index === 4 ? { web: { access: "private" as const }, unavailable: "端口未开放" } : {}),
+    ...(index % 2 === 0 && index !== 4 ? { visitsToday: index + 1 } : {}),
   };
 }
 

@@ -6,19 +6,18 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type F
 import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import type { AppSummary, Approval, AssistantSummary, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
-import { addModule, hiddenModules, homeFeed, idleSlotPosition, moveModule, removeModule, type HomeColumn, type HomeFeed, type HomeLayout, type HomeModuleId, type HomeResumeItem, type HomeStarter, type HomeUpcoming } from "../home.ts";
+import { addModule, hiddenModules, homeFeed, idleSlotPosition, moveModule, removeModule, type HomeColumn, type HomeFeed, type HomeFeedPreviewItem, type HomeLayout, type HomeModuleId, type HomeResumeItem, type HomeStarter, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { appUrl } from "../base-url.ts";
 import { prefersReducedMotion } from "../motion.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
-import { chatFeed, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, shallow, starFeed, useApp, useAppSelect, type State } from "../store.ts";
+import { chatFeed, clearFeedFocus, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, shallow, starFeed, useApp, useAppSelect, type State } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
-import { AppShot } from "./Apps.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
-import { AskCard, HomeSec, LiveRow, ResumeSection, StarterSection } from "./HomeBits.tsx";
+import { AskCard, HomeFeedSection, HomeSec, LiveRow, ResumeSection, StarterSection } from "./HomeBits.tsx";
 import { Masonry } from "./Masonry.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 
@@ -121,14 +120,17 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
 }
 
 /** 动态：助手发的一条条，头像、名字、时间、正文，带链接块或图；先放三条，点了再看全部。
- * 「聊聊」「收藏」「不感兴趣」在卡片底下；不感兴趣收成一行，可以撤销；划进画面一半算看过。 */
-function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
+ * 「聊聊」「收藏」「不感兴趣」在卡片底下；不感兴趣收成一行，可以撤销；划进画面一半算看过（仅当页面处于前台可见状态时才标记）。 */
+function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean; active?: boolean }) {
   const s = useApp();
   const ref = useRef<HTMLElement>(null);
   // 打开时没看过的，这一趟一直标着：划进画面就记成看过（左栏的数马上减），点不能跟着就没了，不然一打开就分不出哪些是新的
-  const [fresh] = useState(post.unread === true);
+  const [fresh, setFresh] = useState(post.unread === true);
   useEffect(() => {
-    if (!post.unread) return;
+    if (active && post.unread) setFresh(true);
+  }, [active, post.unread]);
+  useEffect(() => {
+    if (!active || !post.unread) return;
     const el = ref.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(([entry]) => {
@@ -139,7 +141,7 @@ function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
     }, { threshold: 0.5 });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [post.id, post.unread]);
+  }, [active, post.id, post.unread]);
 
   if (post.reaction === "less") {
     return (
@@ -188,17 +190,40 @@ function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
  * 「动态」：电脑上是竖栏「动态」那一整页（full：竖栏固定在最左，内容占满右边），手机上是底部「动态」标签。
  * 一条一张卡片，操作常驻在每张卡片底下，不用悬停；电脑的宽屏上两列错落排（一列到底会空出一大片），从左到右按时间先后。
  */
-export function FeedPage({ full = false, standalone = false }: { full?: boolean; standalone?: boolean }) {
+export function FeedPage({ full = false, standalone = false, active = true }: { full?: boolean; standalone?: boolean; active?: boolean }) {
   const s = useApp();
+  const pageRef = useRef<HTMLElement>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
   // 和卡片上的点一样：这一趟打开时是新的，看过了也还算在「n 条新的」里
   const freshIds = useRef(new Set<string>());
-  for (const post of s.feed) if (post.unread) freshIds.current.add(post.id);
+  if (active) {
+    for (const post of s.feed) if (post.unread) freshIds.current.add(post.id);
+  }
   const fresh = s.feed.filter((post) => freshIds.current.has(post.id)).length;
+  useEffect(() => {
+    if (!active || !s.feedFocusId || s.feedLoaded === false) return;
+    const targetId = s.feedFocusId;
+    let clearTimer: number | undefined;
+    const raf = window.requestAnimationFrame(() => {
+      const root = pageRef.current;
+      const card = root ? [...root.querySelectorAll<HTMLElement>(".feed-card[data-feed-id]")].find((el) => el.dataset.feedId === targetId) : undefined;
+      if (card) {
+        card.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        setFocusedId(targetId);
+        clearTimer = window.setTimeout(() => setFocusedId((current) => (current === targetId ? null : current)), 1800);
+      }
+      clearFeedFocus();
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (clearTimer !== undefined) window.clearTimeout(clearTimer);
+    };
+  }, [active, s.feedFocusId, s.feedLoaded, s.feed.length]);
   const watchItems = (s.feedWatch?.groups ?? []).flatMap((group) => group.items);
   const watchTotal = watchItems.length;
   const watchFailing = watchItems.filter((item) => Boolean(item.error)).length;
   return (
-    <main className={`feedpage${full ? " setpage" : ""}${standalone && !full ? " setpage narrow" : ""}`}>
+    <main ref={pageRef} className={`feedpage${full ? " setpage" : ""}${standalone && !full ? " setpage narrow" : ""}`}>
       {standalone && !full ? (
         <div className="sethead">
           <button type="button" className="hob-icon-btn" title={t("返回")} aria-label={t("返回")} onClick={() => goHome()}>
@@ -229,7 +254,11 @@ export function FeedPage({ full = false, standalone = false }: { full?: boolean;
           <DelayedSkeleton kind="cards" count={4} />
         ) : s.feed.length ? (
           <Masonry className="feed-list" gap={16}>
-            {s.feed.map((post) => <div className="feed-card" key={post.id}><FeedRow post={post} page /></div>)}
+            {s.feed.map((post) => (
+              <div className={`feed-card${focusedId === post.id ? " focus" : ""}`} data-feed-id={post.id} key={post.id}>
+                <FeedRow post={post} page active={active} />
+              </div>
+            ))}
           </Masonry>
         ) : (
           <EmptyState
@@ -291,19 +320,23 @@ export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
   );
 }
 
-/** 应用：有网页的放缩略图，没网页的一个终端图标；下面名字和今天的访问。超过一屏（4 个）按页轮播。 */
+/** 首页应用快捷入口：紧凑双列，以真实 AppIcon 为统一主角，只展示名称和必要的弱化副信息；超过 4 个按页轮播。 */
 export const APPS_SHOWN = 4;
 export const APPS_CAROUSEL_MS = 7000;
 
 function AppTile({ app }: { app: AppSummary }) {
+  const sub = app.unavailable
+    ? t("地址打不开")
+    : app.visitsToday
+      ? t("今天 {n} 次访问", { n: app.visitsToday })
+      : null;
   return (
-    <button className="ha" onClick={() => openApp(app.id)} title={app.summary}>
-      <span className="ha-frame">
-        <AppShot app={app} className="ha-shot" />
-        <AppIcon app={app} size={46} />
+    <button type="button" className="ha" onClick={() => openApp(app.id)} title={app.summary}>
+      <AppIcon app={app} size={38} className="ha-ic" />
+      <span className="ha-body">
+        <span className="ha-name">{app.name}</span>
+        {sub ? <span className={`ha-sub${app.unavailable ? " warn" : ""}`}>{sub}</span> : null}
       </span>
-      <span className="ha-name"><span className={`ha-dot ${app.status}`} aria-hidden="true" />{app.name}</span>
-      {app.visitsToday ? <span className="ha-sub">{t("今天 {n} 次访问", { n: app.visitsToday })}</span> : null}
     </button>
   );
 }
@@ -355,7 +388,7 @@ export function Apps({ apps }: { apps: AppSummary[] }) {
   if (pageCount <= 1) {
     return (
       <HomeSec title={t("应用")} aside={<button className="hs-link" onClick={openApps}>{t("全部")}</button>} className="hm-apps">
-        <div className="hs-group hm-apps-g">
+        <div className="hm-apps-g">
           <div className="ha-grid">
             {apps.map((app) => <AppTile key={app.id} app={app} />)}
           </div>
@@ -369,7 +402,7 @@ export function Apps({ apps }: { apps: AppSummary[] }) {
   return (
     <HomeSec title={t("应用")} aside={<button className="hs-link" onClick={openApps}>{t("全部")}</button>} className="hm-apps">
       <div
-        className="hs-group hm-apps-g"
+        className="hm-apps-g"
         onPointerEnter={(event) => { if (event.pointerType !== "touch") setHovered(true); }}
         onPointerLeave={(event) => { if (event.pointerType !== "touch") setHovered(false); }}
         onPointerDown={() => { pointerDown.current = true; }}
@@ -458,6 +491,7 @@ export function HomeBoard({
   feed,
   assistants: assistantsProp,
   resume,
+  feedPreview,
   starters,
   onPickStarter,
   now: nowProp,
@@ -469,6 +503,7 @@ export function HomeBoard({
   feed?: HomeFeed;
   assistants?: AssistantSummary[];
   resume?: HomeResumeItem[];
+  feedPreview?: HomeFeedPreviewItem[];
   starters?: HomeStarter[];
   onPickStarter?: (starter: HomeStarter) => void;
   now?: number;
@@ -503,14 +538,9 @@ export function HomeBoard({
     apps: data.apps.length > 0,
   };
   const idleSlot = !editing && !has.asks && !has.live ? idleSlotPosition(layout) : null;
-  const idleKind: "resume" | "starters" | null = idleSlot
-    ? (resume?.length ? "resume" : starters?.length && onPickStarter ? "starters" : null)
-    : null;
-  const idleBody = idleKind === "resume"
-    ? <ResumeSection items={resume!} assistants={assistants} now={now} />
-    : idleKind === "starters" && onPickStarter
-      ? <StarterSection starters={starters!} onPick={onPickStarter} />
-      : null;
+  const hasResume = Boolean(resume?.length);
+  const hasFeedPreview = Boolean(feedPreview?.length);
+  const hasStarters = !hasResume && !hasFeedPreview && Boolean(starters?.length && onPickStarter);
   const body = (id: HomeModuleId): ReactNode => {
     if (!has[id]) return <HomeSec title={NAMES[id]()}><div className="hs-group hm-empty"><p className="hm-note">{NOTES[id]()}</p></div></HomeSec>;
     switch (id) {
@@ -533,13 +563,17 @@ export function HomeBoard({
     }
     change((current) => moveModule(current, dragging, column, before));
   };
-  type Slot = { kind: "module"; id: HomeModuleId } | { kind: "idle"; idleKind: "resume" | "starters" };
+  type Slot = { kind: "module"; id: HomeModuleId } | { kind: "idle"; idleKind: "resume" | "feed" | "starters" };
   const columns = (["main", "side"] as const).map((column) => {
     if (editing) return { column, slots: layout[column].map((id): Slot => ({ kind: "module", id })) };
     const slots: Slot[] = [];
     for (const id of layout[column]) {
       if (has[id]) slots.push({ kind: "module", id });
-      else if (idleKind && idleSlot?.column === column && idleSlot.anchor === id) slots.push({ kind: "idle", idleKind });
+      else if (idleSlot?.column === column && idleSlot.anchor === id) {
+        if (hasResume) slots.push({ kind: "idle", idleKind: "resume" });
+        if (hasFeedPreview) slots.push({ kind: "idle", idleKind: "feed" });
+        if (hasStarters) slots.push({ kind: "idle", idleKind: "starters" });
+      }
     }
     return { column, slots };
   });
@@ -552,9 +586,14 @@ export function HomeBoard({
         <div key={column} className={`hcol hcol-${column}`}>
           {slots.map((slot) => {
             if (slot.kind === "idle") {
+              const content = slot.idleKind === "resume"
+                ? <ResumeSection items={resume!} assistants={assistants} now={now} />
+                : slot.idleKind === "feed"
+                  ? <HomeFeedSection items={feedPreview!} now={now} />
+                  : <StarterSection starters={starters!} onPick={onPickStarter!} />;
               return (
                 <div key={`idle-${slot.idleKind}`} className="hm-slot hm-idle-slot" data-home-idle={slot.idleKind}>
-                  {idleBody}
+                  {content}
                 </div>
               );
             }

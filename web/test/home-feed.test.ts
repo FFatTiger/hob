@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppSummary, Approval, AssistantSummary, AssistantTopicSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
-import { addModule, DEFAULT_HOME_LAYOUT, hasHomeHistory, hiddenModules, homeFeed, homeLayout, homeResume, homeStarters, homeSuggestions, idleSlotPosition, moveModule, nextToday, placeText, removeModule } from "../src/home.ts";
+import type { FeedPost } from "../src/api.ts";
+import { addModule, DEFAULT_HOME_LAYOUT, hasHomeHistory, hiddenModules, homeFeed, homeFeedPreview, homeLayout, homeResume, homeStarters, homeSuggestions, idleSlotPosition, isHomeFeedEnabled, moveModule, nextToday, placeText, removeModule } from "../src/home.ts";
 
 // 用本地时间造时间点：首页按当地时区算「今天」，测试也一样
 const NOW = new Date(2026, 10, 2, 12, 0, 0);
@@ -378,5 +379,98 @@ describe("闲时首页「继续上次」与首次上手", () => {
     expect(starters).toHaveLength(4);
     expect(new Set(starters.map((s) => s.id)).size).toBe(4);
     expect(starters.every((s) => s.title.trim() && s.prompt.trim())).toBe(true);
+  });
+});
+
+describe("闲时首页动态预览选条", () => {
+  const mkAssistant = (id: string, extra: Partial<AssistantSummary> = {}): AssistantSummary => ({
+    id,
+    name: id,
+    duty: "",
+    sprite: "hob",
+    primary: id === "hob",
+    pinned: false,
+    hidden: false,
+    notify: true,
+    createdAt: iso(240),
+    unread: 0,
+    busy: false,
+    ...extra,
+  });
+
+  const mkPost = (id: string, assistantId: string, hoursAgo: number, extra: Partial<FeedPost> = {}): FeedPost => ({
+    id,
+    assistantId,
+    at: iso(hoursAgo),
+    text: `动态正文 ${id}`,
+    ...extra,
+  });
+
+  it("优先未读再按最新排序，排除不感兴趣、隐藏助手、已删助手和重复内容", () => {
+    const assistants = [
+      mkAssistant("hob", { name: "Hob" }),
+      mkAssistant("bird", { name: "行业动态" }),
+      mkAssistant("server", { name: "服务器" }),
+      mkAssistant("book", { name: "读书", hidden: true }),
+    ];
+    const posts: FeedPost[] = [
+      mkPost("f-hidden", "book", 0.2, { unread: true }),
+      mkPost("f-deleted", "ghost", 0.3, { unread: true }),
+      mkPost("f-less", "bird", 0.4, { unread: true, reaction: "less" }),
+      mkPost("f-empty", "hob", 0.5, { unread: true, text: "   " }),
+      mkPost("f-unread", "hob", 2, { unread: true, text: "剁椒鱼头做法" }),
+      mkPost("f-unread-dup-text", "bird", 1.5, { unread: true, text: " 剁椒鱼头做法 " }),
+      mkPost("f-read-1", "bird", 1, { link: { site: "论文", title: "分块方式", url: "https://example.test/paper?a=1#top" } }),
+      mkPost("f-read-dup-url", "server", 0.8, { link: { site: "论文", title: "分块方式", url: "https://example.test/paper?a=1#bottom" } }),
+      mkPost("f-read-2", "server", 3, { text: "调度器升级 3.0" }),
+    ];
+    // f-unread-dup-text 与 f-unread 同文且更新 -> 去重保留先排到的（f-unread-dup-text 更晚更先排到）；
+    // 换一组明确测试同未读档保留最新并去重
+    const picked = homeFeedPreview({ feed: posts, assistants });
+    expect(picked.map((item) => item.post.id)).toEqual(["f-unread-dup-text", "f-read-dup-url"]);
+  });
+
+  it("未读项绝不被已读项挤掉；同一未读档内尽量优先不同助手", () => {
+    const assistants = [
+      mkAssistant("hob", { name: "Hob" }),
+      mkAssistant("bird", { name: "行业动态" }),
+    ];
+    // 两条未读都来自 Hob，另有一条更近的已读来自 bird -> 两条未读都应入选
+    const twoUnread = homeFeedPreview({
+      assistants,
+      feed: [
+        mkPost("u1", "hob", 1, { unread: true }),
+        mkPost("u2", "hob", 2, { unread: true }),
+        mkPost("r1", "bird", 0.5),
+      ],
+    });
+    expect(twoUnread.map((item) => item.post.id)).toEqual(["u1", "u2"]);
+
+    // 全是已读时：hob 连发两条最新的，bird 发了一条略早的 -> 第二条优先选不同助手 bird
+    const diverseRead = homeFeedPreview({
+      assistants,
+      feed: [
+        mkPost("h1", "hob", 1),
+        mkPost("h2", "hob", 2),
+        mkPost("b1", "bird", 3),
+      ],
+    });
+    expect(diverseRead.map((item) => item.post.id)).toEqual(["h1", "b1"]);
+  });
+
+  it("动态功能关闭时返回空数组，且 isHomeFeedEnabled 正确识别默认开启与显式关闭", () => {
+    expect(isHomeFeedEnabled(undefined)).toBe(true);
+    expect(isHomeFeedEnabled({})).toBe(true);
+    expect(isHomeFeedEnabled({ feed: { enabled: true, dailyLimit: 5, searchBudget: 30 } })).toBe(true);
+    expect(isHomeFeedEnabled({ feed: { enabled: false, dailyLimit: 5, searchBudget: 30 } })).toBe(false);
+
+    const assistants = [mkAssistant("hob", { name: "Hob" })];
+    expect(
+      homeFeedPreview({
+        assistants,
+        feed: [mkPost("u1", "hob", 1, { unread: true })],
+        feedEnabled: false,
+      }),
+    ).toEqual([]);
   });
 });

@@ -1,8 +1,9 @@
 // 首页各组的数据筛选：手机首页（Mobile）和桌面左栏（Sidebar）共用一份规则，渲染在
 // components/HomeSections.tsx。这里只算数据，不碰界面，好单测。
+import { feedSettings } from "../../shared/feed.ts";
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
-import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type GroupSummary, type HomeSuggestion, type Job, type ModelSettings, type Routine } from "../../shared/types.ts";
+import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type FeedPost, type GeneralSettings, type GroupSummary, type HomeSuggestion, type Job, type ModelSettings, type Routine } from "../../shared/types.ts";
 import type { GroupPrefs } from "./store.ts";
 import { topicsOf } from "./topics.ts";
 import { assistantStatus } from "./sidebar-data.ts";
@@ -531,8 +532,94 @@ export function homeFeed(s: HomeFeedSource, now = Date.now()): HomeFeed {
 }
 
 export const RESUME_LIMIT = 4;
+/** 闲时首页下方同时展示动态预览时，继续上次收紧到 3 条，桌面左右更均衡、手机首屏能露出第一条动态。 */
+export const RESUME_WITH_FEED_LIMIT = 3;
+export const HOME_FEED_LIMIT = 2;
 const RESUME_CONV_WITH_JOBS_MAX = 2;
 const RESUME_CONV_ONLY_MAX = 3;
+
+/** 首页闲时动态预览的一条：经过可见性过滤、去重和优先级挑选的真实动态。 */
+export interface HomeFeedPreviewItem {
+  post: FeedPost;
+  assistant: AssistantSummary;
+}
+
+/** 动态功能是否开启（缺省按开，和设置 → 后台功能 → 动态同口径）。 */
+export function isHomeFeedEnabled(general: Pick<GeneralSettings, "feed"> | undefined): boolean {
+  return feedSettings(general ?? {}).enabled;
+}
+
+/**
+ * 闲时首页动态预览：
+ * 1. 尊重设置开关（关闭返回空）；
+ * 2. 排除用户标过「不感兴趣」（reaction === "less"）、空正文和不可见来源（已删除/已收起隐藏助手）；
+ * 3. 优先未读、按时间新到旧挑，按 id / 链接 / 正文去重；同优先级里尽量避免连续两条同助手刷屏。
+ */
+export function homeFeedPreview(
+  s: { feed?: FeedPost[]; assistants?: AssistantSummary[]; feedEnabled?: boolean },
+  limit = HOME_FEED_LIMIT,
+): HomeFeedPreviewItem[] {
+  if (s.feedEnabled === false || limit <= 0) return [];
+  const visibleAssistants = new Map<string, AssistantSummary>();
+  for (const assistant of s.assistants ?? []) {
+    if (!assistant.hidden) visibleAssistants.set(assistant.id, assistant);
+  }
+  const eligible: HomeFeedPreviewItem[] = [];
+  for (const post of s.feed ?? []) {
+    if (post.reaction === "less") continue;
+    if (!post.text?.trim()) continue;
+    const assistant = visibleAssistants.get(post.assistantId);
+    if (!assistant) continue;
+    eligible.push({ post, assistant });
+  }
+  eligible.sort((a, b) =>
+    Number(Boolean(b.post.unread)) - Number(Boolean(a.post.unread))
+    || compareIso(b.post.at, a.post.at)
+    || a.post.id.localeCompare(b.post.id),
+  );
+  const deduped: HomeFeedPreviewItem[] = [];
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const seenTexts = new Set<string>();
+  for (const item of eligible) {
+    if (seenIds.has(item.post.id)) continue;
+    const normUrl = item.post.link?.url?.trim().toLowerCase();
+    if (normUrl && seenUrls.has(normUrl)) continue;
+    const normText = item.post.text.trim().replace(/\s+/g, " ");
+    if (seenTexts.has(normText)) continue;
+    seenIds.add(item.post.id);
+    if (normUrl) seenUrls.add(normUrl);
+    seenTexts.add(normText);
+    deduped.push(item);
+  }
+  const picked: HomeFeedPreviewItem[] = [];
+  const used = new Set<number>();
+  const seenAssistants = new Set<string>();
+  while (picked.length < limit && used.size < deduped.length) {
+    let nextIdx = -1;
+    for (let i = 0; i < deduped.length; i += 1) {
+      if (!used.has(i)) { nextIdx = i; break; }
+    }
+    if (nextIdx < 0) break;
+    const tierUnread = Boolean(deduped[nextIdx]!.post.unread);
+    let chosenIdx = nextIdx;
+    if (seenAssistants.has(deduped[nextIdx]!.assistant.id)) {
+      for (let i = nextIdx + 1; i < deduped.length; i += 1) {
+        if (used.has(i)) continue;
+        if (Boolean(deduped[i]!.post.unread) !== tierUnread) break;
+        if (!seenAssistants.has(deduped[i]!.assistant.id)) {
+          chosenIdx = i;
+          break;
+        }
+      }
+    }
+    used.add(chosenIdx);
+    const chosen = deduped[chosenIdx]!;
+    picked.push(chosen);
+    seenAssistants.add(chosen.assistant.id);
+  }
+  return picked;
+}
 
 /** 首页「继续上次」的一项：优先是最近完成的可见任务，不足时用有意义、可准确回到原位置的近期可见对话/话题补位。 */
 export type HomeResumeItem =

@@ -139,7 +139,7 @@ export function MobileRoot() {
     <>
       <div className="mtabpage mhome" hidden={tab !== "home"}><PhoneHome active={tab === "home"} /></div>
       <div className="mtabpage" hidden={tab !== "chats"}><MobileList /></div>
-      <div className="mtabpage mfeed" hidden={tab !== "feed"}><FeedPage /></div>
+      <div className="mtabpage mfeed" hidden={tab !== "feed"}><FeedPage active={tab === "feed"} /></div>
       <div className="mtabpage mapps" hidden={tab !== "apps"}>{tab === "apps" ? <Apps narrow tab /> : null}</div>
       <div className="mtabpage" hidden={tab !== "me"}><MobileMe /></div>
       <TabBar tab={tab} />

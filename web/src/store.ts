@@ -10,6 +10,7 @@ import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
 import { setCustomFaces } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { feedSettings } from "../../shared/feed.ts";
 import { localMemoryIssueText } from "../../shared/local-memory.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
@@ -223,6 +224,8 @@ export interface State {
   feedWatchError: string | null;
   feedWatchOpen: boolean; // 动态页下面打开了完整关注清单
   feedFromTab: boolean; // 手机从底部「动态」标签打开关注清单，返回回到标签页
+  /** 从首页点某条动态预览跳到动态页时定位到这一条；滚到后清掉 */
+  feedFocusId: string | null;
   apps: AppSummary[];
   appsLoaded: boolean;
   appsLoading: boolean;
@@ -522,6 +525,7 @@ function initial(): State {
     feedWatchError: null,
     feedWatchOpen: false,
     feedFromTab: false,
+    feedFocusId: null,
     apps: [],
     appsLoaded: false,
     appsLoading: false,
@@ -1854,7 +1858,7 @@ function applyEventState(ev: HobEvent) {
       break;
     case "feed":
       if (typeof ev.unreadCount === "number") set({ feedUnreadCount: ev.unreadCount });
-      if (isViewingFeed()) void loadFeed();
+      if (isViewingFeed() || (isViewingHome() && state.feedLoaded && feedSettings(state.settings?.settings?.general ?? {}).enabled)) void loadFeed();
       break;
     case "feed-watch":
       if (isViewingFeed() || state.panelStack.some((p) => p.kind === "watch")) void loadFeedWatch();
@@ -4767,6 +4771,12 @@ function isViewingFeed(s = state): boolean {
   return s.page === "feed" || (isNarrow() && s.mtab === "feed");
 }
 
+function isViewingHome(s = state): boolean {
+  if (s.page !== "main") return false;
+  if (isNarrow()) return s.mobile === "list" && s.mtab === "home";
+  return !s.sel && !s.gsel;
+}
+
 async function loadConversationStars(conversation: ConversationRef) {
   try {
     const { stars } = await api.stars(conversation);
@@ -4878,19 +4888,40 @@ export type AppsProbe = { ok: boolean; at: string; error?: string };
 /** 一个应用的访问密钥和带密钥的链接（GET /api/apps/:id/key）：只存在 store 里给应用页用，不进别的地方。 */
 export type AppKeyInfo = { id: string; key: string; url?: string };
 
-/** 首页的动态。拉不到不藏起来：把原因放在首页那一块，不用空列表冒充没有内容。 */
+let feedSeq = 0;
+let feedInFlight: Promise<void> | null = null;
+
+/** 首页的动态。拉不到不藏起来：把原因放在动态页那一块，不用空列表冒充没有内容。带序号防乱序覆盖。 */
 export async function loadFeed() {
+  const seq = ++feedSeq;
   set((s) => ({ feedLoading: !s.feedLoaded, feedError: null }));
-  try {
-    const { posts } = await api.feed();
-    set({
-      feed: posts,
-      feedLoaded: true,
-      feedLoading: false,
-      feedError: null,
-      feedUnreadCount: posts.filter((post) => post.unread).length,
-    });
-  } catch (error) { set({ feedLoading: false, feedError: errText(error) }); }
+  const work = (async () => {
+    try {
+      const { posts } = await api.feed();
+      if (seq !== feedSeq) return;
+      set({
+        feed: posts,
+        feedLoaded: true,
+        feedLoading: false,
+        feedError: null,
+        feedUnreadCount: posts.filter((post) => post.unread).length,
+      });
+    } catch (error) {
+      if (seq !== feedSeq) return;
+      set({ feedLoading: false, feedError: errText(error) });
+    }
+  })();
+  feedInFlight = work;
+  void work.finally(() => { if (feedInFlight === work) feedInFlight = null; });
+  return work;
+}
+
+/** 闲时首页按需轻量拉一次动态：复用 state.feed，冷启动没开过动态页也能看到；不轮询、不重复拉、出错后不死循环。 */
+export function ensureHomeFeed(): void {
+  if (state.phase !== "ready") return;
+  if (state.feedLoaded || state.feedLoading || state.feedError || feedInFlight) return;
+  if (!feedSettings(state.settings?.settings?.general ?? {}).enabled) return;
+  void loadFeed();
 }
 
 /** 动态页和右栏共用的只读关注清单。 */
@@ -5057,6 +5088,7 @@ const CLEAR_APP_STATE = {
 const CLEAR_FEED_STATE = {
   feedWatchOpen: false,
   feedFromTab: false,
+  feedFocusId: null,
 } as const;
 
 let appsLoaded = false;
@@ -5595,13 +5627,18 @@ export function leaveTopicList() {
   set({ mobile: "list", gsel: null, sel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, focusComposerNonce: 0 });
 }
 
-/** 电脑竖栏「动态」：整页（像应用页那样不带对话列表）。手机上动态是底部标签里的一页，不进 page。 */
-export function openFeed() {
+/** 电脑竖栏「动态」：整页（像应用页那样不带对话列表）。手机上动态是底部标签里的一页，不进 page。传 focusId 时滚到对应那一条。 */
+export function openFeed(focusId?: string) {
   goHome();
-  if (isNarrow()) set({ mtab: "feed" });
-  else set({ page: "feed", ...CLEAR_FEED_STATE });
+  const nextFocus = focusId ?? null;
+  if (isNarrow()) set({ mtab: "feed", feedFocusId: nextFocus });
+  else set({ page: "feed", ...CLEAR_FEED_STATE, feedFocusId: nextFocus });
   void loadFeed();
   void loadFeedWatch();
+}
+
+export function clearFeedFocus() {
+  if (state.feedFocusId !== null) set({ feedFocusId: null });
 }
 
 /** 打开动态页下面的关注清单层；手机上从底部动态标签或设置进来时都标上 feedFromTab，返回回到手机动态标签页。 */

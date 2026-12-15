@@ -135,26 +135,41 @@ describe("手机底部标签栏", () => {
     expect(labels).toEqual(["收藏", "知识库", "插件", "设置"]);
   }, TIMEOUT);
 
-  it("闲时手机首页首屏可继续上次：过滤隐藏项且点击直达原任务或话题", async () => {
+  it("闲时手机首页首屏可继续上次并自然露出动态：不改未读角标，点击动态跳动态页并定位", async () => {
     await openHome("home-idle");
-    await page.waitForSelector("main.ph .hs-resume-row");
-    expect(await page.locator("main.ph .hs-resume-row").count()).toBe(4);
+    await page.waitForSelector("main.ph .hs-feed-card");
+    expect(await page.locator("main.ph .hs-resume-row").count()).toBe(3);
+    expect(await page.locator("main.ph .hs-feed-card").count()).toBe(2);
     const homeText = await page.locator("main.ph").innerText();
     expect(homeText).toContain("整理季度复盘提纲");
     expect(homeText).toContain("周末扩容方案");
+    expect(homeText).toContain("剁椒鱼头");
     expect(homeText).not.toContain("整理本月书摘索引");
     expect(homeText).not.toContain("旧版备份方案");
-    expect(homeText).not.toContain("先做好盘位记录");
+    expect(homeText).not.toContain("读书方法论");
+    expect(homeText).not.toContain("山里白天 18 度");
 
-    // 全部 4 条在 390×844 首屏可见，位于底部标签栏之上
+    // 底部动态角标保持未读数，不被首页预览清掉
+    const badgeBefore = (await page.locator(".mtab", { hasText: "动态" }).locator(".tab-count").innerText()).trim();
+    expect(Number(badgeBefore)).toBeGreaterThan(0);
+
+    // 3 条继续上次与第 1 条动态预览卡都在 390×844 首屏底栏之上完整可见
     const fits = await page.evaluate(() => {
       const tab = document.querySelector(".mtabs")?.getBoundingClientRect();
       const rows = [...document.querySelectorAll("main.ph .hs-resume-row")].map((el) => el.getBoundingClientRect());
-      return Boolean(tab && rows.length === 4 && rows[3]!.bottom <= tab.top);
+      const firstFeed = document.querySelector("main.ph .hs-feed-card")?.getBoundingClientRect();
+      return Boolean(tab && rows.length === 3 && firstFeed && firstFeed.bottom <= tab.top);
     });
     expect(fits).toBe(true);
 
-    // 点已完成任务直达任务结果页
+    // 点动态预览切到动态标签页并定位到对应完整卡片
+    await page.locator('main.ph .hs-feed-card[data-feed-preview="feed-fish"]').click();
+    await page.waitForSelector('.mtabpage.mfeed:not([hidden]) .feed-card[data-feed-id="feed-fish"]');
+    expect(await page.locator(".mtab.on .mtab-label").innerText()).toBe("动态");
+
+    // 回到首页点已完成任务直达任务结果页
+    await openTab("首页");
+    await page.waitForSelector("main.ph .hs-resume-row");
     await page.locator("main.ph .hs-resume-row", { hasText: "整理季度复盘提纲" }).click();
     await page.waitForSelector(".jd");
     expect(await page.locator(".jd").innerText()).toContain("整理季度复盘提纲");

@@ -9623,28 +9623,276 @@ button.screen,
   transform: translateX(100%);
 }
 
-/* 桌面首页：没打开对话时中间这一块。大标题是问候，下面一行日期；右边「编辑首页」。
-   下面是输入框和推荐胶囊，再下面一行四格数字和两栏模块；头部只占一条，内容多了整页往下滚 */
+/* 桌面首页：没打开对话时中间这一块。左上是问候、日期和一句可点击的简明摘要，右上是「编辑首页」和像素小景；
+   下面是输入框和推荐胶囊，再下面是用户自己排的两栏模块；头部紧凑，内容多了整页往下滚 */
 .side-home.on { color: var(--text); background: var(--sel); }
 .home { flex: 1; min-width: 0; overflow-y: auto; display: flex; background: var(--bg); }
 /* 侧栏的 .sidepane.home 也带 home 类，顶端对齐只给首页正文，不然侧栏被撑到内容高度、滚不动 */
 main.home { align-items: flex-start; }
-.home-in { position: relative; width: 100%; max-width: 1060px; margin: 0 auto; padding: var(--sp-10) 40px 12vh; display: flex; flex-direction: column; align-items: center; text-align: left; container-type: inline-size; }
+.home-in { position: relative; width: 100%; max-width: 1060px; margin: 0 auto; padding: var(--sp-9) 40px 12vh; display: flex; flex-direction: column; align-items: center; text-align: left; container-type: inline-size; }
 /* 一块模块都没有时（新装的、全收起了）：标题和输入框放在竖直方向中间，不贴着顶空一大片 */
 .home-in.home-empty { min-height: 100%; justify-content: center; padding-bottom: 18vh; }
-/* 头部：大标题的问候，下面一行日期；「编辑首页」在右上角 */
-.home-head { display: flex; align-items: flex-start; gap: var(--sp-8); width: 100%; margin-bottom: var(--sp-8); }
-.home-hi { display: flex; flex-direction: column; gap: var(--sp-1); flex: 1; min-width: 0; }
-.home-in h1 { font-size: 28px; font-weight: 700; line-height: 1.25; letter-spacing: -.015em; white-space: nowrap; } /* 首页大标题：页面级字号，不进六档 */
+/* 头部：左边问候、日期和一句简明摘要；右边是「编辑首页」和窗边像素小景 */
+.home-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--sp-8); width: 100%; margin-bottom: var(--sp-7); }
+.home-hi { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); flex: 1; min-width: 0; padding-bottom: 2px; }
+.home-in h1 { font-size: 28px; font-weight: 700; line-height: 1.22; letter-spacing: -.018em; white-space: nowrap; } /* 首页大标题：页面级字号，不进六档 */
 .home-date { color: var(--text3); font-size: var(--fs-md); line-height: 1.4; }
-.home-edit { display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; height: 30px; margin-top: var(--sp-1); padding: 0 var(--sp-6); border-radius: var(--r-pill); color: var(--text2); font-size: var(--fs-md); transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+.home-art { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-2); }
+.home-edit { display: inline-flex; align-items: center; gap: var(--sp-2); flex: none; height: 26px; padding: 0 var(--sp-5); border-radius: var(--r-pill); color: var(--text3); font-size: var(--fs-sm); transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .home-edit.on { background: var(--text); color: var(--bg); font-weight: 500; }
 @media (hover: hover) {
   .home-edit:not(.on):hover { background: var(--field); color: var(--text); }
 }
 
+/* 顶部像素小景（「Hob 的一天」）：轻量像素窗景与小桌，随本地时段和浅深色切换色板 */
+.hscene {
+  position: relative;
+  flex: none;
+  width: 258px;
+  height: 106px;
+  user-select: none;
+  pointer-events: none;
+  --sc-frame: #e3e1da;
+  --sc-sill-hi: #ece9e1;
+  --sc-sill: #d7d2c8;
+  --sc-desk-hi: #ede5d8;
+  --sc-desk: #ddd1be;
+  --sc-desk-sh: #c4b59f;
+  --sc-desk-leg: #b8a78f;
+  --sc-lap: #8d939e;
+  --sc-lap-hi: #c8cdd6;
+  --sc-lap-dark: #555a64;
+  --sc-screen: #e6f2ff;
+  --sc-pot: #d17c56;
+  --sc-pot-sh: #ae603f;
+  --sc-leaf: #4fa86c;
+  --sc-leaf-hi: #77c78e;
+  --sc-leaf-sh: #337d4d;
+  --sc-mug: #f6f1e7;
+  --sc-mug-sh: #d8cfc0;
+  --sc-steam: rgba(120, 114, 105, 0.34);
+  --sc-lamp: #dd7345;
+  --sc-lamp-sh: #b3552d;
+  --sc-lamp-arm: #6c6a66;
+  --sc-lamp-bulb: #ffe699;
+  --sc-shadow: color-mix(in srgb, var(--text) 7%, transparent);
+  --sc-sky1: #b8ddf7;
+  --sc-sky2: #cfe8fb;
+  --sc-sky3: #e3f2fd;
+  --sc-sky4: #f4f8fc;
+  --sc-cloud: #ffffff;
+  --sc-cloud-sh: #d8eaf8;
+  --sc-celestial: #ffe184;
+  --sc-celestial-glow: #fff2be;
+  --sc-star: #fff6d1;
+  --sc-roof-far: #b9cadb;
+  --sc-roof-far2: #a9bcd0;
+  --sc-roof-a: #d98261;
+  --sc-roof-a-sh: #bd6a4c;
+  --sc-roof-b: #748aa3;
+  --sc-roof-b-sh: #5e738b;
+  --sc-roof-c: #c99a6b;
+  --sc-wall-a: #f3ece1;
+  --sc-wall-b: #e6e2da;
+  --sc-win-lit: #ffd56b;
+}
+.hscene[data-period="morning"] {
+  --sc-sky1: #c5e0f6;
+  --sc-sky2: #dcecf9;
+  --sc-sky3: #f3ece3;
+  --sc-sky4: #fcead9;
+  --sc-cloud: #fffcf7;
+  --sc-cloud-sh: #e6dcd4;
+  --sc-celestial: #ffd97d;
+  --sc-celestial-glow: #fff0c2;
+  --sc-roof-far: #c6ccd8;
+  --sc-roof-far2: #b4bccb;
+  --sc-roof-a: #de8a68;
+  --sc-roof-a-sh: #bf7051;
+  --sc-roof-b: #7e90a6;
+  --sc-roof-b-sh: #67798e;
+  --sc-roof-c: #d1a374;
+  --sc-wall-a: #f6efe4;
+  --sc-wall-b: #eae4dc;
+}
+.hscene[data-period="dusk"] {
+  --sc-sky1: #adbde0;
+  --sc-sky2: #d3c5df;
+  --sc-sky3: #f3cfb8;
+  --sc-sky4: #fde3be;
+  --sc-cloud: #fff3e6;
+  --sc-cloud-sh: #e2baa9;
+  --sc-celestial: #ffba6b;
+  --sc-celestial-glow: #ffe0a8;
+  --sc-roof-far: #9997b2;
+  --sc-roof-far2: #85839e;
+  --sc-roof-a: #a86457;
+  --sc-roof-a-sh: #884d43;
+  --sc-roof-b: #5c627a;
+  --sc-roof-b-sh: #494e63;
+  --sc-roof-c: #96725a;
+  --sc-wall-a: #c9b7aa;
+  --sc-wall-b: #b3a7a8;
+  --sc-win-lit: #ffd97d;
+}
+.hscene[data-period="night"] {
+  --sc-sky1: #2b3b5b;
+  --sc-sky2: #36496e;
+  --sc-sky3: #435982;
+  --sc-sky4: #526b94;
+  --sc-cloud: #667fa8;
+  --sc-cloud-sh: #4c6288;
+  --sc-celestial: #fff2be;
+  --sc-celestial-glow: #8296ba;
+  --sc-roof-far: #2d3c59;
+  --sc-roof-far2: #24314a;
+  --sc-roof-a: #444b66;
+  --sc-roof-a-sh: #333952;
+  --sc-roof-b: #35415e;
+  --sc-roof-b-sh: #28334d;
+  --sc-roof-c: #404863;
+  --sc-wall-a: #2f3952;
+  --sc-wall-b: #273047;
+  --sc-win-lit: #ffd770;
+  --sc-screen: #d2e8ff;
+}
+.dark .hscene {
+  --sc-frame: #2b2c31;
+  --sc-sill-hi: #444247;
+  --sc-sill: #353438;
+  --sc-desk-hi: #4b433b;
+  --sc-desk: #3c352e;
+  --sc-desk-sh: #2c2722;
+  --sc-desk-leg: #28231e;
+  --sc-lap: #767b87;
+  --sc-lap-hi: #9ea4b2;
+  --sc-lap-dark: #3e424c;
+  --sc-screen: #8ec5f8;
+  --sc-pot: #a86144;
+  --sc-pot-sh: #7d452f;
+  --sc-leaf: #489e65;
+  --sc-leaf-hi: #6cc286;
+  --sc-leaf-sh: #2e6f45;
+  --sc-mug: #c9c2b6;
+  --sc-mug-sh: #948c80;
+  --sc-steam: rgba(236, 236, 237, 0.26);
+  --sc-lamp: #d97143;
+  --sc-lamp-sh: #9e4b27;
+  --sc-lamp-arm: #807e84;
+  --sc-lamp-bulb: #ffe285;
+  --sc-shadow: rgba(0, 0, 0, 0.34);
+  --sc-sky1: #23374d;
+  --sc-sky2: #2d4660;
+  --sc-sky3: #395570;
+  --sc-sky4: #47647e;
+  --sc-cloud: #9ab8d4;
+  --sc-cloud-sh: #6a88a6;
+  --sc-celestial: #f5d47a;
+  --sc-celestial-glow: #6d705c;
+  --sc-roof-far: #2a3a4c;
+  --sc-roof-far2: #223040;
+  --sc-roof-a: #8a5444;
+  --sc-roof-a-sh: #6e4134;
+  --sc-roof-b: #445364;
+  --sc-roof-b-sh: #354150;
+  --sc-roof-c: #786049;
+  --sc-wall-a: #3b3938;
+  --sc-wall-b: #323338;
+}
+.dark .hscene[data-period="morning"] {
+  --sc-sky1: #223044;
+  --sc-sky2: #2f4056;
+  --sc-sky3: #494d5d;
+  --sc-sky4: #6a5651;
+  --sc-cloud: #b9b5ba;
+  --sc-cloud-sh: #7d7c89;
+  --sc-celestial: #f8ce74;
+  --sc-celestial-glow: #856b53;
+  --sc-roof-far: #2d3444;
+  --sc-roof-far2: #242a38;
+  --sc-roof-a: #8c5949;
+  --sc-roof-a-sh: #6e4437;
+  --sc-roof-b: #485263;
+  --sc-roof-b-sh: #37404f;
+  --sc-roof-c: #7a614a;
+  --sc-wall-a: #3e3a38;
+  --sc-wall-b: #343439;
+}
+.dark .hscene[data-period="dusk"] {
+  --sc-sky1: #232744;
+  --sc-sky2: #3b3353;
+  --sc-sky3: #634252;
+  --sc-sky4: #8c5947;
+  --sc-cloud: #c28e7d;
+  --sc-cloud-sh: #784f56;
+  --sc-celestial: #ffae5c;
+  --sc-celestial-glow: #a66948;
+  --sc-roof-far: #2a273c;
+  --sc-roof-far2: #211f30;
+  --sc-roof-a: #5e3838;
+  --sc-roof-a-sh: #47292b;
+  --sc-roof-b: #323447;
+  --sc-roof-b-sh: #262838;
+  --sc-roof-c: #513e38;
+  --sc-wall-a: #362e31;
+  --sc-wall-b: #2c2832;
+  --sc-win-lit: #ffcf66;
+}
+.dark .hscene[data-period="night"] {
+  --sc-sky1: #161f33;
+  --sc-sky2: #1d2942;
+  --sc-sky3: #253452;
+  --sc-sky4: #2f4163;
+  --sc-cloud: #3c4f73;
+  --sc-cloud-sh: #2b3a58;
+  --sc-celestial: #fff0b3;
+  --sc-celestial-glow: #4b5d82;
+  --sc-star: #fff5cc;
+  --sc-roof-far: #1b2438;
+  --sc-roof-far2: #141c2d;
+  --sc-roof-a: #2c3147;
+  --sc-roof-a-sh: #212538;
+  --sc-roof-b: #232b40;
+  --sc-roof-b-sh: #192032;
+  --sc-roof-c: #292f44;
+  --sc-wall-a: #1e2538;
+  --sc-wall-b: #181e2e;
+  --sc-win-lit: #ffd260;
+}
+.hscene-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+.hscene-front {
+  position: absolute;
+  inset: 0;
+}
+.hscene-av {
+  position: absolute;
+  left: 26%;
+  bottom: 14px;
+  display: grid;
+  place-items: center;
+}
+.hscene.compact {
+  width: 146px;
+  height: 79px;
+}
+.hscene.compact .hscene-av {
+  left: 22%;
+  bottom: 9px;
+}
+@container (max-width: 600px) {
+  .home-head { gap: var(--sp-5); }
+  .home-art .hscene { width: 196px; height: 80px; }
+  .home-art .hscene-av { bottom: 10px; transform: scale(0.76); transform-origin: bottom left; }
+}
+
 /* 输入框：一行高，左边一颗小胶囊写发给谁（小头像跟着它），打字时自己长高；右边发送 */
-.home-ask { width: 100%; min-height: 48px; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4); border-radius: 22px; } /* 同上：手机整块入口卡 */
+.home-ask { width: 100%; min-height: 48px; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4); border-radius: 22px; transition: background-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out); } /* 同上：手机整块入口卡 */
+.home-ask:focus-within { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--text) 14%, transparent); }
 .home-ask .comp-main { gap: var(--sp-3); }
 .home-who.pick { flex: none; max-width: 42%; height: 34px; min-width: 0; padding: 0 var(--sp-5) 0 var(--sp-2); gap: var(--sp-2); border-radius: var(--r-pill); background: color-mix(in srgb, var(--text) var(--tint-2), transparent); font-size: var(--fs-md); font-weight: 500; }
 .home-who .select-value { gap: var(--sp-3); }
@@ -9653,17 +9901,17 @@ main.home { align-items: flex-start; }
 }
 
 /* 推荐胶囊：输入框正下方一行，最多四颗，小头像加一句话；一行放不下就每颗自己省略号截断，不换行 */
-.home-sug { display: flex; align-items: center; gap: var(--sp-3); width: 100%; margin-top: var(--sp-5); overflow: hidden; }
-.sg { display: flex; align-items: center; gap: var(--sp-3); flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 var(--sp-5) 0 var(--sp-3); border-radius: var(--r-pill); background: color-mix(in srgb, var(--text3) 13%, transparent); color: var(--text2); font-size: var(--fs-sm); line-height: 1.2; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+.home-sug { display: flex; align-items: center; gap: var(--sp-3); width: 100%; margin-top: var(--sp-4); overflow: hidden; }
+.sg { display: flex; align-items: center; gap: var(--sp-3); flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 var(--sp-5) 0 var(--sp-3); border-radius: var(--r-pill); background: color-mix(in srgb, var(--text) 4.5%, transparent); color: var(--text2); font-size: var(--fs-sm); line-height: 1.2; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .sg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) {
-  .sg:hover { background: color-mix(in srgb, var(--text3) 22%, transparent); color: var(--text); }
+  .sg:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
 }
 
-/* 模块：左边宽的一栏、右边窄的一栏，各自从上往下排，高度跟着内容走；标题在卡片外面，卡片是浅灰分组 */
+/* 模块：左边宽的一栏、右边窄的一栏，各自从上往下排，高度跟着内容走；标题在卡片外面，通过底色深浅和留白拉开层次 */
 /* 头部和下面两栏同宽、左右对齐；只有一栏或没有模块时跟着收成 720 居中 */
-.home-in.home-empty :is(.home-head, .home-ask, .home-setup, .home-sug, .hs-tiles),
-.home-in.home-single :is(.home-head, .home-ask, .home-setup, .home-sug, .hs-tiles) { max-width: 720px; }
+.home-in.home-empty :is(.home-head, .home-ask, .home-setup, .home-sug),
+.home-in.home-single :is(.home-head, .home-ask, .home-setup, .home-sug) { max-width: 720px; }
 .home-setup {
   display: flex;
   align-items: center;
@@ -9683,24 +9931,23 @@ main.home { align-items: flex-start; }
   flex: none;
   white-space: nowrap;
 }
-.hboard { width: 100%; margin-top: 28px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px 32px; align-items: start; text-align: left; }
+.hboard { width: 100%; margin-top: 24px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px 32px; align-items: start; text-align: left; }
 .hboard.hboard-in { animation: enter-fade 160ms var(--ease-out); }
 .hboard.single { grid-template-columns: minmax(0, 720px); justify-content: center; }
-.hcol { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
+.hcol { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
 @container (max-width: 720px) {
   .hboard { grid-template-columns: minmax(0, 1fr); }
 }
-/* 四格数字：等你处理、进行中、今天做完、下一个定时，等宽占满内容宽度 */
-.home .hs-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: var(--sp-8); }
-.home .hs-tile { padding: var(--sp-8) var(--sp-8); }
 /* 分组卡片里写「这一块放什么」的句子，和「全部」这类小链接 */
 .hm-note { color: var(--text3); font-size: var(--fs-md); line-height: 1.6; }
 .hm-empty, .hm-apps-g { padding: var(--sp-6); }
 .hm-empty .hm-note { margin: var(--sp-1) var(--sp-1) var(--sp-2); }
-.hm-tl { padding: var(--sp-7) var(--sp-6) var(--sp-2); }
-.hm-tl .hd-line { margin: var(--sp-5) var(--sp-2) 0; }
-.hm-apps-g { gap: 0; }
-.hs-more { justify-content: center; color: var(--text2); font-size: var(--fs-md); }
+.hm-tl { padding: var(--sp-4) var(--sp-4) var(--sp-3); }
+.hm-tl .hd-line { margin: var(--sp-4) var(--sp-2) 0; }
+.hm-apps-g { gap: 0; background: color-mix(in srgb, var(--field) 56%, var(--bg)); }
+.dark .hm-apps-g { background: color-mix(in srgb, var(--field) 78%, var(--bg)); }
+.hs-more { justify-content: space-between; padding: var(--sp-4) var(--sp-6); border-radius: var(--r-lg); color: var(--text2); font-size: var(--fs-md); }
+.hs-more > svg { color: var(--text3); }
 .hs-link { padding: 0; color: var(--text3); font-size: var(--fs-sm); transition: color var(--t-fast) var(--ease-out); }
 @media (hover: hover) {
   .hs-link:hover { color: var(--text); }
@@ -10304,46 +10551,112 @@ main.home { align-items: flex-start; }
 }
 
 /* ---------------- 首页两端共用 ----------------
-   手机首页和电脑首页用同一套元素：数字方块、区段标题、浅灰分组卡片和行、等你处理的暖色卡片。
+   手机首页和电脑首页用同一套元素：一句可点击的简明摘要、区段标题、分组卡片和行、等你处理的暖色卡片。
    两个页面只在排列和间距上分开，看起来是一家人。 */
 @keyframes hs-in { from { opacity: 0; transform: translateY(4px); } }
-/* 数字：一行三格是手机，电脑上四格（见上面 .home .hs-tiles）；有数的那格暖底、数字橙色，零的那格数字变浅，但整格不变淡 */
+/* 简明摘要：大块灰色统计格收成一行轻快可点的摘要，需要我处理的数量用橙色强调 */
 .hs-tiles {
-  display: grid;
-  width: 100%;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--sp-5);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  margin-top: var(--sp-5);
+  max-width: 100%;
+}
+.hs-tiles-calm {
+  min-height: 28px;
+}
+.hs-calm,
+.hs-calm-prefix {
+  color: var(--text3);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+}
+.hs-calm-prefix {
+  padding: 4px 2px 4px 0;
+}
+.hs-item {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+.hs-sep {
+  flex: none;
+  padding: 0 3px;
+  color: var(--text3);
+  font-size: var(--fs-md);
+  line-height: 1;
+  user-select: none;
 }
 .hs-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
   min-width: 0;
-  padding: var(--sp-7);
-  border-radius: var(--r-xl);
-  background: var(--field);
+  max-width: 100%;
+  padding: 4px 7px;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text2);
+  font-size: var(--fs-md);
+  line-height: 1.4;
   text-align: left;
+  transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
 }
-.hs-tile.hot { background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
+.hs-tiles > .hs-item:first-child > .hs-tile:not(.hot) {
+  margin-left: -7px;
+}
+.hs-tile.hot {
+  align-items: center;
+  padding: 4px 10px 4px 9px;
+  margin-right: 2px;
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg));
+}
+.dark .hs-tile.hot {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+}
+.hs-hot-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--accent);
+}
 .hs-tile:disabled { cursor: default; }
+.hs-tile:not(:disabled):active { transform: none; background: var(--sel); }
+@media (hover: hover) {
+  .hs-tile:not(:disabled):not(.hot):hover { background: var(--field); color: var(--text); }
+  .hs-tile.hot:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 17%, var(--bg)); }
+  .dark .hs-tile.hot:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 23%, var(--bg)); }
+}
 .hs-n {
-  font-size: 30px; /* 首页的数字方块：按版面单独定，不进六档 */
+  flex: none;
+  color: var(--text);
+  font-size: var(--fs-base);
   font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: -.02em;
+  line-height: 1.3;
+  letter-spacing: -.01em;
   font-variant-numeric: tabular-nums;
 }
-.hs-tile.hot .hs-n { color: var(--accent); }
+.hs-tile.hot .hs-n { color: var(--accent); font-weight: 700; }
 .hs-tile:disabled .hs-n { color: var(--text3); }
 .hs-l {
-  max-width: 100%;
-  margin-top: var(--sp-1);
+  min-width: 0;
+  max-width: 190px;
   overflow: hidden;
-  color: var(--text3);
-  font-size: var(--fs-sm);
-  line-height: 1.35;
+  color: var(--text2);
+  font-size: var(--fs-md);
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.hs-tile.hot .hs-l {
+  color: color-mix(in srgb, var(--accent) 44%, var(--text));
+  font-weight: 500;
+}
+.dark .hs-tile.hot .hs-l {
+  color: color-mix(in srgb, var(--accent) 52%, var(--text));
 }
 /* 区段：标题小、浅，后面的数是更浅的灰；右边放日期、「全部」这类小东西 */
 .hs-sec h2 {
@@ -10359,13 +10672,49 @@ main.home { align-items: flex-start; }
 }
 .hs-sec h2 > span { color: var(--text3); font-variant-numeric: tabular-nums; }
 .hs-sec h2 > .hs-aside { margin-left: auto; }
-/* 分组卡片：浅灰底、大圆角，行和行之间不画线 */
+/* 分组卡片：柔和底色、大圆角，行和行之间不画线 */
 .hs-group {
   display: flex;
   flex-direction: column;
   padding: var(--sp-2);
   border-radius: var(--r-xl);
   background: var(--field);
+}
+/* 进行中：逐条独立轻底行，去掉整块大灰盒，突出实际任务本身 */
+.hs-live-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.hs-live-list .hs-row.live {
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--field) 62%, var(--bg));
+}
+.dark .hs-live-list .hs-row.live {
+  background: color-mix(in srgb, var(--field) 84%, var(--bg));
+}
+.hs-live-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  width: 100%;
+  min-width: 0;
+}
+.hs-live-list .hs-t {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--text);
+}
+/* 今天：轻底色分组，下一件抬高一层，已完成弱化退后 */
+.hs-today-g {
+  padding: var(--sp-3);
+  gap: var(--sp-1);
+  background: color-mix(in srgb, var(--field) 56%, var(--bg));
+}
+.dark .hs-today-g {
+  background: color-mix(in srgb, var(--field) 78%, var(--bg));
 }
 .hs-row {
   display: flex;
@@ -10381,8 +10730,59 @@ main.home { align-items: flex-start; }
 .hs-row:not(:disabled):active { transform: none; background: var(--sel); }
 @media (hover: hover) {
   .hs-row:hover { background: var(--sel); }
+  .hs-live-list .hs-row.live:hover { background: var(--sel); }
 }
 .hs-row.live { align-items: flex-start; }
+.hs-row.hs-next-up {
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: var(--r-lg);
+  background: var(--bg);
+}
+.dark .hs-row.hs-next-up {
+  background: color-mix(in srgb, var(--card) 86%, var(--bg));
+}
+@media (hover: hover) {
+  .hs-row.hs-next-up:hover { background: color-mix(in srgb, var(--bg) 92%, var(--text)); }
+  .dark .hs-row.hs-next-up:hover { background: var(--sel); }
+}
+.hs-row.hs-next-up .hs-t {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--text);
+}
+.hs-row.hs-next-up .hs-time {
+  color: var(--accent);
+  font-weight: 600;
+  font-size: var(--fs-md);
+}
+.hs-row.hs-upcoming {
+  padding: var(--sp-4) var(--sp-5);
+  border-radius: var(--r-md);
+}
+.hs-row.hs-upcoming .hs-t {
+  font-size: var(--fs-base);
+  color: var(--text);
+}
+.hs-done-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.hs-done-list.has-up {
+  margin-top: var(--sp-3);
+}
+.hs-row.hs-done {
+  padding: var(--sp-3) var(--sp-5);
+  border-radius: var(--r-md);
+}
+.hs-row.hs-done .hs-t {
+  font-size: var(--fs-md);
+  color: var(--text2);
+}
+.hs-row.hs-done .hs-time {
+  font-size: var(--fs-xs);
+  color: var(--text3);
+}
 .hs-main {
   flex: 1;
   min-width: 0;
@@ -10407,17 +10807,25 @@ main.home { align-items: flex-start; }
   flex: none;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
 }
 .hs-ic.next {
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg));
   color: var(--accent);
 }
+.hs-ic.soon {
+  width: 24px;
+  height: 24px;
+  background: transparent;
+  color: var(--text3);
+}
 .hs-ic.done {
-  background: color-mix(in srgb, var(--ok) 14%, var(--bg));
-  color: var(--ok);
+  width: 24px;
+  height: 24px;
+  background: transparent;
+  color: color-mix(in srgb, var(--ok) 80%, var(--text3));
 }
 /* 等你处理：卡片一张张横着滑，停在整张上；手机左右伸到屏幕边，电脑上两张并排（见上面 .hboard .hs-ask） */
 .hs-asks {
@@ -10431,12 +10839,17 @@ main.home { align-items: flex-start; }
 }
 .hs-asks::-webkit-scrollbar { display: none; }
 .hs-ask {
+  display: flex;
+  flex-direction: column;
   flex: none;
   width: calc(100% - 28px);
-  padding: var(--sp-8);
-  border-radius: 22px;
-  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  padding: var(--sp-7) var(--sp-8);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--accent) 7.5%, var(--bg));
   scroll-snap-align: start;
+}
+.dark .hs-ask {
+  background: color-mix(in srgb, var(--accent) 10.5%, var(--bg));
 }
 .hs-ask:only-child { width: 100%; }
 .hs-who {
@@ -10459,10 +10872,10 @@ main.home { align-items: flex-start; }
 .hs-where::before { content: "·"; margin-right: var(--sp-3); color: var(--text3); }
 .hs-when { flex: none; margin-left: auto; color: var(--text3); }
 .hs-q {
-  margin-top: var(--sp-6);
-  font-size: 17px;
+  margin-top: var(--sp-5);
+  font-size: 16px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.42;
   letter-spacing: -.005em;
   text-wrap: pretty;
 }
@@ -10476,22 +10889,29 @@ main.home { align-items: flex-start; }
   font-size: var(--fs-base);
   line-height: 1.55;
 }
-.hs-opts { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-top: var(--sp-7); }
+.hs-opts { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-top: auto; padding-top: var(--sp-6); }
 .hs-opt {
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
   max-width: 100%;
-  height: 38px;
-  padding: 0 var(--sp-8);
+  height: 36px;
+  padding: 0 var(--sp-7);
   overflow: hidden;
   border-radius: var(--r-pill);
   background: var(--bg);
   color: var(--text);
-  font-size: var(--fs-base);
+  font-size: var(--fs-md);
+  font-weight: 500;
   line-height: 1.35;
   text-align: left;
   white-space: nowrap;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 6%, transparent);
+  transition: background-color var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out);
+}
+.dark .hs-opt {
+  background: color-mix(in srgb, var(--card) 92%, var(--text) 4%);
+  box-shadow: none;
 }
 .hs-opt-t {
   min-width: 0;
@@ -10499,15 +10919,16 @@ main.home { align-items: flex-start; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.hs-opt.rec { background: var(--text); color: var(--bg); }
+.hs-opt.rec { background: var(--user); color: var(--utext); box-shadow: none; }
 @media (hover: hover) {
-  .hs-opt:not(.rec):hover { background: color-mix(in srgb, var(--bg) 92%, var(--text)); }
+  .hs-opt:not(.rec):hover { background: color-mix(in srgb, var(--bg) 90%, var(--text)); }
+  .dark .hs-opt:not(.rec):hover { background: var(--sel); }
   .hs-opt.rec:hover { opacity: .86; }
 }
 
 /* ---------------- 手机首页 ----------------
-   不是电脑首页那两栏模块的缩小版：按单手看一眼的顺序排——问候和日期，三个数字方块，
-   一句话的入口和推荐胶囊，然后等你处理、进行中、今天各一节。内容自己竖着滚，最后一块能滚到标签栏上面。 */
+   按单手看一眼的节奏排——问候和日期在左、紧凑像素小景在右，下面一句可点摘要、
+   一句话入口和推荐胶囊，然后等你处理、进行中、今天各一节。内容自己竖着滚，最后一块能滚到标签栏上面。 */
 .ph {
   flex: 1;
   min-height: 0;
@@ -10515,23 +10936,37 @@ main.home { align-items: flex-start; }
   padding: calc(10px + env(safe-area-inset-top, 0px)) calc(18px + env(safe-area-inset-right, 0px))
     var(--tabbar-space) calc(18px + env(safe-area-inset-left, 0px));
 }
+.ph-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+.ph-hi {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 2px;
+}
 /* 标题和「对话」「我」两页的大标题一样高、左边对齐 */
 .ph-head h1 {
   font-size: 26px;
   font-weight: 700;
   letter-spacing: -.01em;
-  line-height: 40px;
+  line-height: 36px;
 }
 .ph-head p {
+  margin-top: var(--sp-1);
   color: var(--text3);
   font-size: var(--fs-md);
   line-height: 1.4;
 }
-/* 三个数字：一行三格；方块本身和电脑端共用 .hs-tile，这里只管和上面日期的距离 */
-.ph .hs-tiles { margin-top: var(--sp-8); }
+/* 简明摘要：紧跟顶部问候与小景下方 */
+.ph .hs-tiles { margin-top: var(--sp-5); gap: 6px 0; }
+.ph .hs-tile { padding: 5px 8px; }
+.ph .hs-tile.hot { padding: 5px 11px 5px 9px; }
 /* 有事跟助手说：整行一颗胶囊，左边小头像，右边发送图标；点了进主助手的对话 */
 .ph .home-setup {
-  margin-top: var(--sp-7);
+  margin-top: var(--sp-6);
   padding: var(--sp-7) var(--sp-8);
 }
 .ph-say {
@@ -10539,9 +10974,9 @@ main.home { align-items: flex-start; }
   align-items: center;
   gap: var(--sp-5);
   width: 100%;
-  height: 52px;
-  margin-top: var(--sp-7);
-  padding: 0 var(--sp-8) 0 var(--sp-6);
+  height: 48px;
+  margin-top: var(--sp-5);
+  padding: 0 var(--sp-7) 0 var(--sp-5);
   border-radius: var(--r-pill);
   background: var(--field);
   text-align: left;
@@ -10551,7 +10986,7 @@ main.home { align-items: flex-start; }
   min-width: 0;
   overflow: hidden;
   color: var(--text3);
-  font-size: var(--fs-lg);
+  font-size: var(--fs-base);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -10570,7 +11005,7 @@ main.home { align-items: flex-start; }
   align-items: center;
   gap: var(--sp-3);
   /* 和等你处理卡片一样伸到屏幕边，滑的时候不在内容边上被硬切 */
-  margin: var(--sp-5) -18px 0;
+  margin: var(--sp-4) -18px 0;
   padding: 0 var(--sp-8);
   overflow-x: auto;
   overflow-y: hidden;
@@ -10583,7 +11018,7 @@ main.home { align-items: flex-start; }
 .ph-sug .sg {
   flex: none;
   max-width: 80%;
-  height: 34px;
+  height: 32px;
   font-size: var(--fs-md);
 }
 .ph-sug .sg > span:last-child {
@@ -10594,7 +11029,7 @@ main.home { align-items: flex-start; }
 }
 /* 区段和电脑端共用 .hs-sec；手机上各节之间隔开一点，滚到这一节时不让它贴住屏幕顶 */
 .ph .hs-sec {
-  margin-top: 28px;
+  margin-top: 22px;
   scroll-margin-top: calc(10px + env(safe-area-inset-top, 0px));
 }
 /* 等你处理：左右伸到屏幕边，多张时露出下一张一点边（卡片本身共用 .hs-ask） */
@@ -10602,6 +11037,42 @@ main.home { align-items: flex-start; }
   margin: 0 -18px;
   padding: 0 var(--sp-8);
   scroll-padding-inline: 18px;
+}
+@media (max-width: 350px) {
+  .ph {
+    padding-left: calc(14px + env(safe-area-inset-left, 0px));
+    padding-right: calc(14px + env(safe-area-inset-right, 0px));
+  }
+  .ph-head h1 {
+    font-size: 23px;
+    line-height: 30px;
+  }
+  .ph-head p {
+    font-size: var(--fs-sm);
+  }
+  .hscene.compact {
+    width: 118px;
+    height: 64px;
+  }
+  .hscene.compact .hscene-av {
+    left: 22%;
+    bottom: 6px;
+    transform: scale(0.8);
+    transform-origin: bottom left;
+  }
+  .ph-sug {
+    margin-left: -14px;
+    margin-right: -14px;
+    padding-left: var(--sp-7);
+    padding-right: var(--sp-7);
+  }
+  .ph-asks {
+    margin-left: -14px;
+    margin-right: -14px;
+    padding-left: var(--sp-7);
+    padding-right: var(--sp-7);
+    scroll-padding-inline: 14px;
+  }
 }
 
 /* 通用卡片样式由 npm 包 simple-intelligent-ui 的 styles.css 提供；这里只把 Hob 主题变量桥接给它，
@@ -11003,16 +11474,7 @@ main.home { align-items: flex-start; }
   html:not([data-layout="flat"]) .app > .home {
     overflow-y: auto;
     overflow-x: hidden;
-    background:
-      radial-gradient(ellipse 62% 38% at 50% 14%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 72%),
-      radial-gradient(ellipse 46% 32% at 50% 24%, color-mix(in srgb, var(--text) var(--tint-1), transparent), transparent 76%),
-      var(--bg);
-  }
-  html:not([data-layout="flat"]) .dark .app > .home {
-    background:
-      radial-gradient(ellipse 64% 40% at 50% 14%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
-      radial-gradient(ellipse 52% 36% at 50% 28%, color-mix(in srgb, #ffffff 3%, transparent), transparent 76%),
-      var(--bg);
+    background: var(--bg);
   }
   html:not([data-layout="flat"]) .app > .home .home-in {
     padding-bottom: 12vh;

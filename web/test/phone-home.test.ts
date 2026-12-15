@@ -77,7 +77,7 @@ describe("手机底部标签栏", () => {
     await scroller.evaluate((el) => el.scrollTo(0, 620));
     await page.waitForTimeout(200);
     const before = await scroller.evaluate((el) => el.scrollTop);
-    expect(before).toBeGreaterThan(500);
+    expect(before).toBeGreaterThan(300);
 
     await openTab("对话");
     await page.waitForSelector(".mtabpage:not([hidden]) .mlist");

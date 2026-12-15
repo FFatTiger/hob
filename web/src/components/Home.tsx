@@ -13,6 +13,7 @@ import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
 import { HomeModelCard, HomeTiles, type HomeTile } from "./HomeBits.tsx";
+import { HomeScene } from "./HomeScene.tsx";
 import { Select } from "./Select.tsx";
 
 const pickHomePage = (s: State) => ({
@@ -73,6 +74,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     const ts = Date.now();
     return { now: ts, data: homeFeed(s, ts) };
   }, [s.assistants, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
+  const hour = new Date(now).getHours();
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   // 一句话发出去：换成那个助手、进它的主对话（和输入框回车同一条路）
   const ask = (assistantId: string, body: string) => {
@@ -87,20 +89,21 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     setDraft("");
     input.current?.focus();
   };
-  // 数字方块点了滚到下面那个模块（0 件的格子不能点；不喜欢动画的人直接跳过去）
+  // 摘要里每项点了滚到对应模块或打开下一个定时
   const reveal = (id: HomeModuleId) => page.current?.querySelector(`[data-module="${id}"]`)?.scrollIntoView({
     block: "start",
     behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
   });
   const next = data.routines[0];
   const tiles: HomeTile[] = [
-    { n: data.asks.length, label: t("等你处理"), hot: data.asks.length > 0, ...(data.asks.length ? { onClick: () => reveal("asks") } : {}) },
-    { n: data.live.length, label: t("进行中"), ...(data.live.length ? { onClick: () => reveal("live") } : {}) },
-    { n: data.done.length, label: t("今天做完"), ...(data.done.length ? { onClick: () => reveal("today") } : {}) },
-    next
-      ? { n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }
-      : { n: "—", label: t("下一个定时") },
+    ...(data.asks.length ? [{ n: data.asks.length, label: t("等你处理"), hot: true, onClick: () => reveal("asks") }] : []),
+    ...(data.live.length ? [{ n: data.live.length, label: t("进行中"), onClick: () => reveal("live") }] : []),
+    ...(data.done.length ? [{ n: data.done.length, label: t("今天做完"), onClick: () => reveal("today") }] : []),
+    ...(next ? [{ n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }] : []),
   ];
+  const summaryCalm = data.asks.length === 0
+    ? (tiles.length > 0 ? t("暂无待处理") : t("今天暂无待办事项"))
+    : undefined;
   // 输入框平时一行高，空文本直接清内联高度跳过 scrollHeight，避免挂载时同步强制回流；打字后再按内容长高到 6 行
   useLayoutEffect(() => {
     const el = input.current;
@@ -137,12 +140,16 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
       <div className={`home-in${shownCols === 0 ? " home-empty" : shownCols === 1 ? " home-single" : ""}`} ref={page}>
         <div className="home-head">
           <div className="home-hi">
-            <h1>{greeting()}</h1>
+            <h1>{greeting(hour)}</h1>
             <p className="home-date">{date}</p>
+            {ready ? <HomeTiles tiles={tiles} calm={summaryCalm} /> : null}
           </div>
-          <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
-            {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
-          </button>
+          <div className="home-art">
+            <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
+              {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
+            </button>
+            <HomeScene assistant={primary} hour={hour} busy={data.live.length > 0} />
+          </div>
         </div>
         {ready ? (
           <>
@@ -177,7 +184,6 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
               </div>
             </div>
             <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />
-            <HomeTiles tiles={tiles} />
           </>
         ) : <HomeModelCard />}
         {boardReady ? <HomeBoard editing={editing} feed={data} now={now} layout={layout} onChangeLayout={changeLayout} animateIn /> : null}

@@ -129,11 +129,12 @@ describe("电脑首页的模块", () => {
     expect(geo.scrollWidth).toBeGreaterThan(geo.width);
   }, BROWSER_TEST_TIMEOUT);
 
-  it("什么都没有时不摆模块，数字方块都写着 0、不能点", async () => {
+  it("什么都没有时不摆模块，摘要安静提示暂无待办事项", async () => {
     await fixture("home-empty");
     expect(await probe((p) => p.columns())).toEqual({ main: [], side: [] });
-    expect(await page.locator(".hs-tile").count()).toBe(4);
-    expect(await page.locator(".hs-tile:disabled").count()).toBe(4);
+    expect(await page.locator(".hs-tiles").count()).toBe(1);
+    expect(await page.locator(".hs-tile").count()).toBe(0);
+    expect((await page.locator(".hs-calm").innerText()).trim()).toBe("今天暂无待办事项");
     const first = (await probe((p) => p.suggestions()))[0]!;
     const who = (await page.locator(".sg").first().getAttribute("data-assistant"))!;
     expect(first.length).toBeGreaterThan(0);

@@ -55,10 +55,13 @@ function Live({ jobs, now }: { jobs: Job[]; now: number }) {
   const shown = all ? jobs : jobs.slice(0, LIVE_SHOWN);
   return (
     <HomeSec title={t("进行中")} count={jobs.length}>
-      <div className="hs-group">
+      <div className="hs-live-list">
         {shown.map((job) => <LiveRow key={job.id} job={job} now={now} />)}
         {shown.length < jobs.length ? (
-          <button className="hs-row hs-more" onClick={() => setAll(true)}>{t("还有 {n} 件", { n: jobs.length - shown.length })}</button>
+          <button className="hs-row hs-more" onClick={() => setAll(true)}>
+            <span>{t("还有 {n} 件", { n: jobs.length - shown.length })}</span>
+            <Icon name="down" size={13} />
+          </button>
         ) : null}
       </div>
     </HomeSec>
@@ -81,7 +84,7 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "short" });
   return (
     <HomeSec title={t("今天")} aside={<span className="hd-date">{date}</span>}>
-      <div className="hs-group">
+      <div className="hs-group hs-today-g">
         <div className="hm-tl">
           <div className="hd-line" style={{ "--now": x(now) } as CSSProperties}>
             {done.map((job) => (
@@ -94,20 +97,24 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
           </div>
           <div className="hd-ticks"><span>{`${String(first).padStart(2, "0")}:00`}</span><span>{`${String(last).padStart(2, "0")}:00`}</span></div>
         </div>
-        {upcoming.map((item) => (
-          <button key={item.routine.id} className="hs-row" onClick={() => openRoutine(item.routine.id)}>
-            <span className="hs-ic next"><Icon name="clock" size={16} /></span>
+        {upcoming.map((item, idx) => (
+          <button key={item.routine.id} className={`hs-row${idx === 0 ? " hs-next-up" : " hs-upcoming"}`} onClick={() => openRoutine(item.routine.id)}>
+            <span className={`hs-ic${idx === 0 ? " next" : " soon"}`}><Icon name="clock" size={idx === 0 ? 15 : 14} /></span>
             <span className="hs-main"><span className="hs-t">{item.routine.name}</span></span>
             <span className="hs-time">{clock(new Date(item.at))}</span>
           </button>
         ))}
-        {done.slice(0, 5).map((job) => (
-          <button key={job.id} className="hs-row" onClick={() => openJob(job.id)}>
-            <span className="hs-ic done"><Icon name="check" size={16} /></span>
-            <span className="hs-main"><span className="hs-t">{job.title}</span></span>
-            <span className="hs-time">{clock(new Date(doneAt(job)))}</span>
-          </button>
-        ))}
+        {done.length ? (
+          <div className={`hs-done-list${upcoming.length ? " has-up" : ""}`}>
+            {done.slice(0, 5).map((job) => (
+              <button key={job.id} className="hs-row hs-done" onClick={() => openJob(job.id)}>
+                <span className="hs-ic done"><Icon name="check" size={14} /></span>
+                <span className="hs-main"><span className="hs-t">{job.title}</span></span>
+                <span className="hs-time">{clock(new Date(doneAt(job)))}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
     </HomeSec>
   );

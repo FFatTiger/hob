@@ -24,7 +24,7 @@ export function HomeModelCard() {
   );
 }
 
-/** 一格数字：上面一个数（或钟点），下面一行小字。没有可去的地方就不给点，但整格不变淡。 */
+/** 一句简明摘要里可点击的一项：数字（或钟点）配短标签；有待处理时用橙色强调。 */
 export interface HomeTile {
   n: ReactNode;
   label: string;
@@ -32,14 +32,26 @@ export interface HomeTile {
   onClick?: () => void;
 }
 
-export function HomeTiles({ tiles }: { tiles: HomeTile[] }) {
+export function HomeTiles({ tiles, calm }: { tiles: HomeTile[]; calm?: string }) {
+  if (!tiles.length) {
+    return (
+      <div className="hs-tiles hs-tiles-calm">
+        <span className="hs-calm">{calm ?? t("今天暂无待办事项")}</span>
+      </div>
+    );
+  }
   return (
     <div className="hs-tiles">
+      {calm ? <span className="hs-calm-prefix">{calm}</span> : null}
       {tiles.map((tile, index) => (
-        <button key={index} className={`hs-tile${tile.hot ? " hot" : ""}`} disabled={!tile.onClick} onClick={tile.onClick}>
-          <span className="hs-n">{tile.n}</span>
-          <span className="hs-l">{tile.label}</span>
-        </button>
+        <span key={index} className="hs-item">
+          {index > 0 || calm ? <span className="hs-sep" aria-hidden="true">·</span> : null}
+          <button type="button" className={`hs-tile${tile.hot ? " hot" : ""}`} disabled={!tile.onClick} onClick={tile.onClick}>
+            {tile.hot ? <span className="hs-hot-dot" aria-hidden="true" /> : null}
+            <span className="hs-n">{tile.n}</span>
+            <span className="hs-l">{tile.label}</span>
+          </button>
+        </span>
       ))}
     </div>
   );
@@ -93,10 +105,12 @@ export function LiveRow({ job, now }: { job: Job; now: number }) {
     <button className="hs-row live" onClick={() => openJobRow(job, owner, s.groups, s.assistantTopics ?? [])}>
       <Avatar assistantId={job.assistantId} sprite={owner?.sprite ?? "hob"} size={34} motion="peek" />
       <span className="hs-main">
-        <span className="hs-t">{job.title}</span>
+        <span className="hs-live-top">
+          <span className="hs-t">{job.title}</span>
+          <span className="hs-time">{fmtElapsed(job.startedAt ?? job.createdAt, now)}</span>
+        </span>
         <Step line={job.activity.at(-1)} />
       </span>
-      <span className="hs-time">{fmtElapsed(job.startedAt ?? job.createdAt, now)}</span>
     </button>
   );
 }

@@ -41,11 +41,11 @@ export function defaultThinkingLevels(id: string, reasoning: boolean): ThinkingL
 
 /**
  * 引擎默认不开 xhigh / max：要开就得在映射里写个值。
- * Google 那套只有 low / medium / high，写档名会被引擎当成不认识的档（请求时直接抛错），
- * 所以在 Google 协议上按它能给的最高档 high 开。
+ * Google 协议（google-generative-ai / google-vertex / google-interactions）不接受 max，
+ * 部分型号也不接受 xhigh，写不认识的档名会在请求时直接抛错，所以按通用最高档 high 开。
  */
 function enableText(level: ThinkingLevel, api?: string): string {
-  return api === "google-generative-ai" || api === "google-vertex" ? "high" : level;
+  return api === "google-generative-ai" || api === "google-vertex" || api === "google-interactions" ? "high" : level;
 }
 
 export interface ThinkingPlan {

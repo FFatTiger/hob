@@ -298,7 +298,7 @@ describe("GET/PUT /api/apps/:id/config, secret isolation, conflict detection, an
     const startTool = tools.find((t) => t.name === "start_app")!;
     const showTool = tools.find((t) => t.name === "show_app")!;
 
-    // 1. start_app 缺必填项：登记为 stopped 并引导右侧补填
+    // 1. start_app 缺必填项：登记为 stopped 并引导用配置工具或在应用页补填（去桌面偏向「右侧」措辞）
     const startRes = await startTool.execute("c1", {
       name: "Config Demo",
       summary: "Demo",
@@ -311,7 +311,10 @@ describe("GET/PUT /api/apps/:id/config, secret isolation, conflict detection, an
     expect(startText).toContain("已登记但暂未启动");
     expect(startText).toContain("API_URL");
     expect(startText).toContain("API_SECRET");
+    expect(startText).toContain("update_app_env");
+    expect(startText).toContain("request_app_secrets");
     expect(startText).toContain("不要让用户在对话中发送密钥");
+    expect(startText).not.toContain("右侧");
 
     const rec = runtime.apps.list("hob")[0]!;
     expect(rec.status).toBe("stopped");
@@ -319,16 +322,20 @@ describe("GET/PUT /api/apps/:id/config, secret isolation, conflict detection, an
     expect(rec.itemId).toBeTruthy(); // 首次创建照常落对话卡片
     expect(runtime.apps.summary(rec).missingConfig).toEqual(["API_URL", "API_SECRET"]);
 
-    // show_app 列出缺项键名且绝不含任何值
+    // show_app 列出轻摘要与缺项键名，去「右侧」措辞且绝不含任何值
     const showRes = await showTool.execute("c2", { app: rec.id });
     const showText = showRes.content.map((p: { text?: string }) => p.text ?? "").join("\n");
     expect(showText).toContain("缺少必填配置：API_URL、API_SECRET");
+    expect(showText).toContain("show_app_env");
+    expect(showText).not.toContain("右侧");
 
-    // POST /start 在缺必填时返回 400 + missing
+    // POST /start 在缺必填时返回 400 + missing（去「右侧」措辞）
     const blockedStart = await httpApp.request(`/api/apps/${rec.id}/start`, { method: "POST", headers: { cookie } });
     expect(blockedStart.status).toBe(400);
     const blockedBody = (await blockedStart.json()) as { error: string; missing: string[] };
     expect(blockedBody.missing).toEqual(["API_URL", "API_SECRET"]);
+    expect(blockedBody.error).toContain("请在「环境变量」中补齐后启动");
+    expect(blockedBody.error).not.toContain("右侧");
 
     // GET /config 返回结构化视图
     const get1 = await httpApp.request(`/api/apps/${rec.id}/config`, { headers: { cookie } });

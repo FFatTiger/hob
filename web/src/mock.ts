@@ -225,7 +225,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "card-showcase-deepseek" | "card-showcase-deepseek-dark"
   | "card-showcase-gemini" | "card-showcase-gemini-dark"
   | "card-showcase-qwen" | "card-showcase-qwen-dark"
-  | "app-env-demo";
+  | "app-env-demo"
+  | "app-market-env-cards" | "app-market-env-cards-dark";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -314,6 +315,8 @@ export const SCENE_UI: Record<
   "readme-assistant": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-apps": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "app-env-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "app-market-env-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "app-market-env-cards-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "readme-knowledge": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-profile": { sel: "page", panel: "assistant", collapsed: false, dark: false, mobile: "chat" },
   "readme-group-now": { sel: null, gsel: "t-readme", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -3374,6 +3377,318 @@ cp now.txt "$seen"`,
     ];
   }
 
+  if (scene === "app-market-env-cards" || scene === "app-market-env-cards-dark") {
+    const hobEntry = assistants.find((a) => a.id === "hob");
+    if (hobEntry) { hobEntry.busy = false; hobEntry.activity = undefined; }
+    const now = new Date().toISOString();
+    const filter = new URLSearchParams(globalThis.location?.search ?? "").get("card");
+    const mkInstallCard = (id: string, spec: import("../../shared/types.ts").AppInstallCardSpec, patch: Partial<CardRecord> = {}): CardRecord => ({
+      id,
+      owner: { type: "assistant", assistantId: "hob" },
+      appInstall: spec,
+      card: {
+        schema: "2.0",
+        header: { title: `安装市场应用：${spec.appName}`, subtitle: spec.reason ?? spec.description },
+        body: { elements: [{ tag: "markdown", content: `${spec.appName} v${spec.version}` }, { tag: "button", text: "取消", type: "default" }, { tag: "button", text: "确认安装", type: "primary_filled" }] },
+      },
+      status: "open",
+      createdAt: now,
+      ...patch,
+    });
+    const mkEnvCard = (id: string, spec: import("../../shared/types.ts").AppEnvCardSpec, patch: Partial<CardRecord> = {}): CardRecord => ({
+      id,
+      owner: { type: "assistant", assistantId: "hob" },
+      appEnv: spec,
+      card: {
+        schema: "2.0",
+        header: { title: `配置应用环境变量：${spec.appName}`, subtitle: spec.reason },
+        body: { elements: [{ tag: "markdown", content: `${spec.appName}（${spec.appId}）` }, { tag: "button", text: "取消", type: "default" }, { tag: "button", text: "保存", type: "primary_filled" }] },
+      },
+      status: "open",
+      createdAt: now,
+      ...patch,
+    });
+
+    const cInstallOpen = mkInstallCard("c-demo-install-open", {
+      appId: "webhook-relay",
+      appName: "Webhook 转发器",
+      description: "接收第三方服务事件并按规则签名转发到内部接口，支持证书校验。",
+      version: "1.3.0",
+      license: "Apache-2.0",
+      sourceId: "community",
+      sourceName: "社区插件源",
+      sourceSubtitle: "github.com/hob-community/hob-plugins",
+      sourceUrl: "https://github.com/hob-community/hob-plugins",
+      official: false,
+      assistantId: "hob",
+      assistantName: "Hob",
+      web: true,
+      autostart: true,
+      setup: "npm ci --omit=dev",
+      run: "node server.mjs",
+      reason: "市场里找到现成的 Webhook 转发器，我帮你预填了巡检周期，请核对来源和命令并补齐令牌后确认安装。",
+      fields: [
+        {
+          key: "API_TOKEN",
+          field: { type: "string", title: "鉴权令牌", description: "用于上游接口签名验证的访问令牌", required: true, sensitive: true },
+        },
+        {
+          key: "CHECK_INTERVAL",
+          field: { type: "number", title: "轮询间隔（秒）", description: "健康状态自检频率", required: true, default: 60, min: 10, max: 3600 },
+        },
+        {
+          key: "TLS_CERT",
+          field: { type: "file", title: "CA 证书文件", description: "可选，用于校验自签名下游服务的 PEM 证书" },
+        },
+      ],
+      prefill: { CHECK_INTERVAL: 30 },
+      defaultStart: true,
+    });
+
+    const cInstallDone = mkInstallCard(
+      "c-demo-install-done",
+      {
+        appId: "uptime-watch",
+        appName: "站点巡检",
+        description: "周期探测接口可用性与证书到期日，异常时立刻转交助手排查。",
+        version: "1.1.0",
+        license: "Apache-2.0",
+        sourceId: "official",
+        sourceName: "Hob 官方",
+        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        official: true,
+        assistantId: "hob",
+        assistantName: "Hob",
+        web: true,
+        autostart: true,
+        run: "node server.mjs",
+        reason: "按你的需求从官方源安装站点巡检，用于每分钟探测主站和文档接口。",
+        fields: [
+          { key: "TARGET_URLS", field: { type: "string", title: "巡检地址", required: true } },
+          { key: "API_TOKEN", field: { type: "string", title: "探测令牌", required: true, sensitive: true } },
+          { key: "CHECK_INTERVAL", field: { type: "number", title: "巡检间隔（秒）", default: 60 } },
+        ],
+        defaultStart: true,
+        outcome: "installed",
+        installedAppId: "uptime-watch",
+        startedAfterInstall: true,
+        resultSummary: "已安装并运行",
+        frozenFields: [
+          { key: "TARGET_URLS", title: "巡检地址", sensitive: false, displayValue: "https://api.example.test/health,https://docs.example.test/" },
+          { key: "API_TOKEN", title: "探测令牌", sensitive: true, configured: true },
+          { key: "CHECK_INTERVAL", title: "巡检间隔（秒）", sensitive: false, displayValue: "60" },
+        ],
+      },
+      { status: "done" },
+    );
+
+    const cInstallCancel = mkInstallCard(
+      "c-demo-install-cancel",
+      {
+        appId: "rss-digest",
+        appName: "订阅聚合",
+        description: "后台定时拉取 RSS 源并去重，新文章汇总后推送到对话。",
+        version: "0.9.2",
+        license: "MIT",
+        sourceId: "official",
+        sourceName: "Hob 官方",
+        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        official: true,
+        assistantId: "hob",
+        assistantName: "Hob",
+        web: false,
+        autostart: true,
+        run: "node worker.mjs",
+        fields: [],
+        defaultStart: true,
+        outcome: "cancelled",
+      },
+      { status: "done" },
+    );
+
+    const cInstallExpired = mkInstallCard(
+      "c-demo-install-expired",
+      {
+        appId: "oncall-roster",
+        appName: "值班排班表",
+        description: "团队轮值日历与交接清单，支持一键换班和临近提醒。",
+        version: "1.0.1",
+        license: "MIT",
+        sourceId: "community",
+        sourceName: "社区插件源",
+        sourceSubtitle: "github.com/hob-community/hob-plugins",
+        sourceUrl: "https://github.com/hob-community/hob-plugins",
+        official: false,
+        assistantId: "hob",
+        assistantName: "Hob",
+        web: true,
+        autostart: false,
+        run: "node server.mjs",
+        fields: [],
+        defaultStart: false,
+        outcome: "expired",
+        resultSummary: "发卡后市场应用清单或文件已变动，本次确认已作废，请重新发起。",
+      },
+      { status: "done", feedback: { unavailable: "发卡后市场应用清单或文件已变动，本次确认已作废，请重新发起。" } },
+    );
+
+    const cEnvRunning = mkEnvCard("c-demo-env-running", {
+      appId: "uptime-watch",
+      appName: "站点巡检",
+      assistantId: "hob",
+      assistantName: "Hob",
+      reason: "需要轮换探测令牌并新增通知密钥，填完保存会自动重启站点巡检。",
+      wasRunning: true,
+      defaultStartAfterSave: false,
+      fields: [
+        {
+          kind: "declared",
+          key: "API_TOKEN",
+          title: "探测令牌",
+          description: "留空则继续保留当前已存密钥",
+          field: { type: "string", title: "探测令牌", description: "留空则继续保留当前已存密钥", required: true, sensitive: true },
+          configured: true,
+        },
+        {
+          kind: "custom",
+          key: "SLACK_WEBHOOK",
+          title: "通知回调密钥",
+          description: "自定义敏感环境变量，将加密存入本机密钥库",
+          field: { type: "string", title: "通知回调密钥", description: "自定义敏感环境变量，将加密存入本机密钥库", required: true, sensitive: true },
+          configured: false,
+        },
+        {
+          kind: "custom",
+          key: "SIGNING_SALT",
+          title: "签名盐值",
+          field: { type: "string", title: "签名盐值", required: false, sensitive: true },
+          configured: false,
+          upgradingFromPlain: true,
+        },
+      ],
+    });
+
+    const cEnvStopped = mkEnvCard("c-demo-env-stopped", {
+      appId: "alert-relay",
+      appName: "告警中继",
+      assistantId: "hob",
+      assistantName: "Hob",
+      reason: "告警中继缺少 2 项必填配置，补齐后勾选下方开关即可直接启动。",
+      wasRunning: false,
+      defaultStartAfterSave: true,
+      fields: [
+        {
+          kind: "declared",
+          key: "API_TOKEN",
+          title: "上游鉴权令牌",
+          description: "告警平台颁发的访问密钥，将加密保存",
+          field: { type: "string", title: "上游鉴权令牌", description: "告警平台颁发的访问密钥，将加密保存", required: true, sensitive: true },
+          configured: false,
+        },
+        {
+          kind: "declared",
+          key: "WEBHOOK_URL",
+          title: "回调地址",
+          description: "告警聚合后推送的目标地址",
+          field: { type: "string", title: "回调地址", description: "告警聚合后推送的目标地址", required: true },
+          configured: false,
+        },
+      ],
+    });
+
+    const cEnvSaved = mkEnvCard(
+      "c-demo-env-saved",
+      {
+        appId: "uptime-watch",
+        appName: "站点巡检",
+        assistantId: "hob",
+        assistantName: "Hob",
+        reason: "更新站点巡检密钥与自定义通知密钥。",
+        wasRunning: true,
+        defaultStartAfterSave: false,
+        fields: [],
+        outcome: "saved",
+        restarted: false,
+        resultSummary: "配置已保存，但重启未成功",
+        restartError: "应用启动后 15 秒内未就绪（请通过日志排查端口占用）",
+        frozenFields: [
+          { kind: "declared", key: "API_TOKEN", title: "探测令牌", sensitive: true, state: "kept" },
+          { kind: "custom", key: "SLACK_WEBHOOK", title: "通知回调密钥", sensitive: true, state: "saved" },
+          { kind: "custom", key: "OLD_SECRET", title: "旧回调密钥", sensitive: true, state: "cleared" },
+        ],
+      },
+      { status: "done" },
+    );
+
+    const cEnvExpired = mkEnvCard(
+      "c-demo-env-expired",
+      {
+        appId: "removed-relay",
+        appName: "旧告警中继",
+        assistantId: "hob",
+        assistantName: "Hob",
+        reason: "请填写旧告警中继的推送令牌。",
+        wasRunning: false,
+        defaultStartAfterSave: false,
+        fields: [],
+        outcome: "expired",
+        resultSummary: "应用已不存在",
+      },
+      { status: "done", feedback: { unavailable: "应用已不存在" } },
+    );
+
+    const allDemoCards: CardRecord[] = [
+      cInstallOpen,
+      cInstallDone,
+      cInstallCancel,
+      cInstallExpired,
+      cEnvRunning,
+      cEnvStopped,
+      cEnvSaved,
+      cEnvExpired,
+    ];
+    for (const c of allDemoCards) cards[c.id] = c;
+
+    if (filter === "install-open") {
+      items.hob = [
+        { kind: "user", id: "ame-u1", at: minsAgo(8), text: "帮我在市场里找个能转发 Webhook 的应用装上，轮询间隔先设 30 秒。" },
+        asst("ame-a1", minsAgo(7), "市场里的社区插件源有一个「Webhook 转发器」（v1.3.0）。需要填写鉴权令牌，我先帮你把轮询间隔预填好了，核对没问题点「确认安装」就行。"),
+        { kind: "card", id: "ame-c1", at: minsAgo(7), cardId: cInstallOpen.id },
+      ];
+    } else if (filter === "install-states") {
+      items.hob = [
+        { kind: "card", id: "ame-c2", at: minsAgo(6), cardId: cInstallDone.id },
+        { kind: "card", id: "ame-c3", at: minsAgo(5), cardId: cInstallCancel.id },
+        { kind: "card", id: "ame-c4", at: minsAgo(4), cardId: cInstallExpired.id },
+      ];
+    } else if (filter === "env-open") {
+      items.hob = [
+        { kind: "user", id: "ame-u2", at: minsAgo(5), text: "帮我给站点巡检加个通知回调密钥，另外把告警中继缺的配置也补齐启动起来。" },
+        { kind: "card", id: "ame-c5", at: minsAgo(4), cardId: cEnvRunning.id },
+        { kind: "card", id: "ame-c6", at: minsAgo(3), cardId: cEnvStopped.id },
+      ];
+    } else if (filter === "env-states") {
+      items.hob = [
+        { kind: "card", id: "ame-c7", at: minsAgo(2), cardId: cEnvSaved.id },
+        { kind: "card", id: "ame-c8", at: minsAgo(1), cardId: cEnvExpired.id },
+      ];
+    } else {
+      items.hob = [
+        { kind: "user", id: "ame-u1", at: minsAgo(12), text: "帮我在市场里找个能转发 Webhook 的应用装上，轮询间隔先设 30 秒。" },
+        asst("ame-a1", minsAgo(11), "社区插件源里有「Webhook 转发器」（v1.3.0），我帮你预填了 30 秒间隔，令牌你在下方卡片加密填一下，确认来源后点「确认安装」。"),
+        { kind: "card", id: "ame-c1", at: minsAgo(11), cardId: cInstallOpen.id },
+        { kind: "card", id: "ame-c2", at: minsAgo(9), cardId: cInstallDone.id },
+        { kind: "card", id: "ame-c3", at: minsAgo(8), cardId: cInstallCancel.id },
+        { kind: "card", id: "ame-c4", at: minsAgo(7), cardId: cInstallExpired.id },
+        { kind: "user", id: "ame-u2", at: minsAgo(5), text: "再帮我配置一下站点巡检的回调密钥，顺便把告警中继缺的必填配置补齐启动。" },
+        { kind: "card", id: "ame-c5", at: minsAgo(4), cardId: cEnvRunning.id },
+        { kind: "card", id: "ame-c6", at: minsAgo(3), cardId: cEnvStopped.id },
+        { kind: "card", id: "ame-c7", at: minsAgo(2), cardId: cEnvSaved.id },
+        { kind: "card", id: "ame-c8", at: minsAgo(1), cardId: cEnvExpired.id },
+      ];
+    }
+  }
+
   if (scene === "read-receipt-chat") {
     // 单聊：前一条助手点了个赞；最后一条它接手了、正在想
     const hob = assistants.find((item) => item.id === "hob");
@@ -4722,7 +5037,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -6705,7 +7020,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if ((action === "start" || action === "restart") && app.missingConfig?.length) {
         throw new ApiError(
           400,
-          `缺少必填配置项：${app.missingConfig.join("、")}，请在右侧「环境变量」中补齐后启动。`,
+          `缺少必填配置项：${app.missingConfig.join("、")}，请在「环境变量」中补齐后启动。`,
           { missing: [...app.missingConfig] },
         );
       }
@@ -9130,7 +9445,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     saveCardValues: async (cardId, values) => {
       const card = db.cards[cardId];
       if (!card) throw new ApiError(404, "卡片不存在");
-      if (card.owner.type !== "assistant" || card.secret) throw new ApiError(400, "这张卡片不支持保存字段值");
+      if (card.owner.type !== "assistant" || card.secret || card.appInstall || card.appEnv) throw new ApiError(400, "这张卡片不支持保存字段值");
       if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (saveFail === "1" || (saveFail === "once" && !saveFailedOnce.has(cardId))) {
         saveFailedOnce.add(cardId);
@@ -9150,6 +9465,155 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!card) throw new ApiError(404, "卡片不存在");
       if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (cardId.includes("processing")) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      if (card.appInstall) {
+        const spec = card.appInstall;
+        const kind = typeof action.action?.kind === "string" ? action.action.kind : "";
+        const now = new Date().toISOString();
+        if (kind === "cancel") {
+          card.version = (card.version ?? 1) + 1;
+          card.status = "done";
+          card.updatedAt = now;
+          card.appInstall = { ...spec, outcome: "cancelled" };
+          delete card.feedback;
+          emit({ type: "card", card: clone(card) });
+          return { card: clone(card) };
+        }
+        const form = (action.form_value && typeof action.form_value === "object" ? action.form_value : {}) as {
+          config?: Record<string, unknown>;
+          start?: boolean;
+        };
+        const cfg = form.config && typeof form.config === "object" ? form.config : {};
+        const errors: Record<string, string> = {};
+        for (const { key, field } of spec.fields) {
+          const val = cfg[key] ?? (!field.sensitive ? field.default : undefined);
+          if (field.required && (val === undefined || val === null || val === "")) {
+            errors[key] = "此项为必填";
+          }
+        }
+        if (Object.keys(errors).length) {
+          card.version = (card.version ?? 1) + 1;
+          card.feedback = { errors };
+          card.updatedAt = now;
+          emit({ type: "card", card: clone(card) });
+          return { card: clone(card) };
+        }
+        const start = typeof form.start === "boolean" ? form.start : spec.defaultStart;
+        const frozenFields: import("../../shared/types.ts").AppInstallFrozenField[] = spec.fields.map(({ key, field }) => {
+          const hasVal = cfg[key] !== undefined && cfg[key] !== null && cfg[key] !== "";
+          const title = field.title?.trim() || key;
+          if (field.sensitive) return { key, title, sensitive: true, configured: hasVal };
+          return { key, title, sensitive: false, ...(hasVal ? { displayValue: String(cfg[key]) } : {}) };
+        });
+        card.version = (card.version ?? 1) + 1;
+        card.status = "done";
+        card.updatedAt = now;
+        delete card.feedback;
+        card.appInstall = {
+          ...spec,
+          outcome: "installed",
+          installedAppId: spec.appId,
+          startedAfterInstall: start,
+          resultSummary: start ? "已安装并运行" : "已安装（未启动）",
+          frozenFields,
+        };
+        if (!appList.some((a) => a.id === spec.appId)) {
+          const newApp: AppSummary = {
+            id: spec.appId,
+            name: spec.appName,
+            summary: spec.description,
+            assistantId: spec.assistantId,
+            status: start ? "running" : "stopped",
+            since: now,
+            autostart: spec.autostart,
+            ...(spec.web ? { web: { access: "private" as const }, url: `${MOCK_APPS_BASE}/${spec.appId}/` } : {}),
+            source: { sourceId: spec.sourceId, sourceName: spec.sourceName, appId: spec.appId, version: spec.version, ...(spec.run ? { run: spec.run } : {}), ...(spec.setup ? { setup: spec.setup } : {}) },
+          };
+          appList.push(newApp);
+          emit({ type: "app", app: clone(newApp) });
+        }
+        emit({ type: "card", card: clone(card) });
+        return { card: clone(card) };
+      }
+      if (card.appEnv) {
+        const spec = card.appEnv;
+        const kind = typeof action.action?.kind === "string" ? action.action.kind : "";
+        const now = new Date().toISOString();
+        if (kind === "cancel") {
+          card.version = (card.version ?? 1) + 1;
+          card.status = "done";
+          card.updatedAt = now;
+          card.appEnv = { ...spec, outcome: "cancelled" };
+          delete card.feedback;
+          emit({ type: "card", card: clone(card) });
+          return { card: clone(card) };
+        }
+        const form = (action.form_value && typeof action.form_value === "object" ? action.form_value : {}) as {
+          values?: Record<string, unknown>;
+          cleared?: string[];
+          startAfterSave?: boolean;
+        };
+        const vals = form.values && typeof form.values === "object" ? form.values : {};
+        const cleared = new Set(Array.isArray(form.cleared) ? form.cleared : []);
+        const targetApp = appList.find((a) => a.id === spec.appId);
+        const liveRunning = targetApp ? targetApp.status === "running" : spec.wasRunning;
+        const startAfterSave = !liveRunning && form.startAfterSave === true;
+        const errors: Record<string, string> = {};
+        const frozenFields: import("../../shared/types.ts").AppEnvFrozenField[] = [];
+        for (const item of spec.fields) {
+          const isCleared = cleared.has(item.key);
+          const rawVal = vals[item.key];
+          const hasVal = rawVal !== undefined && rawVal !== null && rawVal !== "";
+          if (isCleared) {
+            if (item.kind === "declared" && item.field.required && (liveRunning || startAfterSave)) {
+              errors[item.key] = "此项为必填";
+            } else {
+              frozenFields.push({ kind: item.kind, key: item.key, title: item.title, sensitive: Boolean(item.field.sensitive), state: "cleared" });
+            }
+          } else if (hasVal) {
+            frozenFields.push({
+              kind: item.kind,
+              key: item.key,
+              title: item.title,
+              sensitive: Boolean(item.field.sensitive),
+              state: "saved",
+              ...(!item.field.sensitive ? { displayValue: String(rawVal) } : {}),
+            });
+          } else if (item.field.sensitive && item.configured) {
+            frozenFields.push({ kind: item.kind, key: item.key, title: item.title, sensitive: true, state: "kept" });
+          } else if (item.field.required) {
+            errors[item.key] = "此项为必填";
+          } else {
+            frozenFields.push({ kind: item.kind, key: item.key, title: item.title, sensitive: Boolean(item.field.sensitive), state: "unchanged_empty" });
+          }
+        }
+        if (Object.keys(errors).length) {
+          card.version = (card.version ?? 1) + 1;
+          card.feedback = { errors };
+          card.updatedAt = now;
+          emit({ type: "card", card: clone(card) });
+          return { card: clone(card) };
+        }
+        if (targetApp && startAfterSave) {
+          targetApp.status = "running";
+          delete targetApp.missingConfig;
+          targetApp.since = now;
+          emit({ type: "app", app: clone(targetApp) });
+        }
+        card.version = (card.version ?? 1) + 1;
+        card.status = "done";
+        card.updatedAt = now;
+        delete card.feedback;
+        card.appEnv = {
+          ...spec,
+          outcome: "saved",
+          restarted: liveRunning,
+          started: startAfterSave,
+          resultSummary: liveRunning ? "配置已保存并重启" : startAfterSave ? "配置已保存并启动" : "配置已保存",
+          frozenFields,
+        };
+        emit({ type: "card", card: clone(card) });
+        return { card: clone(card) };
+      }
       if (card.owner.type === "assistant" && !card.secret) {
         const tag = typeof action.action?.tag === "string" ? action.action.tag : "";
         if (tag !== "button" && !(tag === "select_static" && cardIsQuickChoice(card.card))) {

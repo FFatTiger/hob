@@ -38,6 +38,7 @@ import type { EventText, NewItem, TurnOutcome } from "./router.ts";
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { CWD_IMMUTABLE, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, topicCwdLockedByGroup, validateWorkspaceCwd } from "./workspace.ts";
+import { publicCardRecord } from "./cards.ts";
 import { groupNodeOf, lockedByParent, resolveCwd, resolveReplyMode } from "./ownership.ts";
 
 /** 一条用户消息引出的助手回合上限：挡来回 @ 的死循环，不是限制正常协作。 */
@@ -1471,7 +1472,7 @@ export class GroupManager {
         const job = this.store.job(id);
         return job ? [job] : [];
       }),
-      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)) : [],
+      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)).map(publicCardRecord) : [],
       hasMore: res.hasMore,
       ...(options.around ? { hasMoreAfter: res.hasMoreAfter } : {}),
       ...(starredIds.length ? { starredIds } : {}),

@@ -19,6 +19,7 @@ import {
   redactSecrets,
   resolveAppRuntimeEnv,
 } from "./app-env.ts";
+import { expireAppEnvCardsForApp } from "./app-cards.ts";
 import { appFile, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
 import { APP_ID_RE } from "./app-manifest.ts";
 import { AppStatsStore } from "./app-stats.ts";
@@ -388,8 +389,12 @@ export class AppHost {
   }
 
   /** 原子保存声明配置与自定义环境变量；运行中默认重启并等待带网页应用就绪（不回滚已保存配置）。 */
-  async saveConfig(rec: AppRecord, req: AppConfigUpdateRequest): Promise<AppConfigUpdateResponse> {
-    const { nextConfig, nextEnv, secretChanges } = computeAppConfigUpdate(this.runtime.home, rec, req);
+  async saveConfig(
+    rec: AppRecord,
+    req: AppConfigUpdateRequest,
+    options?: { allowMissingRequired?: boolean },
+  ): Promise<AppConfigUpdateResponse> {
+    const { nextConfig, nextEnv, secretChanges } = computeAppConfigUpdate(this.runtime.home, rec, req, options);
     applySecretChanges(this.runtime.home, secretChanges);
 
     if (Object.keys(nextConfig).length) rec.config = nextConfig;
@@ -437,7 +442,7 @@ export class AppHost {
     mkdirSync(assistantAppDataDir(this.runtime.home, rec.assistantId, rec.id), { recursive: true });
     const firstMarketStart = Boolean(rec.source && !rec.itemId);
     if (firstMarketStart) {
-      rec.itemId = (await this.runtime.router.addItem(rec.assistantId, { kind: "app", appId: rec.id })).id;
+      rec.itemId = (await this.runtime.router.addItem(rec.assistantId, { kind: "app", appId: rec.id }, rec.place)).id;
     }
     rec.running = true;
     rec.status = "running";
@@ -450,7 +455,7 @@ export class AppHost {
         ? (address.url ? `地址 ${address.url}` : `带网页（${address.unavailable ?? "地址未配置"}）`)
         : "在后台运行，没有网页";
       const eventText = `用户从市场安装了应用「${rec.name}」（${rec.id}，来自 ${rec.source?.sourceName ?? rec.source?.sourceId ?? "市场"} v${rec.source?.version ?? ""}）：${rec.summary}。${where}。`;
-      try { await this.runtime.router.remember(rec.assistantId, eventText); }
+      try { await this.runtime.router.remember(rec.assistantId, eventText, rec.place); }
       catch { /* 还没配置模型时不阻塞应用启动 */ }
     }
     return child;
@@ -485,6 +490,7 @@ export class AppHost {
       if (key.startsWith(prefix)) writeSecret(this.runtime.home, key, "");
     }
     this.persist(rec.assistantId);
+    expireAppEnvCardsForApp(this.runtime, rec.id);
     this.runtime.bus.emit({ type: "app_removed", id: rec.id });
   }
 
@@ -654,7 +660,7 @@ export class AppHost {
         rec.running = false;
         rec.status = "stopped";
         rec.since = new Date().toISOString();
-        this.pushLog(rec, `暂未自动启动：缺少必填配置项（${missing.join("、")}），请在应用页右侧「环境变量」中补齐后启动。`, true);
+        this.pushLog(rec, `暂未自动启动：缺少必填配置项（${missing.join("、")}），请在应用页「环境变量」中补齐后启动。`, true);
         this.save(rec);
         continue;
       }
@@ -777,7 +783,7 @@ export class AppHost {
         current.running = false;
         current.status = "stopped";
         current.since = new Date().toISOString();
-        this.pushLog(current, `已停止自动重启：缺少必填配置项（${missing.join("、")}），请在应用页右侧「环境变量」中补齐后启动。`, true);
+        this.pushLog(current, `已停止自动重启：缺少必填配置项（${missing.join("、")}），请在应用页「环境变量」中补齐后启动。`, true);
         this.save(current);
         return;
       }

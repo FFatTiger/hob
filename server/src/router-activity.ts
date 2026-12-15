@@ -73,6 +73,11 @@ export function activityLabel(
     case "show_settings": labelText = t("查看设置"); break;
     case "update_settings": labelText = t("修改设置"); break;
     case "request_secret": labelText = t("请求填写密钥"); break;
+    case "search_market_apps": labelText = withValue(t("搜索市场应用"), value("query")); break;
+    case "install_market_app": labelText = withValue(t("准备安装应用"), value("appId")); break;
+    case "show_app_env": labelText = t("查看应用环境变量"); break;
+    case "update_app_env": labelText = t("修改应用环境变量"); break;
+    case "request_app_secrets": labelText = t("请求填写应用密钥"); break;
     case "read_skill": labelText = withValue(t("查看技能"), value("name")); break;
     case "review_job": labelText = t("沉淀技能"); break;
     default: {

@@ -42,6 +42,7 @@ import type { MemoryBootPayload, MemoryTurnContext } from "./memory/types.ts";
 import { buildSystemPrompt, type PromptModel } from "./prompt.ts";
 import { visibleSkills } from "./skills.ts";
 import { activityLabel, thinkingLine } from "./router-activity.ts";
+import { publicCardRecord } from "./cards.ts";
 import { imageContents } from "./jobs.ts";
 import { nowBlock } from "./now.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
@@ -207,7 +208,7 @@ export interface TurnOutcome {
 /** 成功调用这些工具代表把活继续交出去异步执行，本轮收尾不推过渡语。 */
 const DISPATCH_TOOLS = new Set(["start_job", "message_assistant", "message_group", "open_topic", "hand_back", "reply_job"]);
 /** 这些工具在出审批/登录卡并结束本轮时已独立推送专用通知，本轮收尾不再重复推。 */
-const APPROVAL_TOOLS = new Set(["ask_user", "login", "fill_new_password", "request_secret"]);
+const APPROVAL_TOOLS = new Set(["ask_user", "login", "fill_new_password", "request_secret", "install_market_app", "request_app_secrets"]);
 
 interface PendingEvent {
   text: string;
@@ -238,7 +239,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  * 群里给做事、沟通和管理本群规则、定时、技能的工具；页面按助手存，进群要另做。
  */
 const GROUP_TOOL_NAMES = new Set([
-  "read", "bash", "desktop_exec", "desktop_app", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
+  "read", "bash", "desktop_exec", "desktop_app", "edit", "write", "search_history", "search_plugins", "search_market_apps", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app", "install_market_app", "show_app_env", "update_app_env", "request_app_secrets",
   "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "desktop_files", "desktop_screen",
   "desktop_window", "desktop_screenshot", "desktop_action", "desktop_browser_ui",
   "open_topic", "close_topic", "report_back",
@@ -2535,7 +2536,7 @@ export class RouterManager {
     const card: CardRecord = redactDeep({ ...record, version: record.version ?? 1, ...placeFields(place) });
     this.store.saveCard(card);
     const item = await this.addItem(assistantId, { kind: "card", cardId: card.id }, place);
-    this.bus.emit({ type: "card", card });
+    this.bus.emit({ type: "card", card: publicCardRecord(card) });
     const state = this.routers.get(sessionKey(assistantId, place));
     if (cardInteractive(card.card)) {
       pushInteractiveCard(
@@ -2554,7 +2555,7 @@ export class RouterManager {
     const nextVersion = Math.max((existing?.version ?? 0) + 1, record.version ?? 1);
     const safe = redactDeep({ ...record, version: nextVersion });
     this.store.saveCard(safe);
-    this.bus.emit({ type: "card", card: safe });
+    this.bus.emit({ type: "card", card: publicCardRecord(safe) });
   }
 
   /**
@@ -3810,7 +3811,7 @@ export class RouterManager {
       approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => { const job = this.store.job(id); return job ? [job] : []; }),
       drafts: draftIds.size ? this.store.drafts().filter((draft) => draftIds.has(draft.id)) : [],
-      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)) : [],
+      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)).map(publicCardRecord) : [],
       delegations,
       hasMore,
       ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),

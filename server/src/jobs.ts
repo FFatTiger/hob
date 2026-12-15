@@ -29,6 +29,8 @@ import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
+import { expireAppCard, expireAppCardsForJob, isAppCardInFlight, waitInFlightAppCards } from "./app-cards.ts";
+import { searchMarketAppsTool } from "./search-market-apps.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { availableDesktopTools, browserShellEnv, cleanupStalePlaywrightCaches, type DesktopToolSession } from "./desktop-tools.ts";
 import { validateStartJobDesktopConfig, type StartJobDesktopInput } from "./desktop-screen-tools.ts";
@@ -169,6 +171,8 @@ interface WorkerState {
   ask?: (label: string) => void;
   /** 当前阻塞等待的审批卡 id：防止过期/旧审批误唤醒新的等待点 */
   askApprovalId?: string;
+  /** 当前阻塞等待的应用安装/安全配置卡（cardId -> 唤醒回调） */
+  cardWaits?: Map<string, (reply: string) => void>;
   /** 用户叫停了：收尾期间这个 worker 的 report/追问都不再算数 */
   stopped?: boolean;
   /** 正在跑的工具步骤，按 toolCallId 存：输出更新、跑完都按同一个步骤 id 替换 */
@@ -782,7 +786,10 @@ export class JobManager {
     if (job.appPublish && !sediment) customTools.push(registerSubmitAppReleaseTool(this.runtime, job.id));
     if (knowledge.length) customTools.push(searchKnowledgeTool(this.runtime, job.assistantId));
     if (abilities.image) customTools.push(registerImageTool(this.runtime, job.id));
-    if (abilities.exec) customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd));
+    if (abilities.exec) {
+      customTools.push(searchMarketAppsTool(this.runtime, job.assistantId));
+      customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd, job.id));
+    }
     customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers));
     const screenId = await this.resolveWorkerDesktopScreen(job, sediment);
     let workerSession: AgentSession | undefined;
@@ -1266,6 +1273,11 @@ export class JobManager {
         worker.ask = undefined;
         worker.askApprovalId = undefined;
         pendingAsk?.("（任务已结束）");
+        if (worker.cardWaits?.size) {
+          const waits = [...worker.cardWaits.values()];
+          worker.cardWaits.clear();
+          for (const wake of waits) wake("（任务已结束）");
+        }
       }
       this.followUps.delete(jobId);
       this.deliveredLoginOutcomes.delete(jobId);
@@ -1273,8 +1285,11 @@ export class JobManager {
       worker?.scriptRevokes?.forEach((revoke) => revoke());
       // 先失效该任务的非在途待答卡，等待正在执行的审批安全退出后再兜底失效并清理认证器与桌面资源
       this.expireJobApprovals(jobId, { skipInFlight: true });
+      expireAppCardsForJob(this.runtime, jobId, { skipInFlight: true });
       await this.waitInFlightApprovals(jobId);
+      await waitInFlightAppCards(this.runtime, jobId);
       this.expireJobApprovals(jobId);
+      expireAppCardsForJob(this.runtime, jobId);
       await disposePasskeySessionsForJob(this.runtime, jobId);
       await worker?.desktop?.dispose();
       const latestJob = this.store.job(jobId) ?? job;
@@ -1805,12 +1820,18 @@ export class JobManager {
         worker.stopped = true;
       }
       this.expireJobApprovals(jobId, { skipInFlight: true });
+      expireAppCardsForJob(this.runtime, jobId, { skipInFlight: true });
       cancelLoginFlowsForJob(this.runtime, jobId);
       if (worker) {
         const pendingAsk = worker.ask;
         worker.ask = undefined;
         worker.askApprovalId = undefined;
         pendingAsk?.("（任务已停止）");
+        if (worker.cardWaits?.size) {
+          const waits = [...worker.cardWaits.values()];
+          worker.cardWaits.clear();
+          for (const wake of waits) wake("（任务已停止）");
+        }
         // abort 会把正在执行的工具（bash 子进程）一起终止
         await worker.session?.abort().catch(() => undefined);
       }
@@ -2029,6 +2050,60 @@ export class JobManager {
     }
   }
 
+  /** Worker 发起系统安全卡（市场安装/应用环境变量）后挂起等待用户提交或取消；暂停工具超时计费，任务终止自动作废卡片。 */
+  async waitForCard(jobId: string, cardId: string, signal?: AbortSignal): Promise<string> {
+    const worker = this.workers.get(jobId);
+    if (!worker || worker.stopped || this.isStoppingOrEnded(jobId) || signal?.aborted) {
+      if (!isAppCardInFlight(this.runtime, cardId)) {
+        expireAppCard(this.runtime, cardId, t("关联任务已结束，本次确认已失效"));
+      }
+      return !worker ? "（任务未在运行）" : "（任务已停止）";
+    }
+    const resumeTimeout = pauseToolTimeoutForUser(signal);
+    let resolveWait!: (reply: string) => void;
+    const promise = new Promise<string>((resolve) => {
+      resolveWait = (value) => {
+        resumeTimeout();
+        resolve(value);
+      };
+      worker.cardWaits ??= new Map();
+      worker.cardWaits.set(cardId, resolveWait);
+    });
+    this.beginWait(worker);
+    const cancel = () => {
+      const had = worker.cardWaits?.delete(cardId) ?? false;
+      if (!isAppCardInFlight(this.runtime, cardId)) {
+        expireAppCard(this.runtime, cardId, t("关联任务已结束，本次确认已失效"));
+      }
+      if (had) {
+        this.endWait(worker);
+        resolveWait("（确认已中止）");
+      }
+    };
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) {
+      cancel();
+      return promise;
+    }
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await promise;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+      resumeTimeout();
+    }
+  }
+
+  /** 用户在卡片上确认/取消（或卡片失效）后，唤醒挂起中的 Worker。 */
+  resolveCardWait(jobId: string, cardId: string, reply: string): boolean {
+    const worker = this.workers.get(jobId);
+    const waiter = worker?.cardWaits?.get(cardId);
+    if (!worker || !waiter) return false;
+    worker.cardWaits!.delete(cardId);
+    this.endWait(worker);
+    waiter(reply);
+    return true;
+  }
+
   /** Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）；严格核对 approvalId 避免过期审批误唤醒新等待点。 */
   resolveAsk(approval: Approval, answer: string): void {
     if (!approval.jobId) return;
@@ -2167,6 +2242,7 @@ export class JobManager {
         this.store.saveApproval({ ...approval, status: "expired" });
       }
     }
+    expireAppCardsForJob(this.runtime, undefined, { reason: t("Hob 重启，任务中断，本次确认已失效") });
     this.queue = [];
     this.followUps.clear();
     this.deliveredLoginOutcomes.clear();

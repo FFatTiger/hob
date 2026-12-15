@@ -44,6 +44,7 @@ import { appTools } from "./apps-tools.ts";
 import { pushApproval } from "./push.ts";
 import { searchTools } from "./search.ts";
 import { searchPluginsTool } from "./search-plugins.ts";
+import { searchMarketAppsTool } from "./search-market-apps.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { assistantSkillsDir, groupSkillsDir, listSkills } from "./assistant-skills.ts";
 import { bundledPlaywrightSkillDir, generalSkillsDir, hobBuiltinSkillFile, notEditable, skillDirOf, visibleSkills } from "./skills.ts";
@@ -485,6 +486,7 @@ export function buildRouterTools(
     },
     saveSkillTool(runtime, assistantId, place, cwd, undefined, [cwd, ownWorkDir]),
     searchPluginsTool(runtime.plugins, assistantId),
+    searchMarketAppsTool(runtime, assistantId),
     {
       name: "check_job",
       label: "查看任务",

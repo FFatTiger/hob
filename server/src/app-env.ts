@@ -129,7 +129,7 @@ function parseStoredConfigSecret(raw: string): unknown {
   }
 }
 
-function publicFieldView(field: PluginConfigField): AppConfigFieldView {
+export function publicFieldView(field: PluginConfigField): AppConfigFieldView {
   if (!field.sensitive) return { ...field };
   const { default: _omit, ...rest } = field;
   return rest;
@@ -141,7 +141,7 @@ export class AppMissingConfigError extends Error {
   readonly labels: string[];
 
   constructor(missing: string[], labels: string[] = missing) {
-    super(`缺少必填配置项：${missing.join("、")}，请在右侧「环境变量」中补齐后启动。`);
+    super(`缺少必填配置项：${missing.join("、")}，请在「环境变量」中补齐后启动。`);
     this.name = "AppMissingConfigError";
     this.missing = [...missing];
     this.labels = [...labels];
@@ -410,6 +410,7 @@ export function computeAppConfigUpdate(
   home: string,
   rec: AppEnvRecord,
   req: AppConfigUpdateRequest,
+  options?: { allowMissingRequired?: boolean },
 ): {
   nextConfig: Record<string, PluginConfigValue>;
   nextEnv: Record<string, string>;
@@ -458,7 +459,7 @@ export function computeAppConfigUpdate(
     }
 
     const missing = validatePluginValues(schema, merged);
-    if (missing.length > 0) {
+    if (!options?.allowMissingRequired && missing.length > 0) {
       const labels = missing.map((key) => schema[key]?.title ?? key);
       throw new AppMissingConfigError(missing, labels);
     }

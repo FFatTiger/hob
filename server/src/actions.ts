@@ -16,7 +16,8 @@ import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
-import { MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, type PluginCardSettlement } from "./cards.ts";
+import { MAX_APP_CARD_ACTION_BODY_BYTES, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, publicCardRecord, type PluginCardSettlement } from "./cards.ts";
+import { answerAppEnvCard, answerAppInstallCard } from "./app-cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
 import {
   applyBrowserPermissions,
@@ -381,13 +382,6 @@ function versionsOnlyFromSameClient(runtime: HobRuntime, cardId: string, fromVer
   return true;
 }
 
-function publicCardRecord(record: CardRecord): CardRecord {
-  if (!record.pendingDelivery) return record;
-  const copy = { ...record };
-  delete copy.pendingDelivery;
-  return copy;
-}
-
 async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: CardActionRequest): Promise<ActionResult> {
   const plugin = record.plugin;
   if (!plugin || record.owner.type !== "plugin") return { status: 400, body: { error: "插件卡片没有可用的回调工具" } };
@@ -634,7 +628,7 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
   const { store, bus } = runtime;
   const record = store.card(cardId);
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
-  if (record.owner.type !== "assistant" || record.secret) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
+  if (record.owner.type !== "assistant" || record.secret || record.appInstall || record.appEnv) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
   if (!input || !recordObject(input.values)) return { status: 400, body: { error: "卡片字段值无效" } };
   if (jsonByteLength(input) > MAX_CARD_VALUES_BODY_BYTES) {
@@ -734,8 +728,10 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作", card: publicCardRecord(record) } };
   if (!input || !recordObject(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
-  if (jsonByteLength(input) > MAX_CARD_ACTION_BODY_BYTES) {
-    return { status: 413, body: { error: `卡片操作请求不能超过 ${MAX_CARD_ACTION_BODY_BYTES} 字节` } };
+  const isAppCard = Boolean(record.appInstall || record.appEnv);
+  const maxBodyBytes = isAppCard ? MAX_APP_CARD_ACTION_BODY_BYTES : MAX_CARD_ACTION_BODY_BYTES;
+  if (jsonByteLength(input) > maxBodyBytes) {
+    return { status: 413, body: { error: `卡片操作请求不能超过 ${maxBodyBytes} 字节` } };
   }
   if (input.form_value !== undefined && !recordObject(input.form_value)) return { status: 400, body: { error: "卡片字段值无效" } };
   if (input.action_id !== undefined && typeof input.action_id !== "string") return { status: 400, body: { error: "卡片动作标识无效" } };
@@ -745,6 +741,8 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   if (record.owner.type === "plugin") return answerPluginCard(runtime, record, input);
   if (record.owner.type !== "assistant") return { status: 400, body: { error: "卡片主人无效" } };
   if (record.secret) return answerSecretCard(runtime, record, input);
+  if (record.appInstall) return answerAppInstallCard(runtime, record, input);
+  if (record.appEnv) return answerAppEnvCard(runtime, record, input);
   if (input.version !== undefined) {
     const currentVersion = record.version ?? 0;
     const clientId = typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined;

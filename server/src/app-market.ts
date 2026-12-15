@@ -1,10 +1,10 @@
 // 市场应用的安装、更新、回滚与更新检查（票 365）。
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { join, posix } from "node:path";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import type { AppSourceRef, AppSummary, AppUpdate } from "../../shared/types.ts";
+import type { AppInstallSnapshot, AppSourceRef, AppSummary, AppUpdate, Place } from "../../shared/types.ts";
 import {
   AppMissingConfigError,
   appConfigSecretKey,
@@ -213,7 +213,7 @@ function runSetupCommand(
   });
 }
 
-async function verifyStarted(runtime: HobRuntime, rec: AppRecord, child: ChildProcess | undefined): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function verifyStarted(runtime: HobRuntime, rec: AppRecord, child: ChildProcess | undefined): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!child) return { ok: true };
   if (rec.web) {
     const up = await runtime.apps.waitReady(rec.id, child);
@@ -244,20 +244,104 @@ async function verifyStarted(runtime: HobRuntime, rec: AppRecord, child: ChildPr
   });
 }
 
-function checkMinHobVersion(manifest: AppManifest): void {
+export function checkMinHobVersion(manifest: AppManifest): void {
   if (manifest.minHobVersion && newerPluginVersion(manifest.minHobVersion, currentHobVersion())) {
     throw new Error(`这个应用需要 Hob ${manifest.minHobVersion} 或更高版本（当前是 ${currentHobVersion()}）`);
   }
 }
 
-function resolveCatalogEntry(sources: PluginSources, appId: string, sourceId?: string): { entry: SourceAppEntry; manifest: AppManifest } {
+export function resolveCatalogEntry(sources: PluginSources, appId: string, sourceId?: string): { entry: SourceAppEntry; manifest: AppManifest } {
   const matches = sources.appCatalog().filter((item) => item.id === appId && (!sourceId || item.source === sourceId));
   if (!matches.length) throw new Error(`市场里没有找到应用：${appId}`);
+  if (!sourceId && matches.length > 1) {
+    const candidates = matches.map((m) => `「${m.sourceName}」（${m.source}）`).join("、");
+    throw new Error(`多个市场来源都包含应用「${appId}」：${candidates}，请指定 source。`);
+  }
   const entry = matches[0]!;
   if (entry.error) throw new Error(`应用「${appId}」清单有问题：${entry.error}`);
   const raw = JSON.parse(readFileSync(join(entry.path, "app.json"), "utf8")) as unknown;
   const manifest = parseAppManifest(raw, entry.path);
   return { entry, manifest };
+}
+
+const SNAPSHOT_MAX_FILE_BYTES = 1024 * 1024;
+const SNAPSHOT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+
+function stableJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableJsonValue);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) out[key] = stableJsonValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** 计算市场应用源码目录与清单的不可变防 TOCTOU 快照。遇符号链接或超限直接拒绝。 */
+export function computeAppDirSnapshot(
+  entry: Pick<SourceAppEntry, "path" | "source">,
+  sourceUrl: string,
+  manifest: AppManifest,
+): AppInstallSnapshot {
+  const rootStat = lstatSync(entry.path);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("市场应用源码目录无效或包含符号链接");
+  }
+  const files: Array<{ relPath: string; size: number; sha256: string }> = [];
+  let totalBytes = 0;
+
+  const walk = (absDir: string, relDir: string): void => {
+    const entries = readdirSync(absDir).sort();
+    for (const name of entries) {
+      const abs = join(absDir, name);
+      const rel = relDir ? posix.join(relDir, name) : name;
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        throw new Error(`市场应用目录包含不允许的符号链接：${rel}`);
+      }
+      if (st.isDirectory()) {
+        walk(abs, rel);
+      } else if (st.isFile()) {
+        if (st.size > SNAPSHOT_MAX_FILE_BYTES) {
+          throw new Error(`市场应用文件超过 1 MB：${rel}`);
+        }
+        totalBytes += st.size;
+        if (totalBytes > SNAPSHOT_MAX_TOTAL_BYTES) {
+          throw new Error("市场应用目录总大小超过 20 MB");
+        }
+        const buf = readFileSync(abs);
+        const fileSha = createHash("sha256").update(buf).digest("hex");
+        files.push({ relPath: rel, size: buf.length, sha256: fileSha });
+      }
+    }
+  };
+
+  walk(entry.path, "");
+  files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+
+  const treeHash = createHash("sha256");
+  for (const file of files) {
+    treeHash.update(`${file.relPath}\0${file.size}\0${file.sha256}\n`);
+  }
+  const configDigest = createHash("sha256")
+    .update(JSON.stringify(stableJsonValue(manifest.config ?? {})))
+    .digest("hex");
+
+  return {
+    sourceId: entry.source,
+    sourceUrl,
+    appId: manifest.id,
+    version: manifest.version,
+    ...(manifest.run !== undefined ? { run: manifest.run } : {}),
+    ...(manifest.setup !== undefined ? { setup: manifest.setup } : {}),
+    web: manifest.web,
+    autostart: manifest.autostart,
+    configDigest,
+    treeSha256: treeHash.digest("hex"),
+  };
 }
 
 export interface InstallMarketAppOptions {
@@ -266,6 +350,7 @@ export interface InstallMarketAppOptions {
   assistantId: string;
   values?: Record<string, unknown>;
   start?: boolean;
+  place?: Place;
 }
 
 /** 从市场安装一个应用到指定助手下。 */
@@ -311,6 +396,7 @@ export async function installMarketApp(
     name: manifest.name,
     summary: manifest.description,
     assistantId: assistant.id,
+    ...(options.place?.groupId || options.place?.topicId ? { place: options.place } : {}),
     dir: codeDir,
     ...(manifest.run ? { command: manifest.run } : {}),
     web: manifest.web,
@@ -562,7 +648,7 @@ export async function rollbackMarketApp(runtime: HobRuntime, id: string): Promis
         rec.running = false;
         rec.status = "stopped";
         rec.since = new Date().toISOString();
-        runtime.apps.pushLog(rec, `已回退到 ${manifest.version}，但缺少该版本必填配置项（${error.missing.join("、")}），请在右侧「环境变量」中补齐后启动。`, true);
+        runtime.apps.pushLog(rec, `已回退到 ${manifest.version}，但缺少该版本必填配置项（${error.missing.join("、")}），请在「环境变量」中补齐后启动。`, true);
         runtime.apps.save(rec);
       } else {
         throw error;

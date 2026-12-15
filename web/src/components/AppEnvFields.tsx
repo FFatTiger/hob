@@ -96,6 +96,8 @@ export interface AppConfigFieldInputProps {
   configured?: boolean;
   clearing?: boolean;
   onToggleClear?: () => void;
+  clearActionLabel?: { clear: string; undo: string; pending: string };
+  extraNote?: string;
   error?: string;
   mode: "install" | "edit";
   disabled?: boolean;
@@ -109,6 +111,8 @@ export function AppConfigFieldInput({
   configured = false,
   clearing = false,
   onToggleClear,
+  clearActionLabel,
+  extraNote,
   error,
   mode,
   disabled = false,
@@ -116,16 +120,19 @@ export function AppConfigFieldInput({
 }: AppConfigFieldInputProps) {
   const title = field.title?.trim() || envKey;
   const showSeparateKey = Boolean(field.title?.trim() && field.title.trim() !== envKey);
+  const clearText = clearActionLabel?.clear ?? t("清空");
+  const undoText = clearActionLabel?.undo ?? t("取消清空");
+  const pendingText = clearActionLabel?.pending ?? t("保存后清空");
 
   const secretMeta = field.sensitive ? (
     <span className="app-env-field-meta">
       {mode === "edit" && configured ? (
         clearing ? (
           <>
-            <span className="app-env-secret-tag clearing">{t("保存后清空")}</span>
+            <span className="app-env-secret-tag clearing">{pendingText}</span>
             {onToggleClear ? (
               <button type="button" className="app-env-text-btn" disabled={disabled} onClick={onToggleClear}>
-                {t("取消清空")}
+                {undoText}
               </button>
             ) : null}
           </>
@@ -137,7 +144,7 @@ export function AppConfigFieldInput({
             </span>
             {onToggleClear ? (
               <button type="button" className="app-env-text-btn" disabled={disabled} onClick={onToggleClear}>
-                {t("清空")}
+                {clearText}
               </button>
             ) : null}
           </>
@@ -251,9 +258,10 @@ export function AppConfigFieldInput({
     return (
       <div className="app-env-field">
         {labelHead}
-        <FileField configured={Boolean(configured && !clearing)} onChange={(text) => onChange(text)} />
+        <FileField configured={Boolean(configured && !clearing)} disabled={disabled} onChange={(text) => onChange(text)} />
         {error ? <div className="app-env-field-err" role="alert">{error}</div> : null}
         {field.description ? <div className="app-env-desc">{field.description}</div> : null}
+        {extraNote ? <div className="app-env-desc">{extraNote}</div> : null}
       </div>
     );
   }
@@ -317,6 +325,7 @@ export function AppConfigFieldInput({
       />
       {error ? <div className="app-env-field-err" role="alert">{error}</div> : null}
       {field.description ? <div className="app-env-desc">{field.description}</div> : null}
+      {extraNote ? <div className="app-env-desc">{extraNote}</div> : null}
     </label>
   );
 }

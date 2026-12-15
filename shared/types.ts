@@ -9,6 +9,13 @@ import type { AppIconPresetName, AppIconTint } from "./app-icons.ts";
 import type { Face } from "./faces.ts";
 export type { Face };
 export type {
+  AppCardOutcome,
+  AppEnvCardField,
+  AppEnvCardSpec,
+  AppEnvFrozenField,
+  AppInstallCardSpec,
+  AppInstallFrozenField,
+  AppInstallSnapshot,
   Card,
   CardActionDescriptor,
   CardActionRequest,

@@ -143,7 +143,7 @@ export function demoApps(at: When, ago: Ago, scene = "", L: Say = (zh) => zh): A
     // 首页改版对照场景：第 2 页补一个长名应用，一并验齐无地址、无访问、有访问与长标题对齐
     ...(scene === "home-idle-day" ? [{ id: "weekly-reading-digest", name: L("每周阅读与书摘整理清单", "Weekly reading & highlights digest"), summary: L("汇总每周新存的书摘与链接，方便周末集中回看。", "Collects weekly highlights and saved links for weekend review."), assistantId: "page", status: "running", since: at(3, 18, 0), autostart: true, web: { access: "private" }, url: `${MOCK_APPS_BASE}/weekly-reading-digest/`, visitsToday: 6, icon: { kind: "preset", name: "reading", color: "purple" } } as AppSummary] : []),
     // 环境变量配置演示场景：健康市场应用 + 缺必填停机应用 + 更新新增必填应用（配合 daka 本地自制应用覆盖全矩阵）
-    ...(scene === "app-env-demo" ? [
+    ...(scene === "app-env-demo" || scene === "app-market-env-cards" || scene === "app-market-env-cards-dark" ? [
       {
         id: "uptime-watch",
         name: L("站点巡检", "Uptime Watch"),
@@ -202,7 +202,7 @@ export function demoAppConfigs(scene = "", L: Say = (zh) => zh): Record<string, 
       ],
     },
   };
-  if (scene === "app-env-demo") {
+  if (scene === "app-env-demo" || scene === "app-market-env-cards" || scene === "app-market-env-cards-dark") {
     base["uptime-watch"] = {
       appId: "uptime-watch",
       fields: [
@@ -414,7 +414,7 @@ export function demoAppLog(id: string, at: When, ago: Ago, L: Say = (zh) => zh):
       { at: ago(3), text: "sync ok: project=core-services (24 series)" },
     ],
     "alert-relay": [
-      { at: ago(18), text: "暂未自动启动：缺少必填配置项（API_TOKEN、WEBHOOK_URL），请在应用页右侧「环境变量」中补齐后启动。", err: true },
+      { at: ago(18), text: "暂未自动启动：缺少必填配置项（API_TOKEN、WEBHOOK_URL），请在应用页「环境变量」中补齐后启动。", err: true },
     ],
   };
   return lines[id] ?? [];

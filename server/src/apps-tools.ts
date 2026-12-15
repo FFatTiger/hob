@@ -6,7 +6,8 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, AppAccess } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
-import { AppMissingConfigError, missingAppConfig } from "./app-env.ts";
+import { installMarketAppTool, requestAppSecretsTool, showAppEnvTool, updateAppEnvTool } from "./app-cards.ts";
+import { AppMissingConfigError } from "./app-env.ts";
 import { iconFromArg } from "./app-icon.ts";
 import { assistantFilesDir, assistantWorkDir } from "./config.ts";
 import { boundKnowledge } from "./knowledge-tools.ts";
@@ -79,7 +80,13 @@ function appDir(raw: string, home: string, cwd: string, existing?: AppRecord, as
   return validateWorkspaceCwd(raw, home, { allowRelative: true, base: cwd });
 }
 
-export function appTools(runtime: HobRuntime, assistantId: string, place: Place | undefined, cwd: string): ToolDefinition<any, any>[] {
+export function appTools(
+  runtime: HobRuntime,
+  assistantId: string,
+  place: Place | undefined,
+  cwd: string,
+  jobId?: string,
+): ToolDefinition<any, any>[] {
   const { router, apps } = runtime;
   const canManage = (rec: AppRecord) => runtime.apps.manageable(assistantId).some((item) => item.id === rec.id);
   const owned = (given: unknown): AppRecord => {
@@ -173,7 +180,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
           child = await apps.run(rec);
         } catch (error) {
           if (error instanceof AppMissingConfigError) {
-            return fail(`应用「${rec.name}」（${rec.id}）已登记但暂未启动，缺少 app.json 必填配置项（${error.missing.join("、")}）。请引导用户在应用页右侧「环境变量」中补齐后启动，不要让用户在对话中发送密钥。`);
+            return fail(`应用「${rec.name}」（${rec.id}）已登记但暂未启动，缺少 app.json 必填配置项（${error.missing.join("、")}）。非敏感项可用 update_app_env 填写，敏感项请用 request_app_secrets 发起安全配置卡，或请用户在应用页「环境变量」中补齐后启动，不要让用户在对话中发送密钥。`);
           }
           throw error;
         }
@@ -239,13 +246,33 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         const runningFor = rec.status === "running" ? `这次运行了 ${Math.max(0, Math.round((Date.now() - Date.parse(rec.since)) / 60_000))} 分钟` : `${STATUS_TEXT[rec.status]}（${rec.since}）`;
         const out = apps.logs(rec.id).slice(-50).map((line) => line.text).join("\n");
         const sourceLine = rec.source ? [`来源：${rec.source.sourceName ?? rec.source.sourceId}（${rec.source.appId}）· 版本 ${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}`] : [];
-        const { missing } = missingAppConfig(runtime.home, rec);
-        const missingLine = missing.length ? [`缺少必填配置：${missing.join("、")}（需用户在应用页右侧「环境变量」填写）`] : [];
+        const envView = apps.configView(rec);
+        const envParts: string[] = [];
+        if (envView.schemaError) {
+          envParts.push(`app.json 配置解析有误（${envView.schemaError}）`);
+        } else if (envView.fields.length) {
+          const sensitiveSet = envView.fields.filter((f) => f.sensitive && f.configured).length;
+          const details: string[] = [];
+          if (sensitiveSet > 0) details.push(`${sensitiveSet} 项敏感已设置`);
+          if (envView.missing.length > 0) details.push(`缺必填 ${envView.missing.length} 项：${envView.missing.join("、")}`);
+          envParts.push(`应用配置 ${envView.fields.length} 项${details.length ? `（${details.join("，")}）` : ""}`);
+        }
+        if (envView.customEnv.length) {
+          const customSecret = envView.customEnv.filter((c) => c.sensitive).length;
+          envParts.push(`自定义 ${envView.customEnv.length} 项${customSecret ? `（含 ${customSecret} 项敏感）` : ""}`);
+        }
+        const envLine = envParts.length
+          ? [`环境变量：${envParts.join("，")}；详情用 show_app_env`]
+          : ["环境变量：未设置（详情或排查用 show_app_env）"];
+        const missingLine = envView.missing.length
+          ? [`缺少必填配置：${envView.missing.join("、")}（非敏感项用 update_app_env，敏感项用 request_app_secrets，或在应用页「环境变量」补齐）`]
+          : [];
         return ok([
           `${rec.name}（${rec.id}）：${rec.summary}`,
           `状态：${STATUS_TEXT[rec.status]}，${runningFor}`,
           `数据：${statsText(rec, stats, runtime.settings.settings.general.timezone)}`,
           ...sourceLine,
+          ...envLine,
           ...missingLine,
           `目录：${rec.dir}`,
           `启动命令：${rec.command ?? "（静态网页，直接提供目录里的文件）"}`,
@@ -289,7 +316,17 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
     },
   };
 
-  return [startApp, stopApp, showApp, setIconTool, deleteApp].map((tool) => tool as unknown as ToolDefinition<any, any>);
+  return [
+    startApp,
+    stopApp,
+    showApp,
+    setIconTool,
+    deleteApp,
+    installMarketAppTool(runtime, assistantId, place, jobId),
+    showAppEnvTool(runtime, assistantId),
+    updateAppEnvTool(runtime, assistantId),
+    requestAppSecretsTool(runtime, assistantId, place, jobId),
+  ].map((tool) => tool as unknown as ToolDefinition<any, any>);
 }
 
 /**
@@ -335,6 +372,24 @@ async function askAccess(runtime: HobRuntime, rec: AppRecord, assistantId: strin
   runtime.bus.emit({ type: "approval", approval });
 }
 
+/** 严禁暴露给应用进程内 tools.* / HOB_TOOLS_URL 的管理、搜索、配置与发卡工具集合（纵深防线）。 */
+export const FORBIDDEN_APP_SCRIPT_TOOLS = new Set([
+  "search_market_apps",
+  "install_market_app",
+  "show_app_env",
+  "update_app_env",
+  "request_app_secrets",
+  "start_app",
+  "stop_app",
+  "show_app",
+  "set_app_icon",
+  "delete_app",
+  "search_plugins",
+  "show_settings",
+  "update_settings",
+  "request_secret",
+]);
+
 /**
  * 应用里 tools.xxx() 能调的工具：和定时检查脚本一样的一批（助手能用的），加上 $notify 和 $handoff。
  * 应用停掉或删掉，令牌作废（AppHost 负责）。
@@ -356,5 +411,7 @@ export async function appScriptTools(runtime: HobRuntime, app: AppRecord): Promi
       return ok("已收到");
     },
   }) as unknown as ScriptTool;
-  return [...scriptToolList(builtin, knowledge, plugins, commands), relay("$notify", false), relay("$handoff", true)];
+  const allowed = scriptToolList(builtin, knowledge, plugins, commands)
+    .filter((tool) => !FORBIDDEN_APP_SCRIPT_TOOLS.has(tool.name));
+  return [...allowed, relay("$notify", false), relay("$handoff", true)];
 }

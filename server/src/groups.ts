@@ -38,6 +38,7 @@ import type { EventText, NewItem, TurnOutcome } from "./router.ts";
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { CWD_IMMUTABLE, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, topicCwdLockedByGroup, validateWorkspaceCwd } from "./workspace.ts";
+import { groupNodeOf, lockedByParent, resolveCwd } from "./ownership.ts";
 
 /** 一条用户消息引出的助手回合上限：挡来回 @ 的死循环，不是限制正常协作。 */
 export const MAX_WAVE_TURNS = 20;
@@ -366,9 +367,10 @@ export class GroupManager {
     const group = this.group(gid);
     if (group.parentId) throw new Error("话题挂在群下面：话题里不能再创建话题。");
     const normalizedCwd = normalizeWorkspaceCwdInput(options?.cwd);
+    const cwdLocker = lockedByParent({ kind: "group", groupId: gid }, "cwd", this.store);
     let cwd: string | undefined;
-    if (group.cwd) {
-      if (normalizedCwd) throw new Error(topicCwdLockedByGroup(group.cwd));
+    if (cwdLocker) {
+      if (normalizedCwd) throw new Error(topicCwdLockedByGroup(resolveCwd(cwdLocker, this.store).value!));
     } else if (normalizedCwd) {
       cwd = validateWorkspaceCwd(normalizedCwd, this.runtime.home);
     }
@@ -583,7 +585,7 @@ export class GroupManager {
   /** 话题不再依赖工作方式字段。旧群文件里的 workflow 由存储层原样保留。 */
   update(gid: string, patch: UpdateGroupInput): Group {
     const group = this.group(gid);
-    const currentCwd = group.parentId ? (this.store.group(group.parentId)?.cwd ?? group.cwd) : group.cwd;
+    const currentCwd = resolveCwd(groupNodeOf(group), this.store).value;
     if (isWorkspaceCwdChanged(patch.cwd, currentCwd)) throw new Error(CWD_IMMUTABLE);
     if (group.parentId) {
       return this.updateTopic(group, patch);
@@ -696,7 +698,7 @@ export class GroupManager {
 
   /** 话题只能改名、回应方式、覆盖层模型和置顶：成员、群主、负责什么跟着所属的群。 */
   private updateTopic(topic: Group, patch: UpdateGroupInput): Group {
-    const currentCwd = (topic.parentId ? this.store.group(topic.parentId)?.cwd : undefined) ?? topic.cwd;
+    const currentCwd = resolveCwd(groupNodeOf(topic), this.store).value;
     if (isWorkspaceCwdChanged(patch.cwd, currentCwd)) throw new Error(CWD_IMMUTABLE);
     if (patch.members !== undefined || patch.ownerId !== undefined || patch.purpose !== undefined) {
       throw new Error("话题的成员、群主与职责随所属的群，请在群设置中修改。");
@@ -1083,7 +1085,7 @@ export class GroupManager {
     if (!user || !reply) return;
     const group = this.store.group(gid);
     const sessionId = group?.parentId ? `hob:gtopic:${group.parentId}:${group.id}` : `hob:group:${gid}`;
-    const boundCwd = (group?.parentId ? this.store.group(group.parentId)?.cwd : undefined) ?? group?.cwd;
+    const boundCwd = group ? resolveCwd(groupNodeOf(group), this.store).value : undefined;
     void this.runtime.memory.onTurnEnd(
       {
         sessionId,

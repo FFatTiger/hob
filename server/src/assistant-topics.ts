@@ -13,6 +13,7 @@ import type { Store } from "./store.ts";
 import { clearTodos, readTodos } from "./todos.ts";
 import { hiddenRules as topicHiddenRules, patchOverrides } from "./topic-config.ts";
 import { textOfContent } from "./transcript.ts";
+import { lockedByParent, resolveCwd } from "./ownership.ts";
 import { CWD_IMMUTABLE, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant, validateWorkspaceCwd } from "./workspace.ts";
 
 export const MAX_ASSISTANT_TOPIC_TITLE = 40;
@@ -158,8 +159,9 @@ export class AssistantTopicManager {
     let cwd: string | undefined;
     try {
       const normalizedCwd = normalizeWorkspaceCwdInput(input.cwd);
-      if (!assistant.primary && assistant.cwd) {
-        if (normalizedCwd) throw new TopicError(topicCwdLockedByAssistant(assistant.cwd), 400);
+      const cwdLocker = lockedByParent({ kind: "assistant", assistantId: aid }, "cwd", this.store);
+      if (cwdLocker) {
+        if (normalizedCwd) throw new TopicError(topicCwdLockedByAssistant(resolveCwd(cwdLocker, this.store).value!), 400);
       } else if (normalizedCwd) {
         cwd = validateWorkspaceCwd(normalizedCwd, this.runtime.home);
       }
@@ -342,7 +344,7 @@ export class AssistantTopicManager {
       throw new TopicError("模型设置无效", 400);
     }
     const input = body as Record<string, unknown>;
-    const currentCwd = (!assistant.primary ? assistant.cwd : undefined) ?? topic.cwd;
+    const currentCwd = resolveCwd({ kind: "assistantTopic", assistantId: aid, topicId: tid }, this.store).value;
     if (isWorkspaceCwdChanged(input.cwd, currentCwd)) throw new TopicError(CWD_IMMUTABLE, 400);
     if (input.models !== undefined) {
       if (!input.models || typeof input.models !== "object" || Array.isArray(input.models)) {

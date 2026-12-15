@@ -83,6 +83,7 @@ import { imageConfigured, imageKey } from "./image.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { embeddingKey } from "./embedding.ts";
 import { groupDefaultModelPick, groupModelPick } from "./models.ts";
+import { groupNodeOf, resolveCwd } from "./ownership.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { verifyPassword } from "./password.ts";
 import { forwardedPrefix, requestOrigin } from "./apps.ts";
@@ -2405,9 +2406,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const tid = c.req.param("tid");
     const body = (await c.req.json().catch(() => ({}))) as { title?: unknown; cwd?: unknown };
     try {
-      const assistant = runtime.assistantTopics.requireAssistant(id);
-      const topic = runtime.assistantTopics.requireTopic(id, tid);
-      const currentCwd = (!assistant.primary ? assistant.cwd : undefined) ?? topic.cwd;
+      runtime.assistantTopics.requireAssistant(id);
+      runtime.assistantTopics.requireTopic(id, tid);
+      const currentCwd = resolveCwd({ kind: "assistantTopic", assistantId: id, topicId: tid }, store).value;
       if (isWorkspaceCwdChanged(body.cwd, currentCwd)) return c.json({ error: CWD_IMMUTABLE }, 400);
       return c.json(runtime.assistantTopics.rename(id, tid, body.title));
     } catch (error) {
@@ -2722,7 +2723,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const group = store.group(id);
     if (!group) return c.json({ error: "群不存在" }, 404);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const currentCwd = group.parentId ? (store.group(group.parentId)?.cwd ?? group.cwd) : group.cwd;
+    const currentCwd = resolveCwd(groupNodeOf(group), store).value;
     if (isWorkspaceCwdChanged(body.cwd, currentCwd)) {
       return c.json({ error: CWD_IMMUTABLE }, 400);
     }

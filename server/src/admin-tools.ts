@@ -19,6 +19,7 @@ import { listAssistantSkills } from "./assistant-skills.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId } from "./place.ts";
+import { groupNodeOf, resolveCwd } from "./ownership.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { Store } from "./store.ts";
 import { clampDuty } from "./text.ts";
@@ -678,7 +679,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         const topic = store.group(topicId);
         if (!topic) return fail(`没有这个话题：${topicId}`);
         const host = topic.parentId ?? topic.id;
-        const currentCwd = store.group(host)?.cwd ?? topic.cwd;
+        const currentCwd = resolveCwd(groupNodeOf(topic), store).value;
         if (isWorkspaceCwdChanged(params.cwd, currentCwd)) return fail(CWD_IMMUTABLE);
         // 在别的对话里说：带上群名，读的人才知道是哪个群的话题
         const hostName = store.group(host)?.name ?? host;

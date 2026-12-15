@@ -22,7 +22,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 ## 进程和底座
 
 - 单个 Node 22 进程：`server/`（Hono + WebSocket 实时事件，连不上时退回 SSE）+ `web/`（Vite + React，构建后由 server 静态托管）。入口是 `server/src/boot.ts`，用 tsx 直接跑 TypeScript（`node --import tsx`）。tsx 的 esbuild 开着 keepNames，会给带名字的函数塞一个 `__name(...)` 调用；送进网页里执行的回调是按源码序列化的，页面里没有 `__name`。所以 Hob 的 `evaluate`、`evaluateAll` 一律包一层 `desktop-tools.ts` 的 `pageFunction`，它在源码外面补上 `__name`；`server/test/page-function-tsx.test.ts` 用 tsx 和真 Chrome 实跑核对，并检查 `server/src` 里每个 `evaluate` 都包了这一层。
-- 底座是 pi SDK `@earendil-works/pi-coding-agent@1.7.0`（引擎），在进程内 `createAgentSession`。界面、提示词、错误信息里不出现 pi：用户不需要知道它。
+- 底座是 pi SDK `@earendil-works/pi-coding-agent@1.10.0`（引擎），在进程内 `createAgentSession`。界面、提示词、错误信息里不出现 pi：用户不需要知道它。
   - 服务商和凭据全归 Hob 自己管：引擎目录是 `HOB_HOME/system/engine`（`authPath` 在这里，模型配置 `modelsPath` 是 `HOB_HOME/system/engine/models.json`），不读不写任何别的工具的配置。
   - Hob 为每个 Router 和 Worker 会话显式设置 `cacheWarming: "streaming"`。1.5.1 的默认值改为 `idle`，只对模型声明了 prompt cache 生命周期且预计节省达到阈值的请求生效；Hob 同时维护许多可独立空闲的会话，idle 会在两轮之间额外发刷新请求，因此保留升级前只在活动运行期间预热的行为。
   - 启动时和每次服务商变动，把设置里的服务商套进引擎：内置服务商 `setRuntimeApiKey` / `removeRuntimeApiKey`，兼容接口 `registerProvider` / `unregisterProvider`。

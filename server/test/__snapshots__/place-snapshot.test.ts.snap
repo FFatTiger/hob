@@ -116,6 +116,10 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 改配置、改数据前先留好退路（备份或记下原值）；改完用实际效果验证，不只看命令返回。
 - 凭据（密码、密钥、令牌、Cookie）只在用的时候读取，不回显，不写进文件和报告，也不存起来。
 
+<model>
+You are powered by the model faux-1 (provider: hob-faux).
+</model>
+
 <cwd>
 <HOB_HOME>/assistants/ops/work
 </cwd>",
@@ -280,6 +284,10 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 ## 这个群的话题
 - 「排查网关超时」（<TOPIC_ID>）· 进行中
 用户提的事和以前的话题有关，先用 show_group 看那个话题里当时怎么说的。
+
+<model>
+You are powered by the model faux-1 (provider: hob-faux).
+</model>
 
 <cwd>
 <HOB_HOME>/assistants/hob/work
@@ -466,6 +474,10 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 敏捷团队（<OTHER_GROUP_ID>）：职责：软件开发：需求、方案、开发、测试和发布；群主 产品负责人；成员 产品负责人、架构师、开发、测试、发布
 - 运维协同群（<GROUP_ID>）：职责：处理部署与故障排查；群主 Hob；成员 Hob、运维
 一件事要几个助手接力，又有管这类事的群，用 message_group 交给那个群：群里会创建一个话题，群主接手，按群里的分工安排成员，有了结论会回到你这里，这期间同一件事你这边不再另行分派。群里记着分工和本群的技能，成员在同一个话题里交接，彼此可以查看做到哪儿；一个个转给成员，这些都用不上。
+
+<model>
+You are powered by the model faux-1 (provider: hob-faux).
+</model>
 
 <cwd>
 <HOB_HOME>/assistants/hob/work
@@ -658,6 +670,10 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 运维协同群（<GROUP_ID>）：职责：处理部署与故障排查；群主 Hob；成员 Hob、运维
 一件事要几个助手接力，又有管这类事的群，用 message_group 交给那个群：群里会创建一个话题，群主接手，按群里的分工安排成员，有了结论会回到你这里，这期间同一件事你这边不再另行分派。群里记着分工和本群的技能，成员在同一个话题里交接，彼此可以查看做到哪儿；一个个转给成员，这些都用不上。
 
+<model>
+You are powered by the model faux-1 (provider: hob-faux).
+</model>
+
 <cwd>
 <HOB_HOME>/assistants/ops/work
 </cwd>",
@@ -832,6 +848,10 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 改配置、改数据前先留好退路（备份或记下原值）；改完用实际效果验证，不只看命令返回。
 - 凭据（密码、密钥、令牌、Cookie）只在用的时候读取，不回显，不写进文件和报告，也不存起来。
 
+<model>
+You are powered by the model faux-1 (provider: hob-faux).
+</model>
+
 <cwd>
 <HOB_HOME>/assistants/ops/work
 </cwd>",
@@ -996,6 +1016,10 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 过去的记录是线索不是现状：动手前先核实实际状态。
 - 改配置、改数据前先留好退路（备份或记下原值）；改完用实际效果验证，不只看命令返回。
 - 凭据（密码、密钥、令牌、Cookie）只在用的时候读取，不回显，不写进文件和报告，也不存起来。
+
+<model>
+You are powered by the model faux-1 (provider: hob-faux).
+</model>
 
 <cwd>
 <HOB_HOME>/assistants/hob/work

@@ -4,9 +4,9 @@
 // 模块标题在卡片外面，内容放在和手机首页同一套的浅灰分组卡片里（HomeBits 和 styles.css 的 .hs-*）。
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type FocusEvent, type ReactNode, type RefObject } from "react";
 import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
-import type { AppSummary, Approval, Job } from "../../../shared/types.ts";
+import type { AppSummary, Approval, AssistantSummary, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
-import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type HomeColumn, type HomeFeed, type HomeLayout, type HomeModuleId, type HomeUpcoming } from "../home.ts";
+import { addModule, hiddenModules, homeFeed, idleSlotPosition, moveModule, removeModule, type HomeColumn, type HomeFeed, type HomeLayout, type HomeModuleId, type HomeResumeItem, type HomeStarter, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { appUrl } from "../base-url.ts";
 import { prefersReducedMotion } from "../motion.ts";
@@ -18,7 +18,7 @@ import { AppShot } from "./Apps.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
-import { AskCard, HomeSec, LiveRow } from "./HomeBits.tsx";
+import { AskCard, HomeSec, LiveRow, ResumeSection, StarterSection } from "./HomeBits.tsx";
 import { Masonry } from "./Masonry.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 
@@ -415,6 +415,7 @@ export function Apps({ apps }: { apps: AppSummary[] }) {
 
 type BoardSource = {
   assistants: State["assistants"];
+  assistantTopics: State["assistantTopics"];
   groups: State["groups"];
   jobs: State["jobs"];
   approvals: State["approvals"];
@@ -425,6 +426,7 @@ type BoardSource = {
 };
 const NOOP_BOARD: BoardSource = {
   assistants: [],
+  assistantTopics: [],
   groups: [],
   jobs: {},
   approvals: {},
@@ -436,6 +438,7 @@ const NOOP_BOARD: BoardSource = {
 const pickNoopBoard = (): BoardSource => NOOP_BOARD;
 const pickBoardSource = (s: State): BoardSource => ({
   assistants: s.assistants,
+  assistantTopics: s.assistantTopics,
   groups: s.groups,
   jobs: s.jobs,
   approvals: s.approvals,
@@ -447,11 +450,16 @@ const pickBoardSource = (s: State): BoardSource => ({
 
 /**
  * 输入框下面的两栏。平时只摆有内容的模块，一栏都空了另一栏就居中独占；
+ * 闲时（无待处理、无进行中）把「继续上次」或首次上手建议落在用户保留的首个 asks/live 槽位，尊重排序与隐藏；
  * 编辑时每个模块都摆出来，可以拖、可以收起，底下列着收起的模块，点一下加回来。
  */
 export function HomeBoard({
   editing,
   feed,
+  assistants: assistantsProp,
+  resume,
+  starters,
+  onPickStarter,
   now: nowProp,
   layout: layoutProp,
   onChangeLayout,
@@ -459,6 +467,10 @@ export function HomeBoard({
 }: {
   editing: boolean;
   feed?: HomeFeed;
+  assistants?: AssistantSummary[];
+  resume?: HomeResumeItem[];
+  starters?: HomeStarter[];
+  onPickStarter?: (starter: HomeStarter) => void;
   now?: number;
   layout?: HomeLayout;
   onChangeLayout?: (next: (current: HomeLayout) => HomeLayout) => void;
@@ -483,12 +495,22 @@ export function HomeBoard({
   };
   const now = nowProp ?? Date.now();
   const data = feed ?? homeFeed(storeSource, now);
+  const assistants = assistantsProp ?? storeSource.assistants;
   const has: Record<HomeModuleId, boolean> = {
     asks: data.asks.length > 0,
     live: data.live.length > 0,
     today: data.done.length > 0 || data.routines.length > 0,
     apps: data.apps.length > 0,
   };
+  const idleSlot = !editing && !has.asks && !has.live ? idleSlotPosition(layout) : null;
+  const idleKind: "resume" | "starters" | null = idleSlot
+    ? (resume?.length ? "resume" : starters?.length && onPickStarter ? "starters" : null)
+    : null;
+  const idleBody = idleKind === "resume"
+    ? <ResumeSection items={resume!} assistants={assistants} now={now} />
+    : idleKind === "starters" && onPickStarter
+      ? <StarterSection starters={starters!} onPick={onPickStarter} />
+      : null;
   const body = (id: HomeModuleId): ReactNode => {
     if (!has[id]) return <HomeSec title={NAMES[id]()}><div className="hs-group hm-empty"><p className="hm-note">{NOTES[id]()}</p></div></HomeSec>;
     switch (id) {
@@ -511,37 +533,56 @@ export function HomeBoard({
     }
     change((current) => moveModule(current, dragging, column, before));
   };
-  const columns = (["main", "side"] as const).map((column) => ({ column, ids: editing ? layout[column] : layout[column].filter((id) => has[id]) }));
-  const shown = editing ? columns : columns.filter((c) => c.ids.length);
+  type Slot = { kind: "module"; id: HomeModuleId } | { kind: "idle"; idleKind: "resume" | "starters" };
+  const columns = (["main", "side"] as const).map((column) => {
+    if (editing) return { column, slots: layout[column].map((id): Slot => ({ kind: "module", id })) };
+    const slots: Slot[] = [];
+    for (const id of layout[column]) {
+      if (has[id]) slots.push({ kind: "module", id });
+      else if (idleKind && idleSlot?.column === column && idleSlot.anchor === id) slots.push({ kind: "idle", idleKind });
+    }
+    return { column, slots };
+  });
+  const shown = editing ? columns : columns.filter((c) => c.slots.length);
   if (!shown.length) return null;
   const hidden = hiddenModules(layout);
   return (
     <div className={`hboard${animateIn ? " hboard-in" : ""}${editing ? " editing" : ""}${shown.length === 1 ? " single" : ""}`}>
-      {shown.map(({ column, ids }) => (
+      {shown.map(({ column, slots }) => (
         <div key={column} className={`hcol hcol-${column}`}>
-          {ids.map((id) => editing ? (
-            <div
-              key={id}
-              className={`hm-slot${dragging === id ? " dragging" : ""}`}
-              data-module={id}
-              draggable
-              onDragStart={(event) => {
-                event.dataTransfer.effectAllowed = "move";
-                event.dataTransfer.setData("text/plain", id);
-                setDragging(id);
-              }}
-              onDragEnd={() => setDragging(null)}
-              onDragOver={over(column, id)}
-              onDrop={(event) => event.preventDefault()}
-            >
-              {body(id)}
-              <button className="hm-remove" aria-label={t("从首页收起「{name}」", { name: NAMES[id]() })} onClick={() => change((current) => removeModule(current, id))}>
-                <Icon name="minus" size={14} />
-              </button>
-            </div>
-          ) : (
-            <div key={id} className="hm-slot" data-module={id}>{body(id)}</div>
-          ))}
+          {slots.map((slot) => {
+            if (slot.kind === "idle") {
+              return (
+                <div key={`idle-${slot.idleKind}`} className="hm-slot hm-idle-slot" data-home-idle={slot.idleKind}>
+                  {idleBody}
+                </div>
+              );
+            }
+            const id = slot.id;
+            return editing ? (
+              <div
+                key={id}
+                className={`hm-slot${dragging === id ? " dragging" : ""}`}
+                data-module={id}
+                draggable
+                onDragStart={(event) => {
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData("text/plain", id);
+                  setDragging(id);
+                }}
+                onDragEnd={() => setDragging(null)}
+                onDragOver={over(column, id)}
+                onDrop={(event) => event.preventDefault()}
+              >
+                {body(id)}
+                <button className="hm-remove" aria-label={t("从首页收起「{name}」", { name: NAMES[id]() })} onClick={() => change((current) => removeModule(current, id))}>
+                  <Icon name="minus" size={14} />
+                </button>
+              </div>
+            ) : (
+              <div key={id} className="hm-slot" data-module={id}>{body(id)}</div>
+            );
+          })}
           {editing ? <div className="hcol-drop" onDragOver={over(column, null)} onDrop={(event) => event.preventDefault()}>{t("拖到这里")}</div> : null}
         </div>
       ))}

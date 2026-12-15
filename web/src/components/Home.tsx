@@ -5,10 +5,10 @@
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
-import { hasConfiguredChatModel, homeFeed, homeSuggestions, type HomeLayout, type HomeModuleId, type HomeSuggestion } from "../home.ts";
+import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeResume, homeStarters, homeSuggestions, idleSlotPosition, type HomeLayout, type HomeModuleId, type HomeStarter, type HomeSuggestion } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { loadHomeLayout, openRoutine, saveHomeLayout, select, send, shallow, useAppSelect, type State } from "../store.ts";
+import { loadHomeLayout, openRoutine, saveHomeLayout, select, send, setNotice, shallow, useAppSelect, type State } from "../store.ts";
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
@@ -18,6 +18,7 @@ import { Select } from "./Select.tsx";
 
 const pickHomePage = (s: State) => ({
   assistants: s.assistants,
+  assistantTopics: s.assistantTopics,
   groups: s.groups,
   jobs: s.jobs,
   approvals: s.approvals,
@@ -73,7 +74,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
   const { now, data } = useMemo(() => {
     const ts = Date.now();
     return { now: ts, data: homeFeed(s, ts) };
-  }, [s.assistants, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
+  }, [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
   const hour = new Date(now).getHours();
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   // 一句话发出去：换成那个助手、进它的主对话（和输入框回车同一条路）
@@ -89,6 +90,16 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     setDraft("");
     input.current?.focus();
   };
+  // 首次上手建议：只预填输入框，不自动发送，输入框已有草稿时绝不覆盖
+  const pickStarter = (starter: HomeStarter) => {
+    if (text.trim()) {
+      setNotice(t("输入框已有内容，未覆盖草稿"));
+      input.current?.focus();
+      return;
+    }
+    setDraft(starter.prompt);
+    input.current?.focus();
+  };
   // 摘要里每项点了滚到对应模块或打开下一个定时
   const reveal = (id: HomeModuleId) => page.current?.querySelector(`[data-module="${id}"]`)?.scrollIntoView({
     block: "start",
@@ -101,9 +112,6 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     ...(data.done.length ? [{ n: data.done.length, label: t("今天做完"), onClick: () => reveal("today") }] : []),
     ...(next ? [{ n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }] : []),
   ];
-  const summaryCalm = data.asks.length === 0
-    ? (tiles.length > 0 ? t("暂无待处理") : t("今天暂无待办事项"))
-    : undefined;
   // 输入框平时一行高，空文本直接清内联高度跳过 scrollHeight，避免挂载时同步强制回流；打字后再按内容长高到 6 行
   useLayoutEffect(() => {
     const el = input.current;
@@ -131,13 +139,41 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     today: data.done.length > 0 || data.routines.length > 0,
     apps: data.apps.length > 0,
   };
+  const todayVisible = (layout.main.includes("today") || layout.side.includes("today")) && hasModule.today;
+  const excludeTodayDone = useMemo(
+    () => (todayVisible ? new Set(data.done.slice(0, 5).map((job) => job.id)) : undefined),
+    [todayVisible, data.done],
+  );
+  const isIdle = ready && !editing && !hasModule.asks && !hasModule.live;
+  const idleSlot = isIdle ? idleSlotPosition(layout) : null;
+  const resume = useMemo(
+    () => (isIdle && idleSlot ? homeResume(s, excludeTodayDone) : []),
+    [isIdle, idleSlot, s.assistants, s.assistantTopics, s.groups, s.jobs, excludeTodayDone],
+  );
+  const hasHistory = useMemo(
+    () => hasHomeHistory(s),
+    [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
+  );
+  const starters = useMemo(
+    () => (isIdle && idleSlot && resume.length === 0 && !hasHistory ? homeStarters() : []),
+    [isIdle, idleSlot, resume.length, hasHistory],
+  );
+  const showStarters = starters.length > 0;
+  const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0)
+    ? t("暂无待处理")
+    : undefined;
+  const hasIdleContent = Boolean(idleSlot && (resume.length > 0 || showStarters));
   const shownCols = editing
     ? 2
-    : (["main", "side"] as const).filter((col) => layout[col].some((id) => hasModule[id])).length;
+    : (["main", "side"] as const).filter(
+        (col) => layout[col].some((id) => hasModule[id]) || (hasIdleContent && idleSlot?.column === col),
+      ).length;
+  const hasVisibleModule = (["main", "side"] as const).some((col) => layout[col].some((id) => hasModule[id]));
+  const isWelcome = showStarters && !hasVisibleModule;
 
   return (
     <main className={`home${editing ? " editing" : ""}`} inert={covered} aria-hidden={covered || undefined}>
-      <div className={`home-in${shownCols === 0 ? " home-empty" : shownCols === 1 ? " home-single" : ""}`} ref={page}>
+      <div className={`home-in${shownCols === 0 ? " home-empty" : shownCols === 1 ? " home-single" : ""}${isWelcome ? " home-welcome" : ""}`} ref={page}>
         <div className="home-head">
           <div className="home-hi">
             <h1>{greeting(hour)}</h1>
@@ -183,10 +219,23 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
                 </button>
               </div>
             </div>
-            <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />
+            {showStarters ? null : <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />}
           </>
         ) : <HomeModelCard />}
-        {boardReady ? <HomeBoard editing={editing} feed={data} now={now} layout={layout} onChangeLayout={changeLayout} animateIn /> : null}
+        {boardReady ? (
+          <HomeBoard
+            editing={editing}
+            feed={data}
+            assistants={s.assistants}
+            resume={resume}
+            starters={starters}
+            onPickStarter={pickStarter}
+            now={now}
+            layout={layout}
+            onChangeLayout={changeLayout}
+            animateIn
+          />
+        ) : null}
       </div>
     </main>
   );

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AppSummary, Approval, AssistantSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
-import { addModule, DEFAULT_HOME_LAYOUT, hiddenModules, homeFeed, homeLayout, homeSuggestions, moveModule, nextToday, placeText, removeModule } from "../src/home.ts";
+import type { AppSummary, Approval, AssistantSummary, AssistantTopicSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
+import { addModule, DEFAULT_HOME_LAYOUT, hasHomeHistory, hiddenModules, homeFeed, homeLayout, homeResume, homeStarters, homeSuggestions, idleSlotPosition, moveModule, nextToday, placeText, removeModule } from "../src/home.ts";
 
 // 用本地时间造时间点：首页按当地时区算「今天」，测试也一样
 const NOW = new Date(2026, 10, 2, 12, 0, 0);
@@ -231,5 +231,152 @@ describe("首页模块的排布", () => {
     expect(addModule(fewer, "live")).toEqual({ main: ["asks", "live"], side: ["today"] });
     expect(addModule(fewer, "apps")).toEqual({ main: ["asks"], side: ["today", "apps"] });
     expect(hiddenModules(DEFAULT_HOME_LAYOUT)).toEqual([]);
+  });
+});
+
+describe("闲时首页「继续上次」与首次上手", () => {
+  const mkAssistant = (id: string, extra: Partial<AssistantSummary> = {}): AssistantSummary => ({
+    id,
+    name: id,
+    duty: "",
+    sprite: "hob",
+    primary: id === "hob",
+    pinned: false,
+    hidden: false,
+    notify: true,
+    createdAt: iso(240),
+    unread: 0,
+    busy: false,
+    ...extra,
+  });
+
+  const mkGroup = (id: string, extra: Partial<GroupSummary> = {}): GroupSummary => ({
+    id,
+    name: id,
+    purpose: "",
+    ownerId: "hob",
+    members: ["hob"],
+    createdAt: iso(240),
+    unread: 0,
+    busy: [],
+    ...extra,
+  });
+
+  const mkTopic = (id: string, assistantId: string, extra: Partial<AssistantTopicSummary> = {}): AssistantTopicSummary => ({
+    id,
+    assistantId,
+    name: id,
+    createdAt: iso(120),
+    unread: 0,
+    busy: false,
+    ...extra,
+  });
+
+  it("闲时槽位尊重用户排布与隐藏：落在首个保留的 asks/live，两者都隐藏则返回 null", () => {
+    expect(idleSlotPosition(DEFAULT_HOME_LAYOUT)).toEqual({ column: "main", anchor: "asks" });
+    expect(idleSlotPosition({ main: ["live"], side: ["today", "apps"] })).toEqual({ column: "main", anchor: "live" });
+    expect(idleSlotPosition({ main: ["today"], side: ["apps", "live"] })).toEqual({ column: "side", anchor: "live" });
+    expect(idleSlotPosition({ main: [], side: ["today", "apps"] })).toBeNull();
+  });
+
+  it("优先展示近期已完成的可见任务，过滤隐藏助手/已删除/已关闭话题，并排除今天已展示和重复项", () => {
+    const assistants = [
+      mkAssistant("hob", { name: "Hob", last: { text: "不应该出现在首页", at: iso(22) } }),
+      mkAssistant("page", { name: "写作", last: { text: "私密内容", at: iso(20) } }),
+      mkAssistant("server", { name: "服务器", last: { text: "检查过日志", at: iso(25) } }),
+      mkAssistant("book", { name: "读书", hidden: true, last: { text: "隐藏助手对话", at: iso(1) } }),
+    ];
+    const groups = [
+      mkGroup("g-ops", { name: "家里机器", last: { text: "群内消息", speaker: "server", at: iso(26) } }),
+      mkGroup("t-open", { name: "周末扩容", parentId: "g-ops", last: { text: "话题消息", speaker: "server", at: iso(19) } }),
+      mkGroup("t-closed", { name: "旧方案", parentId: "g-ops", closedAt: iso(5), last: { text: "已关闭", speaker: "server", at: iso(2) } }),
+    ];
+    const jobs: Record<string, Job> = {
+      "j-today": job("j-today", "done", { assistantId: "hob", title: "今天简报", routineId: "r-brief", endedAt: iso(1) }),
+      "j-yest-same-routine": job("j-yest-same-routine", "done", { assistantId: "hob", title: "昨天简报", routineId: "r-brief", endedAt: iso(25) }),
+      "j-report-new": job("j-report-new", "done", { assistantId: "page", title: "季度复盘", endedAt: iso(18) }),
+      "j-report-dup": job("j-report-dup", "done", { assistantId: "page", title: "季度复盘", endedAt: iso(30) }),
+      "j-hidden": job("j-hidden", "done", { assistantId: "book", title: "隐藏任务", endedAt: iso(2) }),
+      "j-deleted-assistant": job("j-deleted-assistant", "done", { assistantId: "gone", title: "已删助手任务", endedAt: iso(2) }),
+      "j-closed-group": job("j-closed-group", "done", { assistantId: "server", groupId: "t-closed", title: "已关闭话题任务", endedAt: iso(2) }),
+      "j-open-group": job("j-open-group", "done", { assistantId: "server", groupId: "g-ops", title: "核对备份日志", endedAt: iso(21) }),
+    };
+
+    const items = homeResume(
+      { assistants, groups, jobs, approvals: {}, routines: [], apps: [], query: "" },
+      new Set(["j-today"]),
+    );
+
+    // 2 条可见且不重复的已完成任务 + 优先具体话题 t-open + 1 条未重复的助手对话 hob（跳过 page、跳过同群综合 g-ops）
+    expect(items.map((item) => item.id)).toEqual([
+      "job:j-report-new",
+      "job:j-open-group",
+      "group:t-open",
+      "assistant:hob",
+    ]);
+    expect(items[0]?.kind === "job" ? items[0].where : "").toBe("");
+    expect(items[1]?.kind === "job" ? items[1].where : "").toBe("家里机器");
+    // 若用户收起了「今天」模块，不传 excludeJobIds 时今天的任务也能展示
+    const withToday = homeResume({ assistants, groups, jobs, approvals: {}, routines: [], apps: [], query: "" });
+    expect(withToday[0]?.id).toBe("job:j-today");
+  });
+
+  it("没有已完成任务时用有意义的近期话题/对话补位，优先具体话题、不重复同多话题助手主对话且最多 3 条", () => {
+    const assistants = [
+      mkAssistant("dev", { name: "开发", topics: true, last: { text: "主对话", at: iso(1) } }),
+      mkAssistant("page", { name: "写作", last: { text: "单聊", at: iso(2) } }),
+      mkAssistant("coin", { name: "记账", last: { text: "单聊", at: iso(3) } }),
+      mkAssistant("nas", { name: "相册", last: { text: "单聊", at: iso(4) } }),
+      mkAssistant("hidden", { name: "隐藏", hidden: true, topics: true, last: { text: "隐藏", at: iso(0.5) } }),
+    ];
+    const assistantTopics = [
+      mkTopic("at-open", "dev", { name: "首页优化", last: { text: "话题里", at: iso(5) } }),
+      mkTopic("at-closed", "dev", { name: "已关话题", closedAt: iso(3), last: { text: "已关", at: iso(0.2) } }),
+      mkTopic("at-hidden", "hidden", { name: "隐藏助手话题", last: { text: "隐藏", at: iso(0.1) } }),
+    ];
+    const items = homeResume({
+      assistants,
+      assistantTopics,
+      groups: [],
+      jobs: {},
+      approvals: {},
+      routines: [],
+      apps: [],
+      query: "",
+    });
+    // 具体话题优先；dev 已有话题进榜则不再重复放 dev 主对话；总条数最多 3 条
+    expect(items.map((item) => item.id)).toEqual([
+      "topic:dev:at-open",
+      "assistant:page",
+      "assistant:coin",
+    ]);
+  });
+
+  it("完全无可见历史时继续上次为空，hasHomeHistory 为 false，且提供 4 条可用上手建议", () => {
+    const brandNew = {
+      assistants: [
+        mkAssistant("hob"),
+        mkAssistant("book", { hidden: true, last: { text: "隐藏记录", at: iso(1) } }),
+      ],
+      assistantTopics: [],
+      groups: [
+        mkGroup("t-closed", { closedAt: iso(2), last: { text: "旧群", speaker: "hob", at: iso(2) } }),
+        // 首次启动自带群只有系统建群提示（无 speaker），不算用户对话历史
+        mkGroup("g-seeded", { name: "敏捷团队", last: { text: "已创建群「敏捷团队」", at: iso(1) } }),
+      ],
+      jobs: {
+        "j-hidden": job("j-hidden", "done", { assistantId: "book", title: "隐藏完成", endedAt: iso(2) }),
+      },
+      approvals: {},
+      routines: [],
+      apps: [],
+      query: "",
+    };
+    expect(homeResume(brandNew)).toEqual([]);
+    expect(hasHomeHistory(brandNew)).toBe(false);
+    const starters = homeStarters();
+    expect(starters).toHaveLength(4);
+    expect(new Set(starters.map((s) => s.id)).size).toBe(4);
+    expect(starters.every((s) => s.title.trim() && s.prompt.trim())).toBe(true);
   });
 });

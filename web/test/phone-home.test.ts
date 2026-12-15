@@ -43,8 +43,8 @@ afterAll(async () => {
 });
 
 /** 打开手机首页（默认标签）。 */
-async function openHome(): Promise<void> {
-  await page.goto(`${base}/?mock=1&scene=s1`);
+async function openHome(scene = "s1"): Promise<void> {
+  await page.goto(`${base}/?mock=1&scene=${scene}`);
   await page.waitForSelector(".mtabpage.mhome main.ph");
 }
 
@@ -133,5 +133,55 @@ describe("手机底部标签栏", () => {
     await page.waitForSelector(".mme .setitem");
     const labels = await page.locator(".mme .setitem-label").allInnerTexts();
     expect(labels).toEqual(["收藏", "知识库", "插件", "设置"]);
+  }, TIMEOUT);
+
+  it("闲时手机首页首屏可继续上次：过滤隐藏项且点击直达原任务或话题", async () => {
+    await openHome("home-idle");
+    await page.waitForSelector("main.ph .hs-resume-row");
+    expect(await page.locator("main.ph .hs-resume-row").count()).toBe(4);
+    const homeText = await page.locator("main.ph").innerText();
+    expect(homeText).toContain("整理季度复盘提纲");
+    expect(homeText).toContain("周末扩容方案");
+    expect(homeText).not.toContain("整理本月书摘索引");
+    expect(homeText).not.toContain("旧版备份方案");
+    expect(homeText).not.toContain("先做好盘位记录");
+
+    // 全部 4 条在 390×844 首屏可见，位于底部标签栏之上
+    const fits = await page.evaluate(() => {
+      const tab = document.querySelector(".mtabs")?.getBoundingClientRect();
+      const rows = [...document.querySelectorAll("main.ph .hs-resume-row")].map((el) => el.getBoundingClientRect());
+      return Boolean(tab && rows.length === 4 && rows[3]!.bottom <= tab.top);
+    });
+    expect(fits).toBe(true);
+
+    // 点已完成任务直达任务结果页
+    await page.locator("main.ph .hs-resume-row", { hasText: "整理季度复盘提纲" }).click();
+    await page.waitForSelector(".jd");
+    expect(await page.locator(".jd").innerText()).toContain("整理季度复盘提纲");
+  }, TIMEOUT);
+
+  it("完全无历史时手机首页展示上手建议，点选只预填不发送且不覆盖已有草稿", async () => {
+    await openHome("home-empty");
+    await page.waitForSelector("main.ph .hs-starter");
+    expect(await page.locator("main.ph .hs-starter").count()).toBe(4);
+    expect(await page.locator("main.ph .ph-sug").count()).toBe(0);
+    expect(await page.locator("main.ph .hs-tiles").count()).toBe(0);
+    expect(await page.locator("main.ph").innerText()).not.toContain("今天暂无待办事项");
+
+    const prompt = (await page.locator("main.ph .hs-starter .hs-starter-p").first().innerText()).trim();
+    await page.locator("main.ph .hs-starter").first().click();
+    await page.waitForSelector(".mpane.chat .mcomp textarea");
+    await expect.poll(() => page.locator(".mpane.chat .mcomp textarea").inputValue()).toBe(prompt);
+    // 未自动发送
+    expect(await page.locator(".mpane.chat .hov.right").count()).toBe(0);
+
+    // 改写草稿后回到首页点另一条，绝不覆盖草稿
+    await page.locator(".mpane.chat .mcomp textarea").fill("保留我的手机草稿");
+    await page.locator(".chead.mobile .chead-btn.left").click();
+    await openTab("首页");
+    await page.waitForSelector("main.ph .hs-starter");
+    await page.locator("main.ph .hs-starter").nth(1).click();
+    await page.waitForSelector(".mpane.chat .mcomp textarea");
+    await expect.poll(() => page.locator(".mpane.chat .mcomp textarea").inputValue()).toBe("保留我的手机草稿");
   }, TIMEOUT);
 });

@@ -199,8 +199,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
   | "proactive" | "proactive-mobile" | "proactive-routines"
-  // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的
-  | "home-empty" | "home-asks"
+  // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的；另补日常空闲、跨天有日程和从忙到闲场景
+  | "home-empty" | "home-asks" | "home-idle" | "home-idle-day" | "home-one-ask"
   // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
   | "cards-380-single-pending" | "cards-380-single-answered" | "cards-380-single-expired"
   | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
@@ -349,6 +349,9 @@ export const SCENE_UI: Record<
   "home-attention": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "home-empty": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   "home-asks": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-idle": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-idle-day": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-one-ask": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   s1: { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   s2: { sel: "bird", panel: "routine:r-daily", collapsed: false, dark: false, mobile: "list" },
   s3: { sel: "page", panel: "assistant", collapsed: false, dark: false, mobile: "list" },
@@ -1040,7 +1043,7 @@ interface Db {
  * 演示数据按界面语言出两份。只有 README 截图用到的场景有英文版：界面英文时这些场景的数据
  * 也换成英文，免得截图里一半英文一半中文。别的场景照旧只有中文数据。
  */
-const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
+const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "home-empty", "home-idle", "home-idle-day", "home-one-ask", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
 
 function englishDemo(scene: SceneId): boolean {
   return currentLocale() === "en" && ENGLISH_DEMO_SCENES.includes(scene);
@@ -4700,8 +4703,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       ]
     : [];
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
-  // 337：首页空状态要是真的什么都没有：一个应用也没有
-  const appList = scene === "home-empty" ? [] : demoApps(at, minsAgo, scene, L);
+  // 337：首页空状态与纯空闲历史场景不挂演示应用
+  const appList = scene === "home-empty" || scene === "home-idle" ? [] : demoApps(at, minsAgo, scene, L);
   // 图标（票 359）：打卡页自带图标，小店订单用的是预设、家庭账本是用户上传的照片；其余和服务端一样，是通用的「应用」预设
   const defaultIcon = (app: AppSummary): AppSummary["icon"] => ({ kind: "preset", name: DEFAULT_APP_ICON, color: appIconTint(app.id) });
   for (const app of appList) app.icon ??= defaultIcon(app);
@@ -4763,6 +4766,137 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     db.assistants = db.assistants.map((a) => ({ ...a, busy: false, unread: 0, last: undefined, suggestions: undefined }));
     db.groups = db.groups.map((g) => ({ ...g, busy: [], unread: 0, last: undefined, activity: undefined }));
     db.items = {};
+  }
+  if (scene === "home-idle" || scene === "home-idle-day" || scene === "home-one-ask") {
+    const homeGroup = db.groups.find((g) => g.id === "g-home");
+    const idleTopic: GroupSummary | null = homeGroup
+      ? {
+          ...homeGroup,
+          id: "t-idle-expand",
+          parentId: homeGroup.id,
+          name: L("周末扩容方案", "Weekend storage expansion"),
+          createdAt: at(2, 11, 0),
+          createdBy: "user",
+          unread: 0,
+          busy: [],
+          last: { at: at(1, 19, 20), speaker: "server", text: L("先做整盘校验，再挂载新盘迁移冷数据。", "Verify the array first, then mount the new drive and move cold data.") },
+        }
+      : null;
+    const closedTopic: GroupSummary | null = homeGroup
+      ? {
+          ...homeGroup,
+          id: "t-idle-closed",
+          parentId: homeGroup.id,
+          name: L("清理旧镜像", "Prune old container images"),
+          createdAt: at(4, 15, 0),
+          createdBy: "hob",
+          closedAt: at(1, 14, 0),
+          closeNote: L("已清理完毕", "Finished cleaning"),
+          unread: 0,
+          busy: [],
+          last: { at: at(1, 14, 0), speaker: "server", text: L("已释放 9 GB", "Freed 9 GB") },
+        }
+      : null;
+    db.jobs = {
+      "t-idle-report": {
+        id: "t-idle-report",
+        assistantId: "page",
+        title: L("整理季度复盘提纲", "Quarterly review outline"),
+        instruction: L("汇总三份纪要，整理成结构化季度复盘提纲。", "Combine the three notes into a structured quarterly review outline."),
+        status: "done",
+        createdAt: at(1, 17, 30),
+        startedAt: at(1, 17, 30),
+        endedAt: at(1, 18, 10),
+        durationMs: 2400_000,
+        stats: { reads: 12, commands: 2, edits: 3 },
+        summary: L("已完成季度复盘提纲，分为目标达成、瓶颈分析与下季度重点三节。", "Drafted the quarterly review outline covering goals, bottlenecks, and next quarter priorities."),
+        files: ["/srv/example/private/q2-outline.md"],
+        activity: [{ at: at(1, 18, 9), verb: "读", text: "/srv/example/private/secret-notes.md" }],
+      },
+      "t-idle-backup": {
+        id: "t-idle-backup",
+        assistantId: "server",
+        groupId: homeGroup?.id,
+        title: L("核对机房备份日志", "Verify server backup logs"),
+        instruction: L("检查过去一周的定时备份校验结果。", "Verify the past week's scheduled backup checksums."),
+        status: "done",
+        createdAt: at(1, 15, 10),
+        startedAt: at(1, 15, 10),
+        endedAt: at(1, 15, 40),
+        durationMs: 1800_000,
+        stats: { reads: 9, commands: 4, edits: 0 },
+        summary: L("全部 7 份快照校验通过，磁盘剩余空间充足。", "All 7 snapshots verified cleanly with healthy disk headroom."),
+        activity: [{ at: at(1, 15, 39), verb: "$", text: "sha256sum /var/backups/internal.tar" }],
+      },
+      "t-idle-hidden": {
+        id: "t-idle-hidden",
+        assistantId: "book",
+        title: L("整理本月书摘索引", "Index monthly reading notes"),
+        instruction: L("汇总本月书摘。", "Index this month's reading highlights."),
+        status: "done",
+        createdAt: at(1, 19, 50),
+        startedAt: at(1, 19, 50),
+        endedAt: at(1, 20, 5),
+        durationMs: 900_000,
+        stats: { reads: 4, commands: 0, edits: 1 },
+        summary: L("已整理完 14 条本月书摘索引，按主题归类好了。", "Indexed 14 monthly reading highlights grouped by topic."),
+        activity: [],
+      },
+    };
+    db.approvals = scene === "home-one-ask"
+      ? {
+          "ap-publish": {
+            id: "ap-publish",
+            assistantId: "page",
+            title: L("发到公众号吗？", "Publish it to the blog?"),
+            options: [
+              { key: "A", label: L("发布", "Publish") },
+              { key: "B", label: L("暂不发布", "Not now") },
+            ],
+            status: "pending",
+            source: "router",
+            createdAt: at(0, 9, 30),
+          },
+        }
+      : {};
+    db.delegations = {};
+    if (scene === "home-idle") {
+      db.routines = [];
+    } else {
+      db.routines = db.routines
+        .filter((r) => ["r-pr-watch", "r-issue-watch", "r-weekly"].includes(r.id))
+        .map((r) => ({ ...r, active: true }));
+    }
+    const yesterdayAt: Record<string, { at: string; text: string }> = {
+      hob: { at: at(2, 10, 15), text: L("上周的几项安排都已经确认好了。", "Last week's arrangements are all confirmed.") },
+      page: { at: at(1, 18, 12), text: L("季度复盘提纲已整理好，需要调整告诉我。", "The quarterly review outline is ready if you want changes.") },
+      coin: { at: at(1, 16, 30), text: L("本月账单明细核对完毕，餐饮比上月低 12%。", "Monthly expenses checked; dining is down 12% from last month.") },
+      server: { at: at(1, 15, 42), text: L("过去一周的备份快照全部校验通过。", "All backup snapshots from the past week verified cleanly.") },
+    };
+    db.assistants = db.assistants.map((a) => ({
+      ...a,
+      busy: false,
+      unread: 0,
+      last: yesterdayAt[a.id],
+      suggestions: undefined,
+    }));
+    db.groups = [
+      ...db.groups.filter((g) => !g.parentId).map((g) => ({
+        ...g,
+        busy: [],
+        unread: 0,
+        activity: undefined,
+        last: g.id === "g-home" ? { at: at(1, 15, 45), speaker: "server", text: L("备份快照核对完成，剩余空间充足。", "Backup check complete with healthy free space.") } : undefined,
+      })),
+      ...(idleTopic ? [idleTopic] : []),
+      ...(closedTopic ? [closedTopic] : []),
+    ];
+    if (idleTopic) {
+      db.groupItems[idleTopic.id] = [
+        { kind: "user", id: "gi-idle-1", at: at(1, 19, 10), speaker: "user", text: L("周末给主盘扩容需要准备哪些步骤？", "What steps do we need for the weekend storage expansion?") },
+        { kind: "assistant", id: "gi-idle-2", at: at(1, 19, 20), speaker: "server", text: L("先做整盘校验，再挂载新盘迁移冷数据。", "Verify the array first, then mount the new drive and move cold data.") },
+      ];
+    }
   }
   if (scene === "plugin-demo") {
     db.assistants = db.assistants.filter(a => ["hob", "page", "bird"].includes(a.id)).map(a => ({ ...a, name: a.id === "hob" ? "Hob" : a.id === "page" ? "写作" : "研究", duty: a.id === "hob" ? "主助手" : a.id === "page" ? "整理文章" : "收集资料", last: undefined, unread: 0, busy: false }));

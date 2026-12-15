@@ -13,6 +13,9 @@ interface Probe {
   target: () => string;
   sentTo: (assistantId: string, text: string) => boolean;
   sel: () => string | null;
+  gsel: () => string | null;
+  tsel: () => string | null;
+  notice: () => string | null;
   saved: () => unknown;
   panelTop: () => { kind?: string; id?: string } | null;
   routineByName: (name: string) => string | null;
@@ -35,6 +38,9 @@ const probe: Probe = {
   sentTo: (assistantId, body) => users().some((item) => item.id === assistantId && item.text === body)
     || Object.entries(getState().pending).some(([key, list]) => key === assistantId && list.some((p) => p.text === body)),
   sel: () => getState().sel,
+  gsel: () => getState().gsel,
+  tsel: () => getState().tsel,
+  notice: () => getState().notice,
   saved: () => JSON.parse(localStorage.getItem("hob.ui") ?? "{}").homeLayout,
   panelTop: () => {
     const page = getState().panelStack.at(-1);

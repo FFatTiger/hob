@@ -4,20 +4,21 @@
 // 方块、区段、行和卡都是两端共用的（HomeBits），这里只排顺序和间距。
 import { memo, useMemo, useRef } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
-import { hasConfiguredChatModel, homeFeed, homeSuggestions, type HomeFeed } from "../home.ts";
+import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeResume, homeStarters, homeSuggestions, type HomeFeed, type HomeStarter } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { openJob, openRoutine, select, send, shallow, useAppSelect, type State } from "../store.ts";
+import { composerDraft, focusComposer, getState, openJob, openRoutine, select, send, setNotice, setText, shallow, useAppSelect, type State } from "../store.ts";
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { greeting } from "./Home.tsx";
-import { AskCard, HomeModelCard, HomeSec, HomeTiles, LiveRow, type HomeTile } from "./HomeBits.tsx";
+import { AskCard, HomeModelCard, HomeSec, HomeTiles, LiveRow, ResumeSection, StarterSection, type HomeTile } from "./HomeBits.tsx";
 import { HomeScene } from "./HomeScene.tsx";
 
-type Part = "asks" | "live" | "today";
+type Part = "asks" | "live" | "today" | "resume";
 
 const pickPhoneHome = (s: State) => ({
   assistants: s.assistants,
+  assistantTopics: s.assistantTopics,
   groups: s.groups,
   jobs: s.jobs,
   approvals: s.approvals,
@@ -41,7 +42,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
     const next = { now: ts, data: homeFeed(s, ts) };
     cached.current = next;
     return next;
-  }, [active, s.assistants, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
+  }, [active, s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
   const suggestions = useMemo(
     () => (active ? homeSuggestions(s.assistants, examples(), s.homeSuggestions) : []),
@@ -56,17 +57,50 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
     void select(assistantId);
     void send(text);
   };
+  // 首次上手建议：进主助手对话并仅在草稿为空时预填，不自动发送、不覆盖已有草稿
+  const pickStarter = (starter: HomeStarter) => {
+    if (!primary) return;
+    const existing = composerDraft(getState(), primary.id).text.trim();
+    void select(primary.id).then(() => {
+      if (existing) {
+        setNotice(t("输入框已有内容，未覆盖草稿"));
+      } else {
+        setText(starter.prompt);
+      }
+      focusComposer();
+    });
+  };
+  const next = data.routines[0];
   const tiles: HomeTile[] = [
     ...(data.asks.length ? [{ n: data.asks.length, label: t("等你处理"), hot: true, onClick: () => jump("asks") }] : []),
     ...(data.live.length ? [{ n: data.live.length, label: t("进行中"), onClick: () => jump("live") }] : []),
     ...(data.done.length ? [{ n: data.done.length, label: t("今天做完"), onClick: () => jump("today") }] : []),
+    ...(!data.done.length && next ? [{ n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }] : []),
   ];
-  const summaryCalm = data.asks.length === 0
-    ? (tiles.length > 0 ? t("暂无待处理") : t("今天暂无待办事项"))
+  const excludeTodayDone = useMemo(
+    () => new Set(data.done.slice(0, 5).map((job) => job.id)),
+    [data.done],
+  );
+  const isIdle = ready && data.asks.length === 0 && data.live.length === 0;
+  const resume = useMemo(
+    () => (active && isIdle ? homeResume(s, excludeTodayDone) : []),
+    [active, isIdle, s.assistants, s.assistantTopics, s.groups, s.jobs, excludeTodayDone],
+  );
+  const hasHistory = useMemo(
+    () => (active ? hasHomeHistory(s) : true),
+    [active, s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
+  );
+  const starters = useMemo(
+    () => (active && isIdle && resume.length === 0 && !hasHistory ? homeStarters() : []),
+    [active, isIdle, resume.length, hasHistory],
+  );
+  const showStarters = starters.length > 0;
+  const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0)
+    ? t("暂无待处理")
     : undefined;
 
   return (
-    <main className="ph" ref={page}>
+    <main className={`ph${showStarters ? " ph-welcome" : ""}`} ref={page}>
       <header className="ph-head">
         <div className="ph-hi">
           <h1>{greeting(hour)}</h1>
@@ -85,7 +119,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
               <Icon name="send" size={16} />
             </button>
           ) : null}
-          {suggestions.length ? (
+          {!showStarters && suggestions.length ? (
             <div className="ph-sug">
               {suggestions.map((item) => {
                 const owner = s.assistants.find((a) => a.id === item.assistantId);
@@ -115,6 +149,14 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
             {data.live.map((job) => <LiveRow key={job.id} job={job} now={now} />)}
           </div>
         </HomeSec>
+      ) : null}
+
+      {isIdle && resume.length ? (
+        <ResumeSection part="resume" items={resume} assistants={s.assistants} now={now} />
+      ) : null}
+
+      {showStarters ? (
+        <StarterSection part="resume" starters={starters} onPick={pickStarter} />
       ) : null}
 
       {data.routines.length || data.done.length ? (

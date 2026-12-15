@@ -9630,8 +9630,11 @@ button.screen,
 /* 侧栏的 .sidepane.home 也带 home 类，顶端对齐只给首页正文，不然侧栏被撑到内容高度、滚不动 */
 main.home { align-items: flex-start; }
 .home-in { position: relative; width: 100%; max-width: 1060px; margin: 0 auto; padding: var(--sp-9) 40px 12vh; display: flex; flex-direction: column; align-items: center; text-align: left; container-type: inline-size; }
-/* 一块模块都没有时（新装的、全收起了）：标题和输入框放在竖直方向中间，不贴着顶空一大片 */
+/* 一块模块都没有时（比如用户手动全收起了）：标题和输入框放在竖直方向中间，不贴着顶空一大片 */
 .home-in.home-empty { min-height: 100%; justify-content: center; padding-bottom: 18vh; }
+/* 首次使用（完全无历史）：像素小景、轻输入框与上手建议形成居中平衡的完整构图 */
+.home-in.home-welcome { min-height: 100%; justify-content: center; padding-top: clamp(32px, 6vh, 64px); padding-bottom: clamp(48px, 11vh, 112px); }
+.home-in.home-welcome .hboard { margin-top: 22px; }
 /* 头部：左边问候、日期和一句简明摘要；右边是「编辑首页」和窗边像素小景 */
 .home-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--sp-8); width: 100%; margin-bottom: var(--sp-7); }
 .home-hi { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); flex: 1; min-width: 0; padding-bottom: 2px; }
@@ -10707,6 +10710,119 @@ main.home { align-items: flex-start; }
   font-weight: 500;
   color: var(--text);
 }
+/* 闲时「继续上次」：与进行中同族的独立轻底圆角行，跨天显示时间与标题，不套大灰盒 */
+.hs-resume-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.hs-resume-row {
+  align-items: center;
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--field) 62%, var(--bg));
+}
+.dark .hs-resume-row {
+  background: color-mix(in srgb, var(--field) 84%, var(--bg));
+}
+.hs-resume-row .hs-t {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--text);
+}
+.hs-resume-row .hs-time {
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.hs-resume-sub {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin-top: 3px;
+  color: var(--text2);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+.hs-resume-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text3);
+}
+.hs-resume-mark.done {
+  color: color-mix(in srgb, var(--ok) 88%, var(--text3));
+}
+.hs-resume-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 首次使用（完全无历史）「可以这样开始」：桌面 2×2 轻底卡片，手机单列 */
+.hs-starters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+.hs-starter {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-5);
+  min-width: 0;
+  padding: var(--sp-6);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--field) 62%, var(--bg));
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--t-fast) var(--ease-in);
+}
+.dark .hs-starter {
+  background: color-mix(in srgb, var(--field) 84%, var(--bg));
+}
+.hs-starter:not(:disabled):active { transform: none; background: var(--sel); }
+@media (hover: hover) {
+  .hs-resume-row:hover,
+  .hs-starter:hover { background: var(--sel); }
+}
+.hs-starter-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--text2);
+}
+.dark .hs-starter-ic {
+  background: color-mix(in srgb, var(--card) 86%, var(--bg));
+}
+.hs-starter-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.hs-starter-t {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.35;
+}
+.hs-starter-p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--text2);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+@container (max-width: 540px) {
+  .hs-starters { grid-template-columns: minmax(0, 1fr); }
+}
 /* 今天：轻底色分组，下一件抬高一层，已完成弱化退后 */
 .hs-today-g {
   padding: var(--sp-3);
@@ -11032,6 +11148,16 @@ main.home { align-items: flex-start; }
   margin-top: 22px;
   scroll-margin-top: calc(10px + env(safe-area-inset-top, 0px));
 }
+.ph .hs-starters {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-3);
+}
+.ph .hs-starter {
+  padding: var(--sp-5) var(--sp-6);
+}
+.ph.ph-welcome .ph-say {
+  margin-top: var(--sp-6);
+}
 /* 等你处理：左右伸到屏幕边，多张时露出下一张一点边（卡片本身共用 .hs-ask） */
 .ph-asks {
   margin: 0 -18px;
@@ -11072,6 +11198,11 @@ main.home { align-items: flex-start; }
     padding-left: var(--sp-7);
     padding-right: var(--sp-7);
     scroll-padding-inline: 14px;
+  }
+  .ph .hs-resume-row,
+  .ph .hs-starter {
+    padding: var(--sp-4) var(--sp-5);
+    gap: var(--sp-4);
   }
 }
 

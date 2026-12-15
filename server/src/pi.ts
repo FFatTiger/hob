@@ -548,7 +548,7 @@ export class PiHost {
       return originalStream(reqModel, context, cleanRequest);
     };
     // 保留 SDK 对运行时鉴权的标记：压缩摘要不应预解析凭据再传回同一运行时。
-    // 1.5.2 的公开入口没有导出这个标记函数，只能使用固定版本的内部文件。
+    // 1.5.2–1.10.0 的公开入口仍未导出这个标记函数，只能使用固定版本的内部文件。
     const sdkPackage = requireFromHere.resolve.paths("@earendil-works/pi-coding-agent")?.map(path => join(path, "@earendil-works/pi-coding-agent/package.json")).find(existsSync);
     if (!sdkPackage) throw new Error("找不到引擎包。");
     const { markRuntimeStreamFunction } = await import(pathToFileURL(join(dirname(sdkPackage), "dist/core/agent-session.js")).href);

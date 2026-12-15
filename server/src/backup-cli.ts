@@ -229,7 +229,7 @@ export async function runRestoreCli(
       archiveName = basename(archivePath);
     }
 
-    const encrypted = archivePath.endsWith(".enc") || isEncryptedBackupHeader(archivePath);
+    const encrypted = isEncryptedBackupHeader(archivePath);
     let password = env.HOB_BACKUP_PASSWORD || undefined;
     if (encrypted && !password) {
       const promptSecret = io.promptSecret ?? defaultPromptSecret;

@@ -524,8 +524,9 @@ export interface ModelsView {
   roster: (RosterEntry & { unavailable?: boolean })[]; // 名单（unavailable 表示服务商删了或者没有 Key）
 }
 
-/** 兼容接口的协议。 */
-export type ProviderApi = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+/** 兼容接口的常用协议（界面预设选项）；完整协议由 pi 引擎决定，允许透传任意字符串。 */
+export type KnownProviderApi = "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
+export type ProviderApi = KnownProviderApi | (string & {});
 
 /** 兼容接口里的一个模型；extra 原样透传给引擎的模型配置（compat、thinkingLevelMap 之类）。 */
 export interface ProviderModelSetting {
@@ -558,8 +559,43 @@ export interface CustomProviderSettings {
 
 export type ProviderSettings = BuiltinProviderSettings | CustomProviderSettings;
 
-/** 已配的服务商（Key 只报配没配，永不回显）。 */
-export type ProviderView = ProviderSettings & { keyConfigured: boolean };
+/** OAuth 状态错误码（供前端按语言本地化展示）。 */
+export type ProviderOAuthErrorCode =
+  | "refresh_failed"
+  | "refresh_revoked"
+  | "refresh_network"
+  | "refresh_missing_fields"
+  | "expired_no_refresh"
+  | "expiring_soon_no_refresh"
+  | "blocked_provider"
+  | "binding_mismatch";
+
+/** 服务商的 OAuth 凭据状态（不含令牌明文，只展示登录状态与过期时间）。 */
+export interface ProviderOAuthStatus {
+  loggedIn: boolean;
+  /** 过期时间（ISO 8601）；无固定过期时间时省略 */
+  expiresAt?: Iso;
+  /** 最早不可用时间（ISO 8601）：不可自动刷新凭据对齐 SDK 5 分钟刷新阈值 */
+  usableUntil?: Iso;
+  /** 当前是否已过期 / 进入不可刷新失效窗口 */
+  expired: boolean;
+  /** 服务端判定的真实自动刷新能力（纯自定义、静态凭据或缺少刷新必要字段为 false） */
+  canRefresh?: boolean;
+  /** 最近一次尝试刷新失败（需要重新登录并重新导入或检查网络） */
+  refreshFailed?: boolean;
+  /** 结构化错误码（不含令牌明文） */
+  errorCode?: ProviderOAuthErrorCode;
+  /** 最近一次刷新失败的提示（不含令牌明文） */
+  error?: string;
+}
+
+/** 已配的服务商（Key 只报配没配，OAuth 只报登录状态与过期时间，永不回显明文）。 */
+export type ProviderView = ProviderSettings & {
+  keyConfigured: boolean;
+  /** 已存凭据与当前目标/协议/类型绑定不符或缺失，旧凭据已禁用，需重新填写或重新导入 */
+  credentialReconfirmRequired?: boolean;
+  oauth?: ProviderOAuthStatus;
+};
 
 /** 一个模型现在的思考档：档位 + 发给服务商的字符（自定义或默认，Hob 算出来的）。 */
 export interface ModelThinkingView {
@@ -614,10 +650,12 @@ export interface ProvidersView {
   providers: ProviderView[];
   /** 来自插件的模型服务商（不在 settings.providers 中编辑） */
   pluginProviders?: PluginProviderSummary[];
-  builtin: { id: string; name: string }[];
+  builtin: { id: string; name: string; supportsApiKey?: boolean; supportsOAuth?: boolean }[];
   settings: SettingsFile;
   /** 每个已配置服务商的模型和思考档，键是服务商 id；服务商详情里列模型、编辑思考档 */
   models: Record<string, ModelThinkingView[]>;
+  /** 本次批量导入的逐项结果（仅 POST /api/providers/import 返回） */
+  importResults?: ProviderImportResultItem[];
 }
 
 /** PUT /api/models/thinking：存一个模型的自定义思考档。 */
@@ -638,26 +676,106 @@ export interface DiscoveredModels {
   models: { id: string; name?: string }[];
 }
 
-/** 导入时 Key 怎么来：字面值 / 环境变量 / 命令（不执行）/ 没有。 */
-export type ProviderImportKey = "literal" | "env" | "command" | "none";
+/** 导入时 Key / 凭据怎么来：字面值 / 环境变量 / 命令（不执行）/ OAuth 登录 / 没有。 */
+export type ProviderImportKey = "literal" | "env" | "command" | "oauth" | "none";
 
-/** GET /api/providers/import：本机配置里能导入的一个服务商（不带 Key 明文）。 */
+/** 导入条目的结构化说明码（前端可按语言渲染）。 */
+export type ProviderImportNoteCode =
+  | "command_key"
+  | "env_consent_required"
+  | "env_not_allowed"
+  | "env_stripped_on_boot"
+  | "env_missing"
+  | "oauth_blocked_subscription"
+  | "oauth_subscription_disabled"
+  | "oauth_unsupported_builtin"
+  | "oauth_only_builtin_key"
+  | "oauth_invalid"
+  | "oauth_expired_no_refresh"
+  | "oauth_custom_no_refresh"
+  | "oauth_builtin_missing_refresh"
+  | "oauth_rotation"
+  | "oauth_expired_rotation"
+  | "oauth_static_copy"
+  | "id_conflict_builtin"
+  | "id_conflict_plugin"
+  | "invalid_id"
+  | "missing_api"
+  | "unsupported_custom_api"
+  | "missing_base_url"
+  | "invalid_base_url"
+  | "cross_origin_model_url"
+  | "missing_models"
+  | "unsupported_credential_type";
+
+/** 导入条目的附加结构化告警（例如多条被跳过的请求头原因，避免互相覆盖或被主 noteCode 吞掉）。 */
+export type ProviderImportWarningCode =
+  | "header_command_skipped"
+  | "header_env_consent_required"
+  | "header_env_not_allowed"
+  | "header_env_stripped_on_boot"
+  | "header_env_missing"
+  | "model_api_key_ignored"
+  | "insecure_http_credentials"
+  | "config_only_overwrite";
+
+export interface ProviderImportWarning {
+  code: ProviderImportWarningCode;
+  /** 涉及的请求头名或模型 ID（不含任何秘密值） */
+  name?: string;
+  /** 涉及的环境变量名列表（不含任何值） */
+  vars?: string[];
+}
+
+/** GET /api/providers/import：本机配置里能导入的一个服务商（不带 Key/令牌明文）。 */
 export interface ProviderImportItem {
   id: string;
   kind: "custom" | "builtin";
   api?: ProviderApi;
   baseUrl?: string;
+  /** 规范化目标源（scheme + host + port），用于覆盖前核对接收方 */
+  targetOrigin?: string;
+  /** 现有同 id 服务商的安全目标地址（仅 exists=true 且为 custom 时存在，便于覆盖前比对变化） */
+  existingBaseUrl?: string;
+  /** 现有同 id 服务商的规范化目标源 */
+  existingTargetOrigin?: string;
   models: number;
   key: ProviderImportKey;
+  /** 引用的环境变量名（预览仅返回引用名，不读取宿主 process.env） */
+  envVars?: string[];
+  /** 在独立白名单内、允许逐项同意读取的环境变量名 */
+  allowedEnvVars?: string[];
+  /** OAuth 条目的登录状态与过期时间（不含令牌明文） */
+  oauth?: ProviderOAuthStatus;
+  /** 非本地 HTTP 目标且将携带凭据：需用户显式告警确认 */
+  insecureHttpWarning?: boolean;
+  /** 覆盖已有已认证服务商但导入项不含可用凭据（或需显式选择仅配置覆盖） */
+  configOnlyOverwrite?: boolean;
   exists: boolean; // 已经配置过，导入会覆盖
   selectable: boolean; // 不可选时 note 写原因
+  noteCode?: ProviderImportNoteCode;
   note?: string;
+  /** 多条附加告警（请求头跳过、模型 apiKey 忽略、非本地 HTTP 等） */
+  warnings?: ProviderImportWarning[];
 }
 
-/** GET /api/providers/import：本机能导入的服务商 + 来源目录（界面显示用）。 */
+/** POST /api/providers/import：逐项导入结果。 */
+export interface ProviderImportResultItem {
+  id: string;
+  ok: boolean;
+  status: "imported" | "skipped" | "failed";
+  targetOrigin?: string;
+  error?: string;
+}
+
+/** GET /api/providers/import：本机能导入的服务商 + 来源目录 + 短期一次性预览 ID（界面显示用）。 */
 export interface ProviderImportView {
+  previewId: string;
+  expiresAt: Iso;
   source: string;
   items: ProviderImportItem[];
+  /** 来源文件存在损坏、超限、不可读或路径冲突时的安全告警摘要（不含绝对路径和秘密） */
+  sourceErrors?: string[];
 }
 
 /** GET /api/memory/lore/import：本机的 Lore 连接（不带 Token 明文）。 */
@@ -2847,6 +2965,8 @@ export interface BackupManifest {
   rawBytes: number;
   includeAssistantWork: boolean;
   includeJobWork?: boolean;
+  /** 未加密备份默认排除导入凭据（system/engine/auth.json 与 system/secrets.json） */
+  credentialsExcluded?: boolean;
   apps: BackupAppManifestEntry[];
   deliverables?: BackupDeliverableEntry[];
 }

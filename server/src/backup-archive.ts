@@ -14,7 +14,12 @@ import type {
   BackupDeliverableEntry,
   BackupManifest,
 } from "../../shared/types.ts";
-import { decryptBackupStream, encryptBackupStream, isEncryptedBackupHeader } from "./backup-crypto.ts";
+import {
+  decryptBackupStream,
+  encryptBackupStream,
+  isEncryptedBackupHeader,
+  peekEncryptedBackupStream,
+} from "./backup-crypto.ts";
 import { formatBackupFilename } from "./backup-retention.ts";
 import {
   ALWAYS_SKIP_NAMES,
@@ -49,11 +54,48 @@ export interface CreateBackupStreamOptions {
   categories?: BackupCategory[];
   includeAssistantWork: boolean;
   includeJobWork?: boolean;
+  /** 未加密备份是否包含导入凭据（默认 false：排除 system/engine/auth.json 与 system/secrets.json）。 */
+  includeCredentialsInUnencryptedBackup?: boolean;
   excludeDirs?: string[];
   env?: NodeJS.ProcessEnv;
   hobVersion?: string;
   createdAt?: Date;
   preRestore?: boolean;
+}
+
+/** 含导入凭据与密钥的敏感文件（含原子写/恢复临时残留）：未加密备份默认不打包。 */
+export function isUnencryptedExcludedCredentialPath(relPosix: string): boolean {
+  return (
+    relPosix === "system/engine/auth.json" ||
+    relPosix.startsWith("system/engine/auth.json.") ||
+    relPosix.startsWith("system/engine/.auth.") ||
+    relPosix.startsWith("system/engine/.restore.") ||
+    relPosix === "system/secrets.json" ||
+    relPosix.startsWith("system/secrets.json.") ||
+    relPosix.startsWith("system/.secrets.") ||
+    relPosix.startsWith("system/.restore.")
+  );
+}
+
+/** 原子写入与恢复中途产生的临时残留文件：无论是否加密一律不归档。 */
+export function isTransientBackupTempPath(relPosix: string): boolean {
+  return (
+    relPosix.startsWith("system/.restore.") ||
+    relPosix.startsWith("system/engine/.restore.") ||
+    relPosix.startsWith("system/.secrets.") ||
+    relPosix.startsWith("system/.settings.") ||
+    relPosix.startsWith("system/engine/.auth.") ||
+    relPosix.startsWith("system/engine/.models.")
+  );
+}
+
+/** 引擎派生配置文件（仅存放从 settings 生成的思考档）：恢复时一律排除并由已验证设置重建。 */
+export function isDerivedEngineModelsPath(relPosix: string): boolean {
+  return (
+    relPosix === "system/engine/models.json" ||
+    relPosix.startsWith("system/engine/models.json.") ||
+    relPosix.startsWith("system/engine/.models.")
+  );
 }
 
 export interface BackupStreamHandle {
@@ -125,7 +167,10 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
     });
   });
 
+  const excludeUnencryptedCredentials = !options.encrypt && !options.includeCredentialsInUnencryptedBackup;
   const shouldKeepHomeFile = (relPosix: string): boolean => {
+    if (isDerivedEngineModelsPath(relPosix) || isTransientBackupTempPath(relPosix)) return false;
+    if (excludeUnencryptedCredentials && isUnencryptedExcludedCredentialPath(relPosix)) return false;
     if (isJobWorkSubpath(relPosix)) return includeJobWork;
     if (isAssistantWorkSubpath(relPosix)) return options.includeAssistantWork;
     const cat = categoryForHomePath(relPosix);
@@ -291,6 +336,7 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
     rawBytes: homeRawBytes + appRawBytes,
     includeAssistantWork: options.includeAssistantWork,
     ...(includeJobWork ? { includeJobWork: true } : {}),
+    ...(excludeUnencryptedCredentials ? { credentialsExcluded: true } : {}),
     apps: manifestApps,
     ...(manifestDeliverables.length ? { deliverables: manifestDeliverables } : {}),
   };
@@ -346,12 +392,29 @@ function openGunzipTarStream(input: Readable, encrypted: boolean, password?: str
   return plainStream.pipe(gunzip);
 }
 
+async function resolveBackupStreamEncryption(
+  input: Readable,
+  expectedEncrypted: boolean | undefined,
+): Promise<{ encrypted: boolean; stream: Readable }> {
+  const peeked = await peekEncryptedBackupStream(input);
+  if (expectedEncrypted === true && !peeked.encrypted) {
+    peeked.stream.destroy();
+    throw new Error("备份文件格式无效：不是 Hob 加密备份。");
+  }
+  if (expectedEncrypted === false && peeked.encrypted) {
+    peeked.stream.destroy();
+    throw new Error("该备份已加密，请提供备份口令。");
+  }
+  return peeked;
+}
+
 export async function inspectBackupStream(
   input: Readable,
-  encrypted: boolean,
+  encrypted: boolean | undefined,
   password?: string,
 ): Promise<BackupManifest> {
-  const tarStream = openGunzipTarStream(input, encrypted, password);
+  const resolved = await resolveBackupStreamEncryption(input, encrypted);
+  const tarStream = openGunzipTarStream(resolved.stream, resolved.encrypted, password);
   let manifest: BackupManifest | undefined;
   await readTarEntries(tarStream, async (meta, readContent) => {
     if (meta.path === "manifest.json" && meta.kind === "file") {
@@ -370,14 +433,15 @@ export async function inspectBackupStream(
   return manifest;
 }
 
-export async function extractBackupStream(
+export async function extractBackupStreamWithMeta(
   input: Readable,
-  encrypted: boolean,
+  encrypted: boolean | undefined,
   destDir: string,
   password?: string,
   filter: (archivePath: string) => boolean = () => true,
-): Promise<BackupManifest> {
-  const tarStream = openGunzipTarStream(input, encrypted, password);
+): Promise<{ manifest: BackupManifest; encrypted: boolean }> {
+  const resolved = await resolveBackupStreamEncryption(input, encrypted);
+  const tarStream = openGunzipTarStream(resolved.stream, resolved.encrypted, password);
   let manifest: BackupManifest | undefined;
   await extractTarToDirectory(tarStream, destDir, (archivePath) => {
     if (archivePath === "manifest.json") return true;
@@ -393,11 +457,22 @@ export async function extractBackupStream(
     throw new Error("备份清单（manifest.json）格式无效。");
   }
   manifest = parsed as BackupManifest;
+  return { manifest, encrypted: resolved.encrypted };
+}
+
+export async function extractBackupStream(
+  input: Readable,
+  encrypted: boolean | undefined,
+  destDir: string,
+  password?: string,
+  filter: (archivePath: string) => boolean = () => true,
+): Promise<BackupManifest> {
+  const { manifest } = await extractBackupStreamWithMeta(input, encrypted, destDir, password, filter);
   return manifest;
 }
 
 export async function inspectBackupArchive(archivePath: string, password?: string): Promise<BackupManifest> {
-  const encrypted = archivePath.endsWith(".enc") || isEncryptedBackupHeader(archivePath);
+  const encrypted = isEncryptedBackupHeader(archivePath);
   return await inspectBackupStream(createReadStream(archivePath), encrypted, password);
 }
 
@@ -407,6 +482,6 @@ export async function extractBackupArchive(
   password?: string,
   filter?: (archivePath: string) => boolean,
 ): Promise<BackupManifest> {
-  const encrypted = archivePath.endsWith(".enc") || isEncryptedBackupHeader(archivePath);
+  const encrypted = isEncryptedBackupHeader(archivePath);
   return await extractBackupStream(createReadStream(archivePath), encrypted, destDir, password, filter);
 }

@@ -43,6 +43,73 @@ export function isEncryptedBackupHeader(filePath: string): boolean {
   }
 }
 
+/**
+ * 无损探测可读流前段魔数是否为 Hob 加密备份头（HOBBAK01），
+ * 并返回一个从第 0 字节完整重放原始内容的 Readable 流。
+ */
+export async function peekEncryptedBackupStream(
+  input: Readable,
+): Promise<{ encrypted: boolean; stream: Readable }> {
+  const magicLen = BACKUP_CRYPTO_MAGIC.length;
+  const buffered: Buffer[] = [];
+  let total = 0;
+
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (encrypted: boolean, ended: boolean) => {
+      if (settled) return;
+      settled = true;
+      input.off("data", onData);
+      input.off("end", onEnd);
+      input.off("error", onError);
+      const replay = new PassThrough();
+      const head = buffered.length === 1 ? buffered[0]! : Buffer.concat(buffered);
+      if (head.length) replay.write(head);
+      if (ended) {
+        replay.end();
+      } else {
+        input.on("error", (err) => replay.destroy(err));
+        replay.on("close", () => {
+          if (!input.destroyed) input.destroy();
+        });
+        input.pipe(replay);
+      }
+      resolve({ encrypted, stream: replay });
+    };
+
+    const onData = (raw: Buffer | string) => {
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      if (!chunk.length) return;
+      buffered.push(chunk);
+      total += chunk.length;
+      if (total >= magicLen) {
+        input.pause();
+        const head = buffered.length === 1 ? buffered[0]! : Buffer.concat(buffered);
+        const encrypted = head.subarray(0, magicLen).equals(BACKUP_CRYPTO_MAGIC);
+        finish(encrypted, false);
+      }
+    };
+
+    const onEnd = () => {
+      const head = buffered.length ? Buffer.concat(buffered) : Buffer.alloc(0);
+      const encrypted = head.length >= magicLen && head.subarray(0, magicLen).equals(BACKUP_CRYPTO_MAGIC);
+      finish(encrypted, true);
+    };
+
+    const onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      input.off("data", onData);
+      input.off("end", onEnd);
+      reject(err);
+    };
+
+    input.on("data", onData);
+    input.on("end", onEnd);
+    input.on("error", onError);
+  });
+}
+
 async function writeWithBackpressure(dest: PassThrough, chunk: Buffer): Promise<void> {
   if (!chunk.length) return;
   if (!dest.write(chunk)) {

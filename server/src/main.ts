@@ -191,6 +191,8 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
         await runtime.plugins.close();
         await closeHttpServer(server, closeGraceMs);
         await closeHttpServer(appsServer, closeGraceMs);
+        await runtime.providers.beginShutdownAndDrain();
+        await runtime.pi.settleCredentialWrites();
       } finally {
         hobLock.release();
       }

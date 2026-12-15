@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
+import type { OAuthCredential } from "@earendil-works/pi-ai";
 import * as builtinProviderCatalog from "@earendil-works/pi-ai/providers/all";
 import { BACKUP_CATEGORIES } from "../../shared/backup.ts";
 import type {
@@ -23,13 +24,16 @@ import type {
   BackupLastRestore,
   BackupManifest,
   BackupPendingRestore,
+  ProviderSettings,
 } from "../../shared/types.ts";
 import { lastRestoreRecordPath, pendingRestorePlanPath } from "./backup.ts";
 import {
-  extractBackupArchive,
   extractBackupStream,
+  extractBackupStreamWithMeta,
   inspectBackupArchive,
   inspectBackupStream,
+  isDerivedEngineModelsPath,
+  isTransientBackupTempPath,
   isUnencryptedExcludedCredentialPath,
 } from "./backup-archive.ts";
 import { isEncryptedBackupHeader } from "./backup-crypto.ts";
@@ -42,249 +46,497 @@ import {
   tryRealpath,
 } from "./backup-scope.ts";
 import { systemDir } from "./config.ts";
+import { hasRequiredOAuthRefreshFields, isValidOAuthCredential, normalizeOAuthCredentialForStorage } from "./imports.ts";
 import {
   BLOCKED_SUBSCRIPTION_OAUTH_PROVIDERS,
-  RESERVED_PROVIDER_IDS,
+  MAX_ENGINE_AUTH_BYTES,
+  MAX_SECRETS_BYTES,
+  MAX_SETTINGS_BYTES,
+  OAUTH_ONLY_BUILTIN_PROVIDERS,
   assertNotSymlink,
   assertRegularFileOrMissing,
   checkOAuthAdmission,
   isCommandConfigString,
+  isDisguisedSubscriptionOAuthToken,
+  isReservedProviderId,
+  isUnsupportedPosixPermError,
   readRegularFileBounded,
+  writeRegularFileAtomic,
 } from "./oauth-policy.ts";
-import { checkProvider } from "./providers.ts";
+import {
+  LEGACY_BINDINGS_MIGRATED_KEY,
+  type ProviderCredentialBinding,
+  bindingMatchesProvider,
+  checkProvider,
+  parseCredentialBinding,
+} from "./providers.ts";
 import { isNewerVersion, readCurrentVersion } from "./update-check.ts";
 import { tryUserToolsHomeExcludeDir } from "./user-tools.ts";
 
-const RESTORE_CREDENTIAL_MAX_BYTES = 2 * 1024 * 1024;
 const SENSITIVE_RESTORE_FILES = new Set([
   "system/engine/auth.json",
+  "system/engine/models.json",
   "system/secrets.json",
   "system/settings.json",
 ]);
 const SENSITIVE_RESTORE_DIRS = new Set(["system", "system/engine"]);
+const RESTORE_BUILTIN_PROVIDERS = builtinProviderCatalog.builtinProviders();
 const RESTORE_BUILTIN_IDS: ReadonlySet<string> = new Set([
-  ...builtinProviderCatalog.builtinProviders().map((p) => p.id.toLowerCase()),
+  ...RESTORE_BUILTIN_PROVIDERS.map((p) => p.id.toLowerCase()),
   "google-ai-ultra",
 ]);
+const RESTORE_BUILTIN_OAUTH_IDS: ReadonlySet<string> = new Set(
+  RESTORE_BUILTIN_PROVIDERS
+    .filter((p) => Boolean(p.auth?.oauth))
+    .map((p) => p.id.toLowerCase()),
+);
 
-function writePrivateFileAtomic(targetPath: string, content: string, mode = 0o600): void {
-  const dir = dirname(targetPath);
-  assertNotSymlink(dir, "凭据目录");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  assertRegularFileOrMissing(targetPath, targetPath);
-  const tmp = join(dir, `.restore.${randomBytes(12).toString("hex")}.tmp`);
-  try {
-    writeFileSync(tmp, content, { flag: "wx", mode });
-    try { chmodSync(tmp, mode); } catch { /* ignore on non-POSIX */ }
-    renameSync(tmp, targetPath);
-    try { chmodSync(targetPath, mode); } catch { /* ignore on non-POSIX */ }
-  } catch (error) {
-    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw error;
-  }
+function writePrivateFileAtomic(
+  targetPath: string,
+  content: string,
+  options: { label: string; maxBytes?: number; mode?: number; dirMode?: number; trustedBaseDir?: string } = { label: "恢复文件" },
+): void {
+  writeRegularFileAtomic(targetPath, content, {
+    label: options.label,
+    maxBytes: options.maxBytes,
+    mode: options.mode ?? 0o600,
+    dirMode: options.dirMode,
+    tmpPrefix: ".restore",
+    trustedBaseDir: options.trustedBaseDir,
+  });
+}
+
+function scanStagedPathsForRestore(
+  srcHome: string,
+  options: { credentialsExcluded: boolean; settingsSelected: boolean },
+): void {
+  if (!existsSync(srcHome)) return;
+  const walk = (dir: string, relDir: string): void => {
+    for (const dirent of readdirSync(dir, { withFileTypes: true })) {
+      const relPosix = relDir ? `${relDir}/${dirent.name}` : dirent.name;
+      const fullPath = join(dir, dirent.name);
+      if (isTransientBackupTempPath(relPosix)) {
+        throw new Error(`恢复包在敏感目录下包含非法临时残留路径 ${relPosix}，已拒绝恢复。`);
+      }
+      if (options.settingsSelected && options.credentialsExcluded && isUnencryptedExcludedCredentialPath(relPosix)) {
+        throw new Error(`恢复包标记或实际为未加密排除凭据包，但包含敏感凭据条目 ${relPosix}，已拒绝恢复。`);
+      }
+      if (SENSITIVE_RESTORE_DIRS.has(relPosix) || SENSITIVE_RESTORE_FILES.has(relPosix)) {
+        if (dirent.isSymbolicLink()) {
+          throw new Error(`恢复包中敏感路径 ${relPosix} 是符号链接，已拒绝恢复。`);
+        }
+        if (SENSITIVE_RESTORE_DIRS.has(relPosix) && !dirent.isDirectory()) {
+          throw new Error(`恢复包中敏感目录 ${relPosix} 不是目录，已拒绝恢复。`);
+        }
+        if (SENSITIVE_RESTORE_FILES.has(relPosix)) {
+          const st = lstatSync(fullPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            throw new Error(`恢复包中敏感文件 ${relPosix} 不是普通文件，已拒绝恢复。`);
+          }
+        }
+      }
+      if (dirent.isDirectory()) {
+        walk(fullPath, relPosix);
+      }
+    }
+  };
+  walk(srcHome, "");
+}
+
+interface PreparedSettingsRestore {
+  settingsContent?: string;
+  authContent?: string;
+  secretsContent?: string;
+  tightenEngineDir: boolean;
+  tightenAuthMode: boolean;
+  tightenSecretsMode: boolean;
 }
 
 /**
- * 恢复 settings 类别后重新校验敏感凭据目录/文件的符号链接、文件权限（0700/0600）、命令型配置与订阅 OAuth 准入名单。
+ * 原子替换前完整校验暂存区与本机目标：
+ * - 校验目标与暂存区敏感路径无符号链接、无非普通文件
+ * - 强制执行 credentialsExcluded 排除规则（覆盖暂存、prune 与 apply，未加密旧包缺标志按保守策略处理）
+ * - 统一校验 auth.json 256 KiB 读写与格式化写入上限、secrets/settings JSON schema、ID 分区、凭据类别、绑定与准入
+ * - 任何校验失败在改动本机任意文件前直接中止，确保原文件字节不变
  */
-function revalidateRestoredCredentials(home: string, env: NodeJS.ProcessEnv = process.env): void {
-  const sysDir = join(home, "system");
-  const engDir = join(sysDir, "engine");
-  const authPath = join(engDir, "auth.json");
-  const secretsPath = join(sysDir, "secrets.json");
-  const settingsPath = join(sysDir, "settings.json");
+function prepareValidatedSettingsRestore(
+  srcHome: string,
+  destHome: string,
+  options: { credentialsExcluded: boolean; env?: NodeJS.ProcessEnv },
+): PreparedSettingsRestore {
+  const env = options.env ?? process.env;
 
-  assertNotSymlink(sysDir, "system 目录");
-  assertNotSymlink(engDir, "引擎目录");
-  if (existsSync(engDir)) {
-    const st = lstatSync(engDir);
-    if (!st.isDirectory()) throw new Error("恢复校验失败：system/engine 不是目录。");
-    try { chmodSync(engDir, 0o700); } catch { /* ignore on non-POSIX */ }
-  }
+  // 1. 校验目标路径安全性（不写入任何字节）
+  const destSysDir = join(destHome, "system");
+  const destEngDir = join(destSysDir, "engine");
+  const destAuthPath = join(destEngDir, "auth.json");
+  const destModelsPath = join(destEngDir, "models.json");
+  const destSecretsPath = join(destSysDir, "secrets.json");
+  const destSettingsPath = join(destSysDir, "settings.json");
 
-  // 1. 校验并清洗 system/engine/auth.json
-  assertRegularFileOrMissing(authPath, "引擎凭据文件（auth.json）");
-  const authRead = readRegularFileBounded(authPath, RESTORE_CREDENTIAL_MAX_BYTES);
-  if (authRead.status === "error") {
-    throw new Error(`恢复校验失败：${authRead.message}`);
+  assertNotSymlink(destSysDir, "system 目录", { trustedBaseDir: destHome });
+  if (existsSync(destSysDir) && !lstatSync(destSysDir).isDirectory()) {
+    throw new Error("恢复校验失败：system 不是目录。");
   }
-  if (authRead.status === "ok") {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(authRead.content.replace(/^\uFEFF/, ""));
-    } catch {
-      throw new Error("恢复校验失败：system/engine/auth.json 格式已损坏。");
+  assertNotSymlink(destEngDir, "引擎目录", { trustedBaseDir: destHome });
+  if (existsSync(destEngDir) && !lstatSync(destEngDir).isDirectory()) {
+    throw new Error("恢复校验失败：system/engine 不是目录。");
+  }
+  assertRegularFileOrMissing(destAuthPath, "引擎凭据文件（auth.json）", { trustedBaseDir: destHome });
+  assertRegularFileOrMissing(destModelsPath, "引擎模型配置文件（models.json）", { trustedBaseDir: destHome });
+  assertRegularFileOrMissing(destSecretsPath, "密钥文件（secrets.json）", { trustedBaseDir: destHome });
+  assertRegularFileOrMissing(destSettingsPath, "设置文件（settings.json）", { trustedBaseDir: destHome });
+
+  // 2. 校验暂存区路径与排除标志一致性
+  scanStagedPathsForRestore(srcHome, {
+    credentialsExcluded: options.credentialsExcluded,
+    settingsSelected: true,
+  });
+
+  const stagedSettingsPath = join(srcHome, "system", "settings.json");
+  const stagedAuthPath = join(srcHome, "system", "engine", "auth.json");
+  const stagedSecretsPath = join(srcHome, "system", "secrets.json");
+
+  // 3. 校验 settings.json（暂存优先，其次本机）
+  let effectiveProviders: ProviderSettings[] = [];
+  let settingsContent: string | undefined;
+  const settingsSourcePath = existsSync(stagedSettingsPath)
+    ? stagedSettingsPath
+    : (existsSync(destSettingsPath) ? destSettingsPath : undefined);
+  const settingsTrustedBase = settingsSourcePath === stagedSettingsPath ? srcHome : destHome;
+  if (settingsSourcePath) {
+    const settingsRead = readRegularFileBounded(settingsSourcePath, MAX_SETTINGS_BYTES, {
+      trustedBaseDir: settingsTrustedBase,
+    });
+    if (settingsRead.status === "error") {
+      throw new Error(`恢复校验失败：${settingsRead.message}`);
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("恢复校验失败：system/engine/auth.json 格式无效。");
-    }
-    const clean: Record<string, unknown> = {};
-    let modified = false;
-    for (const [providerId, entry] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-        modified = true;
-        continue;
+    if (settingsRead.status === "ok") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(settingsRead.content.replace(/^\uFEFF/, ""));
+      } catch {
+        throw new Error("恢复校验失败：system/settings.json 格式已损坏。");
       }
-      const record = entry as Record<string, unknown>;
-      if (record.type === "oauth") {
-        const decision = checkOAuthAdmission(providerId, { env });
-        if (!decision.allowed) {
-          modified = true;
-          continue;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("恢复校验失败：system/settings.json 格式无效。");
+      }
+      const doc = parsed as Record<string, unknown>;
+      if (doc.settings !== undefined && (!doc.settings || typeof doc.settings !== "object" || Array.isArray(doc.settings))) {
+        throw new Error("恢复校验失败：system/settings.json 的 settings 结构无效。");
+      }
+      const settingsObj = doc.settings as Record<string, unknown> | undefined;
+      if (settingsObj && settingsObj.providers !== undefined) {
+        if (!Array.isArray(settingsObj.providers)) {
+          throw new Error("恢复校验失败：system/settings.json 的 providers 必须为数组。");
         }
-        clean[providerId] = entry;
-      } else if (record.type === "api_key") {
-        if (typeof record.key !== "string" || isCommandConfigString(record.key)) {
-          modified = true;
-          continue;
-        }
-        clean[providerId] = entry;
-      } else {
-        modified = true;
-      }
-    }
-    if (modified) {
-      writePrivateFileAtomic(authPath, `${JSON.stringify(clean, null, 2)}\n`, 0o600);
-    } else {
-      try { chmodSync(authPath, 0o600); } catch { /* ignore */ }
-    }
-  }
-
-  // 2. 校验并清洗 system/secrets.json（移除命令型 Key 与命令型请求头，并强制 0600）
-  assertRegularFileOrMissing(secretsPath, "密钥文件（secrets.json）");
-  const secretsRead = readRegularFileBounded(secretsPath, RESTORE_CREDENTIAL_MAX_BYTES);
-  if (secretsRead.status === "error") {
-    throw new Error(`恢复校验失败：${secretsRead.message}`);
-  }
-  if (secretsRead.status === "ok") {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(secretsRead.content.replace(/^\uFEFF/, ""));
-    } catch {
-      throw new Error("恢复校验失败：system/secrets.json 格式已损坏。");
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("恢复校验失败：system/secrets.json 格式无效。");
-    }
-    const clean: Record<string, string> = {};
-    let modified = false;
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v !== "string") {
-        modified = true;
-        continue;
-      }
-      if (k.startsWith("provider:") && isCommandConfigString(v)) {
-        modified = true;
-        continue;
-      }
-      if (k.startsWith("provider-headers:")) {
-        try {
-          const hdrs = JSON.parse(v) as unknown;
-          if (hdrs && typeof hdrs === "object" && !Array.isArray(hdrs)) {
-            const safeHdrs: Record<string, string> = {};
-            let hdrChanged = false;
-            for (const [hk, hv] of Object.entries(hdrs as Record<string, unknown>)) {
-              if (typeof hv === "string" && !isCommandConfigString(hv)) safeHdrs[hk] = hv;
-              else hdrChanged = true;
-            }
-            if (hdrChanged) modified = true;
-            if (Object.keys(safeHdrs).length) clean[k] = JSON.stringify(safeHdrs);
-            else modified = true;
-            continue;
+        const validatedProviders: ProviderSettings[] = [];
+        const seenIds = new Set<string>();
+        for (const entry of settingsObj.providers) {
+          const rawId = typeof (entry as { id?: unknown } | null)?.id === "string"
+            ? String((entry as { id: string }).id).trim().toLowerCase()
+            : "";
+          if (!rawId) {
+            throw new Error("恢复校验失败：system/settings.json 包含缺少标识的服务商条目。");
           }
-        } catch {
-          modified = true;
-          continue;
-        }
-      }
-      if (k.startsWith("provider-model-headers:")) {
-        try {
-          const byModel = JSON.parse(v) as unknown;
-          if (byModel && typeof byModel === "object" && !Array.isArray(byModel)) {
-            const safeByModel: Record<string, Record<string, string>> = {};
-            let hdrChanged = false;
-            for (const [mid, mhdrs] of Object.entries(byModel as Record<string, unknown>)) {
-              if (!mhdrs || typeof mhdrs !== "object" || Array.isArray(mhdrs)) {
-                hdrChanged = true;
-                continue;
-              }
-              const safeHdrs: Record<string, string> = {};
-              for (const [hk, hv] of Object.entries(mhdrs as Record<string, unknown>)) {
-                if (typeof hv === "string" && !isCommandConfigString(hv)) safeHdrs[hk] = hv;
-                else hdrChanged = true;
-              }
-              if (Object.keys(safeHdrs).length) safeByModel[mid] = safeHdrs;
-              else hdrChanged = true;
-            }
-            if (hdrChanged) modified = true;
-            if (Object.keys(safeByModel).length) clean[k] = JSON.stringify(safeByModel);
-            else modified = true;
-            continue;
+          if (seenIds.has(rawId)) {
+            throw new Error(`恢复校验失败：system/settings.json 包含重复服务商「${rawId}」。`);
           }
-        } catch {
-          modified = true;
-          continue;
-        }
-      }
-      clean[k] = v;
-    }
-    if (modified) {
-      writePrivateFileAtomic(secretsPath, `${JSON.stringify(clean, null, 2)}\n`, 0o600);
-    } else {
-      try { chmodSync(secretsPath, 0o600); } catch { /* ignore */ }
-    }
-  }
-
-  // 3. 校验并清洗 system/settings.json 里的服务商配置（剥离明文头、命令型配置、同名覆盖内置 ID 等）
-  assertRegularFileOrMissing(settingsPath, "设置文件（settings.json）");
-  const settingsRead = readRegularFileBounded(settingsPath, RESTORE_CREDENTIAL_MAX_BYTES);
-  if (settingsRead.status === "error") {
-    throw new Error(`恢复校验失败：${settingsRead.message}`);
-  }
-  if (settingsRead.status === "ok") {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(settingsRead.content.replace(/^\uFEFF/, ""));
-    } catch {
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-    const doc = parsed as Record<string, unknown>;
-    const settingsObj = doc.settings && typeof doc.settings === "object" && !Array.isArray(doc.settings)
-      ? (doc.settings as Record<string, unknown>)
-      : undefined;
-    if (settingsObj && Array.isArray(settingsObj.providers)) {
-      const nextProviders: unknown[] = [];
-      for (const entry of settingsObj.providers) {
-        const rawId = typeof (entry as { id?: unknown } | null)?.id === "string"
-          ? String((entry as { id: string }).id).trim().toLowerCase()
-          : "";
-        if (!rawId) continue;
-        try {
+          seenIds.add(rawId);
           const checked = checkProvider(rawId, entry);
+          if (isReservedProviderId(checked.id)) {
+            throw new Error(`恢复校验失败：服务商「${checked.id}」与系统或插件保留标识冲突。`);
+          }
+          if (checked.kind === "builtin" && !RESTORE_BUILTIN_IDS.has(checked.id)) {
+            throw new Error(`恢复校验失败：未知的内置服务商「${checked.id}」。`);
+          }
           if (
             checked.kind === "custom" &&
-            (RESTORE_BUILTIN_IDS.has(checked.id) ||
-              BLOCKED_SUBSCRIPTION_OAUTH_PROVIDERS.has(checked.id) ||
-              RESERVED_PROVIDER_IDS.has(checked.id))
+            (RESTORE_BUILTIN_IDS.has(checked.id) || BLOCKED_SUBSCRIPTION_OAUTH_PROVIDERS.has(checked.id))
+          ) {
+            throw new Error(`恢复校验失败：自定义服务商「${checked.id}」与内置或禁用服务商标识冲突。`);
+          }
+          validatedProviders.push(checked);
+        }
+        effectiveProviders = validatedProviders;
+        settingsObj.providers = validatedProviders;
+      }
+      if (settingsSourcePath === stagedSettingsPath) {
+        // 未变更时保留原始校验通过的文本，避免无谓重排 JSON 格式
+        const changed = Array.isArray(settingsObj?.providers) &&
+          JSON.stringify(settingsObj.providers) !== JSON.stringify((JSON.parse(settingsRead.content.replace(/^\uFEFF/, "")) as { settings?: { providers?: unknown } })?.settings?.providers);
+        const candidateSettings = changed ? `${JSON.stringify(doc, null, 2)}\n` : settingsRead.content;
+        if (Buffer.byteLength(candidateSettings, "utf8") > MAX_SETTINGS_BYTES) {
+          throw new Error(`恢复校验失败：system/settings.json 超过大小上限（${MAX_SETTINGS_BYTES} 字节）。`);
+        }
+        settingsContent = candidateSettings;
+      }
+    }
+  }
+
+  const providerById = new Map(effectiveProviders.map((p) => [p.id.toLowerCase(), p]));
+
+  // 4. 校验并清洗 auth.json（与 pi.ts 共用 256 KiB 上限）
+  const restoreAuth = !options.credentialsExcluded && existsSync(stagedAuthPath);
+  let authContent: string | undefined;
+  let tightenAuthMode = false;
+  if (restoreAuth) {
+    const authRead = readRegularFileBounded(stagedAuthPath, MAX_ENGINE_AUTH_BYTES, { trustedBaseDir: srcHome });
+    if (authRead.status === "error") {
+      throw new Error(`恢复校验失败：${authRead.message}`);
+    }
+    if (authRead.status === "ok") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(authRead.content.replace(/^\uFEFF/, ""));
+      } catch {
+        throw new Error("恢复校验失败：system/engine/auth.json 格式已损坏。");
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("恢复校验失败：system/engine/auth.json 格式无效。");
+      }
+      const clean: Record<string, unknown> = {};
+      for (const [providerId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+        const id = providerId.trim().toLowerCase();
+        if (!id || isReservedProviderId(id) || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+          continue;
+        }
+        const record = entry as Record<string, unknown>;
+        if (record.type === "oauth") {
+          const configured = providerById.get(id);
+          const kind: "builtin" | "custom" =
+            configured?.kind ?? (RESTORE_BUILTIN_IDS.has(id) ? "builtin" : "custom");
+          const decision = checkOAuthAdmission(id, { kind, env });
+          if (!decision.allowed) continue;
+          if (!isValidOAuthCredential(record, id)) continue;
+          const canRefresh =
+            kind === "builtin" &&
+            RESTORE_BUILTIN_OAUTH_IDS.has(id) &&
+            hasRequiredOAuthRefreshFields(id, record);
+          clean[providerId] = normalizeOAuthCredentialForStorage(record as OAuthCredential, {
+            kind,
+            providerId: id,
+            canRefresh,
+          });
+        } else if (record.type === "api_key") {
+          if (
+            OAUTH_ONLY_BUILTIN_PROVIDERS.has(id) ||
+            typeof record.key !== "string" ||
+            !record.key.trim() ||
+            isCommandConfigString(record.key) ||
+            isDisguisedSubscriptionOAuthToken(record.key)
           ) {
             continue;
           }
-          nextProviders.push(checked);
-        } catch {
-          // 丢弃不符合安全校验的条目
+          clean[providerId] = entry;
         }
       }
-      if (JSON.stringify(nextProviders) !== JSON.stringify(settingsObj.providers)) {
-        settingsObj.providers = nextProviders;
-        writePrivateFileAtomic(settingsPath, `${JSON.stringify(doc, null, 2)}\n`, 0o600);
+      const serialized = `${JSON.stringify(clean, null, 2)}\n`;
+      if (Buffer.byteLength(serialized, "utf8") > MAX_ENGINE_AUTH_BYTES) {
+        throw new Error(`恢复校验失败：system/engine/auth.json 超过大小上限（${MAX_ENGINE_AUTH_BYTES} 字节）。`);
+      }
+      authContent = serialized;
+      tightenAuthMode = true;
+    }
+  } else if (existsSync(destAuthPath)) {
+    // 仅恢复设置时保留本机 auth.json，须同时校验未损坏、非符号链接且 JSON 结构合法
+    const localAuthRead = readRegularFileBounded(destAuthPath, MAX_ENGINE_AUTH_BYTES, { trustedBaseDir: destHome });
+    if (localAuthRead.status === "error") {
+      throw new Error(`恢复校验失败：${localAuthRead.message}`);
+    }
+    if (localAuthRead.status === "ok" && localAuthRead.content.trim()) {
+      let localAuthParsed: unknown;
+      try {
+        localAuthParsed = JSON.parse(localAuthRead.content.replace(/^\uFEFF/, ""));
+      } catch {
+        throw new Error("恢复校验失败：本机 system/engine/auth.json 格式已损坏。");
+      }
+      if (!localAuthParsed || typeof localAuthParsed !== "object" || Array.isArray(localAuthParsed)) {
+        throw new Error("恢复校验失败：本机 system/engine/auth.json 格式无效。");
       }
     }
+    tightenAuthMode = true;
   }
+
+  // 5. 校验并清洗 secrets.json（有合法绑定者保留解码后的前导 ! 字面量；无绑定者按保守策略剥离命令型配置；绝不保留孤儿绑定）
+  const restoreSecrets = !options.credentialsExcluded && existsSync(stagedSecretsPath);
+  let secretsContent: string | undefined;
+  let tightenSecretsMode = false;
+  if (restoreSecrets) {
+    const secretsRead = readRegularFileBounded(stagedSecretsPath, MAX_SECRETS_BYTES, { trustedBaseDir: srcHome });
+    if (secretsRead.status === "error") {
+      throw new Error(`恢复校验失败：${secretsRead.message}`);
+    }
+    if (secretsRead.status === "ok") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(secretsRead.content.replace(/^\uFEFF/, ""));
+      } catch {
+        throw new Error("恢复校验失败：system/secrets.json 格式已损坏。");
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("恢复校验失败：system/secrets.json 格式无效。");
+      }
+      const rawObj = parsed as Record<string, unknown>;
+      // 第一遍：仅收集完整匹配恢复后 providerById 的有效绑定（孤儿或不匹配绑定一律剥离）
+      const validBindingsByPid = new Map<string, ProviderCredentialBinding>();
+      for (const [k, v] of Object.entries(rawObj)) {
+        if (!k.startsWith("provider-binding:") || typeof v !== "string") continue;
+        const pid = k.slice("provider-binding:".length).trim().toLowerCase();
+        if (isReservedProviderId(pid)) continue;
+        const parsedBinding = parseCredentialBinding(v);
+        if (!parsedBinding || parsedBinding.providerId !== pid) continue;
+        const provider = providerById.get(pid);
+        if (!provider || !bindingMatchesProvider(parsedBinding, provider)) continue;
+        validBindingsByPid.set(pid, parsedBinding);
+      }
+
+      const clean: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawObj)) {
+        if (typeof v !== "string") continue;
+        if (k.startsWith("provider:")) {
+          const pid = k.slice("provider:".length).trim().toLowerCase();
+          if (
+            isReservedProviderId(pid) ||
+            OAUTH_ONLY_BUILTIN_PROVIDERS.has(pid) ||
+            isDisguisedSubscriptionOAuthToken(v)
+          ) {
+            continue;
+          }
+          // 仅对无有效绑定的历史/未验证条目按命令前缀拦截；已绑定的解码字面量（如 $!literal）完整保留
+          if (!validBindingsByPid.has(pid) && isCommandConfigString(v)) {
+            continue;
+          }
+          clean[k] = v;
+          continue;
+        }
+        if (k.startsWith("provider-headers:")) {
+          const pid = k.slice("provider-headers:".length).trim().toLowerCase();
+          if (isReservedProviderId(pid)) continue;
+          const isBound = validBindingsByPid.has(pid);
+          try {
+            const hdrs = JSON.parse(v) as unknown;
+            if (hdrs && typeof hdrs === "object" && !Array.isArray(hdrs)) {
+              const safeHdrs: Record<string, string> = {};
+              for (const [hk, hv] of Object.entries(hdrs as Record<string, unknown>)) {
+                if (
+                  typeof hv === "string" &&
+                  !isDisguisedSubscriptionOAuthToken(hv) &&
+                  (isBound || !isCommandConfigString(hv))
+                ) {
+                  safeHdrs[hk] = hv;
+                }
+              }
+              if (Object.keys(safeHdrs).length) clean[k] = JSON.stringify(safeHdrs);
+            }
+          } catch {
+            // 丢弃损坏头记录
+          }
+          continue;
+        }
+        if (k.startsWith("provider-model-headers:")) {
+          const pid = k.slice("provider-model-headers:".length).trim().toLowerCase();
+          if (isReservedProviderId(pid)) continue;
+          const isBound = validBindingsByPid.has(pid);
+          try {
+            const byModel = JSON.parse(v) as unknown;
+            if (byModel && typeof byModel === "object" && !Array.isArray(byModel)) {
+              const safeByModel: Record<string, Record<string, string>> = {};
+              for (const [mid, mhdrs] of Object.entries(byModel as Record<string, unknown>)) {
+                if (!mhdrs || typeof mhdrs !== "object" || Array.isArray(mhdrs)) continue;
+                const safeHdrs: Record<string, string> = {};
+                for (const [hk, hv] of Object.entries(mhdrs as Record<string, unknown>)) {
+                  if (
+                    typeof hv === "string" &&
+                    !isDisguisedSubscriptionOAuthToken(hv) &&
+                    (isBound || !isCommandConfigString(hv))
+                  ) {
+                    safeHdrs[hk] = hv;
+                  }
+                }
+                if (Object.keys(safeHdrs).length) safeByModel[mid] = safeHdrs;
+              }
+              if (Object.keys(safeByModel).length) clean[k] = JSON.stringify(safeByModel);
+            }
+          } catch {
+            // 丢弃损坏模型头记录
+          }
+          continue;
+        }
+        if (k.startsWith("provider-binding:")) {
+          const pid = k.slice("provider-binding:".length).trim().toLowerCase();
+          const valid = validBindingsByPid.get(pid);
+          if (valid) clean[k] = JSON.stringify(valid);
+          continue;
+        }
+        clean[k] = v;
+      }
+      // 标记为已迁移，阻止重启后对恢复进来的无绑定条目做旧版自动补签
+      clean[LEGACY_BINDINGS_MIGRATED_KEY] = "1";
+      const serialized = `${JSON.stringify(clean, null, 2)}\n`;
+      if (Buffer.byteLength(serialized, "utf8") > MAX_SECRETS_BYTES) {
+        throw new Error(`恢复校验失败：system/secrets.json 超过大小上限（${MAX_SECRETS_BYTES} 字节）。`);
+      }
+      secretsContent = serialized;
+      tightenSecretsMode = true;
+    }
+  } else if (existsSync(destSecretsPath)) {
+    const localSecretsRead = readRegularFileBounded(destSecretsPath, MAX_SECRETS_BYTES, { trustedBaseDir: destHome });
+    if (localSecretsRead.status === "error") {
+      throw new Error(`恢复校验失败：${localSecretsRead.message}`);
+    }
+    // 仅恢复设置时保留本机 secrets.json，但移除所有不在恢复后配置中或与目标/协议不符的旧绑定（含 providerById 为空时）
+    if (localSecretsRead.status === "ok" && localSecretsRead.content.trim()) {
+      let localParsedRaw: unknown;
+      try {
+        localParsedRaw = JSON.parse(localSecretsRead.content.replace(/^\uFEFF/, ""));
+      } catch {
+        throw new Error("恢复校验失败：本机 system/secrets.json 格式已损坏。");
+      }
+      if (!localParsedRaw || typeof localParsedRaw !== "object" || Array.isArray(localParsedRaw)) {
+        throw new Error("恢复校验失败：本机 system/secrets.json 格式无效。");
+      }
+      const localParsed = localParsedRaw as Record<string, unknown>;
+      let changed = false;
+      for (const [k, v] of Object.entries(localParsed)) {
+        if (!k.startsWith("provider-binding:")) continue;
+        const pid = k.slice("provider-binding:".length).trim().toLowerCase();
+        const restoredProvider = providerById.get(pid);
+        const parsedBinding = typeof v === "string" ? parseCredentialBinding(v) : undefined;
+        if (!restoredProvider || !bindingMatchesProvider(parsedBinding, restoredProvider)) {
+          delete localParsed[k];
+          changed = true;
+        }
+      }
+      if (localParsed[LEGACY_BINDINGS_MIGRATED_KEY] !== "1") {
+        localParsed[LEGACY_BINDINGS_MIGRATED_KEY] = "1";
+        changed = true;
+      }
+      if (changed) {
+        const serialized = `${JSON.stringify(localParsed, null, 2)}\n`;
+        if (Buffer.byteLength(serialized, "utf8") > MAX_SECRETS_BYTES) {
+          throw new Error(`恢复校验失败：本机 system/secrets.json 更新后超过大小上限（${MAX_SECRETS_BYTES} 字节）。`);
+        }
+        secretsContent = serialized;
+      }
+    }
+    tightenSecretsMode = true;
+  }
+
+  return {
+    ...(settingsContent !== undefined ? { settingsContent } : {}),
+    ...(authContent !== undefined ? { authContent } : {}),
+    ...(secretsContent !== undefined ? { secretsContent } : {}),
+    tightenEngineDir: restoreAuth || existsSync(destEngDir),
+    tightenAuthMode,
+    tightenSecretsMode,
+  };
 }
 
 interface PendingRestorePlan extends BackupPendingRestore {
   includeAssistantWork?: boolean;
+  /** 实际解密路径是否为加密包（用于保守处理未加密旧包缺 credentialsExcluded 标志的情况） */
+  encrypted?: boolean;
   credentialsExcluded?: boolean;
   apps: BackupAppManifestEntry[];
   allApps?: BackupAppManifestEntry[];
@@ -441,6 +693,10 @@ function makeArchiveFilter(selected: Set<BackupCategory>): (archivePath: string)
     if (archivePath.startsWith("apps/")) return selected.has("apps");
     if (archivePath.startsWith("home/")) {
       const rel = archivePath.slice("home/".length);
+      if (isTransientBackupTempPath(rel)) {
+        throw new Error(`恢复包在敏感目录下包含非法临时残留路径 ${rel}，已拒绝恢复。`);
+      }
+      if (isDerivedEngineModelsPath(rel)) return false;
       const cat = categoryForHomePath(rel);
       return cat !== undefined && selected.has(cat);
     }
@@ -463,7 +719,7 @@ export async function inspectArchiveForRestore(
 
 export async function inspectStreamForRestore(
   stream: Readable,
-  encrypted: boolean,
+  encrypted: boolean | undefined,
   password: string | undefined,
   currentVersion = readCurrentVersion(),
 ): Promise<{ manifest: BackupManifest; currentVersion: string; newerVersion: boolean }> {
@@ -507,13 +763,35 @@ export async function stageRestoreFromArchive(options: StageRestoreOptions): Pro
     mkdirSync(dataDir, { recursive: true });
     const filter = makeArchiveFilter(selected);
     let manifest: BackupManifest;
+    let actualEncrypted: boolean;
     if (options.archiveStream) {
-      const encrypted = options.encrypted ?? options.archiveName.endsWith(".enc");
-      manifest = await extractBackupStream(options.archiveStream, encrypted, dataDir, options.password, filter);
+      // 严禁按文件名后缀推断加密模式：始终基于流首块魔数（HOBBAK01）探测真实加密头
+      const extracted = await extractBackupStreamWithMeta(
+        options.archiveStream,
+        options.encrypted,
+        dataDir,
+        options.password,
+        filter,
+      );
+      manifest = extracted.manifest;
+      actualEncrypted = extracted.encrypted;
     } else if (options.archivePath) {
-      const encrypted = options.encrypted ?? (options.archivePath.endsWith(".enc") || isEncryptedBackupHeader(options.archivePath));
-      manifest = await extractBackupArchive(options.archivePath, dataDir, options.password, filter);
-      void encrypted;
+      // 文件恢复统一依据真实加密头判断，不以 .enc 后缀作为独立判据
+      const headerEncrypted = isEncryptedBackupHeader(options.archivePath);
+      if (options.encrypted === true && !headerEncrypted) {
+        throw new Error("备份文件格式无效：不是 Hob 加密备份。");
+      }
+      if (options.encrypted === false && headerEncrypted) {
+        throw new Error("该备份已加密，请提供备份口令。");
+      }
+      actualEncrypted = headerEncrypted;
+      manifest = await extractBackupStream(
+        createReadStream(options.archivePath),
+        actualEncrypted,
+        dataDir,
+        options.password,
+        filter,
+      );
     } else {
       throw new Error("未指定备份来源。");
     }
@@ -525,6 +803,13 @@ export async function stageRestoreFromArchive(options: StageRestoreOptions): Pro
     // 删掉 staging data 里的 manifest.json，使 data/ 里只保留 home/ 与 apps/
     rmSync(join(dataDir, "manifest.json"), { force: true });
 
+    // 依据实际解密路径与 manifest 标志统一判定凭据排除：未加密旧包即便缺标志也按保守策略排除
+    const effectiveCredentialsExcluded = Boolean(manifest.credentialsExcluded) || !actualEncrypted;
+    scanStagedPathsForRestore(join(dataDir, "home"), {
+      credentialsExcluded: effectiveCredentialsExcluded,
+      settingsSelected: selected.has("settings"),
+    });
+
     const stagedAt = new Date().toISOString();
     const plan: PendingRestorePlan = {
       archiveName: options.archiveName,
@@ -533,7 +818,8 @@ export async function stageRestoreFromArchive(options: StageRestoreOptions): Pro
       hobVersion: manifest.hobVersion,
       categories: validCategories,
       includeAssistantWork: Boolean(manifest.includeAssistantWork),
-      ...(manifest.credentialsExcluded ? { credentialsExcluded: true } : {}),
+      encrypted: actualEncrypted,
+      ...(effectiveCredentialsExcluded ? { credentialsExcluded: true } : {}),
       apps: validCategories.includes("apps") ? (manifest.apps ?? []) : [],
       allApps: manifest.apps ?? [],
       ...(manifest.deliverables ? { deliverables: manifest.deliverables } : {}),
@@ -585,6 +871,7 @@ function syncHomeWithScope(
   destHome: string,
   plan: PendingRestorePlan,
   selected: Set<BackupCategory>,
+  credentialsExcluded: boolean,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   const includeAssistantWork = Boolean(plan.includeAssistantWork);
@@ -666,7 +953,16 @@ function syncHomeWithScope(
           } catch { /* ignore */ }
         }
       } else {
-        if (plan.credentialsExcluded && isUnencryptedExcludedCredentialPath(relPosix)) {
+        // 敏感目录下的原子写/恢复临时残留路径不参与 prune 删除判定，避免受恶意或中断残留影响
+        if (isTransientBackupTempPath(relPosix)) {
+          continue;
+        }
+        if (credentialsExcluded && isUnencryptedExcludedCredentialPath(relPosix)) {
+          continue;
+        }
+        // 派生引擎 models.json 在恢复 settings 时一律移除，启动前由已验证设置重建
+        if (selected.has("settings") && isDerivedEngineModelsPath(relPosix)) {
+          rmSync(destPath, { force: true });
           continue;
         }
         if (isSelected(relPosix) && !existsSync(srcPath)) {
@@ -685,6 +981,10 @@ function syncHomeWithScope(
       const relPosix = relDir ? `${relDir}/${dirent.name}` : dirent.name;
       const srcPath = join(srcDir, dirent.name);
       const destPath = join(destHome, relPosix);
+
+      if (isTransientBackupTempPath(relPosix)) {
+        throw new Error(`恢复包在敏感目录下包含非法临时残留路径 ${relPosix}，已拒绝恢复。`);
+      }
 
       if (SENSITIVE_RESTORE_DIRS.has(relPosix) || SENSITIVE_RESTORE_FILES.has(relPosix)) {
         if (dirent.isSymbolicLink()) {
@@ -708,11 +1008,17 @@ function syncHomeWithScope(
       } else {
         if (!isSelected(relPosix)) continue;
         if (!isCoveredForRestore(relPosix, destPath)) continue;
-        if (SENSITIVE_RESTORE_FILES.has(relPosix)) {
-          const st = lstatSync(srcPath);
-          if (st.isSymbolicLink() || !st.isFile()) {
-            throw new Error(`恢复包中敏感文件 ${relPosix} 不是普通文件，已拒绝恢复。`);
-          }
+        // 排除标志同样覆盖 apply 阶段：绝不让未加密/排除包覆盖本机凭据
+        if (credentialsExcluded && isUnencryptedExcludedCredentialPath(relPosix)) {
+          continue;
+        }
+        // 派生引擎 models.json 绝不从恢复包拷入，防止外部未校验模板/头/Radius 配置进入 SDK
+        if (isDerivedEngineModelsPath(relPosix)) {
+          continue;
+        }
+        // settings.json / secrets.json / auth.json 由预校验后的原子写入统一落盘
+        if (selected.has("settings") && SENSITIVE_RESTORE_FILES.has(relPosix)) {
+          continue;
         }
         mkdirSync(dirname(destPath), { recursive: true });
         rmSync(destPath, { force: true });
@@ -768,9 +1074,78 @@ export function applyPendingRestore(
       if (cat !== "apps") options.beforeCategory?.(cat);
     }
 
-    syncHomeWithScope(srcHome, home, plan, selected, options.env);
-    if (selected.has("settings")) {
-      revalidateRestoredCredentials(home, options.env);
+    // 缺失可信加密标记时一律按保守排除处理，不以文件名 .enc 后缀推断加密状态
+    const effectiveCredentialsExcluded =
+      Boolean(plan.credentialsExcluded) ||
+      plan.encrypted !== true;
+
+    // Phase A：所有敏感文件类型、临时残留拒收、排除规则、256 KiB 上限、schema、分区、绑定与准入均在原子替换前完成校验
+    const preparedSettings = selected.has("settings")
+      ? prepareValidatedSettingsRestore(srcHome, home, {
+          credentialsExcluded: effectiveCredentialsExcluded,
+          env: options.env,
+        })
+      : (scanStagedPathsForRestore(srcHome, {
+          credentialsExcluded: effectiveCredentialsExcluded,
+          settingsSelected: false,
+        }),
+        undefined);
+
+    // Phase B：预校验全通过后再执行替换与原子写盘
+    syncHomeWithScope(srcHome, home, plan, selected, effectiveCredentialsExcluded, options.env);
+
+    if (preparedSettings) {
+      const sysDir = join(home, "system");
+      const engDir = join(sysDir, "engine");
+      if (preparedSettings.settingsContent !== undefined) {
+        writePrivateFileAtomic(join(sysDir, "settings.json"), preparedSettings.settingsContent, {
+          label: "设置文件（settings.json）",
+          maxBytes: MAX_SETTINGS_BYTES,
+          mode: 0o600,
+          trustedBaseDir: home,
+        });
+      }
+      if (preparedSettings.secretsContent !== undefined) {
+        writePrivateFileAtomic(join(sysDir, "secrets.json"), preparedSettings.secretsContent, {
+          label: "密钥文件（secrets.json）",
+          maxBytes: MAX_SECRETS_BYTES,
+          mode: 0o600,
+          trustedBaseDir: home,
+        });
+      } else if (preparedSettings.tightenSecretsMode && existsSync(join(sysDir, "secrets.json"))) {
+        try {
+          chmodSync(join(sysDir, "secrets.json"), 0o600);
+        } catch (err) {
+          if (!isUnsupportedPosixPermError(err)) throw err;
+        }
+      }
+      if (preparedSettings.authContent !== undefined) {
+        writePrivateFileAtomic(join(engDir, "auth.json"), preparedSettings.authContent, {
+          label: "引擎凭据文件（auth.json）",
+          maxBytes: MAX_ENGINE_AUTH_BYTES,
+          mode: 0o600,
+          dirMode: 0o700,
+          trustedBaseDir: home,
+        });
+      } else if (preparedSettings.tightenAuthMode && existsSync(join(engDir, "auth.json"))) {
+        try {
+          chmodSync(join(engDir, "auth.json"), 0o600);
+        } catch (err) {
+          if (!isUnsupportedPosixPermError(err)) throw err;
+        }
+      }
+      if (preparedSettings.tightenEngineDir && existsSync(engDir)) {
+        try {
+          chmodSync(engDir, 0o700);
+        } catch (err) {
+          if (!isUnsupportedPosixPermError(err)) throw err;
+        }
+      }
+      // 确保不残留外部带入的派生 system/engine/models.json
+      const derivedModels = join(engDir, "models.json");
+      if (existsSync(derivedModels)) {
+        rmSync(derivedModels, { force: true });
+      }
     }
 
     if (selected.has("apps")) {

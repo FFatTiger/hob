@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { isReasoningEffortRejectedError } from "../src/reasoning-fallback.ts";
-import { providerKeyName } from "../src/providers.ts";
+import { bindingForProvider, providerBindingSecretName, providerKeyName } from "../src/providers.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { makeHob, text } from "./helpers.ts";
 
@@ -108,7 +108,9 @@ function makeCustomHob(baseUrl: string, modelId: string, thinking: "off" | "high
       },
     },
   );
+  const gwProvider = hob.runtime.settings.settings.providers.find((p) => p.id === "gw")!;
   writeSecret(hob.home, providerKeyName("gw"), "sk-test-key");
+  writeSecret(hob.home, providerBindingSecretName("gw"), JSON.stringify(bindingForProvider(gwProvider)));
   return { hob, ref };
 }
 

@@ -102,6 +102,14 @@ export class ModelCatalog {
   private list: ModelInfo[] = [];
   private loadedAt = 0;
   private loading?: Promise<void>;
+  private generation = 0;
+  /** 按服务商记录不可刷新 OAuth 的最晚可用时间戳（ms），越过阈值时立即隐藏并令缓存失效。 */
+  private usableUntilByProvider = new Map<string, number>();
+  private nextExpiryAt = Number.POSITIVE_INFINITY;
+  /** 由 ProviderService 注入，查询当前各服务商的可用截止时间（不刷新 OAuth 才返回有限值）。 */
+  providerUsability?: () => Promise<Map<string, number>>;
+  /** 可覆盖时钟（默认 Date.now，供冻结时钟单测验证临界点）。 */
+  now: () => number = () => Date.now();
 
   constructor(
     private readonly pi: PiHost,
@@ -109,30 +117,75 @@ export class ModelCatalog {
     private readonly settings: () => ModelSettings,
   ) {}
 
-  /** 服务商变了：下一次 get() 重新拉。 */
+  /** 服务商变了：递增代际，丢弃在途旧加载，下一次 get() 重新拉。 */
   reset(): void {
+    this.generation += 1;
     this.list = [];
     this.loadedAt = 0;
+    this.usableUntilByProvider = new Map();
+    this.nextExpiryAt = Number.POSITIVE_INFINITY;
+    this.loading = undefined;
+  }
+
+  private isModelCurrentlyUsable(model: ModelInfo, currentNow: number): boolean {
+    const deadline = this.usableUntilByProvider.get(model.provider);
+    if (deadline !== undefined && currentNow >= deadline) return false;
+    return true;
   }
 
   find(ref: string): ModelInfo | undefined {
-    return this.list.find((model) => model.ref === ref);
+    const found = this.list.find((model) => model.ref === ref);
+    if (!found) return undefined;
+    return this.isModelCurrentlyUsable(found, this.now()) ? found : undefined;
   }
 
   async get(maxAgeMs = 30_000): Promise<ModelInfo[]> {
-    if (this.list.length && Date.now() - this.loadedAt < maxAgeMs) return this.list;
-    this.loading ??= this.load().finally(() => {
-      this.loading = undefined;
-    });
+    const currentNow = this.now();
+    if (
+      this.list.length &&
+      currentNow - this.loadedAt < maxAgeMs &&
+      currentNow < this.nextExpiryAt
+    ) {
+      return this.list;
+    }
+    if (!this.loading) {
+      const gen = this.generation;
+      const run = this.load(gen).finally(() => {
+        if (this.loading === run) this.loading = undefined;
+      });
+      this.loading = run;
+    }
     await this.loading;
-    return this.list;
+    const afterNow = this.now();
+    return this.list.filter((model) => this.isModelCurrentlyUsable(model, afterNow));
   }
 
-  private async load(): Promise<void> {
+  private async load(gen: number): Promise<void> {
     const runtime = await this.pi.runtime();
-    const models = await runtime.getAvailableOfType("chat");
-    this.list = models.map((model) => infoOf(model, this.settings())).sort((a, b) => a.ref.localeCompare(b.ref));
-    this.loadedAt = Date.now();
+    const [models, usability] = await Promise.all([
+      runtime.getAvailableOfType("chat"),
+      this.providerUsability ? this.providerUsability().catch(() => new Map<string, number>()) : Promise.resolve(new Map<string, number>()),
+    ]);
+    // 在途加载期间若发生 reset()（服务商变更、重导、删除等），丢弃旧结果避免回填
+    if (gen !== this.generation) return;
+    const currentNow = this.now();
+    const nextList = models
+      .map((model) => infoOf(model, this.settings()))
+      .filter((model) => {
+        const deadline = usability.get(model.provider);
+        return deadline === undefined || currentNow < deadline;
+      })
+      .sort((a, b) => a.ref.localeCompare(b.ref));
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const deadline of usability.values()) {
+      if (Number.isFinite(deadline) && deadline > currentNow && deadline < earliest) {
+        earliest = deadline;
+      }
+    }
+    this.usableUntilByProvider = usability;
+    this.nextExpiryAt = earliest;
+    this.list = nextList;
+    this.loadedAt = currentNow;
   }
 }
 

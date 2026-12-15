@@ -52,7 +52,12 @@ import { cardInteractive, cardIsInteractive, cardNeedsRecord, cardSegmentCanActi
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
-import { modelCallFailureText, overflowCompactionFailureText } from "./text.ts";
+import {
+  modelCallFailureText,
+  overflowCompactionFailureText,
+  sanitizeErrorSummary,
+  sanitizeModelErrorMessage,
+} from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { createStreamRedactor, redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { openHandedOverTopics, reactionsList, type AssistantState } from "./store.ts";
@@ -1663,7 +1668,14 @@ export class RouterManager {
         void this.note(state, "info", t("{assistant} 无响应，已停止，可重新发送", { assistant: assistant?.name ?? state.assistantId }));
       }
       const failed = message.stopReason === "error" || (message.stopReason === "aborted" && !!message.errorMessage);
-      state.turnError = failed ? message.errorMessage ?? "模型服务出错" : undefined;
+      const errorProviderId = state.session?.model?.provider ?? message.provider;
+      const knownSecrets = errorProviderId ? this.runtime.providers.collectKnownSecrets(errorProviderId) : undefined;
+      state.turnError = failed
+        ? sanitizeModelErrorMessage(message.errorMessage ?? "模型服务出错", {
+            providerId: errorProviderId,
+            knownSecrets,
+          })
+        : undefined;
       if (failed) {
         const sessionModel = state.session?.model;
         const ref = sessionModel ? `${sessionModel.provider}/${sessionModel.id}` : message.provider && message.model ? `${message.provider}/${message.model}` : undefined;
@@ -1715,8 +1727,11 @@ export class RouterManager {
     if (event.type === "compaction_end") {
       if (state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
       if (!event.aborted && event.errorMessage) {
-        if (event.reason !== "manual") console.error(`会话整理失败（${event.reason}）：${state.key} ${event.errorMessage}`);
-        if (event.reason === "overflow") state.overflowCompactionError = event.errorMessage;
+        const providerId = state.session?.model?.provider;
+        const knownSecrets = providerId ? this.runtime.providers.collectKnownSecrets(providerId) : undefined;
+        const safeCompactionErr = sanitizeModelErrorMessage(event.errorMessage, { providerId, knownSecrets });
+        if (event.reason !== "manual") console.error(`会话整理失败（${event.reason}）：${state.key} ${safeCompactionErr}`);
+        if (event.reason === "overflow") state.overflowCompactionError = safeCompactionErr;
       } else if (!event.aborted) {
         state.overflowCompactionError = undefined;
         void this.scheduleMemoryCompactionRefresh(state);
@@ -1778,7 +1793,12 @@ export class RouterManager {
       const failed = event.message.stopReason === "error" || event.message.stopReason === "aborted";
       if (failed || !event.toolResults.length || event.toolResults.every((tool) => state.terminatingTools?.has(tool.toolCallId))) {
         const id = state.currentDelegationId;
-        const reply = state.delegationReply?.join("\n") || (failed ? event.message.errorMessage || "目标助手处理失败" : "");
+        const providerId = state.session?.model?.provider ?? event.message.provider;
+        const knownSecrets = providerId ? this.runtime.providers.collectKnownSecrets(providerId) : undefined;
+        const safeErr = event.message.errorMessage
+          ? sanitizeModelErrorMessage(event.message.errorMessage, { providerId, knownSecrets })
+          : "目标助手处理失败";
+        const reply = state.delegationReply?.join("\n") || (failed ? safeErr : "");
         state.currentDelegationId = undefined;
         state.delegationReply = undefined;
         state.terminatingTools = undefined;
@@ -3186,7 +3206,9 @@ export class RouterManager {
 
   private async fail(state: RouterState, error: unknown): Promise<void> {
     if (state.stalled || state.disposed || this.disposed) return;
-    const message = error instanceof Error ? error.message : String(error);
+    const providerId = state.session?.model?.provider;
+    const knownSecrets = providerId ? this.runtime.providers.collectKnownSecrets(providerId) : undefined;
+    const message = sanitizeErrorSummary(error, { fallback: "模型会话发生错误，请稍后重试。", knownSecrets });
     state.turnFailure ??= message;
     await this.note(state, "info", t("发生错误：{error}", { error: message }));
   }

@@ -1104,69 +1104,109 @@ function importTargetOrigin(item: Pick<ProviderImportItem, "targetOrigin" | "bas
   }
 }
 
-export function localizedImportNote(item: Pick<ProviderImportItem, "id" | "noteCode" | "note" | "envVars">): string | undefined {
+export function localizedImportNote(item: Pick<ProviderImportItem, "id" | "api" | "noteCode" | "note" | "envVars">): string | undefined {
   const vars = item.envVars?.join(", ") ?? "";
   switch (item.noteCode) {
     case "command_key":
-      return t("Key 需通过命令获取，已禁止自动执行，请导入后手动填写。");
+      return t("已禁用命令获取 Key，导入后请手动填写。");
     case "env_consent_required":
-      return t("Key 引用了环境变量 {vars}，默认不读取宿主环境变量；如需带入请在下方明确勾选授权，或导入后手动填写。", { vars });
+      return t("默认不读宿主变量 {vars}，勾选后可授权或导入后手填。", { vars });
+    case "env_stripped_on_boot":
+      return t("启动已隔离 {vars}，导入后请手动填 Key。", { vars });
     case "env_not_allowed":
-      return t("Key 引用了不在白名单内的环境变量 {vars}，默认不读取，请导入后手动填写。", { vars });
+      return t("{vars} 不在白名单，导入后请手动填 Key。", { vars });
+    case "env_missing":
+      return t("未检测到环境变量 {vars}，导入后请手动填 Key。", { vars });
     case "oauth_blocked_subscription":
-      return t("依据服务商合规与客户端授权边界，已禁止导入和使用「{id}」的订阅 OAuth 凭据。", { id: item.id });
+      return t("受服务商条款与授权限制，已禁用订阅 OAuth。");
     case "oauth_subscription_disabled":
-      return t("订阅类 OAuth「{id}」默认关闭（尚未纳入白名单），暂不可导入。", { id: item.id });
+      return t("订阅 OAuth 默认关闭（未加入白名单）。");
     case "oauth_unsupported_builtin":
-      return t("该内置服务商不支持 OAuth 登录凭据。");
+      return t("该内置服务商不支持 OAuth 登录。");
+    case "oauth_only_builtin_key":
+      return t("该内置服务商不支持 API Key 认证。");
     case "oauth_invalid":
-      return t("OAuth 凭据缺少必要字段，无法导入。");
+      return t("OAuth 凭据缺少必要字段或到期时间无效。");
+    case "oauth_builtin_missing_refresh":
+      return t("缺少刷新字段且已过期，请先在 pi 重新登录后重导。");
     case "oauth_expired_no_refresh":
-      return t("该 OAuth 凭据不支持自动刷新且已过期或距离过期不足 5 分钟，无法导入。请先在本机 pi 重新登录。");
+      return t("已过期且不自动刷新，请先在 pi 重新登录后重导。");
     case "oauth_custom_no_refresh":
-      return t("凭据将复制到 Hob 独立目录（0600）。该自定义 OAuth 无法在 Hob 内自动刷新，将在到期前 5 分钟失效，届时请先在本机 pi 重新登录后重新导入。");
+      return t("不自动刷新，到期前 5 分钟起需在 pi 重登后重导。");
     case "oauth_rotation":
-      return t("凭据将复制到 Hob 独立目录（0600）。与本机 pi 同时使用同一登录时，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。");
+      return t("与本机 pi 并用时刷新可能互顶，失效后重导即可。");
     case "oauth_expired_rotation":
-      return t("访问令牌已过期，使用时将自动刷新；若刷新失败请先在本机 pi 重新登录后重新导入。凭据将复制到 Hob 独立目录（0600），与本机 pi 同时使用同一登录时一方刷新可能导致另一方失效。");
+      return t("令牌已过期，使用时将尝试刷新；与 pi 并用可能互顶。");
     case "oauth_static_copy":
-      return t("凭据将复制到 Hob 独立目录（0600），来源文件只读。");
+      return undefined;
     case "id_conflict_builtin":
-      return t("服务商标识「{id}」与内置服务商冲突，禁止作为兼容接口导入或覆盖内置凭据。", { id: item.id });
+      return t("与内置服务商「{id}」重名，禁止作为兼容接口导入。", { id: item.id });
     case "id_conflict_plugin":
-      return t("服务商标识「{id}」与插件或系统保留标识冲突，无法导入。", { id: item.id });
+      return t("与插件或系统保留标识冲突，无法导入。");
     case "invalid_id":
-      return t("服务商标识不符合要求，无法导入。");
+      return t("服务商标识不符合要求。");
     case "missing_api":
-      return t("缺少协议，无法导入。");
+      return t("缺少接口协议。");
+    case "unsupported_custom_api":
+      return t("协议「{api}」暂不支持安全自定义端点导入。", { api: item.api ?? "" });
     case "missing_base_url":
-      return t("缺少服务地址，无法导入。");
+      return t("缺少服务地址。");
     case "invalid_base_url":
-      return t("服务地址不安全或无效，无法导入。");
+      return t("服务地址不安全或无效。");
     case "cross_origin_model_url":
-      return t("存在与服务商目标源不一致或无效的模型级地址，无法导入。");
+      return t("模型级地址与服务商目标源不一致或无效。");
     case "missing_models":
-      return t("没有模型列表，无法导入。");
+      return t("未配置可用模型。");
     case "unsupported_credential_type":
-      return t("暂不支持导入该类型的凭据。");
+      return t("暂不支持导入该类型凭据。");
     default:
       return item.note;
+  }
+}
+
+export function localizedImportWarning(warning: NonNullable<ProviderImportItem["warnings"]>[number]): string {
+  const vars = warning.vars?.join(", ") ?? "";
+  switch (warning.code) {
+    case "header_command_skipped":
+      return t("请求头 {name} 需通过命令获取，已禁止自动执行并跳过导入。", { name: warning.name ?? "" });
+    case "header_env_consent_required":
+      return t("请求头 {name} 引用了环境变量 {vars}，默认不读取宿主环境变量。", { name: warning.name ?? "", vars });
+    case "header_env_stripped_on_boot":
+      return t("请求头 {name} 引用的环境变量 {vars} 已在 Hob 启动时按安全策略隔离清理，已跳过自动读取。", { name: warning.name ?? "", vars });
+    case "header_env_not_allowed":
+      return t("请求头 {name} 引用了不在白名单内的环境变量 {vars}，已跳过自动读取。", { name: warning.name ?? "", vars });
+    case "header_env_missing":
+      return t("请求头 {name} 引用的环境变量 {vars} 未设置，已跳过自动导入。", { name: warning.name ?? "", vars });
+    case "model_api_key_ignored":
+      return t("模型 {id} 的独立 apiKey 不会写入公开配置，已忽略。", { id: warning.name ?? "" });
+    case "insecure_http_credentials":
+      return t("该服务商使用非本地 HTTP 地址且将携带凭据，请核对接收方并明确确认风险，或改用 HTTPS。");
+    case "config_only_overwrite":
+      return t("覆盖已有已认证服务商但未携带新凭据，须明确选择仅配置覆盖才会继续。");
   }
 }
 
 export function localizedOAuthError(oauth: ProviderView["oauth"]): string {
   if (!oauth) return "";
   switch (oauth.errorCode) {
+    case "refresh_revoked":
+      return t("OAuth 登录凭据已失效或被撤销（可能因并发刷新引起），请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
+    case "refresh_network":
+      return t("OAuth 凭据尝试刷新时遇到网络故障，请检查网络或代理后重试；若持续失败请先在本机 pi 重新登录并重新导入。");
+    case "refresh_missing_fields":
+      return t("OAuth 凭据缺少刷新所需字段，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
     case "refresh_failed":
-      return t("登录已过期且自动刷新失败，请先在本机 pi 重新登录后重新导入。");
+      return t("登录已过期且尝试刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
     case "expired_no_refresh":
-      return t("已过期或进入到期前 5 分钟不可刷新窗口，请先在本机 pi 重新登录后重新导入。");
+      return t("自定义 OAuth 无法在 Hob 自动刷新，距到期 5 分钟起不可用。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
     case "expiring_soon_no_refresh":
-      return t("即将过期：该凭据无法在 Hob 内自动刷新，请先在本机 pi 重新登录后重新导入。");
+      return t("即将过期：自定义 OAuth 无法在 Hob 自动刷新，距到期 5 分钟起不可用。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
     case "blocked_provider":
       return t("该服务商的订阅 OAuth 已被禁用。");
+    case "binding_mismatch":
+      return t("凭据绑定与当前目标或协议不符，旧凭据已禁用，请重新填写或重新导入。");
     default:
-      return oauth.error || t("登录已过期且自动刷新失败，请先在本机 pi 重新登录后重新导入。");
+      return oauth.error || t("登录已过期且尝试刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
   }
 }
 
@@ -1593,16 +1633,32 @@ export function ImportProviders({
   const [view, setView] = useState<ProviderImportView | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [consentedEnv, setConsentedEnv] = useState<Record<string, Set<string>>>({});
+  const [confirmedHttp, setConfirmedHttp] = useState<Set<string>>(new Set());
+  const [confirmedConfigOnly, setConfirmedConfigOnly] = useState<Set<string>>(new Set());
   const [showAll, setShowAll] = useState(!targetId);
+  const [blockedOpen, setBlockedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [previewInvalidated, setPreviewInvalidated] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scanSeqRef = useRef(0);
 
-  useEffect(() => {
-    setShowAll(!targetId);
-  }, [targetId]);
+  const resetAllConsents = () => {
+    setConsentedEnv({});
+    setConfirmedHttp(new Set());
+    setConfirmedConfigOnly(new Set());
+  };
 
-  useEffect(() => {
+  const refreshPreview = () => {
+    const seq = ++scanSeqRef.current;
+    setScanning(true);
+    setPreviewInvalidated(false);
+    setError(null);
+    resetAllConsents();
+    setChosen(new Set());
     void loadProviderImports().then((result) => {
+      if (seq !== scanSeqRef.current) return;
+      setScanning(false);
       if (!result.ok) {
         setError(result.error);
         return;
@@ -1616,15 +1672,43 @@ export function ImportProviders({
         setChosen(new Set());
       }
     });
+  };
+
+  useEffect(() => {
+    setShowAll(!targetId);
+    refreshPreview();
   }, [targetId]);
 
-  const toggle = (id: string) =>
+  const toggle = (id: string) => {
     setChosen((current) => {
       const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        next.delete(id);
+        // 取消勾选时同步重置该项的全部附加授权与确认
+        setConsentedEnv((prev) => {
+          if (!(id in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        });
+        setConfirmedHttp((prev) => {
+          if (!prev.has(id)) return prev;
+          const copy = new Set(prev);
+          copy.delete(id);
+          return copy;
+        });
+        setConfirmedConfigOnly((prev) => {
+          if (!prev.has(id)) return prev;
+          const copy = new Set(prev);
+          copy.delete(id);
+          return copy;
+        });
+      } else {
+        next.add(id);
+      }
       return next;
     });
+  };
 
   const toggleEnvConsent = (providerId: string, varName: string) =>
     setConsentedEnv((current) => {
@@ -1634,8 +1718,24 @@ export function ImportProviders({
       return { ...current, [providerId]: prev };
     });
 
+  const toggleHttpConfirm = (providerId: string) =>
+    setConfirmedHttp((current) => {
+      const next = new Set(current);
+      if (next.has(providerId)) next.delete(providerId);
+      else next.add(providerId);
+      return next;
+    });
+
+  const toggleConfigOnlyConfirm = (providerId: string) =>
+    setConfirmedConfigOnly((current) => {
+      const next = new Set(current);
+      if (next.has(providerId)) next.delete(providerId);
+      else next.add(providerId);
+      return next;
+    });
+
   const commit = async () => {
-    if (busy || !chosen.size) return;
+    if (busy || scanning || previewInvalidated || !chosen.size || !view?.previewId) return;
     setBusy(true);
     setError(null);
     const ids = [...chosen];
@@ -1644,10 +1744,22 @@ export function ImportProviders({
       const vars = [...(consentedEnv[id] ?? [])];
       if (vars.length) allowEnv[id] = vars;
     }
-    const result = await importProviders(ids, Object.keys(allowEnv).length ? allowEnv : undefined);
+    const confirmInsecureHttpIds = ids.filter((id) => confirmedHttp.has(id));
+    const confirmConfigOnlyIds = ids.filter((id) => confirmedConfigOnly.has(id));
+    const result = await importProviders(ids, {
+      previewId: view.previewId,
+      ...(Object.keys(allowEnv).length ? { allowEnv } : {}),
+      ...(confirmInsecureHttpIds.length ? { confirmInsecureHttpIds } : {}),
+      ...(confirmConfigOnlyIds.length ? { confirmConfigOnlyIds } : {}),
+    });
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
+      // 任一提交失败均无条件废弃旧预览与全部选择/同意，防止沿用已消耗 previewId 或过期授权
+      setPreviewInvalidated(true);
+      setView((current) => (current ? { ...current, previewId: "" } : current));
+      setChosen(new Set());
+      resetAllConsents();
       return;
     }
     const results = result.view.importResults;
@@ -1669,135 +1781,339 @@ export function ImportProviders({
   const visibleItems = view
     ? (targetId && !showAll ? view.items.filter((item) => item.id === targetId) : view.items)
     : [];
+  const isScopedTarget = Boolean(targetId && !showAll);
+  const selectableItems = visibleItems.filter((item) => item.selectable);
+  const blockedItems = visibleItems.filter((item) => !item.selectable);
+
+  const renderTrailingStatus = (item: ProviderImportItem) => {
+    if (item.key === "oauth" && item.oauth) {
+      const oauthText = item.oauth.expired
+        ? (item.oauth.usableUntil || item.oauth.expiresAt
+            ? t("已过期 · {time}", { time: formatOAuthExpiry((item.oauth.usableUntil || item.oauth.expiresAt)!) })
+            : t("已过期"))
+        : (item.oauth.usableUntil && item.oauth.canRefresh === false
+            ? t("可用至 {time}", { time: formatOAuthExpiry(item.oauth.usableUntil) })
+            : item.oauth.expiresAt
+              ? t("有效期至 {time}", { time: formatOAuthExpiry(item.oauth.expiresAt) })
+              : t("OAuth 登录"));
+      return (
+        <span
+          className={item.oauth.expired ? "provider-status-warn" : "provider-status-ok"}
+          data-import-key="oauth"
+          data-import-oauth-status={item.oauth.expired ? "expired" : "logged-in"}
+        >
+          {oauthText}
+        </span>
+      );
+    }
+    if (item.key === "literal") {
+      return (
+        <span className="provider-status-ok" data-import-key="literal">
+          {importKeyLabel("literal")}
+        </span>
+      );
+    }
+    if (item.key === "env") {
+      return (
+        <span
+          className="provider-import-status"
+          data-import-key="env"
+          data-import-env-vars={item.envVars?.length ? item.envVars.join(",") : undefined}
+        >
+          {item.envVars?.length ? item.envVars.join(", ") : importKeyLabel("env")}
+        </span>
+      );
+    }
+    return (
+      <span
+        className={item.key === "none" || item.key === "command" ? "provider-status-warn" : "provider-import-status"}
+        data-import-key={item.key}
+      >
+        {importKeyLabel(item.key)}
+      </span>
+    );
+  };
+
+  const renderSelectableRow = (item: ProviderImportItem) => {
+    const origin = importTargetOrigin(item);
+    const fullTarget = item.baseUrl || origin;
+    const noteText = localizedImportNote(item);
+    const selectInputId = `import-provider-${item.id}`;
+    const isChosen = chosen.has(item.id);
+    const hasConsents = Boolean(
+      item.allowedEnvVars?.length || item.insecureHttpWarning || item.configOnlyOverwrite,
+    );
+    const showConsents = item.selectable && isChosen && hasConsents;
+    // 勾选后已展开宿主变量授权开关时，不再重复展示「默认不读宿主变量」引导句
+    const showNote = Boolean(
+      noteText && !(showConsents && item.noteCode === "env_consent_required" && item.allowedEnvVars?.length),
+    );
+    const targetChangedOnOverwrite = Boolean(
+      item.exists && item.existingBaseUrl && fullTarget && item.existingBaseUrl !== fullTarget,
+    );
+    const itemWarnings = (item.warnings ?? []).filter(
+      (w) => w.code !== "insecure_http_credentials" && w.code !== "config_only_overwrite",
+    );
+    const metaParts: string[] = [
+      item.kind === "builtin"
+        ? t("内置")
+        : (item.api ? providerApiLabel(item.api) : t("兼容接口")),
+    ];
+    if (item.models) metaParts.push(t("{n} 个模型", { n: item.models }));
+    if (item.key === "oauth") metaParts.push(t("OAuth 登录"));
+
+    return (
+      <div
+        className={`provider-import-item${isChosen ? " on" : ""}`}
+        data-import-row={item.id}
+        key={item.id}
+      >
+        <button
+          id={selectInputId}
+          type="button"
+          role="checkbox"
+          aria-checked={isChosen}
+          className="hob-row setting-row provider-import-pick"
+          disabled={!item.selectable || busy || scanning || previewInvalidated}
+          onClick={() => toggle(item.id)}
+        >
+          <span className="gc-check" aria-hidden="true">
+            {isChosen ? <Icon name="check" size={13} w={2.4} /> : null}
+          </span>
+          <BrandIcon size={28} brand={providerBrand(item.id, item.id)} />
+          <span className="rmain">
+            <span className="rname provider-import-head">
+              <span className="provider-import-id">{item.id}</span>
+              <span className="provider-import-meta">{metaParts.join(" · ")}</span>
+              {item.exists ? <span className="provider-status-warn provider-import-overwrite">{t("将覆盖")}</span> : null}
+              {isNonOpenAiImportItem(item) ? (
+                <span className="hob-tag bad" data-import-protocol="non-openai">
+                  {t("非 OpenAI 协议：{api}", { api: item.api! })}
+                </span>
+              ) : null}
+            </span>
+            {fullTarget ? (
+              <span
+                className="rprov"
+                data-import-target-origin={origin || fullTarget}
+                data-import-target-url={fullTarget}
+              >
+                {fullTarget}
+              </span>
+            ) : null}
+            {targetChangedOnOverwrite ? (
+              <span className="provider-status-warn provider-import-subline" data-import-target-change="true">
+                {t("目标将变更：{from} → {to}", { from: item.existingBaseUrl!, to: fullTarget! })}
+              </span>
+            ) : null}
+            {showNote ? <span className="note provider-import-subline">{noteText}</span> : null}
+          </span>
+          <span className="provider-import-end">{renderTrailingStatus(item)}</span>
+        </button>
+        {showConsents ? (
+          <div className="provider-import-consents">
+            {(item.allowedEnvVars ?? []).map((varName) => {
+              const on = Boolean(consentedEnv[item.id]?.has(varName));
+              const label = t("授权读取宿主环境变量 {name}", { name: varName });
+              return (
+                <div key={varName} className="provider-import-consent-row">
+                  <span className="provider-import-consent-text">{label}</span>
+                  <button
+                    id={`import-env-${item.id}-${varName}`}
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    aria-label={label}
+                    className={`tog${on ? "" : " off"}`}
+                    disabled={busy || scanning || previewInvalidated}
+                    onClick={() => toggleEnvConsent(item.id, varName)}
+                  />
+                </div>
+              );
+            })}
+            {item.insecureHttpWarning ? (() => {
+              const on = confirmedHttp.has(item.id);
+              const label = t("确认通过非本地 HTTP（{url}）发送凭据", { url: fullTarget ?? "" });
+              return (
+                <div className="provider-import-consent-row">
+                  <span className="provider-status-warn provider-import-consent-text">{label}</span>
+                  <button
+                    id={`import-http-${item.id}`}
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    aria-label={label}
+                    className={`tog${on ? "" : " off"}`}
+                    disabled={busy || scanning || previewInvalidated}
+                    onClick={() => toggleHttpConfirm(item.id)}
+                  />
+                </div>
+              );
+            })() : null}
+            {item.configOnlyOverwrite ? (() => {
+              const on = confirmedConfigOnly.has(item.id);
+              const label = t("确认仅覆盖配置（清空现有凭据，导入后手动补填）");
+              return (
+                <div className="provider-import-consent-row">
+                  <span className="provider-status-warn provider-import-consent-text">{label}</span>
+                  <button
+                    id={`import-config-only-${item.id}`}
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    aria-label={label}
+                    className={`tog${on ? "" : " off"}`}
+                    disabled={busy || scanning || previewInvalidated}
+                    onClick={() => toggleConfigOnlyConfirm(item.id)}
+                  />
+                </div>
+              );
+            })() : null}
+          </div>
+        ) : null}
+        {itemWarnings.length ? (
+          <ul className="note provider-import-warnings" data-import-warnings-count={itemWarnings.length}>
+            {itemWarnings.map((w, idx) => (
+              <li key={`${w.code}-${w.name ?? idx}`}>{localizedImportWarning(w)}</li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderBlockedRow = (item: ProviderImportItem) => {
+    const noteText = localizedImportNote(item);
+    const metaParts: string[] = [
+      item.kind === "builtin"
+        ? t("内置")
+        : (item.api ? providerApiLabel(item.api) : t("兼容接口")),
+    ];
+    if (item.models) metaParts.push(t("{n} 个模型", { n: item.models }));
+    if (item.key === "oauth") metaParts.push(t("OAuth 登录"));
+
+    return (
+      <div
+        className="hob-row setting-row provider-import-blocked-row gone"
+        data-import-row={item.id}
+        key={item.id}
+      >
+        <BrandIcon size={28} brand={providerBrand(item.id, item.id)} />
+        <div className="rmain">
+          <div className="rname provider-import-head">
+            <span className="provider-import-id">{item.id}</span>
+            <span className="provider-import-meta">{metaParts.join(" · ")}</span>
+          </div>
+          {noteText ? <div className="note provider-import-subline">{noteText}</div> : null}
+        </div>
+        <span className="provider-import-end">
+          {item.oauth?.expired ? (
+            <span className="provider-status-warn" data-import-oauth-status="expired">
+              {t("已过期")}
+            </span>
+          ) : item.noteCode === "oauth_subscription_disabled" ? (
+            <span className="provider-import-status">{t("未开启")}</span>
+          ) : (
+            <span className="provider-import-status">{t("不可用")}</span>
+          )}
+        </span>
+      </div>
+    );
+  };
 
   return (
-    <>
+    <div className="provider-import-panel">
       <SubBack label={t("服务商")} />
       <PageHead
-        title={targetId && !showAll ? t("重新导入：{id}", { id: targetId }) : t("从本机导入")}
-        desc={t("读取本机其他客户端保存的服务商配置。来源文件只读，导入后 Key 与请求头存入 Hob 密钥存储，不再显示。")}
+        title={isScopedTarget ? t("重新导入：{id}", { id: targetId! }) : t("从本机导入")}
+        desc={t("复制到 Hob 为独立副本，不同步也不写回本机 pi；登录过期或变更后重新导入。")}
       />
       {view === null ? (
         error ? null : <Empty>{t("正在读取…")}</Empty>
       ) : (
-        <Group>
-          <div className="sline">{t("来源：{source}", { source: view.source })}</div>
-          {targetId && !showAll ? (
-            <div className="ctl" style={{ gap: 8, marginTop: 6 }}>
-              <span className="note">{t("当前仅显示目标服务商「{id}」的本机配置，覆盖前请核对目标域名。", { id: targetId })}</span>
-              <button type="button" className="link" onClick={() => setShowAll(true)}>{t("查看全部")}</button>
+        <>
+          <Group>
+            <div className="sline">{t("来源：{source}", { source: view.source })}</div>
+            {view.sourceErrors?.length ? (
+              <div className="badline" role="alert" style={{ marginTop: 6 }}>
+                {view.sourceErrors.join(" ")}
+              </div>
+            ) : null}
+            {isScopedTarget ? (
+              <div className="ctl" style={{ gap: 8, marginTop: 6 }}>
+                <span className="note">{t("当前仅显示「{id}」，覆盖前请核对目标地址。", { id: targetId! })}</span>
+                <button type="button" className="link" onClick={() => setShowAll(true)}>{t("查看全部")}</button>
+              </div>
+            ) : null}
+            {visibleItems.length ? (
+              selectableItems.length ? (
+                <div className="group-card settings-card provider-import-list" style={{ marginTop: 8 }}>
+                  {selectableItems.map(renderSelectableRow)}
+                </div>
+              ) : (
+                !isScopedTarget ? <Empty>{t("当前没有可直接导入的配置。")}</Empty> : null
+              )
+            ) : (
+              <Empty>
+                {isScopedTarget
+                  ? t("未在本机配置中找到「{id}」的可导入条目。", { id: targetId! })
+                  : t("未找到可导入的配置。")}
+              </Empty>
+            )}
+          </Group>
+          {blockedItems.length ? (
+            <Group>
+              {isScopedTarget ? (
+                <div className="group-card settings-card provider-import-list">
+                  {blockedItems.map(renderBlockedRow)}
+                </div>
+              ) : (
+                <div data-import-blocked-group="true">
+                  <Disclosure
+                    className="provider-import-disclosure"
+                    label={t("不可导入")}
+                    count={t("{n} 项", { n: blockedItems.length })}
+                    open={blockedOpen || selectableItems.length === 0}
+                    onToggle={() => setBlockedOpen((v) => !v)}
+                  >
+                    <div className="provider-import-blocked-list">
+                      {blockedItems.map(renderBlockedRow)}
+                    </div>
+                  </Disclosure>
+                </div>
+              )}
+            </Group>
+          ) : null}
+          {previewInvalidated ? (
+            <div className="note provider-status-warn" data-import-preview-invalidated="true" style={{ marginTop: 12 }}>
+              {t("本次导入预览已失效，请点击「重新扫描」获取最新预览后再确认导入。")}
             </div>
           ) : null}
-          {visibleItems.length ? (
-            <div className="group-card settings-card" style={{ marginTop: 8 }}>
-              {visibleItems.map((item) => {
-                const origin = importTargetOrigin(item);
-                const noteText = localizedImportNote(item);
-                return (
-                  <label className={`list-row setting-row${item.selectable ? "" : " gone"}`} key={item.id}>
-                    <input
-                      type="checkbox"
-                      className="rcheck"
-                      checked={chosen.has(item.id)}
-                      disabled={!item.selectable || busy}
-                      onChange={() => toggle(item.id)}
-                    />
-                    <div className="rmain">
-                      <div className="rname">
-                        {item.id}
-                        <span className="rtags">
-                          <span className="hob-tag">
-                            {item.kind === "builtin"
-                              ? t("内置服务商")
-                              : t("兼容接口{api}", { api: item.api ? ` · ${providerApiLabel(item.api)}` : "" })}
-                          </span>
-                          {item.models ? <span className="hob-tag">{t("{n} 个模型", { n: item.models })}</span> : null}
-                          {item.exists ? <span className="hob-tag">{t("将覆盖")}</span> : null}
-                        </span>
-                      </div>
-                      {origin ? (
-                        <div className="rprov" data-import-target-origin={origin}>
-                          {item.exists
-                            ? t("目标域名：{origin}（将覆盖现有配置）", { origin })
-                            : t("目标域名：{origin}", { origin })}
-                        </div>
-                      ) : item.baseUrl ? (
-                        <div className="rprov">{item.baseUrl}</div>
-                      ) : null}
-                      <div className="rfoot">
-                        <span
-                          className={item.key === "none" ? "hob-tag bad" : "hob-tag"}
-                          data-import-key={item.key}
-                        >
-                          {importKeyLabel(item.key)}
-                        </span>
-                        {item.envVars?.length ? (
-                          <span className="hob-tag" data-import-env-vars={item.envVars.join(",")}>
-                            {t("环境变量：{vars}", { vars: item.envVars.join(", ") })}
-                          </span>
-                        ) : null}
-                        {item.oauth ? (
-                          <span
-                            className={item.oauth.expired ? "hob-tag bad" : "hob-tag"}
-                            data-import-oauth-status={item.oauth.expired ? "expired" : "logged-in"}
-                          >
-                            {item.oauth.expired
-                              ? (item.oauth.usableUntil || item.oauth.expiresAt
-                                  ? t("已过期 · {time}", { time: formatOAuthExpiry((item.oauth.usableUntil || item.oauth.expiresAt)!) })
-                                  : t("已过期"))
-                              : (item.oauth.usableUntil && item.oauth.canRefresh === false
-                                  ? t("已登录 · 最晚可用至 {time}", { time: formatOAuthExpiry(item.oauth.usableUntil) })
-                                  : item.oauth.expiresAt
-                                    ? t("已登录 · 有效期至 {time}", { time: formatOAuthExpiry(item.oauth.expiresAt) })
-                                    : t("已登录"))}
-                          </span>
-                        ) : null}
-                        {isNonOpenAiImportItem(item) ? (
-                          <span className="hob-tag bad" data-import-protocol="non-openai">
-                            {t("非 OpenAI 协议：{api}", { api: item.api! })}
-                          </span>
-                        ) : null}
-                      </div>
-                      {item.selectable && chosen.has(item.id) && item.allowedEnvVars?.length ? (
-                        <div className="ctl" style={{ gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-                          {item.allowedEnvVars.map((varName) => (
-                            <label key={varName} className="note" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                              <input
-                                type="checkbox"
-                                checked={Boolean(consentedEnv[item.id]?.has(varName))}
-                                disabled={busy}
-                                onChange={() => toggleEnvConsent(item.id, varName)}
-                              />
-                              {t("授权读取宿主环境变量 {name}", { name: varName })}
-                            </label>
-                          ))}
-                        </div>
-                      ) : null}
-                      {noteText ? <div className="note">{noteText}</div> : null}
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-          ) : (
-            <Empty>
-              {targetId && !showAll
-                ? t("未在本机配置中找到「{id}」的可导入条目。", { id: targetId })
-                : t("未找到可导入的配置。")}
-            </Empty>
-          )}
-          <div className="ctl" style={{ gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-            <button className="hob-btn hob-btn-primary" onClick={() => void commit()} disabled={busy || !chosen.size}>
-              {busy ? t("正在导入…") : t("导入所选")}
-            </button>
-            <button className="hob-btn" onClick={closeSub} disabled={busy}>
+          <SaveRow
+            saved={false}
+            error={error}
+            lead={
+              <button type="button" className="hob-btn" onClick={() => refreshPreview()} disabled={busy || scanning}>
+                {scanning ? t("正在扫描…") : t("重新扫描")}
+              </button>
+            }
+          >
+            <button type="button" className="hob-btn" onClick={closeSub} disabled={busy}>
               {t("取消")}
             </button>
-          </div>
-        </Group>
+            <button
+              type="button"
+              className="hob-btn hob-btn-primary"
+              onClick={() => void commit()}
+              disabled={busy || scanning || previewInvalidated || !chosen.size || !view?.previewId}
+            >
+              {busy ? t("正在导入…") : chosen.size ? t("导入 {n} 个", { n: chosen.size }) : t("导入所选")}
+            </button>
+          </SaveRow>
+        </>
       )}
-      {error ? <div className="badline">{error}</div> : null}
-    </>
+      {view === null && error ? <div className="badline" role="alert">{error}</div> : null}
+    </div>
   );
 }
 
@@ -2132,22 +2448,53 @@ function ProviderForm({
   const activeProvider = view.providers.find((provider) => provider.id === draft.id);
   const activeBuiltin = draft.kind === "builtin" ? view.builtin.find((item) => item.id === draft.id) : undefined;
   const oauthStatus = activeProvider?.oauth;
-  const headerBadge = !draft.isNew ? providerStatusBadge(activeProvider, connectionStatus) : null;
+  const canRefreshOAuth = oauthStatus?.canRefresh === true;
+  const isNonRefreshableOAuth = Boolean(oauthStatus?.loggedIn) && !canRefreshOAuth && Boolean(oauthStatus?.expiresAt);
+  const oauthDeadlineIso = oauthStatus?.usableUntil ?? oauthStatus?.expiresAt;
+  const oauthDeadlineMs = oauthDeadlineIso ? Date.parse(oauthDeadlineIso) : Number.NaN;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (!isNonRefreshableOAuth || !Number.isFinite(oauthDeadlineMs)) return;
+    const current = Date.now();
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const nearAt = oauthDeadlineMs - PURE_CUSTOM_OAUTH_NEAR_EXPIRY_MS;
+    if (nearAt > current) {
+      timers.push(setTimeout(() => setNowMs(Date.now()), Math.min(nearAt - current + 50, 2_147_000_000)));
+    }
+    if (oauthDeadlineMs > current) {
+      timers.push(setTimeout(() => setNowMs(Date.now()), Math.min(oauthDeadlineMs - current + 50, 2_147_000_000)));
+    }
+    return () => {
+      for (const id of timers) clearTimeout(id);
+    };
+  }, [isNonRefreshableOAuth, oauthDeadlineMs]);
+
+  const oauthExpiredLive = Boolean(oauthStatus?.expired) || (
+    isNonRefreshableOAuth && Number.isFinite(oauthDeadlineMs) && nowMs >= oauthDeadlineMs
+  );
+  const liveOAuthStatus = oauthStatus
+    ? {
+        ...oauthStatus,
+        expired: oauthExpiredLive,
+        ...(oauthExpiredLive && !canRefreshOAuth && !oauthStatus.errorCode ? { errorCode: "expired_no_refresh" as const } : {}),
+      }
+    : undefined;
+  const liveActiveProvider = activeProvider
+    ? { ...activeProvider, ...(liveOAuthStatus ? { oauth: liveOAuthStatus } : {}) }
+    : undefined;
+  const headerBadge = !draft.isNew ? providerStatusBadge(liveActiveProvider, connectionStatus) : null;
   const oauthOnlyNewBuiltin =
     draft.kind === "builtin" &&
     draft.isNew &&
     activeBuiltin?.supportsApiKey === false &&
     activeBuiltin?.supportsOAuth === true;
-  const canRefreshOAuth = oauthStatus?.canRefresh === true;
-  const isNonRefreshableOAuth = Boolean(oauthStatus?.loggedIn) && !canRefreshOAuth && Boolean(oauthStatus?.expiresAt);
-  const oauthDeadlineIso = oauthStatus?.usableUntil ?? oauthStatus?.expiresAt;
-  const oauthDeadlineMs = oauthDeadlineIso ? Date.parse(oauthDeadlineIso) : Number.NaN;
   const customOAuthNearExpiry =
     isNonRefreshableOAuth &&
-    !oauthStatus?.expired &&
+    !oauthExpiredLive &&
     !oauthStatus?.refreshFailed &&
     Number.isFinite(oauthDeadlineMs) &&
-    oauthDeadlineMs - Date.now() <= PURE_CUSTOM_OAUTH_NEAR_EXPIRY_MS;
+    oauthDeadlineMs - nowMs <= PURE_CUSTOM_OAUTH_NEAR_EXPIRY_MS;
   const canListCustomModels = draft.kind === "custom" && isListableProviderApi(draft.api);
 
   return (
@@ -2159,6 +2506,11 @@ function ProviderForm({
         {headerBadge ? <span className={headerBadge.cls}>{headerBadge.text}</span> : null}
         {extra}
       </div>
+      {activeProvider?.credentialReconfirmRequired ? (
+        <div className="badline" role="status" data-provider-binding-mismatch="true" style={{ marginBottom: 8 }}>
+          {t("凭据绑定与当前目标或协议不符，旧凭据已禁用，请重新填写 API Key 或重新导入。")}
+        </div>
+      ) : null}
 
       {draft.kind === "builtin" ? (
         <Group>
@@ -2167,35 +2519,37 @@ function ProviderForm({
           <div className="ctl">
             <Select className="grow" value={draft.id} onChange={(value) => patch({ id: value })} disabled options={view.builtin.filter((item) => !draft.isNew || !configured.has(item.id)).map((item) => ({ value: item.id, label: `${item.name}${configured.has(item.id) ? t("（已配置）") : ""}` }))} />
           </div>
-          {oauthStatus?.loggedIn && !changingKey ? (
+          {liveOAuthStatus?.loggedIn && !changingKey ? (
             <>
               <div className="lbl sub">{t("登录状态")}</div>
               <div
-                className={oauthStatus.refreshFailed ? "badline" : oauthStatus.expired ? "provider-status-warn" : "okline"}
+                className={liveOAuthStatus.refreshFailed ? "badline" : liveOAuthStatus.expired ? "provider-status-warn" : "okline"}
                 role="status"
-                data-provider-oauth-status={oauthStatus.refreshFailed ? "refresh-failed" : oauthStatus.expired ? "expired" : "logged-in"}
+                data-provider-oauth-status={liveOAuthStatus.refreshFailed ? "refresh-failed" : liveOAuthStatus.expired ? "expired" : "logged-in"}
               >
-                {oauthStatus.refreshFailed
-                  ? localizedOAuthError(oauthStatus)
-                  : oauthStatus.expired
+                {liveOAuthStatus.refreshFailed
+                  ? localizedOAuthError(liveOAuthStatus)
+                  : liveOAuthStatus.expired
                     ? (canRefreshOAuth
-                        ? t("已过期（使用时将自动刷新；若失败请先在本机 pi 重新登录后重新导入）")
-                        : t("已过期或进入到期前 5 分钟不可刷新窗口，请先在本机 pi 重新登录后重新导入。"))
+                        ? t("已过期（使用时将尝试刷新；若失败请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入）")
+                        : liveOAuthStatus.errorCode === "refresh_missing_fields"
+                          ? localizedOAuthError(liveOAuthStatus)
+                          : t("自定义 OAuth 无法在 Hob 自动刷新，距到期 5 分钟起不可用。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。"))
                     : t("已登录（OAuth）")}
               </div>
-              {oauthStatus.expiresAt ? (
-                <div className="note" data-provider-oauth-expires={oauthStatus.expiresAt}>
-                  {t("过期时间：{time}", { time: formatOAuthExpiry(oauthStatus.expiresAt) })}
+              {liveOAuthStatus.expiresAt ? (
+                <div className="note" data-provider-oauth-expires={liveOAuthStatus.expiresAt}>
+                  {t("过期时间：{time}", { time: formatOAuthExpiry(liveOAuthStatus.expiresAt) })}
                 </div>
               ) : null}
-              {!canRefreshOAuth && oauthStatus.usableUntil && oauthStatus.usableUntil !== oauthStatus.expiresAt ? (
-                <div className="note" data-provider-oauth-usable-until={oauthStatus.usableUntil}>
-                  {t("最晚可用时间：{time}（到期前 5 分钟起无法自动刷新）", { time: formatOAuthExpiry(oauthStatus.usableUntil) })}
+              {!canRefreshOAuth && liveOAuthStatus.usableUntil && liveOAuthStatus.usableUntil !== liveOAuthStatus.expiresAt ? (
+                <div className="note" data-provider-oauth-usable-until={liveOAuthStatus.usableUntil}>
+                  {t("最晚可用时间：{time}（距到期 5 分钟起无法自动刷新）", { time: formatOAuthExpiry(liveOAuthStatus.usableUntil) })}
                 </div>
               ) : null}
               <div className="note">
                 {canRefreshOAuth
-                  ? t("凭据已复制到 Hob 独立目录（0600）。若同时在本机 pi 使用同一账号，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。")
+                  ? t("Hob 和本机 pi 同时使用同一登录时，一方刷新令牌可能使另一方失效。请尽量避免同时使用。失效后请在本机 pi 重新登录并重新导入。")
                   : t("凭据已复制到 Hob 独立目录（0600），来源文件只读。")}
               </div>
               <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -2275,41 +2629,41 @@ function ProviderForm({
                 disabled={busy}
               />
             </div>
-            {oauthStatus?.loggedIn && !changingKey ? (
+            {liveOAuthStatus?.loggedIn && !changingKey ? (
               <>
                 <div className="lbl sub">{t("登录状态")}</div>
                 <div
-                  className={oauthStatus.refreshFailed ? "badline" : oauthStatus.expired ? "provider-status-warn" : "okline"}
+                  className={liveOAuthStatus.refreshFailed ? "badline" : liveOAuthStatus.expired ? "provider-status-warn" : "okline"}
                   role="status"
-                  data-provider-oauth-status={oauthStatus.refreshFailed ? "refresh-failed" : oauthStatus.expired ? "expired" : "logged-in"}
+                  data-provider-oauth-status={liveOAuthStatus.refreshFailed ? "refresh-failed" : liveOAuthStatus.expired ? "expired" : "logged-in"}
                 >
-                  {oauthStatus.refreshFailed
-                    ? localizedOAuthError(oauthStatus)
-                    : oauthStatus.expired
+                  {liveOAuthStatus.refreshFailed
+                    ? localizedOAuthError(liveOAuthStatus)
+                    : liveOAuthStatus.expired
                       ? (canRefreshOAuth
-                          ? t("已过期（使用时将自动刷新；若失败请先在本机 pi 重新登录后重新导入）")
-                          : t("已过期（自定义服务商的 OAuth 凭据无法在 Hob 内自动刷新，且已进入到期前 5 分钟失效窗口，请先在本机 pi 重新登录后重新导入）"))
+                          ? t("已过期（使用时将尝试刷新；若失败请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入）")
+                          : t("自定义 OAuth 无法在 Hob 自动刷新，距到期 5 分钟起不可用。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。"))
                       : t("已登录（OAuth）")}
                 </div>
                 {customOAuthNearExpiry ? (
                   <div className="provider-status-warn" role="status" data-provider-oauth-near-expiry="true">
-                    {t("即将过期：自定义服务商的 OAuth 令牌无法在 Hob 内自动刷新，请先在本机 pi 重新登录后重新导入。")}
+                    {t("即将过期：自定义 OAuth 无法在 Hob 自动刷新，距到期 5 分钟起不可用。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。")}
                   </div>
                 ) : null}
-                {oauthStatus.expiresAt ? (
-                  <div className="note" data-provider-oauth-expires={oauthStatus.expiresAt}>
-                    {t("过期时间：{time}", { time: formatOAuthExpiry(oauthStatus.expiresAt) })}
+                {liveOAuthStatus.expiresAt ? (
+                  <div className="note" data-provider-oauth-expires={liveOAuthStatus.expiresAt}>
+                    {t("过期时间：{time}", { time: formatOAuthExpiry(liveOAuthStatus.expiresAt) })}
                   </div>
                 ) : null}
-                {!canRefreshOAuth && oauthStatus.usableUntil && oauthStatus.usableUntil !== oauthStatus.expiresAt ? (
-                  <div className="note" data-provider-oauth-usable-until={oauthStatus.usableUntil}>
-                    {t("最晚可用时间：{time}（到期前 5 分钟起无法自动刷新）", { time: formatOAuthExpiry(oauthStatus.usableUntil) })}
+                {!canRefreshOAuth && liveOAuthStatus.usableUntil && liveOAuthStatus.usableUntil !== liveOAuthStatus.expiresAt ? (
+                  <div className="note" data-provider-oauth-usable-until={liveOAuthStatus.usableUntil}>
+                    {t("最晚可用时间：{time}（距到期 5 分钟起无法自动刷新）", { time: formatOAuthExpiry(liveOAuthStatus.usableUntil) })}
                   </div>
                 ) : null}
                 <div className="note">
                   {!canRefreshOAuth
-                    ? t("凭据已复制到 Hob 独立目录（0600）。自定义服务商的 OAuth 令牌无法在 Hob 内自动刷新，将在到期前 5 分钟失效，届时请先在本机 pi 重新登录后重新导入。")
-                    : t("凭据已复制到 Hob 独立目录（0600）。若同时在本机 pi 使用同一账号，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。")}
+                    ? t("自定义 OAuth 无法在 Hob 自动刷新，距到期 5 分钟起不可用。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。")
+                    : t("Hob 和本机 pi 同时使用同一登录时，一方刷新令牌可能使另一方失效。请尽量避免同时使用。失效后请在本机 pi 重新登录并重新导入。")}
                 </div>
                 <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
                   <button className="hob-btn" disabled={busy} onClick={() => openSub({ kind: "importProviders", title: t("从本机导入"), targetId: draft.id })}>{t("从本机重新导入")}</button>

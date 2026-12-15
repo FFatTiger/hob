@@ -359,7 +359,15 @@ export interface HobApi {
     id?: string;
   }): Promise<DiscoveredModels>;
   providersImport(): Promise<ProviderImportView>;
-  importProviders(ids: string[], allowEnv?: Record<string, string[]>): Promise<ProvidersView>;
+  importProviders(
+    ids: string[],
+    options: {
+      previewId: string;
+      allowEnv?: Record<string, string[]>;
+      confirmInsecureHttpIds?: string[];
+      confirmConfigOnlyIds?: string[];
+    },
+  ): Promise<ProvidersView>;
   assistantSkills(assistantId: string): Promise<AssistantSkill[]>;
   patchAssistantSkill(assistantId: string, name: string, enabled: boolean): Promise<AssistantSkill>;
   rollbackAssistantSkill(assistantId: string, name: string): Promise<AssistantSkill>;
@@ -667,8 +675,13 @@ export const realApi: HobApi = {
   testProvider: (body) => req<void>("api/providers/test", json(body)),
   discoverProvider: (body) => req<DiscoveredModels>("api/providers/discover", json(body)),
   providersImport: () => req<ProviderImportView>("api/providers/import"),
-  importProviders: (ids, allowEnv) =>
-    req<ProvidersView>("api/providers/import", json(allowEnv && Object.keys(allowEnv).length ? { ids, allowEnv } : { ids })),
+  importProviders: (ids, options) => {
+    const payload: Record<string, unknown> = { previewId: options.previewId, ids };
+    if (options.allowEnv && Object.keys(options.allowEnv).length) payload.allowEnv = options.allowEnv;
+    if (options.confirmInsecureHttpIds?.length) payload.confirmInsecureHttpIds = options.confirmInsecureHttpIds;
+    if (options.confirmConfigOnlyIds?.length) payload.confirmConfigOnlyIds = options.confirmConfigOnlyIds;
+    return req<ProvidersView>("api/providers/import", json(payload));
+  },
   assistantSkills: (id) => req<AssistantSkill[]>(`api/assistants/${encodeURIComponent(id)}/skills`),
   patchAssistantSkill: (id, name, enabled) => req<AssistantSkill>(`api/assistants/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }) }),
   rollbackAssistantSkill: (id, name) => req<AssistantSkill>(`api/assistants/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),

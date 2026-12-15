@@ -13,6 +13,7 @@ import {
   updateSettingsArea,
   type SettingsAreaContext,
 } from "./settings-areas.ts";
+import { sanitizeErrorSummary } from "./text.ts";
 
 type Tool = ToolDefinition<any, any>;
 
@@ -77,7 +78,7 @@ export function buildSettingsTools(
         try {
           return ok(await readSettingsArea(ctx, area));
         } catch (error) {
-          return fail(error instanceof Error ? error.message : String(error));
+          return fail(sanitizeErrorSummary(error, { fallback: "查看设置失败，请稍后重试。" }));
         }
       },
     },
@@ -111,7 +112,7 @@ export function buildSettingsTools(
           if (outcome.testResult) parts.push(outcome.testResult);
           return ok(parts.join("\n"));
         } catch (error) {
-          return fail(error instanceof Error ? error.message : String(error));
+          return fail(sanitizeErrorSummary(error, { fallback: "修改设置失败，请稍后重试。" }));
         }
       },
     },
@@ -204,7 +205,7 @@ export function buildSettingsTools(
           await runtime.router.addCard(assistantId, record, place);
           return endTurn(`已向用户发出填写「${resolved.label}」的卡片，这一轮先到这里；用户填写或取消后，结果会回到对话。`);
         } catch (error) {
-          return fail(error instanceof Error ? error.message : String(error));
+          return fail(sanitizeErrorSummary(error, { fallback: "发起密钥填写失败，请稍后重试。" }));
         }
       },
     },

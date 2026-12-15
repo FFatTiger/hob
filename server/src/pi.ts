@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   createAssistantMessageEventStream,
+  isContextOverflow,
   type Api,
   type AuthOperationOptions,
   type Context,
@@ -23,28 +24,14 @@ import {
   type Provider,
 } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionFactory, Skill, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  existsSync,
-  fchmodSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ClaudeCodeSettings, MemoryProvider } from "../../shared/types.ts";
+import type { ClaudeCodeSettings, MemoryProvider, ProviderOAuthErrorCode } from "../../shared/types.ts";
 import { claudeStatus } from "./claude-status.ts";
 import type { ThinkingLevel } from "./config.ts";
+import { isValidOAuthCredential } from "./imports.ts";
 import { bundledPluginEntry } from "./memory/plugin-entry.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { stripEmptyToolArgs } from "./tool-args.ts";
@@ -52,13 +39,31 @@ import { limitToolCalls } from "./tool-timeout.ts";
 import { repeatFailureGuard, type RepeatFailureLog } from "./tool-repeat.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
-import { isOAuthRefreshError, oauthReloginHint } from "./text.ts";
 import {
+  classifyOAuthFailure,
+  collectErrorChainText,
+  containsSensitiveFragment,
+  oauthFailureErrorCode,
+  oauthReloginHint,
+  redactSensitiveText,
+  sanitizeModelErrorMessage,
+  type OAuthFailureKind,
+} from "./text.ts";
+import {
+  MAX_ENGINE_AUTH_BYTES,
+  OAUTH_ONLY_BUILTIN_PROVIDERS,
   assertNotSymlink,
-  assertRegularFileOrMissing,
   checkOAuthAdmission,
+  createSafeRedirectFetch,
   isCommandConfigString,
+  isControlledBedrockBaseUrl,
+  isDisguisedSubscriptionOAuthToken,
+  isReservedProviderId,
+  isVertexPlaceholderApiKey,
+  normalizedTargetOf,
   readRegularFileBounded,
+  writeRegularFileAtomic,
+  type AtomicFileWriteHooks,
 } from "./oauth-policy.ts";
 import { protectedFileTools } from "./write-protection.ts";
 
@@ -299,48 +304,81 @@ function turnProgressFactExtension(
   };
 }
 
-const MAX_AUTH_BYTES = 256 * 1024;
+const MAX_AUTH_BYTES = MAX_ENGINE_AUTH_BYTES;
 
 /**
- * Hob 引擎专用 auth.json 存储（0700 私有目录 + 0600 独占随机临时文件原子写 + 符号链接/非普通文件/损坏防护 + 进程内串行互斥）：
+ * Hob 引擎专用 auth.json 存储（0700 私有目录 + 0600 独占随机临时文件 fsync 原子写 + 统一 256 KiB 读写上限 +
+ * 符号链接/祖先链/非普通文件/损坏防护 + 进程内串行互斥 + CAS 写入/删除/回滚 + 授权与代际校验）：
  * 与本机 pi 的 ~/.pi/agent/auth.json 隔离，支持 pi-ai OAuth 自动 refresh 写回。
  */
 export class EngineAuthStore implements CredentialStore {
   private chain: Promise<void> = Promise.resolve();
   private closing = false;
+  private authorizer?: (providerId: string, credential: Credential) => boolean;
+  private writeHooks?: AtomicFileWriteHooks;
+  /** 在 SDK lazy.js 扁平化 cause 链前捕获受控 OAuth 刷新失败分类（短期 30 秒内有效）。 */
+  private recentRefreshFailures = new Map<string, { kind: OAuthFailureKind; at: number }>();
+  private readonly trustedBaseDir: string;
 
   constructor(
     readonly authPath: string,
     private readonly isOAuthAllowed: (providerId: string) => boolean = (providerId) =>
       checkOAuthAdmission(providerId).allowed,
-  ) {}
+    trustedBaseDir?: string,
+  ) {
+    this.trustedBaseDir = trustedBaseDir ?? dirname(dirname(authPath));
+  }
 
-  private ensurePrivateDir(): string {
-    const dir = dirname(this.authPath);
-    assertNotSymlink(dir, "引擎目录");
+  /** 绑定运行时授权与代际校验（由 ProviderService 注入，阻断孤儿条目、绑定失效与已超期自定义凭据）。 */
+  setAuthorizer(fn: ((providerId: string, credential: Credential) => boolean) | undefined): void {
+    this.authorizer = fn;
+  }
+
+  /** 测试用：注入写盘权限/fsync 故障钩子。 */
+  setWriteHooks(hooks: AtomicFileWriteHooks | undefined): void {
+    this.writeHooks = hooks;
+  }
+
+  /** 读取最近一次在 modify 刷新期间捕获的 OAuth 失败细分类（防 SDK lazyStream 丢掉 cause）。 */
+  consumeRecentRefreshFailure(providerId: string): OAuthFailureKind | undefined {
+    const id = providerId.trim().toLowerCase();
+    const hit = this.recentRefreshFailures.get(id);
+    if (!hit) return undefined;
+    this.recentRefreshFailures.delete(id);
+    if (Date.now() - hit.at > 30_000) return undefined;
+    return hit.kind;
+  }
+
+  /** 仅供出口脱敏收集某服务商当前在 auth.json 中的已知敏感令牌（绝不返回给界面或日志）。 */
+  peekStoredSecrets(providerId: string): string[] {
     try {
-      const st = lstatSync(dir);
-      if (!st.isDirectory()) {
-        throw new Error("引擎目录不是文件夹，已拒绝写入凭据。");
+      const cred = this.readAllSync()[providerId];
+      if (!cred) return [];
+      const out: string[] = [];
+      if (cred.type === "oauth") {
+        if (typeof cred.access === "string" && cred.access.trim().length >= 6) out.push(cred.access.trim());
+        if (typeof cred.refresh === "string" && cred.refresh.trim().length >= 6) out.push(cred.refresh.trim());
+      } else if (cred.type === "api_key") {
+        if (typeof cred.key === "string" && cred.key.trim().length >= 6) out.push(cred.key.trim());
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-      } else {
-        throw error;
-      }
-    }
-    try {
-      chmodSync(dir, 0o700);
+      return out;
     } catch {
-      // Windows 等不支持 POSIX 权限的平台忽略
+      return [];
     }
-    return dir;
+  }
+
+  /** 同步只读 auth.json 原始条目（仅供启动一次性旧版绑定迁移核验使用；文件不存在返回 {}，损坏/符号链接/超限返回 undefined）。 */
+  readAllRawSync(): Record<string, Credential> | undefined {
+    try {
+      return this.readAllSync();
+    } catch {
+      return undefined;
+    }
   }
 
   private readAllSync(): Record<string, Credential> {
-    assertNotSymlink(dirname(this.authPath), "引擎目录");
-    const result = readRegularFileBounded(this.authPath, MAX_AUTH_BYTES);
+    assertNotSymlink(dirname(this.authPath), "引擎目录", { trustedBaseDir: this.trustedBaseDir });
+    const result = readRegularFileBounded(this.authPath, MAX_AUTH_BYTES, { trustedBaseDir: this.trustedBaseDir });
     if (result.status === "missing") return {};
     if (result.status === "error") {
       throw new Error("凭据存储文件（auth.json）不可安全读取，已中止操作。");
@@ -357,56 +395,26 @@ export class EngineAuthStore implements CredentialStore {
     return parsed as Record<string, Credential>;
   }
 
-  private writeAllSync(data: Record<string, Credential>): void {
-    const dir = this.ensurePrivateDir();
-    assertRegularFileOrMissing(this.authPath, "引擎凭据文件（auth.json）");
-    const tmp = join(dir, `.auth.${randomBytes(16).toString("hex")}.tmp`);
-    const payload = Buffer.from(`${JSON.stringify(data, null, 2)}\n`, "utf8");
-    const flags =
-      constants.O_WRONLY |
-      constants.O_CREAT |
-      constants.O_EXCL |
-      (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
-    let fd: number | undefined;
-    try {
-      fd = openSync(tmp, flags, 0o600);
-      let written = 0;
-      while (written < payload.length) {
-        written += writeSync(fd, payload, written, payload.length - written);
-      }
-      try {
-        fchmodSync(fd, 0o600);
-      } catch {
-        // ignore on non-POSIX filesystems
-      }
-      try {
-        fsyncSync(fd);
-      } catch {
-        // ignore fsync failure on virtual fs
-      }
-      closeSync(fd);
-      fd = undefined;
-      renameSync(tmp, this.authPath);
-      try {
-        chmodSync(this.authPath, 0o600);
-      } catch {
-        // ignore on non-POSIX filesystems
-      }
-    } catch (error) {
-      if (fd !== undefined) {
-        try {
-          closeSync(fd);
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        unlinkSync(tmp);
-      } catch {
-        // 清理临时文件失败可忽略
-      }
-      throw error;
+  private assertPayloadWithinLimit(data: Record<string, Credential>): string {
+    const serialized = `${JSON.stringify(data, null, 2)}\n`;
+    const byteLength = Buffer.byteLength(serialized, "utf8");
+    if (byteLength > MAX_AUTH_BYTES) {
+      throw new Error(`凭据存储文件（auth.json）写入后将超过大小上限（${MAX_AUTH_BYTES} 字节），已拒绝写入。`);
     }
+    return serialized;
+  }
+
+  private writeAllSync(data: Record<string, Credential>): void {
+    const serialized = this.assertPayloadWithinLimit(data);
+    writeRegularFileAtomic(this.authPath, serialized, {
+      label: "引擎凭据文件（auth.json）",
+      maxBytes: MAX_AUTH_BYTES,
+      mode: 0o600,
+      dirMode: 0o700,
+      tmpPrefix: ".auth",
+      trustedBaseDir: this.trustedBaseDir,
+      hooks: this.writeHooks,
+    });
   }
 
   private enqueue<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -425,19 +433,80 @@ export class EngineAuthStore implements CredentialStore {
     return op;
   }
 
+  private validateWritableCredential(providerId: string, next: Credential): void {
+    const id = providerId.trim().toLowerCase();
+    if (!id || isReservedProviderId(id)) {
+      throw new Error(`服务商「${providerId}」属于系统或插件保留标识，禁止写入凭据。`);
+    }
+    if (next.type === "oauth") {
+      if (!this.isOAuthAllowed(id)) {
+        throw new Error(`服务商「${providerId}」的 OAuth 凭据未在允许名单内，已拒绝写入。`);
+      }
+      if (!isValidOAuthCredential(next, id)) {
+        throw new Error(`服务商「${providerId}」的 OAuth 凭据格式或到期时间无效，已拒绝写入。`);
+      }
+      return;
+    }
+    if (next.type === "api_key") {
+      if (OAUTH_ONLY_BUILTIN_PROVIDERS.has(id)) {
+        throw new Error(`服务商「${providerId}」不支持 API Key 认证，已拒绝写入。`);
+      }
+      if (typeof next.key !== "string" || !next.key.trim() || isCommandConfigString(next.key)) {
+        throw new Error("不支持命令型或无效的 API Key 配置。");
+      }
+      if (isDisguisedSubscriptionOAuthToken(next.key)) {
+        throw new Error("检测到被禁用的订阅 OAuth 令牌特征，已拒绝写入。");
+      }
+      return;
+    }
+    throw new Error("不支持的凭据类型，已拒绝写入。");
+  }
+
   private isCredentialUsable(providerId: string, cred: Credential | undefined): cred is Credential {
     if (!cred || typeof cred !== "object") return false;
-    if (cred.type === "oauth") return this.isOAuthAllowed(providerId);
-    if (cred.type === "api_key") {
-      return typeof cred.key === "string" && cred.key.trim() !== "" && !isCommandConfigString(cred.key);
+    const id = providerId.trim().toLowerCase();
+    if (!id || isReservedProviderId(id)) return false;
+    if (cred.type === "oauth") {
+      if (!this.isOAuthAllowed(id)) return false;
+      if (!isValidOAuthCredential(cred, id)) return false;
+    } else if (cred.type === "api_key") {
+      if (OAUTH_ONLY_BUILTIN_PROVIDERS.has(id)) return false;
+      if (
+        typeof cred.key !== "string" ||
+        cred.key.trim() === "" ||
+        isCommandConfigString(cred.key) ||
+        isDisguisedSubscriptionOAuthToken(cred.key)
+      ) {
+        return false;
+      }
+    } else {
+      return false;
     }
-    return false;
+    if (this.authorizer && !this.authorizer(providerId, cred)) {
+      return false;
+    }
+    return true;
   }
 
   /** 校验 auth.json 当前是否可读且未损坏（批量导入预检使用）。 */
   async verifyReadable(): Promise<void> {
     await this.chain.catch(() => {});
     this.readAllSync();
+  }
+
+  /** 预检合并一批写入/删除后的最终完整格式化 auth.json UTF-8 字节长度不超过 256 KiB。 */
+  async preflightWriteSize(updates: ReadonlyMap<string, Credential | undefined>): Promise<void> {
+    await this.chain.catch(() => {});
+    const projected = { ...this.readAllSync() };
+    for (const [providerId, next] of updates) {
+      if (next === undefined) {
+        delete projected[providerId];
+      } else {
+        this.validateWritableCredential(providerId, next);
+        projected[providerId] = structuredClone(next);
+      }
+    }
+    this.assertPayloadWithinLimit(projected);
   }
 
   /** 停止接收新写入并等待所有进行中的持久化写盘完成。 */
@@ -451,11 +520,52 @@ export class EngineAuthStore implements CredentialStore {
     await this.chain.catch(() => {});
   }
 
-  /** 原始读取（不做准入过滤，仅供受控回滚快照使用）。 */
+  /** 原始读取（不做准入过滤，仅供受控快照与 CAS 比对使用）。 */
   async readRaw(providerId: string): Promise<Credential | undefined> {
     await this.chain.catch(() => {});
     const cred = this.readAllSync()[providerId];
     return cred ? structuredClone(cred) : undefined;
+  }
+
+  /** 仅在当前存储仍等于预期值时写入 next，避免覆盖快照后、写入前并发轮换出的新 OAuth 令牌。 */
+  async writeIfUnchanged(
+    providerId: string,
+    expectedCurrent: Credential | undefined,
+    next: Credential,
+  ): Promise<boolean> {
+    return this.enqueue(async () => {
+      const all = this.readAllSync();
+      const actual = all[providerId];
+      if (JSON.stringify(actual) !== JSON.stringify(expectedCurrent)) {
+        return false;
+      }
+      this.validateWritableCredential(providerId, next);
+      all[providerId] = structuredClone(next);
+      this.writeAllSync(all);
+      return true;
+    });
+  }
+
+  /** 仅在当前存储仍等于预期值时删除条目，避免误删并发轮换出的新 OAuth 令牌。 */
+  async deleteIfUnchanged(
+    providerId: string,
+    expectedCurrent: Credential | undefined,
+  ): Promise<boolean> {
+    return this.enqueue(async () => {
+      const result = readRegularFileBounded(this.authPath, MAX_AUTH_BYTES, { trustedBaseDir: this.trustedBaseDir });
+      if (result.status === "missing") {
+        return expectedCurrent === undefined;
+      }
+      const all = this.readAllSync();
+      const actual = all[providerId];
+      if (JSON.stringify(actual) !== JSON.stringify(expectedCurrent)) {
+        return false;
+      }
+      if (!(providerId in all)) return true;
+      delete all[providerId];
+      this.writeAllSync(all);
+      return true;
+    });
   }
 
   /** 仅在当前存储仍等于预期写入值时回滚到 previous，避免覆盖并发轮换出的新 OAuth 令牌。 */
@@ -467,6 +577,9 @@ export class EngineAuthStore implements CredentialStore {
     return this.enqueue(async () => {
       const all = this.readAllSync();
       const actual = all[providerId];
+      if (JSON.stringify(actual) === JSON.stringify(previous)) {
+        return true;
+      }
       if (JSON.stringify(actual) !== JSON.stringify(expectedCurrent)) {
         return false;
       }
@@ -508,14 +621,19 @@ export class EngineAuthStore implements CredentialStore {
       const all = this.readAllSync();
       const rawCurrent = all[providerId];
       const current = this.isCredentialUsable(providerId, rawCurrent) ? structuredClone(rawCurrent) : undefined;
-      const next = await fn(current);
+      let next: Credential | undefined;
+      try {
+        next = await fn(current);
+      } catch (error) {
+        const kind = classifyOAuthFailure(collectErrorChainText(error));
+        if (kind) {
+          this.recentRefreshFailures.set(providerId.trim().toLowerCase(), { kind, at: Date.now() });
+        }
+        throw error;
+      }
+      this.recentRefreshFailures.delete(providerId.trim().toLowerCase());
       if (next === undefined) return current;
-      if (next.type === "oauth" && !this.isOAuthAllowed(providerId)) {
-        throw new Error(`服务商「${providerId}」的 OAuth 凭据未在允许名单内，已拒绝写入。`);
-      }
-      if (next.type === "api_key" && isCommandConfigString(next.key)) {
-        throw new Error("不支持命令型 API Key 配置。");
-      }
+      this.validateWritableCredential(providerId, next);
       const cloned = structuredClone(next);
       all[providerId] = cloned;
       this.writeAllSync(all);
@@ -525,7 +643,7 @@ export class EngineAuthStore implements CredentialStore {
 
   async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
     await this.enqueue(async () => {
-      const result = readRegularFileBounded(this.authPath, MAX_AUTH_BYTES);
+      const result = readRegularFileBounded(this.authPath, MAX_AUTH_BYTES, { trustedBaseDir: this.trustedBaseDir });
       if (result.status === "missing") return;
       const all = this.readAllSync();
       if (!(providerId in all)) return;
@@ -533,6 +651,27 @@ export class EngineAuthStore implements CredentialStore {
       this.writeAllSync(all);
     }, options?.signal);
   }
+}
+
+export type RequestTargetVerification =
+  | {
+      ok: true;
+      generation: number;
+      /** 已确认的服务商目标（origin + 租户路径 + 路由查询参数），用于首跳与重定向边界复核。 */
+      expectedTarget?: string;
+      /** 是否为内置服务商（用于 Bedrock 受控分流）。 */
+      isBuiltin?: boolean;
+      /** Hob 存储中是否已有显式有效 API Key（用于阻止 Vertex ADC / Bedrock AWS 默认链回退）。 */
+      hasExplicitApiKey?: boolean;
+    }
+  | { ok: false; reason: string };
+
+interface ActiveBedrockGuard {
+  providerId: string;
+  generation: number;
+  controller: AbortController;
+  abortedByMutation: boolean;
+  reason?: string;
 }
 
 /**
@@ -552,11 +691,28 @@ export class PiHost {
   readonly authPath: string;
   /** 服务商套进引擎（设 Key、注册兼容接口）；引擎建好、返回之前调一次。 */
   configure?: (runtime: ModelRuntime) => Promise<void>;
-  /** OAuth 刷新失败时的回调（通知 ProviderService 记录状态以便界面提示重新登录）。 */
-  onOAuthRefreshFailure?: (providerId: string, message: string) => void;
-  /** OAuth 调用成功时的回调（清除此前记录的刷新失败状态）。 */
-  onOAuthRefreshSuccess?: (providerId: string) => void;
+  /** OAuth 刷新失败时的回调（携带结构化错误码与代际，通知 ProviderService 记录状态）。 */
+  onOAuthRefreshFailure?: (
+    providerId: string,
+    message: string,
+    errorCode?: ProviderOAuthErrorCode,
+    generation?: number,
+  ) => void;
+  /** OAuth 调用成功时的回调（携带代际，防止旧请求清除新身份的失败状态）。 */
+  onOAuthRefreshSuccess?: (providerId: string, generation?: number) => void;
+  /** 查询服务商当前身份代际（用于并发请求回调核对）。 */
+  getIdentityGeneration?: (providerId: string) => number;
+  /** 核验在途请求模型与当前服务商目标、路由及身份代际一致（阻止旧会话模型与新身份混用及并发切换发包）。 */
+  verifyRequestTarget?: (model: {
+    provider: string;
+    id: string;
+    api: string;
+    baseUrl?: string;
+  }) => RequestTargetVerification;
+  /** 收集当前服务商的已知秘密值，仅用于出口错误脱敏，永不外发。 */
+  collectKnownSecrets?: (providerId: string) => Iterable<string>;
   private readonly authStore: EngineAuthStore;
+  private activeBedrockGuards = new Map<string, Set<ActiveBedrockGuard>>();
   private runtimePromise?: Promise<ModelRuntime>;
   private claudeFactory?: ExtensionFactory;
   /** 外部记忆插件在 resources_discover 中注册的技能目录（按能力源标签分组）。 */
@@ -599,19 +755,51 @@ export class PiHost {
     return this.options.allowedSubscriptionOAuth;
   }
 
+  /** 绑定 SDK authStore 的运行时授权与代际校验。 */
+  setCredentialAuthorizer(fn: ((providerId: string, credential: Credential) => boolean) | undefined): void {
+    this.authStore.setAuthorizer(fn);
+  }
+
+  /** 测试用：注入 auth.json 写盘钩子。 */
+  setAuthWriteHooks(hooks: AtomicFileWriteHooks | undefined): void {
+    this.authStore.setWriteHooks(hooks);
+  }
+
   /** 校验引擎 auth.json 可安全读取（用于导入预检）。 */
   async verifyAuthStoreReadable(): Promise<void> {
     await this.authStore.verifyReadable();
   }
 
-  /** 读取 Hob 引擎 auth.json 中保存的凭据（不存在时不主动建文件；未准入 OAuth 不返回）。 */
+  /** 预检批量写入/删除后的完整 auth.json 字节长度不超过 256 KiB。 */
+  async preflightAuthStoreWrite(updates: ReadonlyMap<string, Credential | undefined>): Promise<void> {
+    await this.authStore.preflightWriteSize(updates);
+  }
+
+  /** 读取 Hob 引擎 auth.json 中保存的凭据（不存在时不主动建文件；未准入/未授权/超期凭据不返回）。 */
   async readStoredCredential(providerId: string): Promise<Credential | undefined> {
     return this.authStore.read(providerId);
   }
 
-  /** 读取 Hob 引擎 auth.json 中的原始条目（仅供事务回滚快照使用）。 */
+  /** 读取 Hob 引擎 auth.json 中的原始条目（仅供事务快照与 CAS 比对使用）。 */
   async readRawStoredCredential(providerId: string): Promise<Credential | undefined> {
     return this.authStore.readRaw(providerId);
+  }
+
+  /** 仅在未被并发轮换覆盖时写入 OAuth 凭据。 */
+  async writeOAuthCredentialIfUnchanged(
+    providerId: string,
+    expectedCurrent: Credential | undefined,
+    credential: OAuthCredential,
+  ): Promise<boolean> {
+    return this.authStore.writeIfUnchanged(providerId, expectedCurrent, structuredClone(credential));
+  }
+
+  /** 仅在未被并发轮换覆盖时删除某个服务商的 auth.json 条目。 */
+  async deleteStoredCredentialIfUnchanged(
+    providerId: string,
+    expectedCurrent: Credential | undefined,
+  ): Promise<boolean> {
+    return this.authStore.deleteIfUnchanged(providerId, expectedCurrent);
   }
 
   /** 仅在未被并发轮换覆盖时恢复某个服务商的 auth.json 条目。 */
@@ -633,97 +821,515 @@ export class PiHost {
     await this.authStore.delete(providerId);
   }
 
+  /** 同步只读引擎 auth.json 原始条目（仅供启动期旧版平滑升级迁移核验；不可读/损坏返回 undefined）。 */
+  readRawStoredCredentialsSync(): Record<string, Credential> | undefined {
+    return this.authStore.readAllRawSync();
+  }
+
+  /** 在服务商开始修改/删除/导入时，立即中止该服务商所有在途原生 Bedrock 请求，封死流入口至 AWS send() 前的窗口。 */
+  abortActiveBedrockRequests(providerId: string, reason?: string): void {
+    const idLower = providerId.trim().toLowerCase();
+    if (!idLower) return;
+    const guards = this.activeBedrockGuards.get(idLower);
+    if (!guards || !guards.size) return;
+    const message =
+      reason || `服务商「${providerId}」的配置或凭据在请求期间发生变化，已中止发送，请重新发送消息。`;
+    for (const guard of [...guards]) {
+      guard.abortedByMutation = true;
+      guard.reason = message;
+      if (!guard.controller.signal.aborted) {
+        guard.controller.abort(new Error(message));
+      }
+    }
+  }
+
+  /** 关机或全局重置时中止全部在途原生 Bedrock 请求。 */
+  abortAllActiveBedrockRequests(reason = "服务正在关闭，已中止模型请求。"): void {
+    for (const providerId of [...this.activeBedrockGuards.keys()]) {
+      this.abortActiveBedrockRequests(providerId, reason);
+    }
+  }
+
   /** 停止接收新凭据写入并等待所有进行中的 OAuth 刷新与持久化写盘完成，避免退出时丢失轮换后的 refresh token。 */
   async settleCredentialWrites(): Promise<void> {
+    this.abortAllActiveBedrockRequests("服务正在关闭，已中止模型请求。");
     const runtime = this.runtimePromise ? await this.runtimePromise.catch(() => undefined) : undefined;
     await runtime?.settleCredentialWrites();
     await this.authStore.beginShutdownAndDrain();
   }
 
-  private wrapOAuthRefreshObserver(
+  private collectSecretsForRequest(
+    providerId: string,
+    options?: { apiKey?: string; headers?: Record<string, string | null> },
+  ): string[] {
+    const out: string[] = [];
+    const push = (v: unknown) => {
+      if (typeof v === "string" && v.trim().length >= 6) out.push(v.trim());
+    };
+    push(options?.apiKey);
+    if (options?.headers) {
+      for (const v of Object.values(options.headers)) push(v);
+    }
+    if (this.collectKnownSecrets) {
+      for (const s of this.collectKnownSecrets(providerId)) push(s);
+    }
+    for (const s of this.authStore.peekStoredSecrets(providerId)) push(s);
+    return out;
+  }
+
+  /**
+   * 统一传输边界包装（覆盖全部服务商与 OAuth / 非 OAuth 流）：
+   * - 发起前与每跳 fetch 前核验 (provider, modelId, api, target, generation)，拒绝旧会话混用新身份与切换中发包
+   * - 阻断伪装为 API Key / 请求头的禁用订阅 OAuth 令牌、Vertex ADC 占位回退、宿主 Azure 端点覆盖与非法 Bedrock 调用
+   * - 可信内置 Bedrock 仅在已确认显式 Bearer 凭据与受控端点时走原生 AWS handler（不传自定义 fetch）
+   * - 为支持 fetch 的适配器注入含首跳与租户边界校验的受限重定向 fetch
+   * - 所有流事件、result 与同步/异步 throw 离开传输层前按白名单重建错误消息并清除原始 SDK diagnostics
+   */
+  private wrapModelStreamBoundary<T extends ModelRuntime["streamSimple"] | ModelRuntime["stream"]>(
     runtime: ModelRuntime,
-    nextStreamSimple: ModelRuntime["streamSimple"],
-  ): ModelRuntime["streamSimple"] {
-    return (model: Model<Api>, context: Context, options?: Parameters<ModelRuntime["streamSimple"]>[2]) => {
-      if (!runtime.isUsingOAuth(model.provider)) {
-        return nextStreamSimple(model, context, options);
+    nextStream: T,
+  ): T {
+    return ((model: Model<Api>, context: Context, options?: Parameters<ModelRuntime["streamSimple"]>[2]) => {
+      const usingOAuth = runtime.isUsingOAuth(model.provider);
+      const knownSecrets = this.collectSecretsForRequest(model.provider, options);
+
+      const makeFailedMessage = (message: string, stopReason: "error" | "aborted") => ({
+        role: "assistant" as const,
+        content: [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason,
+        errorMessage: message,
+        timestamp: Date.now(),
+      });
+
+      const rebuildSafeErrorMessage = (
+        src: {
+          content?: any;
+          api?: Api;
+          provider?: string;
+          model?: string;
+          usage?: any;
+          timestamp?: number;
+          durationMs?: number;
+        },
+        safeMessage: string,
+        stopReason: "error" | "aborted",
+      ) => ({
+        role: "assistant" as const,
+        content: Array.isArray(src.content) ? src.content : [],
+        api: src.api ?? model.api,
+        provider: src.provider ?? model.provider,
+        model: src.model ?? model.id,
+        usage: src.usage ?? {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason,
+        errorMessage: safeMessage,
+        timestamp: typeof src.timestamp === "number" ? src.timestamp : Date.now(),
+        ...(typeof src.durationMs === "number" ? { durationMs: src.durationMs } : {}),
+        // 绝不透传 SDK 原始 diagnostics（可能携带原始 URL、响应体、stack 或内部凭据信息）
+      });
+
+      const failStream = (message: string, stopReason: "error" | "aborted" = "error") => {
+        const output = createAssistantMessageEventStream();
+        const failed = makeFailedMessage(message, stopReason);
+        output.push({ type: "error", reason: stopReason, error: failed });
+        output.end(failed);
+        return output;
+      };
+
+      // 1. 校验请求模型与当前服务商目标、有效协议、绑定与代际一致（阻断旧会话模型混用新身份与切换中发包）
+      const verification: RequestTargetVerification = this.verifyRequestTarget
+        ? this.verifyRequestTarget({
+            provider: model.provider,
+            id: model.id,
+            api: model.api,
+            baseUrl: model.baseUrl,
+          })
+        : {
+            ok: true,
+            generation: this.getIdentityGeneration?.(model.provider) ?? 1,
+            expectedTarget: normalizedTargetOf(model.baseUrl) || undefined,
+            hasExplicitApiKey: Boolean(options?.apiKey?.trim()),
+          };
+
+      if (!verification.ok) {
+        return failStream(verification.reason, "error");
       }
-      const inner = nextStreamSimple(model, context, options);
+      const generation = verification.generation;
+
+      // 2. 拦截显式传入的伪装订阅 OAuth 令牌
+      const disguisedInKey = isDisguisedSubscriptionOAuthToken(options?.apiKey);
+      const disguisedInHeaders = Boolean(
+        options?.headers && Object.values(options.headers).some((v) => isDisguisedSubscriptionOAuthToken(v)),
+      );
+      if (disguisedInKey || disguisedInHeaders) {
+        return failStream("检测到被禁用的订阅 OAuth 令牌特征，已拒绝发送请求。", "error");
+      }
+
+      // 3. 按传输能力分流：Bedrock / Vertex / Azure 宿主回退隔离
+      const hasExplicitRequestKey = typeof options?.apiKey === "string" && options.apiKey.trim() !== "";
+      const hasAnyConfirmedKey = hasExplicitRequestKey || Boolean(verification.hasExplicitApiKey);
+
+      if (model.api === "google-vertex") {
+        if (hasExplicitRequestKey && isVertexPlaceholderApiKey(options?.apiKey)) {
+          return failStream("Google Vertex 禁止使用占位 API Key 触发本地 ADC 回退，请填写有效 API Key。", "error");
+        }
+        if (!hasAnyConfirmedKey) {
+          return failStream("Google Vertex 缺少显式 API Key，已拒绝回退至本地 ADC 凭据。", "error");
+        }
+      }
+
+      let safeOptions: Record<string, unknown> = { ...(options ?? {}) };
+      let bedrockGuard: ActiveBedrockGuard | undefined;
+      let cleanupBedrockGuard: () => void = () => {};
+
+      if (model.api === "bedrock-converse-stream") {
+        // Amazon Bedrock 适配器拒绝非 globalThis.fetch 的自定义 fetch；仅对受控内置 Bedrock + 显式 Bearer Key 放行原生 handler
+        if (process.env.AWS_BEDROCK_SKIP_AUTH === "1") {
+          return failStream("Amazon Bedrock 禁止跳过认证或使用隐式 AWS 凭据链，已拒绝请求。", "error");
+        }
+        if (!verification.isBuiltin || !isControlledBedrockBaseUrl(model.baseUrl)) {
+          return failStream("Amazon Bedrock 仅支持受控内置端点与显式 Bearer API Key，已拒绝该配置。", "error");
+        }
+        if (!hasAnyConfirmedKey) {
+          return failStream("Amazon Bedrock 缺少显式 Bearer API Key，已拒绝回退至本机 AWS 凭据链。", "error");
+        }
+        // 不传递自定义 fetch，确保走 AWS SDK 原生 handler，避免触发 "Custom fetch is not supported by the Amazon Bedrock adapter"
+        delete safeOptions.fetch;
+
+        // 为原生 AWS handler 建立与 beforeFetch 等价的并发切换守卫：
+        // 1) 登记受控 AbortController，一旦该服务商启动任意 mutation 立刻中止在途请求（联动外部 signal）；
+        // 2) 在 AWS client.send() 正前方的 onPayload hook 同步复核目标、受控端点、绑定与 generation。
+        const bedrockController = new AbortController();
+        const providerLower = model.provider.trim().toLowerCase();
+        const guard: ActiveBedrockGuard = {
+          providerId: providerLower,
+          generation,
+          controller: bedrockController,
+          abortedByMutation: false,
+        };
+        bedrockGuard = guard;
+        let guardSet = this.activeBedrockGuards.get(providerLower);
+        if (!guardSet) {
+          guardSet = new Set();
+          this.activeBedrockGuards.set(providerLower, guardSet);
+        }
+        guardSet.add(guard);
+
+        const callerSignal = options?.signal;
+        const onCallerAbort = () => {
+          if (!bedrockController.signal.aborted) {
+            bedrockController.abort(callerSignal?.reason);
+          }
+        };
+        if (callerSignal) {
+          if (callerSignal.aborted) {
+            onCallerAbort();
+          } else {
+            callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+          }
+        }
+
+        let cleaned = false;
+        cleanupBedrockGuard = () => {
+          if (cleaned) return;
+          cleaned = true;
+          if (callerSignal) {
+            callerSignal.removeEventListener("abort", onCallerAbort);
+          }
+          const set = this.activeBedrockGuards.get(providerLower);
+          if (set) {
+            set.delete(guard);
+            if (set.size === 0) this.activeBedrockGuards.delete(providerLower);
+          }
+        };
+
+        const abortForGuard: (reason: string) => never = (reason) => {
+          guard.abortedByMutation = true;
+          guard.reason = reason;
+          if (!bedrockController.signal.aborted) {
+            bedrockController.abort(new Error(reason));
+          }
+          throw new Error(reason);
+        };
+
+        const recheckBedrockBeforeSend = (actualModel?: {
+          provider?: string;
+          id?: string;
+          api?: string;
+          baseUrl?: string;
+        }) => {
+          if (guard.abortedByMutation) {
+            throw new Error(
+              guard.reason ?? "服务商凭据或配置在请求期间已变更，已中止发送，请重新发送消息。",
+            );
+          }
+          if (bedrockController.signal.aborted) return;
+          const targetModel = {
+            provider: actualModel?.provider ?? model.provider,
+            id: actualModel?.id ?? model.id,
+            api: actualModel?.api ?? model.api,
+            baseUrl: actualModel?.baseUrl ?? model.baseUrl,
+          };
+          if (process.env.AWS_BEDROCK_SKIP_AUTH === "1") {
+            abortForGuard("Amazon Bedrock 禁止跳过认证或使用隐式 AWS 凭据链，已拒绝请求。");
+          }
+          if (!isControlledBedrockBaseUrl(targetModel.baseUrl)) {
+            abortForGuard("Amazon Bedrock 目标地址不受控，已中止发送请求。");
+          }
+          if (this.verifyRequestTarget) {
+            const recheck = this.verifyRequestTarget(targetModel);
+            if (!recheck.ok) {
+              abortForGuard(recheck.reason);
+            }
+            if (recheck.generation !== generation) {
+              abortForGuard("服务商凭据或配置在请求期间已变更，已中止发送，请重新发送消息。");
+            }
+            if (!recheck.isBuiltin || (!hasExplicitRequestKey && !recheck.hasExplicitApiKey)) {
+              abortForGuard("Amazon Bedrock 缺少有效的受控凭据绑定，已中止发送请求。");
+            }
+          }
+        };
+
+        const origOnPayload = options?.onPayload;
+        safeOptions = {
+          ...safeOptions,
+          signal: bedrockController.signal,
+          onPayload: async (payload: unknown, payloadModel: Model<Api>) => {
+            recheckBedrockBeforeSend(payloadModel);
+            const nextPayload = origOnPayload ? await origOnPayload(payload, payloadModel) : undefined;
+            recheckBedrockBeforeSend(payloadModel);
+            return nextPayload;
+          },
+        };
+      } else {
+        // Azure OpenAI：固定已确认目标与部署名，阻断宿主 AZURE_OPENAI_* 环境变量覆盖
+        if (model.api === "azure-openai-responses" && model.baseUrl) {
+          try {
+            const azureUrl = new URL(model.baseUrl);
+            const cleanPath = azureUrl.pathname.replace(/\/+$/, "");
+            safeOptions.azureBaseUrl = `${azureUrl.origin}${cleanPath === "/" ? "" : cleanPath}`;
+            const apiVer = azureUrl.searchParams.get("api-version")?.trim();
+            if (apiVer && !safeOptions.azureApiVersion) {
+              safeOptions.azureApiVersion = apiVer;
+            }
+            if (!safeOptions.azureDeploymentName) {
+              safeOptions.azureDeploymentName = model.id;
+            }
+          } catch {
+            return failStream("Azure OpenAI 服务地址无效，已拒绝发送请求。", "error");
+          }
+        }
+
+        const expectedTarget = verification.expectedTarget || normalizedTargetOf(model.baseUrl) || undefined;
+        const wrappedFetch = createSafeRedirectFetch(options?.fetch ?? globalThis.fetch, {
+          ...(expectedTarget ? { expectedTarget } : {}),
+          beforeFetch: () => {
+            if (!this.verifyRequestTarget) return;
+            const recheck = this.verifyRequestTarget({
+              provider: model.provider,
+              id: model.id,
+              api: model.api,
+              baseUrl: model.baseUrl,
+            });
+            if (!recheck.ok) {
+              throw new Error(recheck.reason);
+            }
+            if (recheck.generation !== generation) {
+              throw new Error("服务商凭据或配置在请求期间已变更，已中止发送，请重新发送消息。");
+            }
+          },
+        });
+        safeOptions = {
+          ...safeOptions,
+          fetch: wrappedFetch,
+        };
+      }
+
+      const sanitizeAssistantError = (errMsg: { stopReason: string; errorMessage?: string; provider: string; usage: any }): string => {
+        const raw = errMsg.errorMessage ?? "";
+        const freshSecrets = [...knownSecrets, ...this.authStore.peekStoredSecrets(model.provider)];
+        // 保留上游上下文溢出识别语义，但绝不透传可能夹带秘密或路径的原始响应体
+        if (isContextOverflow(errMsg as any)) {
+          if (!containsSensitiveFragment(raw, freshSecrets) && raw.length <= 240) {
+            const safeOverflow = redactSensitiveText(raw, freshSecrets);
+            if (!safeOverflow.includes("[REDACTED")) return safeOverflow;
+          }
+          return "Your input exceeds the context window of this model.";
+        }
+        const capturedKind = this.authStore.consumeRecentRefreshFailure(model.provider);
+        const oauthKind = capturedKind ?? classifyOAuthFailure(raw);
+        if (oauthKind) {
+          const hint = oauthReloginHint(model.provider, oauthKind);
+          if (usingOAuth) {
+            this.onOAuthRefreshFailure?.(model.provider, hint, oauthFailureErrorCode(oauthKind), generation);
+          }
+          return hint;
+        }
+        return sanitizeModelErrorMessage(raw, { providerId: model.provider, knownSecrets: freshSecrets });
+      };
+
+      // 将同步 nextStream 调用也纳入 try/catch，防止同步 throw 泄漏未脱敏异常
+      let inner: ReturnType<ModelRuntime["streamSimple"]>;
+      try {
+        inner = (nextStream as ModelRuntime["streamSimple"])(
+          model,
+          context,
+          safeOptions as Parameters<ModelRuntime["streamSimple"]>[2],
+        );
+      } catch (error) {
+        cleanupBedrockGuard();
+        if (bedrockGuard?.abortedByMutation) {
+          return failStream(
+            bedrockGuard.reason ?? "服务商凭据或配置在请求期间已变更，已中止发送，请重新发送消息。",
+            "error",
+          );
+        }
+        const raw = collectErrorChainText(error);
+        const stopReason: "error" | "aborted" = options?.signal?.aborted ? "aborted" : "error";
+        const probeMsg = makeFailedMessage(raw, stopReason);
+        return failStream(sanitizeAssistantError(probeMsg), stopReason);
+      }
+
       const output = createAssistantMessageEventStream();
       void (async () => {
         try {
           for await (const event of inner) {
-            if (event.type === "error" && event.reason === "error" && isOAuthRefreshError(event.error.errorMessage)) {
-              const hint = oauthReloginHint(model.provider);
-              this.onOAuthRefreshFailure?.(model.provider, hint);
-              const patched = { ...event.error, errorMessage: hint };
-              output.push({ ...event, error: patched });
-              output.end(patched);
+            if (event.type === "error") {
+              if (bedrockGuard?.abortedByMutation) {
+                const safeMessage =
+                  bedrockGuard.reason ?? "服务商凭据或配置在请求期间已变更，已中止发送，请重新发送消息。";
+                const cleaned = rebuildSafeErrorMessage(event.error, safeMessage, "error");
+                output.push({ type: "error", reason: "error", error: cleaned as any });
+                output.end(cleaned as any);
+                return;
+              }
+              const stopReason: "error" | "aborted" = event.reason === "aborted" ? "aborted" : "error";
+              const safeMessage =
+                event.reason === "error" || event.error.errorMessage
+                  ? sanitizeAssistantError(event.error)
+                  : "";
+              const cleaned = rebuildSafeErrorMessage(event.error, safeMessage, stopReason);
+              output.push({ type: "error", reason: stopReason, error: cleaned as any });
+              output.end(cleaned as any);
               return;
             }
-            if (event.type === "done") {
-              this.onOAuthRefreshSuccess?.(model.provider);
+            if (event.type === "done" && usingOAuth) {
+              this.onOAuthRefreshSuccess?.(model.provider, generation);
             }
             output.push(event);
           }
           const result = await inner.result();
-          if (result.stopReason === "error" && isOAuthRefreshError(result.errorMessage)) {
-            const hint = oauthReloginHint(model.provider);
-            this.onOAuthRefreshFailure?.(model.provider, hint);
-            output.end({ ...result, errorMessage: hint });
+          if (bedrockGuard?.abortedByMutation) {
+            const safeMessage =
+              bedrockGuard.reason ?? "服务商凭据或配置在请求期间已变更，已中止发送，请重新发送消息。";
+            output.end(rebuildSafeErrorMessage(result, safeMessage, "error") as any);
             return;
           }
-          if (result.stopReason !== "error" && result.stopReason !== "aborted") {
-            this.onOAuthRefreshSuccess?.(model.provider);
+          if (result.stopReason === "error" || (result.stopReason === "aborted" && result.errorMessage)) {
+            const stopReason: "error" | "aborted" = result.stopReason === "aborted" ? "aborted" : "error";
+            const safeMessage = sanitizeAssistantError(result);
+            output.end(rebuildSafeErrorMessage(result, safeMessage, stopReason) as any);
+            return;
+          }
+          if (usingOAuth && result.stopReason !== "aborted") {
+            this.onOAuthRefreshSuccess?.(model.provider, generation);
           }
           output.end(result);
         } catch (error) {
-          const raw = error instanceof Error ? error.message : String(error);
-          const isOAuthErr = isOAuthRefreshError(raw);
-          const message = isOAuthErr ? oauthReloginHint(model.provider) : raw;
-          if (isOAuthErr) this.onOAuthRefreshFailure?.(model.provider, message);
-          const failed = {
-            role: "assistant" as const,
-            content: [],
-            api: model.api,
-            provider: model.provider,
-            model: model.id,
-            usage: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
-            stopReason: (options?.signal?.aborted ? "aborted" : "error") as "error" | "aborted",
-            errorMessage: message,
-            timestamp: Date.now(),
-          };
-          output.push({ type: "error", reason: failed.stopReason as "error" | "aborted", error: failed });
-          output.end(failed);
+          if (bedrockGuard?.abortedByMutation) {
+            const safeMessage =
+              bedrockGuard.reason ?? "服务商凭据或配置在请求期间已变更，已中止发送，请重新发送消息。";
+            const failed = makeFailedMessage(safeMessage, "error");
+            output.push({ type: "error", reason: "error", error: failed as any });
+            output.end(failed as any);
+            return;
+          }
+          const raw = collectErrorChainText(error);
+          const stopReason: "error" | "aborted" = options?.signal?.aborted ? "aborted" : "error";
+          const probeMsg = makeFailedMessage(raw, stopReason);
+          const safeMessage = sanitizeAssistantError(probeMsg);
+          const failed = rebuildSafeErrorMessage(probeMsg, safeMessage, stopReason);
+          output.push({ type: "error", reason: stopReason, error: failed as any });
+          output.end(failed as any);
+        } finally {
+          cleanupBedrockGuard();
         }
       })();
       return output;
-    };
+    }) as T;
   }
 
   runtime(): Promise<ModelRuntime> {
     this.runtimePromise ??= (async () => {
-      assertNotSymlink(this.engineDir, "引擎目录");
+      const engineParent = dirname(this.engineDir);
+      assertNotSymlink(this.engineDir, "引擎目录", { trustedBaseDir: engineParent });
       mkdirSync(this.engineDir, { recursive: true, mode: 0o700 });
       try {
         chmodSync(this.engineDir, 0o700);
       } catch {
         // ignore on non-POSIX filesystems
       }
+      // 启动前清空/重置派生文件 models.json，防止外部/恢复带入的未校验模板、头或 Radius 网关先于设置校验进入 SDK
+      if (this.modelsPath) {
+        writeRegularFileAtomic(this.modelsPath, `${JSON.stringify({ providers: {} }, null, 2)}\n`, {
+          label: "引擎模型配置文件（models.json）",
+          mode: 0o600,
+          dirMode: 0o700,
+          tmpPrefix: ".models",
+          trustedBaseDir: engineParent,
+        });
+      }
       const runtime = await ModelRuntime.create({
         credentials: this.authStore,
         modelsPath: this.modelsPath,
         allowModelNetwork: false,
+        refreshOnCreate: false,
       });
-      // 串行化所有 runtime.refresh()（含 registerProvider/unregisterProvider 内部触发的后台刷新），
-      // 防止并发重读 models.json / rebuildProviders 造成 modelOverrides 短暂回滚，并默认显式禁用后台目录联网。
+      // 彻底屏蔽 SDK 隐式宿主环境变量与本地 ADC/AWS 凭据文件回退，受管服务商仅认 Hob 授权存储
+      const runtimeInternal = runtime as unknown as {
+        models: {
+          authContext?: {
+            env: (name: string) => Promise<string | undefined>;
+            fileExists: (path: string) => Promise<boolean>;
+          };
+          refresh: (options?: { allowNetwork?: boolean; [key: string]: unknown }) => Promise<unknown>;
+        };
+      };
+      runtimeInternal.models.authContext = {
+        env: async () => undefined,
+        fileExists: async () => false,
+      };
+      // 底层 models.refresh 与顶层 runtime.refresh 各自独立串行化（避免顶层调用底层时死锁），
+      // 强制默认 allowNetwork=false，防止 registerProvider / setRuntimeApiKey / synchronizeCredentialState 并发互相覆盖。
+      let modelsRefreshChain: Promise<void> = Promise.resolve();
+      const baseModelsRefresh = runtimeInternal.models.refresh.bind(runtimeInternal.models);
+      runtimeInternal.models.refresh = (refreshOptions = {}) => {
+        const safeOptions = {
+          ...refreshOptions,
+          allowNetwork: refreshOptions.allowNetwork ?? false,
+        };
+        const prev = modelsRefreshChain;
+        const run = prev.catch(() => undefined).then(() => baseModelsRefresh(safeOptions));
+        modelsRefreshChain = run.then(() => undefined, () => undefined);
+        return run;
+      };
       let refreshChain: Promise<void> = Promise.resolve();
       const baseRefresh = runtime.refresh.bind(runtime);
       runtime.refresh = ((refreshOptions = {}) => {
@@ -737,9 +1343,15 @@ export class PiHost {
         return run;
       }) as ModelRuntime["refresh"];
       for (const provider of this.options.nativeProviders ?? []) runtime.registerNativeProvider(provider);
-      await this.configure?.(runtime);
+      if (this.configure) {
+        await this.configure(runtime);
+      } else {
+        await runtime.refresh({ allowNetwork: false });
+      }
       const baseStreamSimple = runtime.streamSimple.bind(runtime);
-      runtime.streamSimple = this.wrapOAuthRefreshObserver(runtime, wrapReasoningFallback(baseStreamSimple));
+      runtime.streamSimple = this.wrapModelStreamBoundary(runtime, wrapReasoningFallback(baseStreamSimple));
+      const baseStream = runtime.stream.bind(runtime);
+      runtime.stream = this.wrapModelStreamBoundary(runtime, baseStream);
       return runtime;
     })();
     return this.runtimePromise;

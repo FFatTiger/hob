@@ -46,7 +46,7 @@ import { combinedSkills, recordSkillUse, usableAssistantSkills } from "./assista
 import { backgroundSettings } from "../../shared/background.ts";
 import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { modelCallFailureText, showPath } from "./text.ts";
+import { modelCallFailureText, sanitizeModelErrorMessage, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
 import { registerAddPasskeyTool, registerAskTool, registerDesktopBrowserUiTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
@@ -1054,7 +1054,14 @@ export class JobManager {
         if (text) worker.lastText = text;
         // 调模型失败（重试成功的话下一条会把它清掉）：没交结果时代码要说这个原因，不说「没交代」
         const failed = event.message.stopReason === "error" || (event.message.stopReason === "aborted" && !!event.message.errorMessage);
-        worker.turnError = failed ? event.message.errorMessage ?? "模型服务出错" : undefined;
+        const errorProviderId = worker.session?.model?.provider ?? event.message.provider;
+        const knownSecrets = errorProviderId ? this.runtime.providers.collectKnownSecrets(errorProviderId) : undefined;
+        worker.turnError = failed
+          ? sanitizeModelErrorMessage(event.message.errorMessage ?? "模型服务出错", {
+              providerId: errorProviderId,
+              knownSecrets,
+            })
+          : undefined;
         if (failed) {
           const sessionModel = worker.session?.model;
           const ref = sessionModel ? `${sessionModel.provider}/${sessionModel.id}` : worker.job.model;

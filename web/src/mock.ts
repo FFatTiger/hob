@@ -139,7 +139,7 @@ import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.t
 import { CARDS_V2_ENTRIES, cardsV2Records } from "./mock-cards-v2.ts";
 import { CHARTS_SCENES } from "./mock-cards-charts.ts";
 import { CARD_SHOWCASE_DATA, SHOWCASE_MODEL_LABELS, type ShowcaseModelKey } from "./mock-card-showcase.ts";
-import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
+import { demoAppConfigs, demoAppLog, demoApps, demoAppStats, demoAppUpdates, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.30.0" };
 
@@ -224,7 +224,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "card-showcase-glm" | "card-showcase-glm-dark"
   | "card-showcase-deepseek" | "card-showcase-deepseek-dark"
   | "card-showcase-gemini" | "card-showcase-gemini-dark"
-  | "card-showcase-qwen" | "card-showcase-qwen-dark";
+  | "card-showcase-qwen" | "card-showcase-qwen-dark"
+  | "app-env-demo";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -312,6 +313,7 @@ export const SCENE_UI: Record<
   "readme-desktop": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-assistant": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-apps": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "app-env-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "readme-knowledge": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-profile": { sel: "page", panel: "assistant", collapsed: false, dark: false, mobile: "chat" },
   "readme-group-now": { sel: null, gsel: "t-readme", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -4706,6 +4708,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
   const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
+  const appConfigMap = demoAppConfigs(scene, L);
+  let mockAppUpdates = demoAppUpdates(scene, L);
   // 图标（票 359）：打卡页自带图标，小店订单用的是预设、家庭账本是用户上传的照片；其余和服务端一样，是通用的「应用」预设
   const defaultIcon = (app: AppSummary): AppSummary["icon"] => ({ kind: "preset", name: DEFAULT_APP_ICON, color: appIconTint(app.id) });
   for (const app of appList) app.icon ??= defaultIcon(app);
@@ -5750,7 +5754,23 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           sourceName: "Hob 官方",
           official: true,
           installedAssistants: [],
-          manifest: { id: "uptime-watch", version: "1.1.0", name: L("站点巡检", "Uptime Watch"), description: L("周期探测接口可用性与证书到期日，异常时立刻转交助手排查。", "Monitors endpoint availability and TLS expiry, handing off outages immediately."), run: "node server.mjs", web: true, autostart: true, license: "Apache-2.0" },
+          manifest: {
+            id: "uptime-watch",
+            version: "1.1.0",
+            name: L("站点巡检", "Uptime Watch"),
+            description: L("周期探测接口可用性与证书到期日，异常时立刻转交助手排查。", "Monitors endpoint availability and TLS expiry, handing off outages immediately."),
+            run: "node server.mjs",
+            web: true,
+            autostart: true,
+            license: "Apache-2.0",
+            config: {
+              TARGET_URLS: { type: "string", title: L("巡检地址", "Target URLs"), description: L("多个接口用逗号分隔", "Comma-separated endpoint URLs"), required: true },
+              API_TOKEN: { type: "string", title: L("探测令牌", "Probe token"), description: L("用于访问受保护健康检查接口的 Bearer 令牌", "Bearer token for protected health endpoints"), required: true, sensitive: true },
+              CHECK_INTERVAL: { type: "number", title: L("巡检间隔（秒）", "Interval (sec)"), description: L("两次探测之间的等待秒数", "Seconds between probe runs"), default: 60, min: 10, max: 3600 },
+              NOTIFY_LEVEL: { type: "string", title: L("告警级别", "Alert level"), options: ["all", "errors-only", "silent"], default: "errors-only" },
+              VERIFY_TLS: { type: "boolean", title: L("校验 TLS 证书", "Verify TLS certificate"), description: L("开启后会在证书临近过期时提前提醒", "Warn before certificates expire"), default: true },
+            },
+          },
         },
         {
           id: "oncall-roster",
@@ -5759,7 +5779,20 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           sourceName: L("社区插件源", "Community source"),
           official: false,
           installedAssistants: [],
-          manifest: { id: "oncall-roster", version: "1.0.1", name: L("值班排班表", "On-call Roster"), description: L("团队轮值日历与交接清单，支持一键换班和临近提醒。", "Team rotation calendar and handoff checklist with quick shift swaps."), run: "node server.mjs", web: true, autostart: false, license: "MIT" },
+          manifest: {
+            id: "oncall-roster",
+            version: "1.0.1",
+            name: L("值班排班表", "On-call Roster"),
+            description: L("团队轮值日历与交接清单，支持一键换班和临近提醒。", "Team rotation calendar and handoff checklist with quick shift swaps."),
+            run: "node server.mjs",
+            web: true,
+            autostart: false,
+            license: "MIT",
+            config: {
+              ROTATION_DAYS: { type: "number", title: L("轮值周期（天）", "Rotation days"), default: 7, min: 1, max: 30 },
+              SHIFT_START_HOUR: { type: "number", title: L("交班时间（小时）", "Shift start hour"), default: 9, min: 0, max: 23 },
+            },
+          },
         },
         {
           id: "pantry-inventory",
@@ -6615,9 +6648,67 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     appsSettings: async () => mockAppsSettings(),
     appLog: async (id) => ({ lines: demoAppLog(id, at, minsAgo, L) }),
     appStats: async (id) => clone(demoAppStats(id, minsAgo)),
+    appConfig: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      const existing = appConfigMap[id];
+      return clone(existing ?? { appId: id, fields: [], missing: [], customEnv: [] });
+    },
+    saveAppConfig: async (id, body) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      const current = appConfigMap[id] ?? { appId: id, fields: [], missing: [], customEnv: [] };
+      const nextFields = current.fields.map((field) => {
+        if (!body.config || !Object.hasOwn(body.config, field.key)) return { ...field };
+        const incoming = body.config[field.key];
+        if (incoming === null || incoming === undefined || incoming === "") {
+          if (field.sensitive) return { ...field, configured: false };
+          const copy = { ...field };
+          delete copy.value;
+          return copy;
+        }
+        if (field.sensitive) return { ...field, configured: true };
+        return { ...field, value: incoming };
+      });
+      const nextMissing = nextFields
+        .filter((field) => {
+          if (!field.required) return false;
+          if (field.sensitive) return !field.configured;
+          const eff = field.value ?? field.default;
+          return eff === undefined || eff === null || eff === "" || (Array.isArray(eff) && eff.length === 0);
+        })
+        .map((field) => field.key);
+      if (nextMissing.length > 0) {
+        throw new ApiError(400, `缺少必填配置项：${nextMissing.join("、")}`, { missing: nextMissing });
+      }
+      const nextCustom = body.customEnv
+        ? body.customEnv.map((item) => {
+            const sensitive = item.sensitive === true;
+            return sensitive
+              ? { key: item.key.trim(), sensitive: true, configured: true }
+              : { key: item.key.trim(), sensitive: false, value: item.value ?? "" };
+          }).sort((a, b) => a.key.localeCompare(b.key))
+        : current.customEnv;
+      const updatedView = { ...current, fields: nextFields, missing: nextMissing, customEnv: nextCustom };
+      appConfigMap[id] = updatedView;
+      if (nextMissing.length > 0) app.missingConfig = nextMissing;
+      else delete app.missingConfig;
+      const wasRunning = app.status === "running";
+      const restarted = Boolean(wasRunning && body.restart !== false);
+      if (restarted) app.since = new Date().toISOString();
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app), config: clone(updatedView), restarted };
+    },
     controlApp: async (id, action) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app) throw new ApiError(404, "没有这个应用");
+      if ((action === "start" || action === "restart") && app.missingConfig?.length) {
+        throw new ApiError(
+          400,
+          `缺少必填配置项：${app.missingConfig.join("、")}，请在右侧「环境变量」中补齐后启动。`,
+          { missing: [...app.missingConfig] },
+        );
+      }
       app.status = action === "stop" ? "stopped" : "running";
       app.since = new Date().toISOString();
       emit({ type: "app", app: clone(app) });
@@ -6677,9 +6768,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },
-    updateMarketApp: async (id) => {
+    updateMarketApp: async (id, body) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app) throw new ApiError(404, "没有这个应用");
+      const pending = mockAppUpdates.find((u) => u.id === id);
+      if (pending?.missingConfig) {
+        const vals = body?.values ?? {};
+        const missing = Object.entries(pending.missingConfig)
+          .filter(([k, f]) => f.required && (vals[k] === undefined || vals[k] === null || vals[k] === ""))
+          .map(([k]) => k);
+        if (missing.length > 0) throw new ApiError(400, `缺少必填配置项：${missing.join("、")}`);
+        const curCfg = appConfigMap[id] ?? { appId: id, fields: [], missing: [], customEnv: [] };
+        const addedFields = Object.entries(pending.missingConfig).map(([key, field]) =>
+          field.sensitive
+            ? { ...field, key, configured: true }
+            : { ...field, key, value: vals[key] as import("../../shared/types.ts").AppConfigValue },
+        );
+        appConfigMap[id] = { ...curCfg, fields: [...curCfg.fields, ...addedFields] };
+      }
+      if (pending && app.source) {
+        app.source = { ...app.source, previousVersion: app.source.version, version: pending.latest };
+        mockAppUpdates = mockAppUpdates.filter((u) => u.id !== id);
+        emit({ type: "app-updates", updates: clone(mockAppUpdates) });
+      }
+      app.since = new Date().toISOString();
+      emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },
     rollbackMarketApp: async (id) => {
@@ -6828,7 +6941,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       homeSuggestions: clone(homeSuggestions),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
-      appUpdates: [],
+      appUpdates: clone(mockAppUpdates),
       avatars: clone(db.avatars),
       faces: clone(db.faces),
       feedUnreadCount: feedPosts.filter((post) => post.unread).length,

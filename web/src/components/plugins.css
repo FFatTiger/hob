@@ -308,6 +308,22 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
 .plugin-install-actions { margin-top: var(--sp-9); }
 .plugin-kv-cmd .v { white-space: normal; word-break: break-all; }
 .plugin-kv-cmd code { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); background: var(--bg); padding: var(--sp-1) var(--sp-3); border-radius: var(--r-sm); }
+.app-cfg-none { color: var(--text3) !important; }
+.app-cfg-summary-list { display: flex; flex-direction: column; gap: var(--sp-2); padding: 0 var(--sp-6) var(--sp-5); }
+.app-cfg-summary-rest { display: flex; flex-direction: column; gap: var(--sp-2); padding-top: var(--sp-2); }
+.app-cfg-summary-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-5); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: var(--bg); }
+.app-cfg-summary-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.app-cfg-summary-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+.app-cfg-summary-title { color: var(--text); font-size: var(--fs-md); font-weight: 500; overflow-wrap: anywhere; }
+.app-cfg-summary-desc { color: var(--text2); font-size: var(--fs-sm); line-height: 1.5; }
+.app-cfg-summary-tags { display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; padding-top: 2px; font-size: var(--fs-xs); white-space: nowrap; }
+.app-cfg-req { color: var(--accent); font-weight: 500; }
+.app-cfg-opt { color: var(--text3); }
+.app-cfg-secret { display: inline-flex; align-items: center; gap: 3px; color: var(--text2); }
+.app-cfg-summary-more > .disclosure-row { min-height: 36px; padding: var(--sp-2) 0; background: transparent; color: var(--text2); font-size: var(--fs-sm); }
+.app-cfg-summary-more > .disclosure-row:hover { background: transparent; color: var(--text); }
+.app-install-form { display: flex; flex-direction: column; gap: var(--sp-6); }
+.app-install-form > .lbl { margin-top: 0; }
 .app-install-form > .lbl:first-child { margin-top: 0; }
 .app-install-form .field { width: 100%; box-sizing: border-box; }
 
@@ -371,6 +387,7 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
   .plugin-acct-end.needs-action { width: 100%; justify-content: space-between; padding-top: var(--sp-2); }
   .plugin-kv { flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
   .plugin-kv .v { text-align: left; white-space: normal; word-break: break-word; }
+  .app-cfg-summary-row { flex-direction: column; gap: var(--sp-2); }
   .plugin-kv.plugin-run-mode { flex-direction: row; align-items: center; }
   .plugin-step-top { flex-direction: column; gap: var(--sp-1); }
   .plugin-perm-row { flex-wrap: wrap; }

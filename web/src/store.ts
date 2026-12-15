@@ -17,6 +17,9 @@ import { conversationTarget } from "../../shared/push-target.ts";
 import { closeReadShownNotifications, closeShownNotificationsOf } from "./push.ts";
 import type {
   AppAccess,
+  AppConfigUpdateRequest,
+  AppConfigUpdateResponse,
+  AppConfigView,
   AppLogLine,
   AppStats,
   AppSummary,
@@ -241,6 +244,9 @@ export interface State {
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
   /** 打开着的应用的访问和运行数据；null 是还没取到 */
   appStats: AppStats | null;
+  /** 打开着的应用的配置与自定义环境变量；null 是还没取到 */
+  appConfig: AppConfigView | null;
+  appConfigError: string | null;
   appKey: AppKeyInfo | null; // 打开着的应用的访问密钥和带密钥的链接（只有「有密钥的人」档位才取）；null 是还没取到
   /** 设置 → 应用：现在的方式、端口和地址（只读） */
   appsSettings: AppsSettings | null;
@@ -540,6 +546,8 @@ function initial(): State {
     hasAssistantReply: false,
     appLog: null,
     appStats: null,
+    appConfig: null,
+    appConfigError: null,
     appKey: null,
     appsSettings: null,
     appsSettingsLoading: false,
@@ -1827,7 +1835,7 @@ async function loadBootstrap(reconnect = false) {
       }
     }
     if (state.page === "knowledge") void loadKnowledge();
-    if (state.page === "apps") { void loadApps(); if (state.openAppId) { void loadAppLog(state.openAppId); void loadAppStats(state.openAppId); } }
+    if (state.page === "apps") { void loadApps(); if (state.openAppId) { void loadAppLog(state.openAppId); void loadAppStats(state.openAppId); void loadAppConfig(state.openAppId); } }
     // 刷新前开着的任务页：内容要自己拉
     const top = state.panelStack.at(-1);
     if (top?.kind === "job") void loadTranscript(top.id);
@@ -5082,6 +5090,8 @@ const CLEAR_APP_STATE = {
   appFromTab: false,
   appLog: null,
   appStats: null,
+  appConfig: null,
+  appConfigError: null,
   appKey: null,
 } as const;
 
@@ -5237,10 +5247,11 @@ export function openApp(id: string, fromChat = false) {
   const appReturn = fromMainChat ? state.panelStack : null;
   const appReturnSheet = fromMainChat ? state.sheet : false;
   const appFromTab = !fromChat && state.page === "main" && state.mobile === "list" && isNarrow() && state.mtab === "apps";
-  set({ page: "apps", openAppId: id, appReturn, appReturnSheet, appFromTab, ...CLEAR_FEED_STATE, settingsReturn: null, appLog: null, appStats: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", openAppId: id, appReturn, appReturnSheet, appFromTab, ...CLEAR_FEED_STATE, settingsReturn: null, appLog: null, appStats: null, appConfig: null, appConfigError: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
   if (!state.apps.length) void loadApps();
   void loadAppLog(id);
   void loadAppStats(id);
+  void loadAppConfig(id);
 }
 
 /** 从打开的应用返回：从对话里进来的回到对话（右栏照原样），从手机底部应用标签进来的回标签页，否则回到列表。 */
@@ -5254,7 +5265,7 @@ export function closeApp() {
     set({ page: "main", ...CLEAR_APP_STATE, settingsReturn: null });
     return;
   }
-  set({ openAppId: null, appLog: null, appStats: null, appKey: null });
+  set({ openAppId: null, appLog: null, appStats: null, appConfig: null, appConfigError: null, appKey: null });
 }
 
 export function setAppsFilter(assistantId: string | null) {
@@ -5277,11 +5288,42 @@ export async function loadAppStats(id: string) {
   } catch (error) { set({ notice: t("没能取到访问数据：{error}", { error: errText(error) }) }); }
 }
 
+/** 打开的应用的配置与自定义环境变量（不含敏感明文）。 */
+export async function loadAppConfig(id: string) {
+  try {
+    const config = await api.appConfig(id);
+    if (state.openAppId === id) set({ appConfig: config, appConfigError: null });
+  } catch (error) {
+    if (state.openAppId === id) set({ appConfigError: errText(error) });
+  }
+}
+
+/** 保存应用声明配置与自定义环境变量；运行中默认重启并同步刷新应用状态与日志。 */
+export async function saveAppConfig(id: string, body: AppConfigUpdateRequest): Promise<AppConfigUpdateResponse> {
+  const res = await api.saveAppConfig(id, body);
+  putApp(res.app);
+  if (state.openAppId === id) set({ appConfig: res.config, appConfigError: null });
+  void loadAppLog(id);
+  void loadAppStats(id);
+  return res;
+}
+
 function putApp(app: AppSummary) { set((s) => ({ apps: s.apps.map((entry) => (entry.id === app.id ? app : entry)) })); }
 
-export async function controlApp(id: string, action: "start" | "stop" | "restart") {
-  try { putApp((await api.controlApp(id, action)).app); void loadAppLog(id); void loadAppStats(id); }
-  catch (error) { set({ notice: t("操作失败：{error}", { error: errText(error) }) }); }
+export async function controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ ok: true } | { ok: false; error: string; missing?: string[] }> {
+  try {
+    putApp((await api.controlApp(id, action)).app);
+    void loadAppLog(id);
+    void loadAppStats(id);
+    return { ok: true };
+  } catch (error) {
+    const msg = errText(error);
+    const missing = error instanceof ApiError && Array.isArray(error.body?.missing)
+      ? error.body.missing.filter((k): k is string => typeof k === "string")
+      : undefined;
+    set({ notice: t("操作失败：{error}", { error: msg }) });
+    return { ok: false, error: msg, ...(missing?.length ? { missing } : {}) };
+  }
 }
 
 export async function setAppAccess(id: string, access: AppAccess) {
@@ -5339,6 +5381,7 @@ export async function updateMarketApp(id: string, body?: { confirmOverwrite?: bo
   set((s) => ({ appUpdates: s.appUpdates.filter((u) => u.id !== id) }));
   void loadAppLog(id);
   void loadAppStats(id);
+  void loadAppConfig(id);
   return res.app;
 }
 
@@ -5347,6 +5390,7 @@ export async function rollbackMarketApp(id: string) {
   putApp(res.app);
   void loadAppLog(id);
   void loadAppStats(id);
+  void loadAppConfig(id);
   return res.app;
 }
 
@@ -5358,6 +5402,8 @@ export async function publishApp(id: string, body: { sourceId: string; note?: st
     openAppId: null,
     appLog: null,
     appStats: null,
+    appConfig: null,
+    appConfigError: null,
     appKey: null,
   }));
   if (job.groupId && state.groups.some((group) => group.id === job.groupId)) {
@@ -5522,6 +5568,7 @@ export function setSection(section: SettingsSection | null) {
       if (back.openAppId) {
         void loadAppLog(back.openAppId);
         void loadAppStats(back.openAppId);
+        void loadAppConfig(back.openAppId);
       }
     }
     return;

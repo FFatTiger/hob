@@ -6,16 +6,26 @@ import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { t } from "../../shared/i18n.ts";
 import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";
-import type { AppAccess, AppIcon, AppIconChoice, AppLogLine, AppPublishedRef, AppSourceRef, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import type { AppAccess, AppConfigUpdateRequest, AppConfigUpdateResponse, AppConfigView, AppIcon, AppIconChoice, AppLogLine, AppPublishedRef, AppSourceRef, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import {
+  AppMissingConfigError,
+  appSecretPrefix,
+  applySecretChanges,
+  buildAppConfigView,
+  buildAppProcessEnv,
+  computeAppConfigUpdate,
+  missingAppConfig,
+  missingConfigForSchema,
+  redactSecrets,
+  resolveAppRuntimeEnv,
+} from "./app-env.ts";
 import { appFile, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
 import { APP_ID_RE } from "./app-manifest.ts";
 import { AppStatsStore } from "./app-stats.ts";
-import { assistantAppDataDir, assistantAppIconsDir, assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
-import { proxyEnvironment } from "./network-proxy.ts";
-import type { PluginConfigValue } from "./plugin-config.ts";
+import { assistantAppDataDir, assistantAppIconsDir, assistantAppsPath, writeAtomic } from "./config.ts";
+import type { PluginConfig, PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
-import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { ScriptTool } from "./script-tools.ts";
 
@@ -67,6 +77,8 @@ export interface AppRecord {
   published?: AppPublishedRef;
   /** 非敏感配置项的值（敏感项存在 secrets.json 的 app:<id>:config:<key> 里） */
   config?: Record<string, PluginConfigValue>;
+  /** 非敏感自定义环境变量（敏感自定义项存在 secrets.json 的 app:<id>:env:<key> 里） */
+  env?: Record<string, string>;
   createdAt: Iso;
 }
 
@@ -270,6 +282,7 @@ export class AppHost {
     };
     const source = rec.source ? { ...rec.source, sourceName: resolveSourceName(rec.source.sourceId, rec.source.sourceName) } : undefined;
     const published = rec.published ? { ...rec.published, sourceName: resolveSourceName(rec.published.sourceId, rec.published.sourceName) } : undefined;
+    const { missing } = missingAppConfig(this.runtime.home, rec);
     return {
       id: rec.id,
       name: rec.name,
@@ -289,6 +302,7 @@ export class AppHost {
       ...(visitsToday ? { visitsToday } : {}),
       ...(source ? { source } : {}),
       ...(published ? { published } : {}),
+      ...(missing.length ? { missingConfig: missing } : {}),
     };
   }
 
@@ -357,8 +371,69 @@ export class AppHost {
 
   get hobOrigin(): HobOrigin | undefined { return this.origin; }
 
-  /** 启动：记为运行中，建数据目录，带命令的起进程；返回进程（没有命令的静态网页返回 undefined）。 */
+  /** 检查 app.json 必填配置项是否已补齐，缺失时抛 AppMissingConfigError。 */
+  assertReadyToStart(rec: AppRecord): void {
+    const { missing, labels } = missingAppConfig(this.runtime.home, rec);
+    if (missing.length > 0) throw new AppMissingConfigError(missing, labels);
+  }
+
+  /** 检查目标新版本 schema 下当前缺失或失效的配置项（供市场更新检测使用）。 */
+  missingForUpdate(rec: AppRecord, nextSchema: PluginConfig | undefined) {
+    return missingConfigForSchema(this.runtime.home, rec, nextSchema);
+  }
+
+  /** 返回 GET /api/apps/:id/config 视图（不含任何敏感明文）。 */
+  configView(rec: AppRecord): AppConfigView {
+    return buildAppConfigView(this.runtime.home, rec);
+  }
+
+  /** 原子保存声明配置与自定义环境变量；运行中默认重启并等待带网页应用就绪（不回滚已保存配置）。 */
+  async saveConfig(rec: AppRecord, req: AppConfigUpdateRequest): Promise<AppConfigUpdateResponse> {
+    const { nextConfig, nextEnv, secretChanges } = computeAppConfigUpdate(this.runtime.home, rec, req);
+    applySecretChanges(this.runtime.home, secretChanges);
+
+    if (Object.keys(nextConfig).length) rec.config = nextConfig;
+    else delete rec.config;
+    if (Object.keys(nextEnv).length) rec.env = nextEnv;
+    else delete rec.env;
+
+    const wasRunning = rec.running;
+    this.save(rec);
+    this.runtime.appUpdates?.refresh();
+
+    if (wasRunning && req.restart !== false) {
+      this.stop(rec);
+      let restartError: string | undefined;
+      try {
+        const child = await this.run(rec);
+        if (child && rec.web) {
+          const up = await this.waitReady(rec.id, child);
+          if (!up) {
+            const tail = this.logs(rec.id).slice(-5).map((l) => l.text).join(" | ");
+            restartError = this.redact(rec, `配置已保存，但重启后应用未就绪${tail ? `：${tail}` : ""}`);
+          }
+        }
+      } catch (error) {
+        restartError = this.redact(rec, error instanceof Error ? error.message : String(error));
+      }
+      return {
+        app: this.summary(rec),
+        config: this.configView(rec),
+        restarted: !restartError,
+        ...(restartError ? { restartError } : {}),
+      };
+    }
+
+    return {
+      app: this.summary(rec),
+      config: this.configView(rec),
+      restarted: false,
+    };
+  }
+
+  /** 启动：先核对必填配置，记为运行中，建数据目录，带命令的起进程；返回进程（没有命令的静态网页返回 undefined）。 */
   async run(rec: AppRecord): Promise<ChildProcess | undefined> {
+    this.assertReadyToStart(rec);
     mkdirSync(assistantAppDataDir(this.runtime.home, rec.assistantId, rec.id), { recursive: true });
     const firstMarketStart = Boolean(rec.source && !rec.itemId);
     if (firstMarketStart) {
@@ -404,8 +479,8 @@ export class AppHost {
     // 用户上传的图标也跟着删掉（应用目录里的东西本来就不归 Hob 管）
     const icons = assistantAppIconsDir(this.runtime.home, rec.assistantId);
     for (const ext of ICON_EXTS) rmSync(join(icons, `${rec.id}.${ext}`), { force: true });
-    // 清理这个应用在 secrets.json 里的敏感配置，但数据目录和代码目录保留
-    const prefix = `app:${rec.id}:config:`;
+    // 清理这个应用在 secrets.json 里的全部敏感项（声明配置 + 自定义环境变量），但数据目录和代码目录保留
+    const prefix = appSecretPrefix(rec.id);
     for (const key of Object.keys(readSecrets(this.runtime.home))) {
       if (key.startsWith(prefix)) writeSecret(this.runtime.home, key, "");
     }
@@ -574,6 +649,15 @@ export class AppHost {
         this.stop(rec);
         continue;
       }
+      const { missing } = missingAppConfig(this.runtime.home, rec);
+      if (missing.length > 0) {
+        rec.running = false;
+        rec.status = "stopped";
+        rec.since = new Date().toISOString();
+        this.pushLog(rec, `暂未自动启动：缺少必填配置项（${missing.join("、")}），请在应用页右侧「环境变量」中补齐后启动。`, true);
+        this.save(rec);
+        continue;
+      }
       if (!rec.command) continue;
       try { await this.spawn(rec); }
       catch (error) { this.failed(rec, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`); }
@@ -596,58 +680,15 @@ export class AppHost {
     return false;
   }
 
-  /** 这个应用要注入环境变量的配置项与要脱敏的敏感值（读非敏感 config + secrets.json）。 */
+  /** 这个应用要注入环境变量的配置项与要脱敏的敏感值（声明配置 + 自定义环境变量，统一经 app-env 门禁过滤）。 */
   configEnvironment(rec: AppRecord): { env: Record<string, string>; secrets: string[] } {
-    const env: Record<string, string> = {};
-    const secrets: string[] = [];
-    const formatValue = (value: unknown): string | undefined => {
-      if (value === undefined || value === null) return undefined;
-      return Array.isArray(value) ? value.map(String).join(",") : String(value);
-    };
-    const manifestPath = join(rec.dir, "app.json");
-    let defaults: Record<string, unknown> = {};
-    if (existsSync(manifestPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as { config?: Record<string, { default?: unknown }> };
-        if (parsed?.config && typeof parsed.config === "object") {
-          for (const [k, field] of Object.entries(parsed.config)) {
-            if (field && typeof field === "object" && field.default !== undefined) defaults[k] = field.default;
-          }
-        }
-      } catch { /* ignore */ }
-    }
-    for (const [key, value] of Object.entries(defaults)) {
-      const formatted = formatValue(value);
-      if (formatted !== undefined) env[key] = formatted;
-    }
-    if (rec.config) {
-      for (const [key, value] of Object.entries(rec.config)) {
-        const formatted = formatValue(value);
-        if (formatted !== undefined) env[key] = formatted;
-      }
-    }
-    const prefix = `app:${rec.id}:config:`;
-    for (const [secretKey, raw] of Object.entries(readSecrets(this.runtime.home))) {
-      if (!secretKey.startsWith(prefix)) continue;
-      const key = secretKey.slice(prefix.length);
-      if (!key) continue;
-      let parsed: unknown = raw;
-      try { parsed = JSON.parse(raw); } catch { /* raw string fallback */ }
-      const formatted = formatValue(parsed);
-      if (formatted !== undefined) {
-        env[key] = formatted;
-        if (formatted) secrets.push(formatted);
-      }
-    }
-    return { env, secrets };
+    return resolveAppRuntimeEnv(this.runtime.home, rec);
   }
 
-  /** 把敏感配置值从日志或报错文本里擦掉。 */
+  /** 把敏感配置值从日志或报错文本里擦掉（最长优先）。 */
   redact(rec: AppRecord, text: string): string {
     const { secrets } = this.configEnvironment(rec);
-    let out = text;
-    for (const secret of secrets) out = out.replaceAll(secret, "[已隐藏]");
-    return out;
+    return redactSecrets(text, secrets);
   }
 
   /** 把一行输出记到内存日志里（同时擦掉敏感配置值）。 */
@@ -666,29 +707,20 @@ export class AppHost {
     proc.timer = undefined;
     proc.revoke?.();
     const port = await freePort();
-    const { scriptTools, home, plugins, settings } = this.runtime;
+    const { scriptTools, home } = this.runtime;
     await scriptTools.start();
     const credential = scriptTools.issue({ tools: () => this.toolsFor(this.records.get(rec.id) ?? rec) });
     proc.revoke = credential.revoke;
     proc.port = port;
     const dataDir = assistantAppDataDir(home, rec.assistantId, rec.id);
     mkdirSync(dataDir, { recursive: true });
-    const { env: configEnv, secrets } = this.configEnvironment(rec);
-    const redactLine = (text: string) => {
-      let out = text;
-      for (const secret of secrets) out = out.replaceAll(secret, "[已隐藏]");
-      return out;
-    };
-    const env = scriptTools.environment(
-      {
-        ...proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory, { home }), settings.settings.general),
-        ...configEnv,
-        HOB_APP_DATA: dataDir,
-        PORT: String(port),
-      },
-      credential.token,
-      [join(engineDir(home), "bin"), ...plugins.binDirsForAssistant(rec.assistantId)],
-    );
+    const { env, secrets } = buildAppProcessEnv(this.runtime, rec, {
+      mode: "run",
+      dataDir,
+      port,
+      toolsToken: credential.token,
+    });
+    const redactLine = (text: string) => redactSecrets(text, secrets);
     const child = spawn(resolvePosixShell({ env }), ["-c", rec.command!], {
       cwd: rec.dir,
       env,
@@ -740,6 +772,15 @@ export class AppHost {
       proc.timer = undefined;
       const current = this.records.get(id);
       if (!current?.running || proc.child) return;
+      const { missing } = missingAppConfig(this.runtime.home, current);
+      if (missing.length > 0) {
+        current.running = false;
+        current.status = "stopped";
+        current.since = new Date().toISOString();
+        this.pushLog(current, `已停止自动重启：缺少必填配置项（${missing.join("、")}），请在应用页右侧「环境变量」中补齐后启动。`, true);
+        this.save(current);
+        return;
+      }
       this.spawn(current).catch((error: unknown) => this.failed(current, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`));
     }, this.timing.restartDelaysMs[Math.min(proc.exits.length, this.timing.restartDelaysMs.length) - 1]!);
   }
@@ -752,7 +793,8 @@ export class AppHost {
     current.status = "failed";
     current.since = new Date().toISOString();
     this.save(current);
-    const text = `应用「${rec.name}」（${rec.id}）${headline}，现在停着。${detail}`;
+    const safeDetail = this.redact(current, detail);
+    const text = `应用「${rec.name}」（${rec.id}）${headline}，现在停着。${safeDetail}`;
     this.runtime.router.event(rec.assistantId, text, undefined, rec.place).catch((error: unknown) => console.error("应用出错事件没送到：", error));
   }
 

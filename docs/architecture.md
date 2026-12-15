@@ -111,7 +111,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     skills/                  本助手的技能（含 .history/、.archive/、skills.json），各话题共用
     spill/                   主对话/单聊里大工具结果的全文
     approvals.json           这个助手提的审批 Approval[]（含主对话、群和助手话题）
-    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图、用户或助手设过的图标、市场来源、非敏感配置与发布记录 published）；进程输出只在内存里
+    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图、用户或助手设过的图标、市场来源、非敏感配置 config、非敏感自定义环境变量 env 与发布记录 published）；进程输出只在内存里
     app-code/<应用 id>/<版本>/  从市场安装的应用代码目录，只保留当前版本和上一个版本（用于回滚）
     app-releases/<应用 id>/<版本>/  发布到市场前经扫描并由用户确认导出的干净代码目录（按版本保留）
     app-data/<应用 id>/      每个应用独占的持久数据目录（HOB_APP_DATA），第一次启动时建好，重启、更新、回滚和删除应用都保留
@@ -197,11 +197,12 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **Routine（定时）**：cron 表达式或具体时间（`croner` 库），带 `groupId`（群综合或群话题）、`topicId`（助手话题）和 `pausedBy?: "topicClosed"`（见下文“定时”）。定时任务保存「要做的事」是谁写的（`instructionBy`：`"user"` 或助手 id）；到点时区分标明。
 - **Draft（新助手草稿）**：提议创建助手时生成，可带 `cwd` 与 `topics?: boolean`（建成多话题助手）。点"创建"才真正建助手，在新助手对话开头写一行"X月X日 由 X 创建"。
 
-## 应用（`apps.ts`、`apps-serve.ts`、`apps-tools.ts`）
+## 应用（`apps.ts`、`app-env.ts`、`apps-serve.ts`、`apps-tools.ts`）
 
 应用是 Hob 一直替用户跑着的程序，带网页或不带：退出了会重新拉起，Hob 重启后接着跑，用户看得到它的状态和输出，出错停下时助手会收到消息。它常常是从助手替用户办的长期的事里长出来的：用户把一件事长期交给助手，要办好它，助手不在对话里时也得有程序在跑，这个程序就做成应用；之后用户的想法变了、要添新能力，就在它上面接着改。它和定时任务的分别在于谁干活：定时任务到点叫醒助手，每次由助手判断；应用是程序自己一直干，遇到它定不了的事才用 `$handoff` 交给助手。只为手上这一步服务的进程照常在命令里跑，用完关掉。
 
-- **运行**：`AppHost`（`runtime.apps`）用 `bash -c <command>` 在应用目录里起进程，环境里有 `PORT`（Hob 分配的空闲端口，程序监听 `127.0.0.1:$PORT`）、`HOB_APP_DATA`（指向 `assistants/<id>/app-data/<应用 id>/`，第一次启动时自动建好，重启、更新、回滚和删除应用都不删它；已有应用不迁移，不读它也能照旧跑）、用户配置项同名环境变量（敏感值只存在 `secrets.json` 里，不进 `apps.json`、工具返回与日志，日志中自动脱敏），以及和定时检查脚本一样的工具桥（`HOB_TOOLS_URL` 加一个只属于这次运行的令牌）。输出保留最近 500 行。没有命令、只有 `index.html` 的静态网页，不起进程，由 Hob 直接提供目录里的文件。
+- **运行**：`AppHost`（`runtime.apps`）用 `bash -c <command>` 在应用目录里起进程，环境由单一权威模块 `app-env.ts`（`buildAppProcessEnv`）与市场 `setup` 统一装配：宿主机清洗基座（`scrubSubprocessEnv`）→ 网络代理层 → 用户配置层（`app.json` 声明配置默认值、非敏感 `AppRecord.config` + 敏感 `secrets.json` `app:<id>:config:<key>`、以及所有应用通用的自定义环境变量 `AppRecord.env` + 敏感 `app:<id>:env:<key>` 原样字符串）→ Hob 不可覆盖运行期变量（`HOB_APP_DATA`、`PORT` 以及工具桥 `HOB_TOOLS_URL`/`HOB_TOOLS_TOKEN`/`NODE_OPTIONS`）。系统保留与危险变量（大小写不敏感匹配 `PORT`、`HOB_*`、`PI_*`、`LD_*`、`DYLD_*`、`PATH`/`BASH_ENV`/`SHELL`、`NODE_OPTIONS` 等运行时注入变量与 `HOME`/`TMPDIR`/`XDG_*`）在清单解析、写入接口和运行期装配三层统一拦截；敏感值按长度降序（`>= 4`，多行密钥每行 `>= 8`）脱敏为 `[已隐藏]`，绝不进 `apps.json`、`GET /api/apps/:id/config`、`AppSummary`、事件、工具返回或日志；删除应用时清理 `app:<id>:` 全前缀；发布导出前额外阻断源码中硬编码的当前应用敏感值字面量。输出保留最近 500 行。没有命令、只有 `index.html` 的静态网页，不起进程，由 Hob 直接提供目录里的文件。
+  - **环境变量管理与启动门禁**：提供受登录保护的 `GET/PUT /api/apps/:id/config`（应用运行页右侧「环境变量」卡片：无缺项默认收起、缺必填或配置出错自动展开；运行中保存默认重启并等待带网页应用 `waitReady`，超时保留已保存配置返回 `restartError`；未运行时只保存不启动）。`AppHost.run` 顶部统一校验 `app.json` 声明的 `required: true` 项，缺项抛 `AppMissingConfigError`：`POST /start` 与 `/restart` 返回 `400`（`/restart` 先校验不杀原进程），`start_app` 登记为 `stopped` 并引导用户在应用页右侧补齐（不让在对话发密钥），`resume()` 与崩溃重试跳过不进循环，`show_app` 仅提示缺项键名。市场详情页前置展示「所需配置」清单并在卡片仅存在必填项时轻提示 `需配置 N 项`；市场更新检查（`AppUpdate.missingConfig`）检出新版本新增或不兼容必填项，在更新弹窗补填；更新和回滚全程保留自定义环境变量，升级成功时清理废弃声明密钥、失败回滚时恢复。
   - **别的语言怎么调工具**：node 跑的 JS 由 `script-tools-preload.mjs` 经 `NODE_OPTIONS` 注入 `tools` 全局对象（`tools.名字({ 参数 })`、`tools.$list()`）。别的语言写的程序不经过它，直接向 `HOB_TOOLS_URL` 发 POST：请求头 `Authorization: Bearer $HOB_TOOLS_TOKEN`，JSON 请求体 `{ name, args }`；成功时 `200` 和 `{ value }`，出错时非 2xx 和 `{ error }`。调的是同一批工具，包括 `$notify`、`$handoff`。`start_app` 的说明里写了这一句。
 - **提示词**（`prompt.ts`）：助手开着执行命令时，系统提示词里的 `APPS_PROMPT_LINES` 五段讲应用是什么、什么时候从替用户办的事里长成应用、和定时任务的分工、做好要自己试一遍、`access` 三档。其中「## 应用」一节（`appSection`）列这个会话能管的应用，范围和 `show_app` 不填参数时一样（`AppHost.manageable`：主助手列全部助手的，其余助手列自己的，归档助手的不列；同一个判断只写在这里）——每行名字、id、一句话说明、带网页或没有网页、运行中 / 已停止 / 出错，不写运行了多久这类一直在变的东西，免得提示词缓存老失效；一个应用都没有时不出这一节，超过 20 个只列最近的 20 个，末尾写一句其余的用 `show_app` 看。任务的系统提示词（`buildWorkerPrompt`）也带同一份。任务那边另有一句 `APPS_WORKER_LINE`：交回结果以后还要接着跑的程序用 `start_app` 做成应用，只为这次任务服务的进程照常在命令里跑、交回前关掉，做成应用的自己试一遍并在 report 里写名字、做什么和地址。
 - **守护**：进程退出就重启，2 秒、10 秒、60 秒退避（每次退出后等的时间）；10 分钟内第 4 次退出就停在「出错」，并以 `[hob-event]` 送到应用所在的会话（带最后 20 行输出）。`AppRecord.running` 记着用户想要它跑；关机杀掉子进程但不改这个意图。

@@ -362,17 +362,68 @@ export interface PluginView {
 export interface PluginAvatarSeriesView { id: string; name: string; errors: string[] }
 export interface PluginsView { plugins: PluginView[]; migrationErrors: string[]; providerHost?: ProviderHostStatusView }
 export interface PluginSourceView { id: string; name: string; subtitle?: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean; git?: boolean; official?: boolean }
+export type AppConfigValue = string | number | boolean | (string | number | boolean)[];
 export interface AppConfigFieldView {
   type: "string" | "number" | "boolean" | "file" | "directory";
   title?: string;
   description?: string;
   required?: boolean;
-  default?: string | number | boolean | (string | number | boolean)[];
+  default?: AppConfigValue;
   options?: (string | number | boolean)[];
   multiple?: boolean;
   sensitive?: boolean;
   min?: number;
   max?: number;
+}
+export interface AppConfigFieldState extends AppConfigFieldView {
+  /** 对应环境变量名（app.json config 的键） */
+  key: string;
+  /** 非敏感项已存值；未设置或 sensitive: true 时恒省略 */
+  value?: AppConfigValue;
+  /** 敏感项是否已设置（仅 sensitive: true 时存在，绝不返回明文） */
+  configured?: boolean;
+}
+export interface AppCustomEnvItem {
+  key: string;
+  sensitive: boolean;
+  /** 非敏感项值；sensitive: true 时恒省略 */
+  value?: string;
+  /** 敏感项是否已在 secrets.json 中设置 */
+  configured?: boolean;
+  /** 若 app.json 后续新增了同名键，标记此历史自定义项已被配置项覆盖 */
+  conflictWithConfig?: boolean;
+}
+export interface AppConfigView {
+  appId: string;
+  /** app.json 声明的结构化配置项（按声明顺序） */
+  fields: AppConfigFieldState[];
+  /** 当前缺失的必填配置项 key */
+  missing: string[];
+  /** 自定义环境变量（按 key 排序） */
+  customEnv: AppCustomEnvItem[];
+  /** app.json 存在但解析/校验失败时的可读提示 */
+  schemaError?: string;
+}
+export interface AppCustomEnvInput {
+  key: string;
+  sensitive?: boolean;
+  /** 敏感项省略表示保留 secrets.json 现值；普通项升级为敏感项且省略表示迁移现值 */
+  value?: string;
+}
+export interface AppConfigUpdateRequest {
+  /** 声明配置增量更新：省略=不变，null=清空，具体值=校验后写入 */
+  config?: Record<string, AppConfigValue | null>;
+  /** 自定义环境变量目标全量列表（省略表示不修改自定义 env） */
+  customEnv?: AppCustomEnvInput[];
+  /** 运行中应用保存后是否自动重启（默认 true；未运行时忽略，不会自动启动） */
+  restart?: boolean;
+}
+export interface AppConfigUpdateResponse {
+  app: AppSummary;
+  config: AppConfigView;
+  restarted: boolean;
+  /** 配置已落盘，但重启未就绪/失败时的脱敏报错（不回滚已保存配置） */
+  restartError?: string;
 }
 export interface AppManifestView {
   id: string;
@@ -1836,6 +1887,8 @@ export interface AppSummary {
   source?: AppSourceRef;
   /** 最近一次发布到市场的记录 */
   published?: AppPublishedRef;
+  /** app.json 声明为 required: true 但当前缺失的配置项 key（不含任何值） */
+  missingConfig?: string[];
 }
 
 /**
@@ -2589,6 +2642,8 @@ export interface AppUpdate {
   setup?: string;
   runChanged?: boolean;
   setupChanged?: boolean;
+  /** 升级到新版本前必须补填或重填的配置项定义（仅公开 schema，不含任何现有值或密钥） */
+  missingConfig?: Record<string, AppConfigFieldView>;
 }
 
 /** GET /api/about：设置 → 关于 里显示的那几项。 */

@@ -12011,8 +12011,9 @@ main.home { align-items: flex-start; }
 }
 .app-row-meta .app-addr { overflow: hidden; text-overflow: ellipsis; }
 .app-addr { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); }
-.app-public, .app-manual, .app-update-badge { flex: none; padding: var(--sp-1) var(--sp-3); border-radius: var(--r-pill); background: var(--bg); color: var(--text2); font-size: var(--fs-xs); }
+.app-public, .app-manual, .app-need-config, .app-update-badge { flex: none; padding: var(--sp-1) var(--sp-3); border-radius: var(--r-pill); background: var(--bg); color: var(--text2); font-size: var(--fs-xs); }
 .app-manual { color: var(--text3); }
+.app-need-config { color: var(--accent); }
 .app-update-badge { color: var(--ok); }
 .app-update-wrap { display: flex; flex-direction: column; gap: var(--sp-4); margin-bottom: var(--sp-8); }
 .app-update-card { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-6) var(--sp-8); border-radius: var(--r-lg); background: var(--field); }
@@ -12020,7 +12021,11 @@ main.home { align-items: flex-start; }
 .app-update-title { color: var(--accent); font-size: var(--fs-base); font-weight: 500; }
 .app-update-changes { display: flex; flex-direction: column; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text2); }
 .app-update-changes code { font-family: var(--mono, ui-monospace, monospace); background: var(--bg); padding: var(--sp-1) var(--sp-3); border-radius: var(--r-sm); word-break: break-all; }
+.app-update-missing { font-size: var(--fs-sm); color: var(--text2); line-height: 1.55; overflow-wrap: anywhere; }
 .app-update-warn { font-size: var(--fs-sm); color: var(--accent); }
+.app-update-dialog .app-update-fields { display: flex; flex-direction: column; gap: var(--sp-6); margin-top: var(--sp-4); }
+.app-update-dialog .app-env-field .field,
+.app-update-dialog .app-env-field .select-trigger.field { background: var(--field); }
 .app-source-val { flex-wrap: wrap; }
 .app-published-link { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--accent); text-decoration: none; }
 .app-published-link:hover { text-decoration: underline; }
@@ -12124,6 +12129,117 @@ main.home { align-items: flex-start; }
 .app-log-line time { flex: none; color: var(--text3); }
 .app-log-line.bad span { color: var(--danger); }
 
+/* 应用环境变量（运行页右侧 / 手机端 / 市场安装 / 更新弹窗共用）：无边框暖灰底分组，输入框用 var(--bg) */
+.app-env-card { margin-top: var(--sp-6); border-radius: var(--r-lg); background: var(--field); overflow: hidden; }
+.app-env-disclosure > .disclosure-row {
+  min-height: 46px;
+  padding: var(--sp-4) var(--sp-8);
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--fs-base);
+}
+.app-env-disclosure > .disclosure-row:not(:disabled):active { background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); }
+@media (hover: hover) {
+  .app-env-disclosure > .disclosure-row:hover { background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); }
+}
+.app-env-count-missing { color: var(--accent); font-weight: 500; }
+.app-env-body { display: flex; flex-direction: column; gap: var(--sp-7); padding: var(--sp-2) var(--sp-8) var(--sp-7); }
+.app-env-loading { color: var(--text3); font-size: var(--fs-sm); padding: var(--sp-2) 0; }
+.app-env-load-err { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
+.app-env-sec { display: flex; flex-direction: column; gap: var(--sp-5); min-width: 0; }
+.app-env-sec-t { color: var(--text3); font-size: var(--fs-sm); }
+.app-env-fields { display: flex; flex-direction: column; gap: var(--sp-6); min-width: 0; }
+.app-env-field { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.app-env-field-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; min-width: 0; }
+.app-env-field-title-wrap { display: inline-flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }
+.app-env-field-title { color: var(--text); font-size: var(--fs-md); font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }
+.app-env-req { margin-left: 2px; color: var(--accent); }
+.app-env-code { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-xs); font-weight: 400; color: var(--text3); overflow-wrap: anywhere; }
+.app-env-code.solo { font-size: var(--fs-sm); color: var(--text); font-weight: 500; }
+.app-env-field-meta { display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; }
+.app-env-secret-tag { display: inline-flex; align-items: center; gap: 3px; color: var(--text3); font-size: var(--fs-xs); white-space: nowrap; }
+.app-env-secret-tag.clearing { color: var(--accent); }
+.app-env-text-btn { padding: 0; border: 0; background: transparent; color: var(--text2); font: inherit; font-size: var(--fs-xs); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.app-env-text-btn:hover { color: var(--text); }
+.app-env-text-btn:disabled { opacity: .45; cursor: default; }
+.app-env-field .field { width: 100%; box-sizing: border-box; margin: 0; background: var(--bg); }
+.app-env-field .select-trigger.field { display: flex; width: 100%; height: auto; padding: var(--sp-4) var(--sp-5); border-radius: var(--r-md); background: var(--bg); color: var(--text); font-size: var(--fs-base); line-height: 1.55; margin: 0; }
+.app-env-field .field.invalid,
+.app-cenv-row .field.invalid { box-shadow: inset 0 0 0 1.5px var(--danger); }
+.app-env-field .plugin-file { display: flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap; color: var(--text2); font-size: var(--fs-sm); }
+.app-env-field .plugin-btn-white { background: var(--bg); }
+.app-env-bool-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-5); min-height: 32px; }
+.app-env-bool .tog { border: 0; cursor: pointer; flex: none; }
+.app-env-bool .tog.off { background: var(--text3); }
+.app-env-bool .tog.off::after { right: auto; left: 3px; }
+.app-env-multi { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: 0; }
+.app-env-desc { color: var(--text3); font-size: var(--fs-xs); line-height: 1.55; }
+.app-env-field-err { color: var(--danger); font-size: var(--fs-xs); line-height: 1.45; }
+.app-env-opt-disclosure { margin-top: var(--sp-1); }
+.app-env-opt-disclosure > .disclosure-row { min-height: 36px; padding: var(--sp-3) 0; background: transparent; color: var(--text2); font-size: var(--fs-sm); }
+.app-env-opt-disclosure > .disclosure-row:hover { background: transparent; color: var(--text); }
+.app-env-opt-fields { padding-top: var(--sp-4); }
+
+/* 自定义环境变量：340px 窄栏与 390px 手机端采用两行堆叠 */
+.app-cenv-list { display: flex; flex-direction: column; gap: var(--sp-5); min-width: 0; }
+.app-cenv-row { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.app-cenv-head { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.app-cenv-key { flex: 1; min-width: 0; min-height: 38px; margin: 0; padding: var(--sp-3) var(--sp-5); background: var(--bg); font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); }
+.app-cenv-key:read-only { color: var(--text2); }
+.app-cenv-sec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 38px;
+  padding: 0 var(--sp-4);
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  color: var(--text3);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--t-fast) var(--ease-in), background-color var(--t-fast) var(--ease-in);
+}
+.app-cenv-sec-btn.on { color: var(--accent); }
+.app-cenv-sec-btn:disabled { opacity: .6; cursor: default; }
+@media (hover: hover) {
+  .app-cenv-sec-btn:not(:disabled):hover { color: var(--text); }
+  .app-cenv-sec-btn.on:not(:disabled):hover { color: var(--accent); }
+}
+.app-cenv-del { flex: none; height: 38px; color: var(--text3); }
+@media (hover: hover) {
+  .app-cenv-del:not(:disabled):hover { color: var(--danger); }
+}
+.app-cenv-val-wrap { position: relative; display: flex; align-items: center; min-width: 0; }
+.app-cenv-val { width: 100%; min-height: 38px; box-sizing: border-box; margin: 0; padding: var(--sp-3) var(--sp-5); background: var(--bg); font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); }
+.app-cenv-val-wrap:has(.app-cenv-set-tag) .app-cenv-val { padding-right: 72px; }
+.app-cenv-set-tag { position: absolute; right: var(--sp-4); display: inline-flex; align-items: center; gap: 3px; color: var(--text3); font-size: var(--fs-xs); pointer-events: none; }
+.app-cenv-add {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--sp-3) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text2);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--t-fast) var(--ease-in), color var(--t-fast) var(--ease-in);
+}
+.app-cenv-add .i { color: var(--text3); }
+@media (hover: hover) {
+  .app-cenv-add:not(:disabled):hover { background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); color: var(--text); }
+}
+.app-cenv-add:disabled { opacity: .45; cursor: default; }
+.app-env-actions { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding-top: var(--sp-1); }
+.app-env-actions .hob-btn:not(.hob-btn-primary) { background: var(--bg); }
+
 /* 地址打不开（票 328）：列表、卡片和打开的应用上都不放一个点了打不开的链接 */
 .app-broken { color: var(--danger); }
 .app-frame-broken { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-6); padding: var(--sp-10); text-align: center; }
@@ -12187,6 +12303,9 @@ main.home { align-items: flex-start; }
   .draft-mode-seg > button,
   .iv-bar button,
   .filechip button,
+  .app-env-text-btn,
+  .app-cenv-sec-btn,
+  .app-cenv-add,
   .toast-action {
     position: relative; /* 伪元素的定位基准；自己就是 absolute 的图标键（.chead-btn、.side-expand、.series-ref .hob-icon-btn、.category-dots）不能放进来，不然被挤回文档流 */
   }
@@ -12226,6 +12345,9 @@ main.home { align-items: flex-start; }
   .iv-bar button::after,
   .comp-thumb button::after,
   .filechip button::after,
+  .app-env-text-btn::after,
+  .app-cenv-sec-btn::after,
+  .app-cenv-add::after,
   .series-ref .hob-icon-btn::after,
   .toast-action::after {
     content: "";
@@ -12276,6 +12398,9 @@ main.home { align-items: flex-start; }
   .iv-bar button::after { inset: -4px 0; } /* 高 36 → 44 */
   .comp-thumb button::after { inset: -12px; } /* 20 → 44 */
   .filechip button::after { inset: -11px; } /* 22 → 44 */
+  .app-env-text-btn::after { inset: -13px -6px; } /* 高 18 → 44 */
+  .app-cenv-sec-btn::after { inset: -3px -2px; } /* 高 38 → 44 */
+  .app-cenv-add::after { inset: -4px 0; } /* 高 36 → 44 */
   .series-ref .hob-icon-btn::after { inset: -12px; } /* 20 → 44 */
   /* 开关的 ::after 是那个圆点，命中区用 ::before */
   .tog::before { content: ""; position: absolute; inset: -11px -3px; } /* 38×22 → 44×44 */

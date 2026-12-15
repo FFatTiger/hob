@@ -5,21 +5,27 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmS
 import { join } from "node:path";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import type { AppSourceRef, AppSummary, AppUpdate } from "../../shared/types.ts";
+import {
+  AppMissingConfigError,
+  appConfigSecretKey,
+  applySecretChanges,
+  assertAllowedAppConfigKeys,
+  assertAllowedAppEnvKey,
+  buildAppProcessEnv,
+  redactSecrets,
+  type SecretChange,
+} from "./app-env.ts";
 import { currentHobVersion, parseAppManifest, type AppManifest } from "./app-manifest.ts";
 import type { AppHost, AppRecord } from "./apps.ts";
-import { assistantAppCodeDir, assistantAppDataDir, engineDir } from "./config.ts";
+import { assistantAppCodeDir, assistantAppDataDir } from "./config.ts";
 import { listSubdirs } from "./fs-scan.ts";
-import { proxyEnvironment } from "./network-proxy.ts";
 import { validatePluginValues, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
 import type { PluginSources, SourceAppEntry } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
-import { prependPath } from "./script-tools.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
-import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
 const SETUP_TIMEOUT_MS = 5 * 60_000;
-const appSecretKey = (appId: string, key: string) => `app:${appId}:config:${key}`;
 
 function pipeSetupLines(stream: NodeJS.ReadableStream | null, onLine: (line: string) => void): void {
   if (!stream) return;
@@ -71,8 +77,15 @@ function applyAppConfig(
   existingConfig: Record<string, PluginConfigValue> | undefined,
   supplied: Record<string, unknown> | undefined,
   requireMissing: boolean,
-): { config: Record<string, PluginConfigValue>; secretChanges: { key: string; before?: string; after: string }[] } {
+): { config: Record<string, PluginConfigValue>; secretChanges: SecretChange[] } {
   const defs = schema ?? {};
+  assertAllowedAppConfigKeys(defs);
+  if (supplied) {
+    for (const key of Object.keys(supplied)) {
+      assertAllowedAppEnvKey(key);
+      if (!Object.hasOwn(defs, key)) throw new Error(`未声明的配置项 ${key}`);
+    }
+  }
   const secrets = readSecrets(home);
   const merged: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(defs)) {
@@ -81,7 +94,7 @@ function applyAppConfig(
       continue;
     }
     if (field.sensitive) {
-      const sKey = appSecretKey(appId, key);
+      const sKey = appConfigSecretKey(appId, key);
       if (secrets[sKey] !== undefined) {
         try { merged[key] = JSON.parse(secrets[sKey]); } catch { merged[key] = secrets[sKey]; }
         continue;
@@ -98,18 +111,31 @@ function applyAppConfig(
   }
 
   const config: Record<string, PluginConfigValue> = {};
-  const secretChanges: { key: string; before?: string; after: string }[] = [];
+  const secretChanges: SecretChange[] = [];
   for (const [key, field] of Object.entries(defs)) {
-    const sKey = appSecretKey(appId, key);
+    const sKey = appConfigSecretKey(appId, key);
     if (Object.hasOwn(merged, key)) {
       const value = merged[key] as PluginConfigValue;
       if (field.sensitive) {
-        secretChanges.push({ key: sKey, before: secrets[sKey], after: JSON.stringify(value) });
+        const after = JSON.stringify(value);
+        if (secrets[sKey] !== after) {
+          secretChanges.push({ key: sKey, before: secrets[sKey], after });
+        }
       } else {
         config[key] = value;
         if (secrets[sKey] !== undefined) secretChanges.push({ key: sKey, before: secrets[sKey], after: "" });
       }
     } else if (secrets[sKey] !== undefined) {
+      secretChanges.push({ key: sKey, before: secrets[sKey], after: "" });
+    }
+  }
+
+  // 清理新版本 schema 已废弃的声明密钥；若升级失败自动回滚，会随 secretChanges 恢复 before
+  const configPrefix = `app:${appId}:config:`;
+  for (const sKey of Object.keys(secrets)) {
+    if (!sKey.startsWith(configPrefix)) continue;
+    const key = sKey.slice(configPrefix.length);
+    if (!Object.hasOwn(defs, key)) {
       secretChanges.push({ key: sKey, before: secrets[sKey], after: "" });
     }
   }
@@ -121,23 +147,23 @@ function runSetupCommand(
   rec: AppRecord,
   codeDir: string,
   command: string,
-  extraEnv: Record<string, string>,
-  secrets: string[],
+  envOpts: {
+    dataDir: string;
+    schema?: PluginConfig;
+    configOverride?: Record<string, PluginConfigValue>;
+    secretChanges?: readonly Pick<SecretChange, "key" | "after">[];
+  },
   timeoutMs = SETUP_TIMEOUT_MS,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const redact = (text: string) => {
-    let out = text;
-    for (const secret of secrets) if (secret) out = out.replaceAll(secret, "[已隐藏]");
-    return out;
-  };
-  const env = prependPath(
-    {
-      ...proxyEnvironment(scrubSubprocessEnv(process.env, runtime.memory, { home: runtime.home }), runtime.settings.settings.general),
-      ...extraEnv,
-    },
-    [join(engineDir(runtime.home), "bin"), ...runtime.plugins.binDirsForAssistant(rec.assistantId)],
-  );
-  runtime.apps.pushLog(rec, `$ ${command}`, false);
+  const { env, secrets } = buildAppProcessEnv(runtime, rec, {
+    mode: "setup",
+    dataDir: envOpts.dataDir,
+    schema: envOpts.schema,
+    configOverride: envOpts.configOverride,
+    secretChanges: envOpts.secretChanges,
+  });
+  const redact = (text: string) => redactSecrets(text, secrets);
+  runtime.apps.pushLog(rec, redact(`$ ${command}`), false);
   return new Promise((resolve) => {
     let settled = false;
     const tail: string[] = [];
@@ -181,7 +207,7 @@ function runSetupCommand(
       } else {
         const reason = code !== null ? `退出码 ${code}` : `信号 ${signal ?? "未知"}`;
         const summary = tail.length ? `${reason}：${tail.slice(-3).join(" | ")}` : reason;
-        resolve({ ok: false, error: `setup 执行失败（${summary}）` });
+        resolve({ ok: false, error: redact(`setup 执行失败（${summary}）`) });
       }
     });
   });
@@ -269,7 +295,7 @@ export async function installMarketApp(
 
   copyCodeDir(entry.path, codeDir);
   mkdirSync(dataDir, { recursive: true });
-  for (const change of secretChanges) writeSecret(runtime.home, change.key, change.after);
+  applySecretChanges(runtime.home, secretChanges);
 
   const now = new Date().toISOString();
   const source: AppSourceRef = {
@@ -300,14 +326,12 @@ export async function installMarketApp(
   runtime.apps.save(rec);
 
   if (manifest.setup) {
-    const { env: configEnv, secrets } = runtime.apps.configEnvironment(rec);
     const setupResult = await runSetupCommand(
       runtime,
       rec,
       codeDir,
       manifest.setup,
-      { ...configEnv, HOB_APP_DATA: dataDir },
-      secrets,
+      { dataDir },
     );
     if (!setupResult.ok) {
       rec.running = false;
@@ -398,30 +422,17 @@ export async function updateMarketApp(
   copyCodeDir(entry.path, newCodeDir);
 
   if (manifest.setup) {
-    const { env: baseEnv, secrets: oldSecrets } = runtime.apps.configEnvironment(rec);
-    const pendingEnv: Record<string, string> = { ...baseEnv };
-    const pendingSecrets = [...oldSecrets];
-    for (const [k, v] of Object.entries(nextConfig)) {
-      pendingEnv[k] = Array.isArray(v) ? v.map(String).join(",") : String(v);
-    }
-    for (const change of secretChanges) {
-      if (change.after) {
-        const key = change.key.slice(`app:${rec.id}:config:`.length);
-        try {
-          const parsed = JSON.parse(change.after);
-          const formatted = Array.isArray(parsed) ? parsed.map(String).join(",") : String(parsed);
-          pendingEnv[key] = formatted;
-          if (formatted) pendingSecrets.push(formatted);
-        } catch { /* ignore */ }
-      }
-    }
     const setupResult = await runSetupCommand(
       runtime,
       rec,
       newCodeDir,
       manifest.setup,
-      { ...pendingEnv, HOB_APP_DATA: dataDir },
-      pendingSecrets,
+      {
+        dataDir,
+        schema: manifest.config ?? {},
+        configOverride: nextConfig,
+        secretChanges,
+      },
     );
     if (!setupResult.ok) {
       rmSync(newCodeDir, { recursive: true, force: true });
@@ -445,7 +456,7 @@ export async function updateMarketApp(
 
   if (snapshot.running) runtime.apps.stop(rec);
 
-  for (const change of secretChanges) writeSecret(runtime.home, change.key, change.after);
+  applySecretChanges(runtime.home, secretChanges);
   rec.name = manifest.name;
   rec.summary = manifest.description;
   rec.dir = newCodeDir;
@@ -541,10 +552,22 @@ export async function rollbackMarketApp(runtime: HobRuntime, id: string): Promis
     rmSync(join(codeRoot, abandonedVersion), { recursive: true, force: true });
   }
   if (wasRunning) {
-    const child = await runtime.apps.run(rec);
-    await verifyStarted(runtime, rec, child);
-    rec.since = new Date().toISOString();
-    runtime.apps.save(rec);
+    try {
+      const child = await runtime.apps.run(rec);
+      await verifyStarted(runtime, rec, child);
+      rec.since = new Date().toISOString();
+      runtime.apps.save(rec);
+    } catch (error) {
+      if (error instanceof AppMissingConfigError) {
+        rec.running = false;
+        rec.status = "stopped";
+        rec.since = new Date().toISOString();
+        runtime.apps.pushLog(rec, `已回退到 ${manifest.version}，但缺少该版本必填配置项（${error.missing.join("、")}），请在右侧「环境变量」中补齐后启动。`, true);
+        runtime.apps.save(rec);
+      } else {
+        throw error;
+      }
+    }
   }
   runtime.appUpdates.refresh();
   return { app: runtime.apps.summary(rec) };
@@ -563,7 +586,8 @@ function sameAppUpdates(a: AppUpdate[], b: AppUpdate[]): boolean {
       item.run === other.run &&
       item.setup === other.setup &&
       item.runChanged === other.runChanged &&
-      item.setupChanged === other.setupChanged
+      item.setupChanged === other.setupChanged &&
+      JSON.stringify(item.missingConfig ?? null) === JSON.stringify(other.missingConfig ?? null)
     );
   });
 }
@@ -585,6 +609,7 @@ export function findAppUpdates(apps: AppHost, sources: PluginSources): AppUpdate
     if (!match || !newerPluginVersion(match.version, rec.source.version)) continue;
     const runChanged = (match.manifest.run ?? undefined) !== (rec.source.run ?? undefined);
     const setupChanged = (match.manifest.setup ?? undefined) !== (rec.source.setup ?? undefined);
+    const missingConfig = apps.missingForUpdate(rec, match.manifest.config);
     updates.push({
       id: rec.id,
       appId: rec.source.appId,
@@ -595,6 +620,7 @@ export function findAppUpdates(apps: AppHost, sources: PluginSources): AppUpdate
       ...(match.manifest.setup ? { setup: match.manifest.setup } : {}),
       ...(runChanged ? { runChanged: true } : {}),
       ...(setupChanged ? { setupChanged: true } : {}),
+      ...(missingConfig ? { missingConfig } : {}),
     });
   }
   updates.sort((a, b) => a.id.localeCompare(b.id));

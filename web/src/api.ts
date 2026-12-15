@@ -18,6 +18,9 @@ import type {
   BackupSettings,
   BackupTestResult,
   BackupView,
+  AppConfigUpdateRequest,
+  AppConfigUpdateResponse,
+  AppConfigView,
   AppLogLine,
   AppStats,
   AppSummary,
@@ -308,6 +311,10 @@ export interface HobApi {
   appLog(id: string): Promise<{ lines: AppLogLine[] }>;
   /** 这个应用的访问和运行数据：今天、7 天、30 天，最近一次访问，14 天曲线，7 天重启次数 */
   appStats(id: string): Promise<AppStats>;
+  /** 应用声明配置与自定义环境变量（不含敏感明文） */
+  appConfig(id: string): Promise<AppConfigView>;
+  /** 保存应用声明配置与自定义环境变量（运行中默认重启并等待就绪） */
+  saveAppConfig(id: string, body: AppConfigUpdateRequest): Promise<AppConfigUpdateResponse>;
   controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ app: AppSummary }>;
   /** 带网页的应用谁能打开：private 只有登录的用户，key 有访问密钥的人，public 任何拿到地址的人 */
   setAppAccess(id: string, access: AppAccess): Promise<{ app: AppSummary }>;
@@ -649,6 +656,8 @@ export const realApi: HobApi = {
   appsSettings: () => req<AppsSettings>("api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`api/apps/${encodeURIComponent(id)}/log`),
   appStats: (id) => req<AppStats>(`api/apps/${encodeURIComponent(id)}/stats`),
+  appConfig: (id) => req<AppConfigView>(`api/apps/${encodeURIComponent(id)}/config`),
+  saveAppConfig: (id, body) => req<AppConfigUpdateResponse>(`api/apps/${encodeURIComponent(id)}/config`, json(body, "PUT")),
   controlApp: (id, action) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
   setAppAccess: (id, access) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/access`, json({ access }, "PUT")),
   appKey: (id) => req<{ key: string; url?: string }>(`api/apps/${encodeURIComponent(id)}/key`),

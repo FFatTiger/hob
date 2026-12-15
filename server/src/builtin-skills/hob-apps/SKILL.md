@@ -4,9 +4,9 @@ description: 写一个应用、改已有应用的程序，或者给应用换图�
 metadata:
   title: 做应用
   requires: exec
-  # 2026-12-14 核过（#73 子路径部署之后）：apps.ts 新增 X-Forwarded-Prefix，hobBase 带上反代子路径，应用地址的说法和「网页里用相对路径」照旧成立；create_app 的 autostart 默认 true；应用内 tools 不含云桌面工具
-  checked: 2026-12-14
-  sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
+  # 2026-12-15 核过：新增 server/src/app-env.ts 统一环境变量门禁与启动必填校验，补充应用环境变量、敏感配置和缺失必填项时的引导规则
+  checked: 2026-12-15
+  sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 
 # 做应用
@@ -20,6 +20,7 @@ metadata:
 - 网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。
 - 不带网页的不填 web，command 启动一个一直干活的进程。
 - 进程退出了 Hob 会自己重启它；短时间里连着退出几次，会停在「出错」，你会收到消息和最后的输出。
+- 需要外部密钥或可调参数时，从环境变量读取，并把它们声明在应用目录的 `app.json` `config` 里（密钥项标 `sensitive: true`，必填项标 `required: true`）。`PORT`、`HOB_*`、`PI_*`、`PATH`、`NODE_OPTIONS`、`LD_*`/`DYLD_*` 等系统保留或注入变量不能用作应用配置键。用户也可以在应用运行页右侧「环境变量」中修改配置或添加自定义环境变量（敏感项加密保存，日志自动脱敏）。
 
 ## 程序里调用你的工具
 
@@ -31,6 +32,7 @@ metadata:
 
 - 用 start_app 启动。启动以后用 show_app 看它的状态和最近的输出；带网页的，请求一次它的页面和接口，看返回对不对；会定时干活的，等它干完一轮，看结果是不是你要的。确认它真的在照预期干活，再告诉用户。
 - 改了代码或参数，start_app 传 app 填它的 id 重启。
+- 如果 `app.json` 里有 `required: true` 的配置项还没填，`start_app` 会把应用登记为已停止并返回缺项键名。这时引导用户打开应用页，在右侧「环境变量」里补齐后点启动，不要让用户在对话里发密钥。
 - autostart 默认是 Hob 重启后自动拉起来；用户只是偶尔打开用一下的，填 false。
 
 ## 谁能打开

@@ -6,6 +6,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, AppAccess } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
+import { AppMissingConfigError, missingAppConfig } from "./app-env.ts";
 import { iconFromArg } from "./app-icon.ts";
 import { assistantFilesDir, assistantWorkDir } from "./config.ts";
 import { boundKnowledge } from "./knowledge-tools.ts";
@@ -167,7 +168,15 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
           }
         }
         apps.save(rec);
-        const child = await apps.run(rec);
+        let child;
+        try {
+          child = await apps.run(rec);
+        } catch (error) {
+          if (error instanceof AppMissingConfigError) {
+            return fail(`应用「${rec.name}」（${rec.id}）已登记但暂未启动，缺少 app.json 必填配置项（${error.missing.join("、")}）。请引导用户在应用页右侧「环境变量」中补齐后启动，不要让用户在对话中发送密钥。`);
+          }
+          throw error;
+        }
         const address = apps.address(rec);
         const who = pending ? `已请用户确认（${WHO_CAN_OPEN[pending]}），确认之前${WHO_CAN_OPEN[rec.access]}` : WHO_CAN_OPEN[rec.access];
         if (child && rec.web) {
@@ -230,11 +239,14 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         const runningFor = rec.status === "running" ? `这次运行了 ${Math.max(0, Math.round((Date.now() - Date.parse(rec.since)) / 60_000))} 分钟` : `${STATUS_TEXT[rec.status]}（${rec.since}）`;
         const out = apps.logs(rec.id).slice(-50).map((line) => line.text).join("\n");
         const sourceLine = rec.source ? [`来源：${rec.source.sourceName ?? rec.source.sourceId}（${rec.source.appId}）· 版本 ${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}`] : [];
+        const { missing } = missingAppConfig(runtime.home, rec);
+        const missingLine = missing.length ? [`缺少必填配置：${missing.join("、")}（需用户在应用页右侧「环境变量」填写）`] : [];
         return ok([
           `${rec.name}（${rec.id}）：${rec.summary}`,
           `状态：${STATUS_TEXT[rec.status]}，${runningFor}`,
           `数据：${statsText(rec, stats, runtime.settings.settings.general.timezone)}`,
           ...sourceLine,
+          ...missingLine,
           `目录：${rec.dir}`,
           `启动命令：${rec.command ?? "（静态网页，直接提供目录里的文件）"}`,
           `地址：${addressLine(rec)}，谁能打开：${whoCanOpen(rec)}`,

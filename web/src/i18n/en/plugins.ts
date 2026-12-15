@@ -325,4 +325,13 @@ export const pluginsEn = {
   "第 {page} 页，共 {total} 页": "Page {page} of {total}",
   "显示已安装": "Show installed",
   "市场里的插件和应用都已安装": "Everything in the marketplace is already installed",
+  "需配置 {n} 项": { one: "{n} setting required", other: "{n} settings required" },
+  "所需配置": "Configuration",
+  "无需配置": "None required",
+  "共 {total} 项（{req} 项必填）": { one: "{total} total ({req} required)", other: "{total} total ({req} required)" },
+  "共 {total} 项（均为可选）": { one: "{total} total (optional)", other: "{total} total (optional)" },
+  "其余配置项": "More settings",
+  "必填": "Required",
+  "可选": "Optional",
+  "敏感加密": "Encrypted",
 };

@@ -11,6 +11,7 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type {
   AboutInfo,
+  AppConfigUpdateRequest,
   BackupRestoreBody,
   BackupSaveBody,
   BackupSettings,
@@ -36,6 +37,7 @@ import { MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_VALUES_BODY_BYTES } from "./cards.
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, saveCardValues, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
+import { AppMissingConfigError } from "./app-env.ts";
 import { installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
 import { startAppPublishJob } from "./app-publish.ts";
 import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
@@ -3457,11 +3459,40 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const rec = appOrNotFound(c);
     return rec ? c.json(runtime.apps.statsOf(rec)) : c.json({ error: "应用不存在" }, 404);
   });
+  // 应用配置与自定义环境变量：受登录鉴权保护，绝不返回任何敏感明文
+  app.get("/api/apps/:id/config", (c) => {
+    const rec = appOrNotFound(c);
+    return rec ? c.json(runtime.apps.configView(rec)) : c.json({ error: "应用不存在" }, 404);
+  });
+  app.put("/api/apps/:id/config", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => null)) as AppConfigUpdateRequest | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ error: userError("请求体无效") }, 400);
+    }
+    try {
+      return c.json(await runtime.apps.saveConfig(rec, body));
+    } catch (error) {
+      if (error instanceof AppMissingConfigError) {
+        return c.json({ error: userError(`缺少必填配置项：${error.missing.join("、")}`), missing: error.missing }, 400);
+      }
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
   app.post("/api/apps/:id/start", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
-    if (!rec.running) await runtime.apps.run(rec);
-    return c.json({ app: runtime.apps.summary(rec) });
+    try {
+      runtime.apps.assertReadyToStart(rec);
+      if (!rec.running) await runtime.apps.run(rec);
+      return c.json({ app: runtime.apps.summary(rec) });
+    } catch (error) {
+      if (error instanceof AppMissingConfigError) {
+        return c.json({ error: userError(error.message), missing: error.missing }, 400);
+      }
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
   });
   app.post("/api/apps/:id/stop", (c) => {
     const rec = appOrNotFound(c);
@@ -3472,9 +3503,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/apps/:id/restart", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
-    runtime.apps.stop(rec);
-    await runtime.apps.run(rec);
-    return c.json({ app: runtime.apps.summary(rec) });
+    try {
+      runtime.apps.assertReadyToStart(rec);
+      runtime.apps.stop(rec);
+      await runtime.apps.run(rec);
+      return c.json({ app: runtime.apps.summary(rec) });
+    } catch (error) {
+      if (error instanceof AppMissingConfigError) {
+        return c.json({ error: userError(error.message), missing: error.missing }, 400);
+      }
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
   });
   app.put("/api/apps/:id/access", async (c) => {
     const rec = appOrNotFound(c);

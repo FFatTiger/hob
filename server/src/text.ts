@@ -23,10 +23,36 @@ export function briefModelError(raw: string | undefined): string {
   return code ? `模型服务返回 ${code}：${short}` : short;
 }
 
+const OAUTH_REFRESH_ERROR_RE =
+  /OAuth refresh failed|OAuth refresh returned a token that expires too soon|OAuth auth derivation failed|token refresh (?:failed|error|request failed|returned invalid JSON)|refresh_token_reused|invalid_grant|OAuth 登录凭据已过期且自动刷新失败|登录凭据已过期且自动刷新失败/i;
+
+/** 判断模型报错是不是 OAuth 凭据过期且自动刷新失败。 */
+export function isOAuthRefreshError(raw: string | undefined): boolean {
+  return Boolean(raw && OAUTH_REFRESH_ERROR_RE.test(raw));
+}
+
+/** OAuth 凭据过期且刷新失败时的重新登录提示（不含令牌明文）。 */
+export function oauthReloginHint(providerId?: string): string {
+  const id = providerId?.trim();
+  return id
+    ? `${id} 的 OAuth 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。`
+    : "OAuth 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。";
+}
+
 /** 拼出模型调用失败的用户提示：带模型名（有的话）和简短原因；forReply 为 true 时用于对话里「未能回复：…」。 */
 export function modelCallFailureText(raw: string | undefined, modelName?: string, forReply = false): string {
-  const error = briefModelError(raw);
   const name = modelName?.trim();
+  if (isOAuthRefreshError(raw)) {
+    if (forReply) {
+      return name
+        ? t("未能回复：{model} 的登录凭据已过期且自动刷新失败。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。", { model: name })
+        : t("未能回复：登录凭据已过期且自动刷新失败。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
+    }
+    return name
+      ? t("{model} 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。", { model: name })
+      : t("登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
+  }
+  const error = briefModelError(raw);
   const detail = name
     ? t("{model} 调用失败（{error}）", { model: name, error })
     : t("模型调用失败（{error}）", { error });

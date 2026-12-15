@@ -4953,18 +4953,20 @@ const MOCK_PROVIDER_IMPORTS: ProviderImportItem[] = [
     note: "Key 需通过命令获取，请导入后手动填写。",
   },
   {
-    id: "work-laptop",
+    id: "openai-codex",
     kind: "builtin",
-    models: 6,
-    key: "none",
+    models: 10,
+    key: "oauth",
+    oauth: { loggedIn: true, expiresAt: "2027-01-01T00:00:00.000Z", expired: false },
     exists: false,
-    selectable: false,
-    note: "登录授权类凭据无法导入。",
+    selectable: true,
+    note: "凭据将复制到 Hob 独立目录（0600）。与本机 pi 同时使用同一登录时，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。",
   },
 ];
 /** 导入时写进设置的服务商（演示模式里只要形状对）。 */
 const MOCK_IMPORTED_PROVIDERS: Record<string, ProviderSettings> = {
   anthropic: { kind: "builtin", id: "anthropic" },
+  "openai-codex": { kind: "builtin", id: "openai-codex" },
   "my-proxy": {
     kind: "custom",
     id: "my-proxy",

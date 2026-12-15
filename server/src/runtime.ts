@@ -219,6 +219,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   });
   // 引擎建好、拿到之前把服务商套进去（内置的设 Key、兼容接口注册成 provider）
   options.pi.configure = (runtime) => providers.applyTo(runtime);
+  options.pi.onOAuthRefreshFailure = (providerId, message) => providers.recordOAuthRefreshFailure(providerId, message);
+  options.pi.onOAuthRefreshSuccess = (providerId) => providers.clearOAuthRefreshFailure(providerId);
   const envIdleMs = Number(process.env.HOB_PLUGIN_IDLE_MS);
   const plugins = new PluginHost(
     options.home,

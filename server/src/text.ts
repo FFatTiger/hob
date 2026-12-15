@@ -24,16 +24,29 @@ export function briefModelError(raw: string | undefined): string {
 }
 
 const OAUTH_REFRESH_ERROR_RE =
-  /OAuth refresh failed|OAuth refresh returned a token that expires too soon|OAuth auth derivation failed|token refresh (?:failed|error|request failed|returned invalid JSON)|refresh_token_reused|invalid_grant|OAuth 登录凭据已过期且自动刷新失败|登录凭据已过期且自动刷新失败/i;
+  /OAuth refresh failed|OAuth refresh returned a token that expires too soon|OAuth auth derivation failed|token refresh (?:failed|error|request failed|returned invalid JSON)|refresh_token_reused|invalid_grant|OAuth 登录凭据已过期且自动刷新失败|登录凭据已过期且自动刷新失败|共享的本机 pi 登录凭据已过期|引用的本机 pi 登录凭据已过期|shared local pi credential is expired/i;
 
-/** 判断模型报错是不是 OAuth 凭据过期且自动刷新失败。 */
+const SHARED_OAUTH_EXPIRED_RE =
+  /shared local pi credential is expired|共享的本机 pi 登录凭据已过期|引用的本机 pi 登录凭据已过期/i;
+
+/** 判断模型报错是不是 OAuth 凭据过期且自动刷新失败（或共享引用模式过期）。 */
 export function isOAuthRefreshError(raw: string | undefined): boolean {
   return Boolean(raw && OAUTH_REFRESH_ERROR_RE.test(raw));
 }
 
-/** OAuth 凭据过期且刷新失败时的重新登录提示（不含令牌明文）。 */
-export function oauthReloginHint(providerId?: string): string {
+/** 判断模型报错是否明确属于共享引用本机 pi 登录凭据过期。 */
+export function isSharedOAuthExpiredError(raw: string | undefined): boolean {
+  return Boolean(raw && SHARED_OAUTH_EXPIRED_RE.test(raw));
+}
+
+/** OAuth 凭据过期且刷新失败（或共享引用模式过期）时的重新登录提示（不含令牌明文）。 */
+export function oauthReloginHint(providerId?: string, mode: "shared" | "copy" = "copy"): string {
   const id = providerId?.trim();
+  if (mode === "shared") {
+    return id
+      ? t("{provider} 引用的本机 pi 登录凭据已过期，请先在本机 pi 刷新或重新登录（刷新后自动生效，无需重新导入）。", { provider: id })
+      : t("引用的本机 pi 登录凭据已过期，请先在本机 pi 刷新或重新登录（刷新后自动生效，无需重新导入）。");
+  }
   return id
     ? t("{provider} 的 OAuth 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。", { provider: id })
     : t("OAuth 登录凭据已过期且自动刷新失败，请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。");
@@ -43,6 +56,16 @@ export function oauthReloginHint(providerId?: string): string {
 export function modelCallFailureText(raw: string | undefined, modelName?: string, forReply = false): string {
   const name = modelName?.trim();
   if (isOAuthRefreshError(raw)) {
+    if (isSharedOAuthExpiredError(raw)) {
+      if (forReply) {
+        return name
+          ? t("未能回复：{model} 引用的本机 pi 登录凭据已过期。请先在本机 pi 刷新或重新登录，刷新后将自动生效。", { model: name })
+          : t("未能回复：引用的本机 pi 登录凭据已过期。请先在本机 pi 刷新或重新登录，刷新后将自动生效。");
+      }
+      return name
+        ? t("{model} 引用的本机 pi 登录凭据已过期，请先在本机 pi 刷新或重新登录，刷新后将自动生效。", { model: name })
+        : t("引用的本机 pi 登录凭据已过期，请先在本机 pi 刷新或重新登录，刷新后将自动生效。");
+    }
     if (forReply) {
       return name
         ? t("未能回复：{model} 的登录凭据已过期且自动刷新失败。请先在本机 pi 重新登录，再到「设置 → 服务商 → 从本机导入」重新导入。", { model: name })

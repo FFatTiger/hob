@@ -1842,12 +1842,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   // 从本机已有的配置导入服务商：只读来源文件，返回里没有 Key 明文
-  app.get("/api/providers/import", async (c) => c.json(await runtime.providers.importView()));
+  app.get("/api/providers/import", async (c) => {
+    const rawMode = c.req.query("oauthMode");
+    const oauthMode = rawMode === "copy" ? "copy" : "shared";
+    return c.json(await runtime.providers.importView({ oauthMode }));
+  });
 
   app.post("/api/providers/import", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown; allowEnv?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown; allowEnv?: unknown; oauthMode?: unknown };
     const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === "string") : [];
     if (!ids.length) return c.json({ error: "请选择要导入的服务商。" }, 400);
+    const oauthMode = body.oauthMode === "copy" ? "copy" : "shared";
     let allowEnv: Record<string, string[]> | undefined;
     if (body.allowEnv && typeof body.allowEnv === "object" && !Array.isArray(body.allowEnv)) {
       const parsed: Record<string, string[]> = {};
@@ -1860,7 +1865,10 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (Object.keys(parsed).length) allowEnv = parsed;
     }
     try {
-      const view = await runtime.providers.importFromLocal(ids, allowEnv ? { allowEnv } : undefined);
+      const view = await runtime.providers.importFromLocal(ids, {
+        ...(allowEnv ? { allowEnv } : {}),
+        oauthMode,
+      });
       router.releaseSessions();
       return c.json(view);
     } catch (error) {

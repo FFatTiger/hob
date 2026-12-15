@@ -21,6 +21,21 @@ describe("OAuth refresh failure formatting", () => {
     expect(replyText).toContain("重新登录");
     expect(replyText).toContain("从本机导入");
     expect(replyText).not.toContain("可重新发送");
+
+    const sharedHint = oauthReloginHint("google-ai-ultra", "shared");
+    expect(sharedHint).toContain("google-ai-ultra");
+    expect(sharedHint).toContain("本机 pi");
+    expect(sharedHint).toContain("无需重新导入");
+
+    const sharedReply = modelCallFailureText(
+      "OAuth refresh failed for google-ai-ultra: shared local pi credential is expired",
+      "Gemini Ultra",
+      true,
+    );
+    expect(sharedReply).toContain("Gemini Ultra");
+    expect(sharedReply).toContain("本机 pi");
+    expect(sharedReply).toContain("自动生效");
+    expect(sharedReply).not.toContain("从本机导入");
   });
 });
 

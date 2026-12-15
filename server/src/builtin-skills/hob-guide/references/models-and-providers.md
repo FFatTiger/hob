@@ -18,7 +18,9 @@
    - **添加服务商**：可选「内置服务商」（选定厂商后填 API Key，点「测试连接」验证后保存）或「兼容接口」（填写名称、协议 `OpenAI 兼容` / `OpenAI Responses 兼容` / `Anthropic 兼容` / `Google 兼容` 或其他引擎支持协议、服务地址、API Key，点「获取模型列表」勾选模型或「手动添加」后保存；非标准列模型协议可直接手动维护模型并保存）。
    - **从本机导入**：点击「从本机导入」可只读扫描本机已有配置（如 `~/.pi/agent`）导入服务商（导入弹窗默认不自动全选，覆盖前展示目标域名并逐项返回结果）。
      - **Key、环境变量与请求头**：字面量 Key 直接带入；`!` 开头的命令型配置全面禁用，需导入后手动补填；`$ENV` 环境变量引用在预览阶段仅显示变量名、默认不读取宿主环境变量，仅白名单内变量经逐项勾选同意才在提交时读取；所有自定义请求头默认按秘密存入 `secrets.json`，不写入公开设置。
-     - **OAuth 准入与生命周期**：依据厂商条款与客户端授权边界，硬阻断 `google-ai-ultra` 与 `anthropic` 订阅 OAuth 的导入与使用；其余订阅类 OAuth（`openai`、`openai-codex`、`github-copilot`、`kimi-coding`、`meta`、`xai`）默认关闭，仅白名单开放；`openrouter` 与 `radius` 与订阅 OAuth 区分管理；纯自定义 OAuth 无法在 Hob 内自动刷新，会在到期前 5 分钟进入失效窗口（已过期或距过期不足 5 分钟不可导入）。准入的 OAuth 凭据写入 `HOB_HOME/system/engine/auth.json`（`0700` 目录、`0600` 文件）。
+     - **OAuth 共享引用与复制准入**：
+       - **引用本机 pi 登录（不复制凭据，默认）**：Hob 仅在请求时只读透传本机 `~/.pi/agent/auth.json`（含符号链接、非普通文件、全局可写权限与并发读一致性校验），不复制凭据到 Hob 数据目录、备份、设置或日志，也不主动刷新令牌（刷新由本机 pi 完成，Hob 自动感知新令牌）。该模式下 `google-ai-ultra`、`anthropic` 等订阅 OAuth 与同 ID 自定义 OAuth 均可直接使用；若本机 `auth.json` 缺失、不可读或未通过安全校验，服务商页会显示未登录并提示先在本机 pi 登录。
+       - **复制到 Hob 独立目录（受 OAuth 准入策略限制）**：依据厂商条款与客户端授权边界，复制模式仍硬阻断 `google-ai-ultra` 与 `anthropic` 订阅 OAuth，其余订阅类 OAuth（`openai`、`openai-codex`、`github-copilot`、`kimi-coding`、`meta`、`xai`）默认关闭仅白名单开放；`openrouter`、`radius` 与未过期的纯自定义 OAuth（到期前 5 分钟进入不可刷新失效窗口）可复制到 `HOB_HOME/system/engine/auth.json`（`0700` 目录、`0600` 文件）。
      - **凭据隔离**：内置、插件与自定义服务商 ID 严格分区；修改兼容接口目标地址后测试默认不携带旧凭据，并拒绝跨域重定向与 HTTPS 降级。
    - **Claude 订阅（经本机 Claude Code）**：在服务商页底部卡片点「重新检测」，确认本机已安装 Claude Code 并执行过 `claude auth login` 登录后，开启开关、选套餐（Pro / Max）并保存（Docker 镜像不支持此项）。
    - **删除服务商**：点进某个已配置的服务商详情，在页头/页底点击删除。

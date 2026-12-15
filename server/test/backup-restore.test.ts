@@ -610,4 +610,74 @@ describe("hob restore CLI", () => {
     symlinkSync(externalFile, stagedAuth);
     expect(() => applyPendingRestore(symlinkHome)).toThrow(/符号链接/);
   });
+
+  it("共享引用模式：加密与未加密备份均绝不包含外部本机 pi auth.json 中的订阅 OAuth 凭据，且恢复保留 authSource 引用标记", async () => {
+    const root = makeTmp();
+    const { home } = buildSampleHome(root);
+    const outDir = join(root, "backups");
+    const piDir = join(root, "local-pi");
+    mkdirSync(piDir, { recursive: true, mode: 0o700 });
+    const future = Date.now() + 3600_000;
+    const ultraAccess = "ya29.ultra-referenced-only-secret-token";
+    const antAccess = "sk-ant-oat01-referenced-only-secret-token";
+    writeFileSync(
+      join(piDir, "auth.json"),
+      JSON.stringify({
+        "google-ai-ultra": { type: "oauth", access: ultraAccess, refresh: "rt-ultra-ref", expires: future },
+        anthropic: { type: "oauth", access: antAccess, refresh: "rt-ant-ref", expires: future },
+      }),
+      { mode: 0o600 },
+    );
+
+    // 在 settings.json 中配置共享引用模式的 google-ai-ultra 与 anthropic（不写入 HOB_HOME/system/engine/auth.json）
+    writeFileSync(
+      join(home, "system", "settings.json"),
+      JSON.stringify({
+        revision: 1,
+        settings: {
+          providers: [
+            { kind: "builtin", id: "google-ai-ultra", authSource: "local-pi" },
+            { kind: "builtin", id: "anthropic", authSource: "local-pi" },
+          ],
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    for (const encrypt of [false, true]) {
+      const backup = await writeBackupArchive({
+        home,
+        outputDir: outDir,
+        encrypt,
+        ...(encrypt ? { password: "backup-pass-shared" } : {}),
+        includeAssistantWork: false,
+        hobVersion: "1.29.0",
+      });
+      const restored = join(root, encrypt ? "restored-enc" : "restored-unenc");
+      mkdirSync(restored, { recursive: true });
+      await stageRestoreFromArchive({
+        home: restored,
+        archivePath: backup.archivePath,
+        archiveName: backup.archiveName,
+        ...(encrypt ? { password: "backup-pass-shared" } : {}),
+        categories: ["settings"],
+        currentVersion: "1.29.0",
+      });
+      applyPendingRestore(restored);
+
+      // 恢复目录里不存在任何 engine/auth.json 凭据副本，settings.json 不含令牌且保留 authSource: "local-pi"
+      expect(existsSync(join(restored, "system", "engine", "auth.json"))).toBe(false);
+      const settingsRaw = readFileSync(join(restored, "system", "settings.json"), "utf8");
+      expect(settingsRaw).not.toContain(ultraAccess);
+      expect(settingsRaw).not.toContain(antAccess);
+      expect(settingsRaw).not.toContain("rt-ultra-ref");
+      expect(settingsRaw).not.toContain("rt-ant-ref");
+      expect(settingsRaw).not.toContain(piDir);
+      const parsed = JSON.parse(settingsRaw) as { settings: { providers: Array<{ id: string; authSource?: string }> } };
+      expect(parsed.settings.providers).toEqual([
+        { kind: "builtin", id: "google-ai-ultra", authSource: "local-pi" },
+        { kind: "builtin", id: "anthropic", authSource: "local-pi" },
+      ]);
+    }
+  });
 });

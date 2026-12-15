@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type OAuthCredential, type Provider } from "@earendil-works/pi-ai";
@@ -154,22 +154,36 @@ describe("服务商：列出本机能导入的配置", () => {
       // 没有模型列表：列出来但不可选
       expect(byId.get("broken-proxy")).toMatchObject({ models: 0, selectable: false });
       expect(byId.get("broken-proxy")?.note).toContain("模型");
-      // auth.json：api_key 与非订阅 OAuth（openrouter）可导入；订阅 OAuth（openai）默认关闭不可选；不支持 OAuth 的内置不可选
+      // auth.json：默认共享引用模式下，api_key、openrouter 与订阅 OAuth（openai）均可选；不支持 OAuth 的内置不可选
       expect(byId.get("anthropic")).toMatchObject({ kind: "builtin", key: "literal", selectable: true });
       expect(byId.get("openrouter")).toMatchObject({
         kind: "builtin",
         key: "oauth",
+        oauthMode: "shared",
         selectable: true,
-        oauth: { loggedIn: true, expired: false, canRefresh: false },
+        oauth: { loggedIn: true, source: "shared", expired: false, canRefresh: false },
       });
       expect(byId.get("openai")).toMatchObject({
         kind: "builtin",
         key: "oauth",
-        selectable: false,
-        noteCode: "oauth_subscription_disabled",
+        oauthMode: "shared",
+        selectable: true,
+        noteCode: "oauth_shared_expired",
       });
       expect(byId.get("deepseek")).toMatchObject({ kind: "builtin", key: "none", selectable: false });
       expect(byId.get("deepseek")?.note).toContain("不支持 OAuth");
+      // 复制模式下订阅 OAuth（openai）仍默认关闭不可选
+      const copyView = await withLocalConfig(dirs, async () => {
+        const { app, cookie } = await signedIn(hob);
+        return (await (await app.request("/api/providers/import?oauthMode=copy", { headers: { cookie } })).json()) as ProviderImportView;
+      });
+      expect(copyView.items.find((item) => item.id === "openai")).toMatchObject({
+        kind: "builtin",
+        key: "oauth",
+        oauthMode: "copy",
+        selectable: false,
+        noteCode: "oauth_subscription_disabled",
+      });
       // 引擎不认识的服务商 id 不列
       expect(byId.has("not-a-provider")).toBe(false);
     } finally {
@@ -658,25 +672,26 @@ describe("服务商：导入", () => {
     const localAuthBefore = readFileSync(localAuthPath, "utf8");
     const localAuthMtime = statSync(localAuthPath).mtimeMs;
 
-    // 默认未放开白名单时：openai-codex 不可选且禁止 POST 导入
+    // 复制模式下未放开白名单时：openai-codex 不可选且禁止 POST copy 导入
     const defaultHob = makeHob();
     try {
       await withLocalConfig({ piDir, loreHome }, async () => {
         const { app, cookie } = await signedIn(defaultHob);
-        const listRes = await app.request("/api/providers/import", { headers: { cookie } });
+        const listRes = await app.request("/api/providers/import?oauthMode=copy", { headers: { cookie } });
         expect(listRes.status).toBe(200);
         const listing = (await listRes.json()) as ProviderImportView;
         expect(listing.items.find((item) => item.id === "openai-codex")).toMatchObject({
           id: "openai-codex",
           kind: "builtin",
           key: "oauth",
+          oauthMode: "copy",
           selectable: false,
           noteCode: "oauth_subscription_disabled",
         });
         const blockedPost = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["openai-codex"] }),
+          body: JSON.stringify({ ids: ["openai-codex"], oauthMode: "copy" }),
         });
         expect(blockedPost.status).toBe(400);
       });
@@ -684,13 +699,13 @@ describe("服务商：导入", () => {
       defaultHob.close();
     }
 
-    // 显式白名单开放 openai-codex 后：正常导入、落盘 0600（0700 目录）、模型可用
+    // 显式白名单开放 openai-codex 后：复制模式正常导入、落盘 0600（0700 目录）、模型可用
     const hob = makeHob({}, { allowedSubscriptionOAuth: new Set(["openai-codex"]) });
     try {
       await withLocalConfig({ piDir, loreHome }, async () => {
         const { app, cookie } = await signedIn(hob);
 
-        const listRes = await app.request("/api/providers/import", { headers: { cookie } });
+        const listRes = await app.request("/api/providers/import?oauthMode=copy", { headers: { cookie } });
         expect(listRes.status).toBe(200);
         const listText = await listRes.text();
         expect(listText).not.toContain(codexCred.access);
@@ -702,6 +717,7 @@ describe("服务商：导入", () => {
           id: "openai-codex",
           kind: "builtin",
           key: "oauth",
+          oauthMode: "copy",
           exists: false,
           selectable: true,
           oauth: {
@@ -717,7 +733,7 @@ describe("服务商：导入", () => {
         const importRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["openai-codex"] }),
+          body: JSON.stringify({ ids: ["openai-codex"], oauthMode: "copy" }),
         });
         expect(importRes.status).toBe(200);
         const importText = await importRes.text();
@@ -731,6 +747,7 @@ describe("服务商：导入", () => {
           keyConfigured: false,
           oauth: {
             loggedIn: true,
+            source: "copy",
             expired: false,
             canRefresh: true,
             expiresAt: new Date(expires).toISOString(),
@@ -885,7 +902,7 @@ describe("服务商：导入", () => {
         const importRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["fake-oauth-plan"] }),
+          body: JSON.stringify({ ids: ["fake-oauth-plan"], oauthMode: "copy" }),
         });
         expect(importRes.status).toBe(200);
 
@@ -938,6 +955,7 @@ describe("服务商：导入", () => {
         const okProv = afterOkView.providers.find((p) => p.id === "fake-oauth-plan");
         expect(okProv?.oauth).toEqual({
           loggedIn: true,
+          source: "copy",
           expired: false,
           canRefresh: true,
           expiresAt: new Date(futureExpires).toISOString(),
@@ -1044,7 +1062,7 @@ describe("服务商：导入", () => {
       await withLocalConfig({ piDir, loreHome }, async () => {
         const { app, cookie } = await signedIn(hob);
 
-        const listRes = await app.request("/api/providers/import", { headers: { cookie } });
+        const listRes = await app.request("/api/providers/import?oauthMode=copy", { headers: { cookie } });
         expect(listRes.status).toBe(200);
         const listText = await listRes.text();
         expect(listText).not.toContain(validAccess);
@@ -1106,15 +1124,15 @@ describe("服务商：导入", () => {
         const blockedRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["wizard-expired-refresh", "wizard-near-5min", "wizard-bad-oauth"] }),
+          body: JSON.stringify({ ids: ["wizard-expired-refresh", "wizard-near-5min", "wizard-bad-oauth"], oauthMode: "copy" }),
         });
         expect(blockedRes.status).toBe(400);
 
-        // 导入有效的纯自定义 OAuth provider：清空无用 refresh token，不落 settings/secrets
+        // 复制模式导入有效的纯自定义 OAuth provider：清空无用 refresh token，不落 settings/secrets
         const importRes = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["wizard-local"] }),
+          body: JSON.stringify({ ids: ["wizard-local"], oauthMode: "copy" }),
         });
         expect(importRes.status).toBe(200);
         const importText = await importRes.text();
@@ -1685,7 +1703,7 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
     try {
       await withLocalConfig({ piDir, loreHome }, async () => {
         const { app, cookie } = await signedIn(hob);
-        const listRes = await app.request("/api/providers/import", { headers: { cookie } });
+        const listRes = await app.request("/api/providers/import?oauthMode=copy", { headers: { cookie } });
         const listText = await listRes.text();
         expect(listText).not.toContain("pass-secret");
         expect(listText).not.toContain("sk-url-leak");
@@ -1731,7 +1749,7 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
         const imp = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["radius-spoof", "openrouter"] }),
+          body: JSON.stringify({ ids: ["radius-spoof", "openrouter"], oauthMode: "copy" }),
         });
         expect(imp.status).toBe(200);
         const engineAuth = JSON.parse(readFileSync(hob.runtime.pi.authPath, "utf8")) as Record<string, OAuthCredential>;
@@ -1896,7 +1914,7 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
         const res = await app.request("/api/providers/import", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ ids: ["batch-ok", "openrouter"] }),
+          body: JSON.stringify({ ids: ["batch-ok", "openrouter"], oauthMode: "copy" }),
         });
         expect(res.status).toBe(400);
       });
@@ -2009,6 +2027,307 @@ describe("安全阻塞项回归测试（Blockers 1–7）", () => {
       expect(saved.openrouter?.access).toBe("flushed-before-exit");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("共享引用本机 pi auth.json 模式（无凭据保管）", () => {
+  it("google-ai-ultra 与 anthropic 订阅 OAuth 在共享引用模式下可用且绝不复制到 Hob 数据目录；复制模式保持阻断", async () => {
+    const piDir = mkdtempSync(join(tmpdir(), "hob-shared-sub-pi-"));
+    const loreHome = mkdtempSync(join(tmpdir(), "hob-shared-sub-lore-"));
+    const future = Date.now() + 3600_000;
+    const ultraCred = {
+      type: "oauth" as const,
+      access: "ya29.ultra-shared-access-secret-001",
+      refresh: "1//ultra-shared-refresh-secret-001",
+      expires: future,
+      dpopKey: { kty: "EC", crv: "P-256", x: "test-x", y: "test-y", d: "test-d-secret" },
+      dpopNonce: "nonce-shared-001",
+    };
+    const antCred = {
+      type: "oauth" as const,
+      access: "sk-ant-oat01-shared-access-secret-001",
+      refresh: "sk-ant-ort01-shared-refresh-secret-001",
+      expires: future,
+    };
+    const localAuthPath = join(piDir, "auth.json");
+    writeFileSync(
+      localAuthPath,
+      JSON.stringify({ "google-ai-ultra": ultraCred, anthropic: antCred }, null, 2),
+      { mode: 0o600 },
+    );
+    const localAuthBefore = readFileSync(localAuthPath, "utf8");
+    const localAuthMtime = statSync(localAuthPath).mtimeMs;
+
+    const hob = makeHob();
+    try {
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const { app, cookie } = await signedIn(hob);
+
+        // 1. 默认（shared）预览：google-ai-ultra 与 anthropic 均可选，绝不回显令牌明文
+        const listRes = await app.request("/api/providers/import", { headers: { cookie } });
+        expect(listRes.status).toBe(200);
+        const listText = await listRes.text();
+        expect(listText).not.toContain(ultraCred.access);
+        expect(listText).not.toContain(ultraCred.refresh);
+        expect(listText).not.toContain("test-d-secret");
+        expect(listText).not.toContain(antCred.access);
+        expect(listText).not.toContain(antCred.refresh);
+        const listing = JSON.parse(listText) as ProviderImportView;
+        expect(listing.items.find((i) => i.id === "google-ai-ultra")).toMatchObject({
+          id: "google-ai-ultra",
+          kind: "builtin",
+          key: "oauth",
+          oauthMode: "shared",
+          selectable: true,
+          noteCode: "oauth_shared",
+          oauth: {
+            loggedIn: true,
+            source: "shared",
+            sourcePath: localAuthPath,
+            expired: false,
+            canRefresh: false,
+            expiresAt: new Date(future).toISOString(),
+          },
+        });
+        expect(listing.items.find((i) => i.id === "anthropic")).toMatchObject({
+          id: "anthropic",
+          kind: "builtin",
+          key: "oauth",
+          oauthMode: "shared",
+          selectable: true,
+          noteCode: "oauth_shared",
+          oauth: {
+            loggedIn: true,
+            source: "shared",
+            sourcePath: localAuthPath,
+            expired: false,
+            canRefresh: false,
+            expiresAt: new Date(future).toISOString(),
+          },
+        });
+
+        // 2. 复制模式（copy）仍然硬阻断 google-ai-ultra 与 anthropic
+        const copyListRes = await app.request("/api/providers/import?oauthMode=copy", { headers: { cookie } });
+        const copyListing = (await copyListRes.json()) as ProviderImportView;
+        expect(copyListing.items.find((i) => i.id === "google-ai-ultra")).toMatchObject({
+          selectable: false,
+          noteCode: "oauth_blocked_subscription",
+        });
+        expect(copyListing.items.find((i) => i.id === "anthropic")).toMatchObject({
+          selectable: false,
+          noteCode: "oauth_blocked_subscription",
+        });
+        const blockedCopyPost = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["google-ai-ultra", "anthropic"], oauthMode: "copy" }),
+        });
+        expect(blockedCopyPost.status).toBe(400);
+
+        // 3. 共享引用模式导入 google-ai-ultra 与 anthropic
+        const impRes = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["google-ai-ultra", "anthropic"] }),
+        });
+        expect(impRes.status).toBe(200);
+        const impText = await impRes.text();
+        expect(impText).not.toContain(ultraCred.access);
+        expect(impText).not.toContain(ultraCred.refresh);
+        expect(impText).not.toContain(antCred.access);
+        expect(impText).not.toContain(antCred.refresh);
+        const view = JSON.parse(impText) as ProvidersView;
+        expect(view.providers.find((p) => p.id === "google-ai-ultra")).toMatchObject({
+          kind: "builtin",
+          id: "google-ai-ultra",
+          authSource: "local-pi",
+          keyConfigured: false,
+          oauth: {
+            loggedIn: true,
+            source: "shared",
+            sourcePath: localAuthPath,
+            expired: false,
+          },
+        });
+        expect(view.providers.find((p) => p.id === "anthropic")).toMatchObject({
+          kind: "builtin",
+          id: "anthropic",
+          authSource: "local-pi",
+          keyConfigured: false,
+          oauth: {
+            loggedIn: true,
+            source: "shared",
+            sourcePath: localAuthPath,
+            expired: false,
+          },
+        });
+
+        // 4. 关键安全断言：Hob 数据目录里零订阅凭据副本（engine/auth.json 不存在；settings.json / secrets.json 无任何令牌明文）
+        expect(existsSync(hob.runtime.pi.authPath)).toBe(false);
+        const rawSettings = readFileSync(join(hob.home, "system", "settings.json"), "utf8");
+        expect(rawSettings).not.toContain(ultraCred.access);
+        expect(rawSettings).not.toContain(ultraCred.refresh);
+        expect(rawSettings).not.toContain(antCred.access);
+        expect(rawSettings).not.toContain(antCred.refresh);
+        expect(rawSettings).not.toContain(localAuthPath);
+        const secretsPath = join(hob.home, "system", "secrets.json");
+        if (existsSync(secretsPath)) {
+          const rawSecrets = readFileSync(secretsPath, "utf8");
+          expect(rawSecrets).not.toContain(ultraCred.access);
+          expect(rawSecrets).not.toContain(ultraCred.refresh);
+          expect(rawSecrets).not.toContain(antCred.access);
+          expect(rawSecrets).not.toContain(antCred.refresh);
+        }
+
+        // 5. 模型目录与运行时真实可用（只读透传本机 pi auth.json）
+        const catalogModels = await hob.runtime.models.get();
+        expect(catalogModels.some((m) => m.provider === "google-ai-ultra")).toBe(true);
+        expect(catalogModels.some((m) => m.provider === "anthropic")).toBe(true);
+        const runtime = await hob.runtime.pi.runtime();
+        expect(runtime.isUsingOAuth("google-ai-ultra")).toBe(true);
+        expect(runtime.isUsingOAuth("anthropic")).toBe(true);
+        const antModel = runtime.getModels("anthropic")[0]!;
+        const antAuth = await runtime.getAuth(antModel);
+        expect(antAuth?.source).toBe("OAuth");
+        expect(antAuth?.auth.apiKey).toBe(antCred.access);
+        const ultraModel = runtime.getModels("google-ai-ultra")[0]!;
+        const ultraAuth = await runtime.getAuth(ultraModel);
+        expect(ultraAuth?.source).toBe("OAuth");
+        expect(ultraAuth?.auth.apiKey || JSON.stringify(ultraAuth?.auth.headers ?? {})).toContain(ultraCred.access);
+
+        // 6. 来源文件未被 Hob 修改
+        expect(readFileSync(localAuthPath, "utf8")).toBe(localAuthBefore);
+        expect(statSync(localAuthPath).mtimeMs).toBe(localAuthMtime);
+      });
+    } finally {
+      hob.close();
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(loreHome, { recursive: true, force: true });
+    }
+  });
+
+  it("pi 侧令牌轮换自动感知且 Hob 绝不覆写本机 auth.json；文件缺失/不可读/符号链接时显示未登录提示，恢复后自动生效", async () => {
+    const piDir = mkdtempSync(join(tmpdir(), "hob-shared-rotate-pi-"));
+    const loreHome = mkdtempSync(join(tmpdir(), "hob-shared-rotate-lore-"));
+    const localAuthPath = join(piDir, "auth.json");
+    const localModelsPath = join(piDir, "models.json");
+    const exp1 = Date.now() + 2 * 60_000; // 距过期仅 2 分钟（在 5 分钟窗口内，但共享模式绝不调用 refresh）
+    const exp2 = Date.now() + 7200_000;
+
+    writeFileSync(
+      localModelsPath,
+      JSON.stringify({
+        providers: {
+          "custom-shared": {
+            api: "openai-completions",
+            baseUrl: "https://custom-shared.example/v1",
+            models: [{ id: "cs-1", name: "CS 1" }],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      localAuthPath,
+      JSON.stringify({
+        anthropic: { type: "oauth", access: "ant-token-v1", refresh: "ant-rt-v1", expires: exp1 },
+        "custom-shared": { type: "oauth", access: "cs-token-v1", refresh: "cs-rt-v1", expires: exp1 },
+      }),
+      { mode: 0o600 },
+    );
+
+    const hob = makeHob();
+    try {
+      await withLocalConfig({ piDir, loreHome }, async () => {
+        const { app, cookie } = await signedIn(hob);
+        const impRes = await app.request("/api/providers/import", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ ids: ["anthropic", "custom-shared"] }),
+        });
+        expect(impRes.status).toBe(200);
+        expect(existsSync(hob.runtime.pi.authPath)).toBe(false);
+
+        const runtime = await hob.runtime.pi.runtime();
+        // 即使处于 5 分钟预刷新窗口内，共享模式仍直接返回有效 v1 令牌，绝不尝试 refresh 或写回 auth.json
+        const authBeforeRaw = readFileSync(localAuthPath, "utf8");
+        const antAuth1 = await runtime.getAuth(runtime.getModels("anthropic")[0]!);
+        expect(antAuth1?.auth.apiKey).toBe("ant-token-v1");
+        const csAuth1 = await runtime.getAuth(runtime.getModel("custom-shared", "cs-1")!);
+        expect(csAuth1?.auth.apiKey).toBe("cs-token-v1");
+        expect(readFileSync(localAuthPath, "utf8")).toBe(authBeforeRaw);
+
+        // 模拟 pi 刷新令牌并覆盖写入 ~/.pi/agent/auth.json
+        writeFileSync(
+          localAuthPath,
+          JSON.stringify({
+            anthropic: { type: "oauth", access: "ant-token-v2-rotated", refresh: "ant-rt-v2", expires: exp2 },
+            "custom-shared": { type: "oauth", access: "cs-token-v2-rotated", refresh: "cs-rt-v2", expires: exp2 },
+          }),
+          { mode: 0o600 },
+        );
+        // 无需重启或重新导入，立刻读到轮换后的新令牌与新过期时间
+        const antAuth2 = await runtime.getAuth(runtime.getModels("anthropic")[0]!);
+        expect(antAuth2?.auth.apiKey).toBe("ant-token-v2-rotated");
+        const csAuth2 = await runtime.getAuth(runtime.getModel("custom-shared", "cs-1")!);
+        expect(csAuth2?.auth.apiKey).toBe("cs-token-v2-rotated");
+        const rotatedView = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
+        expect(rotatedView.providers.find((p) => p.id === "anthropic")?.oauth?.expiresAt).toBe(
+          new Date(exp2).toISOString(),
+        );
+
+        // 模拟本机 auth.json 缺失：provider 显示未登录并给出在本机 pi 登录的提示，模型目录自动失效
+        rmSync(localAuthPath);
+        const missingView = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
+        expect(missingView.providers.find((p) => p.id === "anthropic")?.oauth).toMatchObject({
+          loggedIn: false,
+          source: "shared",
+          missing: true,
+          expired: true,
+          errorCode: "shared_missing",
+        });
+        expect(missingView.providers.find((p) => p.id === "anthropic")?.oauth?.error).toContain("pi");
+        expect((await hob.runtime.models.get()).some((m) => m.provider === "anthropic")).toBe(false);
+
+        const missingTest = await app.request("/api/providers/test", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ kind: "builtin", id: "anthropic" }),
+        });
+        expect(missingTest.status).toBe(400);
+        expect(await missingTest.text()).toContain("pi");
+
+        // 模拟不可读权限（0000）
+        writeFileSync(
+          localAuthPath,
+          JSON.stringify({ anthropic: { type: "oauth", access: "ant-token-v3", refresh: "rt", expires: exp2 } }),
+          { mode: 0o600 },
+        );
+        chmodSync(localAuthPath, 0o000);
+        const unreadableView = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
+        expect(unreadableView.providers.find((p) => p.id === "anthropic")?.oauth).toMatchObject({
+          loggedIn: false,
+          source: "shared",
+          missing: true,
+          errorCode: "shared_unreadable",
+        });
+        chmodSync(localAuthPath, 0o600);
+
+        // 恢复可读后自动生效，无需重新导入
+        const recoveredView = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
+        expect(recoveredView.providers.find((p) => p.id === "anthropic")?.oauth).toMatchObject({
+          loggedIn: true,
+          source: "shared",
+          expired: false,
+        });
+        expect((await hob.runtime.models.get()).some((m) => m.provider === "anthropic")).toBe(true);
+        const antAuth3 = await runtime.getAuth(runtime.getModels("anthropic")[0]!);
+        expect(antAuth3?.auth.apiKey).toBe("ant-token-v3");
+      });
+    } finally {
+      hob.close();
+      rmSync(piDir, { recursive: true, force: true });
+      rmSync(loreHome, { recursive: true, force: true });
     }
   });
 });

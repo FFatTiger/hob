@@ -1,7 +1,6 @@
 // 从本机已有的配置导入服务商和 Lore/Kioku 连接：只读来源文件，绝不写回、不改权限和时间戳。
 // Key / Token / 请求头只在内存里传给调用方，任何接口返回值、公开 settings 与日志里都不出现明文。
 import { lstatSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { t } from "../../shared/i18n.ts";
@@ -12,6 +11,7 @@ import type {
   ProviderImportKey,
   ProviderImportNoteCode,
   ProviderModelSetting,
+  ProviderOAuthMode,
   ProviderOAuthStatus,
   ProviderSettings,
   ThinkingLevelMapSetting,
@@ -28,6 +28,8 @@ import {
   readRegularFileBounded,
   validateProviderBaseUrl,
 } from "./oauth-policy.ts";
+import { isValidOAuthCredential, localPiDir, readJsonObjectSafeSync } from "./shared-pi-auth.ts";
+export { isValidOAuthCredential, localPiDir };
 export {
   localKiokuConfigDir,
   readLocalKioku,
@@ -65,28 +67,20 @@ const ENV_VAR_NAME_PREFIX_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
 const AUTH_HEADER_RE =
   /(?:^|[-_])(?:authorization|auth|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key|subscription[-_]?key|auth[-_]?key|token|secret|password|passwd|credential|cookie)(?:$|[-_])/i;
 
-/** 校验一个原始对象是否是合法的 pi OAuth 凭据条目。 */
-export function isValidOAuthCredential(raw: unknown): raw is OAuthCredential {
-  return (
-    isRecord(raw) &&
-    raw.type === "oauth" &&
-    typeof raw.access === "string" &&
-    raw.access.trim() !== "" &&
-    typeof raw.refresh === "string" &&
-    typeof raw.expires === "number" &&
-    Number.isFinite(raw.expires)
-  );
-}
-
 export interface OAuthStatusOptions {
   now?: number;
-  /** 服务端真实刷新能力：仅当内置/受控适配器有 refresh 且凭据具备 refresh token 时为 true。 */
+  /** 服务端真实刷新能力：仅当复制模式下内置/受控适配器有 refresh 且凭据具备 refresh token 时为 true。 */
   canRefresh?: boolean;
+  /** 接入方式：shared = 引用本机 pi auth.json（不复制、不刷新）；copy = 复制在 Hob 独立目录。 */
+  mode?: ProviderOAuthMode;
+  /** 共享引用模式下的本机 auth.json 路径（仅提示展示用，不含明文）。 */
+  sourcePath?: string;
 }
 
 /**
  * 从 OAuth 凭据提取可安全返回给界面的状态（绝不包含 access/refresh 等敏感字段）。
- * 对不可自动刷新的凭据，对齐 pi-ai 的 5 分钟刷新阈值计算最早不可用时间与过期状态。
+ * - 共享引用模式（mode="shared"）：Hob 不主动刷新令牌，但直接透传直到 expires <= now（不提前 5 分钟阻断）。
+ * - 复制模式（mode="copy"）：对不可自动刷新的凭据，对齐 pi-ai 的 5 分钟刷新阈值计算最早不可用时间与过期状态。
  */
 export function oauthStatusFromCredential(
   credential: Pick<OAuthCredential, "expires"> & { refresh?: string },
@@ -95,34 +89,56 @@ export function oauthStatusFromCredential(
   const opts: OAuthStatusOptions =
     typeof nowOrOptions === "number" ? { now: nowOrOptions } : nowOrOptions;
   const now = opts.now ?? Date.now();
+  const mode: ProviderOAuthMode | undefined = opts.mode;
   const expires = credential.expires;
   const hasFiniteExpiry = Number.isFinite(expires) && expires > 0 && expires < MAX_DISPLAY_EXPIRES_MS;
   const expiresAt = hasFiniteExpiry ? new Date(expires).toISOString() : undefined;
-  const hasRefreshToken = typeof credential.refresh === "string" && credential.refresh.trim() !== "";
-  const canRefresh = hasFiniteExpiry && Boolean(opts.canRefresh && hasRefreshToken);
+  const sharedMeta =
+    mode === "shared"
+      ? { source: "shared" as const, ...(opts.sourcePath ? { sourcePath: opts.sourcePath } : {}) }
+      : mode === "copy"
+        ? { source: "copy" as const }
+        : {};
 
   if (!hasFiniteExpiry) {
     return {
       loggedIn: true,
+      ...sharedMeta,
       expired: false,
       canRefresh: false,
     };
   }
+  if (mode === "shared") {
+    const expired = expires <= now;
+    return {
+      loggedIn: true,
+      ...sharedMeta,
+      expiresAt,
+      usableUntil: expiresAt,
+      expired,
+      canRefresh: false,
+      ...(expired ? { errorCode: "shared_expired" as const } : {}),
+    };
+  }
+  const hasRefreshToken = typeof credential.refresh === "string" && credential.refresh.trim() !== "";
+  const canRefresh = hasFiniteExpiry && Boolean(opts.canRefresh && hasRefreshToken);
   if (canRefresh) {
     return {
       loggedIn: true,
+      ...sharedMeta,
       expiresAt,
       usableUntil: expiresAt,
       expired: expires <= now,
       canRefresh: true,
     };
   }
-  // 不可刷新凭据：pi-ai 在剩余 ≤ 5 分钟时即强制触发 refresh 并失败，因此最早不可用时间是 expires - 5 分钟
+  // 复制模式下的不可刷新凭据：pi-ai 在剩余 ≤ 5 分钟时即强制触发 refresh 并失败，因此最早不可用时间是 expires - 5 分钟
   const earliestUnusable = Math.max(0, expires - OAUTH_REFRESH_THRESHOLD_MS);
   const usableUntil = new Date(earliestUnusable).toISOString();
   const expired = now >= earliestUnusable;
   return {
     loggedIn: true,
+    ...sharedMeta,
     expiresAt,
     usableUntil,
     expired,
@@ -459,11 +475,6 @@ function readJsonSafe(path: string): Record<string, unknown> | undefined {
   }
 }
 
-/** 本机原有的引擎目录（启动时记下的原值，没启动过就用默认位置）。 */
-export function localPiDir(env: NodeJS.ProcessEnv = process.env): string {
-  return text(env.HOB_LOCAL_PI_DIR) || join(homedir(), ".pi", "agent");
-}
-
 export interface ImportKey {
   kind: ProviderImportKey;
   /** 字面值或经白名单+逐项同意后解析的环境变量值；命令和未同意环境变量永不返回明文值 */
@@ -648,8 +659,10 @@ export interface ProviderImportCandidate {
   provider?: ProviderSettings;
   /** 要写进 secrets.json 的 Key（命令和未授权环境变量没有） */
   key?: string;
-  /** 要写进引擎 auth.json（0600）的 OAuth 凭据；纯自定义会清空无用 refresh token */
+  /** 复制模式下要写进引擎 auth.json（0600）的 OAuth 凭据；纯自定义会清空无用 refresh token；共享引用模式不携带凭据 */
   oauth?: OAuthCredential;
+  /** 共享引用本机 pi auth.json（不复制凭据到 Hob 数据目录） */
+  sharedOAuth?: boolean;
   /** 要写进 secrets.json 的服务商级请求头（所有请求头默认按秘密存储） */
   secretHeaders?: Record<string, string>;
   /** 要写进 secrets.json 的模型级请求头（按模型 id 分组） */
@@ -673,8 +686,10 @@ export interface ListProviderImportsOptions {
   builtinOAuthIds?: ReadonlySet<string>;
   /** 引擎里标记为 isSubscription=true 的内置 OAuth 服务商 id */
   builtinSubscriptionOAuthIds?: ReadonlySet<string>;
-  /** 显式开放白名单内的订阅 OAuth 服务商（默认空集；google-ai-ultra 与 anthropic 永远阻断） */
+  /** 显式开放白名单内的订阅 OAuth 服务商（仅复制模式使用，默认空集；google-ai-ultra 与 anthropic 复制模式永远阻断） */
   allowedSubscriptionOAuth?: ReadonlySet<string>;
+  /** OAuth 接入模式：shared = 引用本机 pi auth.json（默认，不复制）；copy = 复制到 Hob 独立目录（受 OAuth 准入策略限制） */
+  oauthMode?: ProviderOAuthMode;
   /** 引擎自带的模型数（内置服务商那一项显示用） */
   builtinModelCount?: (id: string) => number;
   /** 已废弃的协议白名单参数（保留可选以兼容旧调用方） */
@@ -691,13 +706,20 @@ export interface ListProviderImportsOptions {
 type OAuthEvaluation =
   | { kind: "invalid"; noteCode: ProviderImportNoteCode; note: string }
   | { kind: "expired-no-refresh"; oauth: ProviderOAuthStatus; noteCode: ProviderImportNoteCode; note: string }
-  | { kind: "valid"; oauth: ProviderOAuthStatus; credential: OAuthCredential; noteCode: ProviderImportNoteCode; note: string };
+  | {
+      kind: "valid";
+      oauth: ProviderOAuthStatus;
+      credential?: OAuthCredential;
+      shared: boolean;
+      noteCode: ProviderImportNoteCode;
+      note: string;
+    };
 
-/** 按真实刷新能力与 5 分钟刷新阈值统一口径校验 pi auth.json 中的 OAuth 凭据。 */
+/** 按接入模式、真实刷新能力与 5 分钟刷新阈值统一口径校验 pi auth.json 中的 OAuth 凭据。 */
 function evaluateOAuthCredential(
   raw: Record<string, unknown>,
   now: number,
-  options: { canRefresh: boolean },
+  options: { canRefresh: boolean; mode: ProviderOAuthMode; sourcePath?: string },
 ): OAuthEvaluation {
   if (!isValidOAuthCredential(raw)) {
     return {
@@ -706,6 +728,30 @@ function evaluateOAuthCredential(
       note: t("OAuth 凭据缺少必要字段，无法导入。"),
     };
   }
+  if (options.mode === "shared") {
+    const oauth = oauthStatusFromCredential(raw, {
+      now,
+      mode: "shared",
+      sourcePath: options.sourcePath,
+    });
+    if (oauth.expired) {
+      return {
+        kind: "valid",
+        oauth,
+        shared: true,
+        noteCode: "oauth_shared_expired",
+        note: t("访问令牌已过期；引用本机 pi 登录（不复制凭据），待本机 pi 刷新后自动生效（无需重新导入）。"),
+      };
+    }
+    return {
+      kind: "valid",
+      oauth,
+      shared: true,
+      noteCode: "oauth_shared",
+      note: t("引用本机 pi 登录（不复制凭据），令牌刷新由本机 pi 统一完成并自动同步。"),
+    };
+  }
+
   const hasFiniteExpiry = Number.isFinite(raw.expires) && raw.expires > 0 && raw.expires < MAX_DISPLAY_EXPIRES_MS;
   const hasRefreshToken = raw.refresh.trim() !== "";
   const effectiveCanRefresh = hasFiniteExpiry && options.canRefresh && hasRefreshToken;
@@ -733,6 +779,7 @@ function evaluateOAuthCredential(
       kind: "valid",
       oauth,
       credential,
+      shared: false,
       noteCode: "oauth_static_copy",
       note: t("凭据将复制到 Hob 独立目录（0600），来源文件只读。"),
     };
@@ -742,6 +789,7 @@ function evaluateOAuthCredential(
       kind: "valid",
       oauth,
       credential,
+      shared: false,
       noteCode: "oauth_custom_no_refresh",
       note: t("凭据将复制到 Hob 独立目录（0600）。该自定义 OAuth 无法在 Hob 内自动刷新，将在到期前 5 分钟失效，届时请先在本机 pi 重新登录后重新导入。"),
     };
@@ -751,6 +799,7 @@ function evaluateOAuthCredential(
       kind: "valid",
       oauth,
       credential,
+      shared: false,
       noteCode: "oauth_expired_rotation",
       note: t("访问令牌已过期，使用时将自动刷新；若刷新失败请先在本机 pi 重新登录后重新导入。凭据将复制到 Hob 独立目录（0600），与本机 pi 同时使用同一登录时一方刷新可能导致另一方失效。"),
     };
@@ -759,6 +808,7 @@ function evaluateOAuthCredential(
     kind: "valid",
     oauth,
     credential,
+    shared: false,
     noteCode: "oauth_rotation",
     note: t("凭据将复制到 Hob 独立目录（0600）。与本机 pi 同时使用同一登录时，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。"),
   };
@@ -875,9 +925,11 @@ function customCandidate(
   addUnique(allAllowedEnvVars, modelKey.allowedEnvVars);
 
   const baseUsable = SLUG.test(id) && hasApi && baseUrl !== "" && !baseUrlError && !hasCrossOriginModelUrl && models.length > 0;
+  const oauthMode: ProviderOAuthMode = options.oauthMode === "copy" ? "copy" : "shared";
   let key: ImportKey = modelKey;
   let oauthStatus: ProviderOAuthStatus | undefined;
   let oauthCredential: OAuthCredential | undefined;
+  let sharedOAuth = false;
   let authBlockNote: string | undefined;
   let authBlockCode: ProviderImportNoteCode | undefined;
 
@@ -887,6 +939,7 @@ function customCandidate(
     if (credentialType === "oauth") {
       const admission = checkOAuthAdmission(normalizedId, {
         kind: "custom",
+        mode: oauthMode,
         allowedSubscriptionOAuth: options.allowedSubscriptionOAuth,
         env: options.env,
       });
@@ -898,11 +951,15 @@ function customCandidate(
             : "oauth_subscription_disabled";
         authBlockNote =
           admission.reason === "blocked-subscription"
-            ? t("依据服务商合规与客户端授权边界，已禁止导入「{id}」的 OAuth 凭据。", { id })
-            : t("订阅类 OAuth「{id}」默认关闭，当前不允许导入。", { id });
+            ? t("依据服务商合规与客户端授权边界，已禁止复制导入「{id}」的 OAuth 凭据。", { id })
+            : t("订阅类 OAuth「{id}」默认关闭复制导入。", { id });
       } else {
-        // 纯自定义服务商在 Hob 内没有刷新端点，canRefresh 必须为 false
-        const evaluated = evaluateOAuthCredential(authRaw, options.now?.() ?? Date.now(), { canRefresh: false });
+        // 纯自定义服务商在 Hob 内没有刷新端点，canRefresh 必须为 false；共享模式直接引用本机 pi auth.json
+        const evaluated = evaluateOAuthCredential(authRaw, options.now?.() ?? Date.now(), {
+          canRefresh: false,
+          mode: oauthMode,
+          sourcePath: join(options.source, "auth.json"),
+        });
         if (evaluated.kind === "invalid") {
           key = { kind: "none" };
           authBlockCode = evaluated.noteCode;
@@ -916,6 +973,7 @@ function customCandidate(
           key = { kind: "oauth", noteCode: evaluated.noteCode, note: evaluated.note };
           oauthStatus = evaluated.oauth;
           oauthCredential = evaluated.credential;
+          sharedOAuth = evaluated.shared;
         }
       }
     } else if (credentialType === "api_key") {
@@ -974,6 +1032,7 @@ function customCandidate(
     ...(allEnvVars.length ? { envVars: allEnvVars } : {}),
     ...(allAllowedEnvVars.length ? { allowedEnvVars: allAllowedEnvVars } : {}),
     ...(oauthStatus ? { oauth: oauthStatus } : {}),
+    ...(key.kind === "oauth" ? { oauthMode } : {}),
     exists: options.existing.has(id),
     selectable: usable,
     ...(noteCode ? { noteCode } : {}),
@@ -988,12 +1047,14 @@ function customCandidate(
     baseUrl,
     models,
     ...(extra ? { extra } : {}),
+    ...(sharedOAuth ? { authSource: "local-pi" as const } : {}),
   };
   return {
     item,
     provider,
     ...(key.value ? { key: key.value } : {}),
     ...(oauthCredential ? { oauth: oauthCredential } : {}),
+    ...(sharedOAuth ? { sharedOAuth: true } : {}),
     ...(secretHeaders ? { secretHeaders } : {}),
     ...(Object.keys(secretModelHeaders).length ? { secretModelHeaders } : {}),
     ...(Object.keys(thinking).length ? { thinking } : {}),
@@ -1008,9 +1069,11 @@ function builtinCandidate(
   if (!options.builtinIds.has(id) || !isRecord(raw)) return undefined;
   const models = options.builtinModelCount?.(id) ?? 0;
   const credentialType = text(raw.type);
+  const oauthMode: ProviderOAuthMode = options.oauthMode === "copy" ? "copy" : "shared";
   if (credentialType === "oauth") {
     const admission = checkOAuthAdmission(id, {
       kind: "builtin",
+      mode: oauthMode,
       isSubscriptionBuiltin: options.builtinSubscriptionOAuthIds?.has(id),
       allowedSubscriptionOAuth: options.allowedSubscriptionOAuth,
       env: options.env,
@@ -1022,14 +1085,15 @@ function builtinCandidate(
           : "oauth_subscription_disabled";
       const note =
         admission.reason === "blocked-subscription"
-          ? t("依据服务商合规与客户端授权边界，已禁止导入和使用「{id}」的订阅 OAuth 凭据。", { id })
-          : t("订阅类 OAuth「{id}」默认关闭（尚未纳入白名单），暂不可导入。", { id });
+          ? t("依据服务商合规与客户端授权边界，复制模式禁止导入「{id}」的订阅 OAuth 凭据；请改用「引用本机 pi 登录（不复制）」。", { id })
+          : t("订阅类 OAuth「{id}」在复制模式下默认关闭（尚未纳入白名单）；请改用「引用本机 pi 登录（不复制）」。", { id });
       return {
         item: {
           id,
           kind: "builtin",
           models,
           key: "oauth",
+          oauthMode,
           exists: options.existing.has(id),
           selectable: false,
           noteCode,
@@ -1051,7 +1115,11 @@ function builtinCandidate(
         },
       };
     }
-    const evaluated = evaluateOAuthCredential(raw, options.now?.() ?? Date.now(), { canRefresh: true });
+    const evaluated = evaluateOAuthCredential(raw, options.now?.() ?? Date.now(), {
+      canRefresh: oauthMode === "copy",
+      mode: oauthMode,
+      sourcePath: join(options.source, "auth.json"),
+    });
     if (evaluated.kind === "invalid") {
       return {
         item: {
@@ -1073,6 +1141,7 @@ function builtinCandidate(
           kind: "builtin",
           models,
           key: "oauth",
+          oauthMode,
           oauth: evaluated.oauth,
           exists: options.existing.has(id),
           selectable: false,
@@ -1087,14 +1156,20 @@ function builtinCandidate(
         kind: "builtin",
         models,
         key: "oauth",
+        oauthMode,
         oauth: evaluated.oauth,
         exists: options.existing.has(id),
         selectable: true,
         noteCode: evaluated.noteCode,
         note: evaluated.note,
       },
-      provider: { kind: "builtin", id },
-      oauth: evaluated.credential,
+      provider: {
+        kind: "builtin",
+        id,
+        ...(evaluated.shared ? { authSource: "local-pi" as const } : {}),
+      },
+      ...(evaluated.credential ? { oauth: evaluated.credential } : {}),
+      ...(evaluated.shared ? { sharedOAuth: true } : {}),
     };
   }
   if (credentialType !== "api_key") {
@@ -1150,7 +1225,9 @@ export function listProviderImports(options: ListProviderImportsOptions): Provid
   }
 
   const modelsFile = readJsonSafe(join(options.source, "models.json"));
-  const authFile = readJsonSafe(join(options.source, "auth.json"));
+  const authFile = readJsonObjectSafeSync(join(options.source, "auth.json"), {
+    forbiddenDir: options.forbiddenDir,
+  });
   const out: ProviderImportCandidate[] = [];
   const seen = new Set<string>();
   const push = (candidate: ProviderImportCandidate | undefined) => {

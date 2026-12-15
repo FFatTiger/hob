@@ -306,11 +306,35 @@ describe("设置页导入列表：key:none 与非 OpenAI 协议标注", () => {
       cls: "badline",
       text: "需要重新登录",
     });
+    expect(
+      providerStatusBadge({ keyConfigured: false, oauth: { loggedIn: true, source: "shared", expired: false } }),
+    ).toEqual({
+      cls: "provider-status-ok",
+      text: "引用本机登录",
+    });
+    expect(
+      providerStatusBadge({ keyConfigured: false, oauth: { loggedIn: false, source: "shared", missing: true, expired: true } }),
+    ).toEqual({
+      cls: "badline",
+      text: "本机未登录",
+    });
 
     setLocale("en");
     expect(importKeyLabel("none")).toBe("No key (key:none)");
     expect(importKeyLabel("env")).toBe("Env var reference");
     expect(importKeyLabel("oauth")).toBe("OAuth sign-in");
+    expect(
+      providerStatusBadge({ keyConfigured: false, oauth: { loggedIn: true, source: "shared", expired: false } }),
+    ).toEqual({
+      cls: "provider-status-ok",
+      text: "Local pi login",
+    });
+    expect(
+      providerStatusBadge({ keyConfigured: false, oauth: { loggedIn: false, source: "shared", missing: true, expired: true } }),
+    ).toEqual({
+      cls: "badline",
+      text: "Not signed in locally",
+    });
     expect(
       localizedImportNote({ id: "google-ai-ultra", noteCode: "oauth_blocked_subscription", note: "中文回退" }),
     ).toContain("blocked");
@@ -669,5 +693,168 @@ describe("设置页导入列表：key:none 与非 OpenAI 协议标注", () => {
     expect(enDom.container.textContent).toContain("Host environment variables are not read by default");
     expect(enDom.container.textContent).not.toContain("中文原文不应在英文界面出现");
     await enDom.unmount();
+  });
+
+  it("共享引用本机 pi 登录（不复制）：导入弹窗提供切换与状态展示，详情页展示来源文件及缺失提示（中/英）", async () => {
+    const expiresAt = "2027-08-01T10:00:00.000Z";
+    const sourcePath = "/home/user/.pi/agent/auth.json";
+    const sharedImportView: ProviderImportView = {
+      source: "/home/user/.pi/agent",
+      items: [
+        {
+          id: "google-ai-ultra",
+          kind: "builtin",
+          models: 4,
+          key: "oauth",
+          oauthMode: "shared",
+          oauth: {
+            loggedIn: true,
+            source: "shared",
+            sourcePath,
+            expired: false,
+            canRefresh: false,
+            expiresAt,
+          },
+          exists: false,
+          selectable: true,
+          noteCode: "oauth_shared",
+          note: "引用本机 pi 登录（不复制凭据），令牌刷新由本机 pi 统一完成并自动同步。",
+        },
+        {
+          id: "anthropic",
+          kind: "builtin",
+          models: 6,
+          key: "oauth",
+          oauthMode: "shared",
+          oauth: {
+            loggedIn: true,
+            source: "shared",
+            sourcePath,
+            expired: false,
+            canRefresh: false,
+            expiresAt,
+          },
+          exists: false,
+          selectable: true,
+          noteCode: "oauth_shared",
+        },
+      ],
+    };
+    storeMocks.loadProviderImports.mockResolvedValue({ ok: true, view: sharedImportView });
+
+    // 1. 中文导入界面：默认选中「引用本机 pi 登录（不复制凭据）」，展示服务商、已登录与过期时间
+    const zhDom = await installFakeDom();
+    await zhDom.render(createElement(ImportProviders, { onSaved: () => {} }));
+    const picker = zhDom.container.findAll((el) => el.getAttribute("data-import-oauth-mode-picker") === "shared")[0];
+    expect(picker?.textContent).toContain("引用本机 pi 登录（不复制凭据）");
+    expect(picker?.textContent).toContain("复制到 Hob 独立目录");
+    expect(zhDom.container.textContent).toContain("google-ai-ultra");
+    expect(zhDom.container.textContent).toContain("anthropic");
+    expect(zhDom.container.findAll((el) => el.getAttribute("data-import-oauth-mode") === "shared").length).toBe(2);
+    expect(zhDom.container.findAll((el) => el.getAttribute("data-import-oauth-status") === "logged-in").length).toBe(2);
+    await zhDom.unmount();
+
+    // 2. 英文导入界面：明确英文文案「Reference local pi login (no copy)」
+    setLocale("en");
+    const enDom = await installFakeDom();
+    await enDom.render(createElement(ImportProviders, { onSaved: () => {} }));
+    expect(enDom.container.textContent).toContain("Reference local pi login (no copy)");
+    expect(enDom.container.textContent).toContain("Reference local pi (no copy)");
+    expect(enDom.container.textContent).toContain("Signed in");
+    await enDom.unmount();
+
+    // 3. 服务商详情页：已登录共享引用 + 缺失本机 auth.json 提示（中/英）
+    const makeSharedView = (missing: boolean): ProvidersView => ({
+      providers: [
+        {
+          kind: "builtin",
+          id: "google-ai-ultra",
+          authSource: "local-pi",
+          keyConfigured: false,
+          oauth: missing
+            ? {
+                loggedIn: false,
+                source: "shared",
+                sourcePath,
+                missing: true,
+                expired: true,
+                canRefresh: false,
+                errorCode: "shared_missing",
+                error: "未找到本机 pi 的 auth.json，请先在本机 pi 登录。",
+              }
+            : {
+                loggedIn: true,
+                source: "shared",
+                sourcePath,
+                expired: false,
+                canRefresh: false,
+                expiresAt,
+              },
+        },
+      ],
+      builtin: [{ id: "google-ai-ultra", name: "Google AI Ultra", supportsApiKey: false, supportsOAuth: true }],
+      settings: {
+        revision: 1,
+        settings: {
+          models: {
+            roster: [],
+            conversation: { ref: "", thinking: "off" },
+            work: { ref: "", thinking: "off" },
+          },
+          providers: [],
+        },
+      } as unknown as ProvidersView["settings"],
+      models: { "google-ai-ultra": [] },
+    });
+
+    setLocale("zh-CN");
+    const okDetail = await installFakeDom();
+    await okDetail.render(
+      createElement(ProviderDetail, {
+        id: "google-ai-ultra",
+        view: makeSharedView(false),
+        onView: () => {},
+        onSaved: () => {},
+        onThinking: () => {},
+        onConnection: () => {},
+      }),
+    );
+    expect(okDetail.container.findAll((el) => el.getAttribute("data-provider-oauth-status") === "logged-in")[0]?.textContent).toContain("引用本机 pi 登录（不复制凭据）");
+    expect(okDetail.container.findAll((el) => el.getAttribute("data-provider-oauth-expires") === expiresAt)[0]?.textContent).toContain("过期时间");
+    expect(okDetail.container.findAll((el) => el.getAttribute("data-provider-oauth-source-path") === sourcePath)[0]?.textContent).toContain(sourcePath);
+    await okDetail.unmount();
+
+    const missingDetail = await installFakeDom();
+    await missingDetail.render(
+      createElement(ProviderDetail, {
+        id: "google-ai-ultra",
+        view: makeSharedView(true),
+        onView: () => {},
+        onSaved: () => {},
+        onThinking: () => {},
+        onConnection: () => {},
+      }),
+    );
+    const missingStatus = missingDetail.container.findAll((el) => el.getAttribute("data-provider-oauth-status") === "missing")[0];
+    expect(missingStatus?.textContent).toContain("本机 pi");
+    expect(missingDetail.container.textContent).toContain("本机未登录");
+    await missingDetail.unmount();
+
+    setLocale("en");
+    const missingEnDetail = await installFakeDom();
+    await missingEnDetail.render(
+      createElement(ProviderDetail, {
+        id: "google-ai-ultra",
+        view: makeSharedView(true),
+        onView: () => {},
+        onSaved: () => {},
+        onThinking: () => {},
+        onConnection: () => {},
+      }),
+    );
+    const missingEnStatus = missingEnDetail.container.findAll((el) => el.getAttribute("data-provider-oauth-status") === "missing")[0];
+    expect(missingEnStatus?.textContent).toContain("local pi");
+    expect(missingEnDetail.container.textContent).toContain("Not signed in locally");
+    await missingEnDetail.unmount();
   });
 });

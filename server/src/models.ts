@@ -101,6 +101,7 @@ function infoOf(model: Model<any>, settings: ModelSettings): ModelInfo {
 export class ModelCatalog {
   private list: ModelInfo[] = [];
   private loadedAt = 0;
+  private lastSharedAuthFingerprint?: string;
   private loading?: Promise<void>;
 
   constructor(
@@ -113,6 +114,7 @@ export class ModelCatalog {
   reset(): void {
     this.list = [];
     this.loadedAt = 0;
+    this.lastSharedAuthFingerprint = undefined;
   }
 
   find(ref: string): ModelInfo | undefined {
@@ -120,6 +122,11 @@ export class ModelCatalog {
   }
 
   async get(maxAgeMs = 30_000): Promise<ModelInfo[]> {
+    const authFp = this.pi.sharedAuthFingerprint();
+    if (this.lastSharedAuthFingerprint !== undefined && authFp !== this.lastSharedAuthFingerprint) {
+      this.list = [];
+      this.loadedAt = 0;
+    }
     if (this.list.length && Date.now() - this.loadedAt < maxAgeMs) return this.list;
     this.loading ??= this.load().finally(() => {
       this.loading = undefined;
@@ -129,10 +136,12 @@ export class ModelCatalog {
   }
 
   private async load(): Promise<void> {
+    const authFp = this.pi.sharedAuthFingerprint();
     const runtime = await this.pi.runtime();
     const models = await runtime.getAvailableOfType("chat");
     this.list = models.map((model) => infoOf(model, this.settings())).sort((a, b) => a.ref.localeCompare(b.ref));
     this.loadedAt = Date.now();
+    this.lastSharedAuthFingerprint = authFp;
   }
 }
 

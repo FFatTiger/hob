@@ -539,10 +539,18 @@ export interface ProviderModelSetting {
   extra?: Record<string, unknown>;
 }
 
-/** 设置 → 服务商：引擎自带的服务商，只填 Key。 */
+/** OAuth 凭据接入方式：shared = 引用本机 pi auth.json（默认，不复制凭据）；copy = 复制到 Hob 独立目录（受 OAuth 准入策略限制）。 */
+export type ProviderOAuthMode = "shared" | "copy";
+
+/** 服务商凭据引用来源（仅存来源标记，绝不存密钥或本地路径）。 */
+export type ProviderAuthSource = "local-pi";
+
+/** 设置 → 服务商：引擎自带的服务商，只填 Key（或引用本机 pi OAuth）。 */
 export interface BuiltinProviderSettings {
   kind: "builtin";
   id: string; // 引擎里的服务商 id，如 anthropic
+  /** 引用本机 pi auth.json（HOB_LOCAL_PI_DIR/auth.json）同 id 凭据，不复制到 Hob 数据目录 */
+  authSource?: ProviderAuthSource;
 }
 
 /** 设置 → 服务商：兼容接口（地址 + 协议 + Key + 模型列表）。 */
@@ -555,6 +563,8 @@ export interface CustomProviderSettings {
   models: ProviderModelSetting[];
   /** 服务商级字段（compat、headers、authHeader 等）原样透传给引擎，界面不编辑 */
   extra?: Record<string, unknown>;
+  /** 引用本机 pi auth.json（HOB_LOCAL_PI_DIR/auth.json）同 id 凭据，不复制到 Hob 数据目录 */
+  authSource?: ProviderAuthSource;
 }
 
 export type ProviderSettings = BuiltinProviderSettings | CustomProviderSettings;
@@ -564,24 +574,34 @@ export type ProviderOAuthErrorCode =
   | "refresh_failed"
   | "expired_no_refresh"
   | "expiring_soon_no_refresh"
-  | "blocked_provider";
+  | "blocked_provider"
+  | "shared_missing"
+  | "shared_unreadable"
+  | "shared_unsafe"
+  | "shared_expired";
 
-/** 服务商的 OAuth 凭据状态（不含令牌明文，只展示登录状态与过期时间）。 */
+/** 服务商的 OAuth 凭据状态（不含令牌明文，只展示登录状态、来源与过期时间）。 */
 export interface ProviderOAuthStatus {
   loggedIn: boolean;
+  /** 凭据来源：shared = 引用本机 pi auth.json（不复制）；copy = 复制在 Hob 独立目录 */
+  source?: ProviderOAuthMode;
+  /** 引用模式下的本机 auth.json 路径（仅界面提示展示用，不写入 settings.json，不含令牌明文） */
+  sourcePath?: string;
+  /** 引用模式下本机 auth.json 缺失该服务商条目、文件不存在或不可安全读取 */
+  missing?: boolean;
   /** 过期时间（ISO 8601）；无固定过期时间时省略 */
   expiresAt?: Iso;
   /** 最早不可用时间（ISO 8601）：不可自动刷新凭据对齐 SDK 5 分钟刷新阈值 */
   usableUntil?: Iso;
   /** 当前是否已过期 / 进入不可刷新失效窗口 */
   expired: boolean;
-  /** 服务端判定的真实自动刷新能力（纯自定义或无 refresh token 为 false） */
+  /** 服务端判定的真实自动刷新能力（共享引用模式与纯自定义或无 refresh token 为 false） */
   canRefresh?: boolean;
-  /** 最近一次自动刷新失败（需要重新登录并重新导入） */
+  /** 最近一次自动刷新失败（或共享模式下过期等待本机 pi 刷新） */
   refreshFailed?: boolean;
   /** 结构化错误码（不含令牌明文） */
   errorCode?: ProviderOAuthErrorCode;
-  /** 最近一次刷新失败的提示（不含令牌明文） */
+  /** 最近一次刷新失败或缺失的提示（不含令牌明文） */
   error?: string;
 }
 
@@ -684,6 +704,8 @@ export type ProviderImportNoteCode =
   | "oauth_invalid"
   | "oauth_expired_no_refresh"
   | "oauth_custom_no_refresh"
+  | "oauth_shared"
+  | "oauth_shared_expired"
   | "oauth_rotation"
   | "oauth_expired_rotation"
   | "oauth_static_copy"
@@ -713,6 +735,8 @@ export interface ProviderImportItem {
   allowedEnvVars?: string[];
   /** OAuth 条目的登录状态与过期时间（不含令牌明文） */
   oauth?: ProviderOAuthStatus;
+  /** OAuth 条目当前预览使用的接入模式 */
+  oauthMode?: ProviderOAuthMode;
   exists: boolean; // 已经配置过，导入会覆盖
   selectable: boolean; // 不可选时 note 写原因
   noteCode?: ProviderImportNoteCode;

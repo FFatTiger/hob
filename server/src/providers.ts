@@ -16,6 +16,8 @@ import type {
   ProviderImportResultItem,
   ProviderImportView,
   ProviderModelSetting,
+  ProviderOAuthErrorCode,
+  ProviderOAuthMode,
   ProviderOAuthStatus,
   ProviderSettings,
   ProviderView,
@@ -23,6 +25,7 @@ import type {
   RosterEntry,
   ThinkingLevelMapSetting,
 } from "../../shared/types.ts";
+import { t } from "../../shared/i18n.ts";
 import {
   listProviderImports,
   localPiDir,
@@ -48,6 +51,7 @@ import {
   validateProviderBaseUrl,
 } from "./oauth-policy.ts";
 import type { PiHost } from "./pi.ts";
+import type { SharedPiAuthSnapshot } from "./shared-pi-auth.ts";
 import type { ProviderPluginManager } from "./provider-plugins.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import type { SettingsStore } from "./settings.ts";
@@ -392,7 +396,10 @@ export function checkProvider(id: string, raw: unknown): ProviderSettings {
   const slug = trim(id).toLowerCase();
   if (!SLUG.test(slug)) throw new Error("服务商标识无效：只能包含小写字母、数字、点和短横线，如 my-proxy。");
   const input = (raw ?? {}) as Record<string, unknown>;
-  if (input.kind === "builtin") return { kind: "builtin", id: slug };
+  const authSource = input.authSource === "local-pi" ? ("local-pi" as const) : undefined;
+  if (input.kind === "builtin") {
+    return { kind: "builtin", id: slug, ...(authSource ? { authSource } : {}) };
+  }
   if (input.kind !== "custom") throw new Error("服务商类型无效：可选值为内置服务商或兼容接口。");
   const name = trim(input.name);
   if (!name) throw new Error("请填写兼容接口名称，如「我的代理」。");
@@ -423,6 +430,7 @@ export function checkProvider(id: string, raw: unknown): ProviderSettings {
     baseUrl: checkedUrl.baseUrl,
     models: checkModelList(input.models, checkedUrl.origin),
     ...(extra ? { extra } : {}),
+    ...(authSource ? { authSource } : {}),
   };
   return custom;
 }
@@ -437,6 +445,7 @@ function toPublicProviderView(
     return {
       kind: "builtin",
       id: provider.id,
+      ...(provider.authSource ? { authSource: provider.authSource } : {}),
       keyConfigured,
       ...(oauth ? { oauth } : {}),
     };
@@ -462,6 +471,7 @@ function toPublicProviderView(
     baseUrl: provider.baseUrl,
     models: safeModels,
     ...(safeExtra ? { extra: safeExtra } : {}),
+    ...(provider.authSource ? { authSource: provider.authSource } : {}),
     keyConfigured,
     ...(oauth ? { oauth } : {}),
   };
@@ -561,17 +571,71 @@ export interface ProviderServiceOptions {
 export interface ImportFromLocalOptions {
   /** 用户逐项明确同意读取的白名单环境变量（按服务商 id 分组） */
   allowEnv?: Record<string, readonly string[]>;
+  /** OAuth 接入方式：shared = 引用本机 pi auth.json（默认，不复制）；copy = 复制到 Hob 独立目录（受准入策略限制） */
+  oauthMode?: ProviderOAuthMode;
   /** 仅供测试注入隔离的 env */
   env?: NodeJS.ProcessEnv;
 }
 
+/** 构造共享引用模式下本机 pi auth.json 缺失/不可读/不安全时的状态对象（绝不含敏感明文）。 */
+function sharedOAuthUnavailableStatus(providerId: string, snapshot: SharedPiAuthSnapshot): ProviderOAuthStatus {
+  let errorCode: ProviderOAuthErrorCode = "shared_missing";
+  let error: string;
+  if (snapshot.status === "missing") {
+    errorCode = "shared_missing";
+    error = t("未找到本机 pi 的 auth.json，请先在本机 pi 登录。");
+  } else if (snapshot.status === "unreadable") {
+    errorCode = "shared_unreadable";
+    error = t("无法读取本机 pi 的 auth.json（权限不足），请检查文件权限或先在本机 pi 重新登录。");
+  } else if (snapshot.status === "unsafe") {
+    errorCode = "shared_unsafe";
+    error = t("本机 pi 的 auth.json 未通过安全校验（符号链接、非普通文件或权限不安全），已拒绝读取。");
+  } else if (snapshot.status === "corrupt") {
+    errorCode = "shared_unreadable";
+    error = t("本机 pi 的 auth.json 格式损坏或无法解析，请先在本机 pi 重新登录。");
+  } else {
+    errorCode = "shared_missing";
+    error = t("本机 pi 的 auth.json 中未找到「{id}」的登录凭据，请先在本机 pi 登录。", { id: providerId });
+  }
+  return {
+    loggedIn: false,
+    source: "shared",
+    sourcePath: snapshot.path,
+    missing: true,
+    expired: true,
+    canRefresh: false,
+    errorCode,
+    error,
+  };
+}
+
+/** 共享引用模式连接测试 / 模型拉取前校验本机 pi auth.json 可用性，失败抛出清晰提示。 */
+function sharedOAuthMissingError(providerId: string, snapshot: SharedPiAuthSnapshot): string {
+  if (snapshot.status === "missing") {
+    return `未找到本机 pi 的 auth.json，请先在本机 pi 登录「${providerId}」后重试。`;
+  }
+  if (snapshot.status === "unreadable") {
+    return "无法读取本机 pi 的 auth.json（权限不足），请检查文件权限或先在本机 pi 重新登录。";
+  }
+  if (snapshot.status === "unsafe") {
+    return "本机 pi 的 auth.json 未通过安全校验（符号链接、非普通文件或权限不安全），已拒绝读取。";
+  }
+  if (snapshot.status === "corrupt") {
+    return "本机 pi 的 auth.json 格式损坏或无法解析，请先在本机 pi 重新登录。";
+  }
+  return `本机 pi 的 auth.json 中未找到「${providerId}」的登录凭据，请先在本机 pi 登录后重试。`;
+}
+
 /**
- * 服务商的读写与引擎接线：设置里只存公开白名单字段，Key 与全部请求头存 secrets.json，OAuth 存 engine/auth.json；
+ * 服务商的读写与引擎接线：设置里只存公开白名单字段，Key 与全部请求头存 secrets.json，
+ * OAuth 默认引用本机 pi auth.json（只读不复制），复制模式受 oauth-policy 约束写入 engine/auth.json；
  * 每次变动串行套进引擎，并让模型名单缓存失效。
  */
 export class ProviderService {
   /** 已经套进引擎的服务商（删掉或切换类型时先注销旧注册）。 */
   private applied = new Map<string, ProviderSettings["kind"]>();
+  /** 上一次登记为共享引用本机 pi auth.json 的服务商集合。 */
+  private appliedShared = new Set<string>();
   /** 上次写给引擎的 modelOverrides（内置服务商的思考档），没变就不重写、不刷新引擎配置。 */
   private appliedOverrides?: string;
   /** 最近一次 OAuth 自动刷新失败的提示（按服务商 id，不含令牌明文；仅在刷新成功、换凭据或删除后清除）。 */
@@ -657,11 +721,16 @@ export class ProviderService {
   }
 
   /** 判定某个内置服务商的 OAuth 是否获得准入。 */
-  private isBuiltinOAuthAdmitted(runtime: ModelRuntime, providerId: string): boolean {
+  private isBuiltinOAuthAdmitted(
+    runtime: ModelRuntime,
+    providerId: string,
+    mode: ProviderOAuthMode = "copy",
+  ): boolean {
     const runtimeProvider = runtime.getProvider(providerId);
     if (!runtimeProvider?.auth.oauth) return false;
     return checkOAuthAdmission(providerId, {
       kind: "builtin",
+      mode,
       isSubscriptionBuiltin: runtimeProvider.auth.oauth.isSubscription === true,
       allowedSubscriptionOAuth: this.options.pi.allowedSubscriptionOAuth,
     }).allowed;
@@ -669,8 +738,12 @@ export class ProviderService {
 
   private async views(runtime: ModelRuntime): Promise<ProviderView[]> {
     const secrets = readSecrets(this.options.home);
+    const providers = this.settings.settings.providers;
+    const hasShared = providers.some((p) => p.authSource === "local-pi");
+    const sharedSnapshot = hasShared ? await this.options.pi.readSharedAuthSnapshot() : undefined;
+
     return Promise.all(
-      this.settings.settings.providers.map(async (provider) => {
+      providers.map(async (provider) => {
         const binding = parseCredentialBinding(secrets[providerBindingSecretName(provider.id)]);
         const bindingOk = bindingMatchesProvider(binding, provider);
         const keyConfigured = bindingOk && Boolean(secrets[providerKeyName(provider.id)]?.trim());
@@ -680,6 +753,37 @@ export class ProviderService {
         if (!bindingOk) {
           return toPublicProviderView(provider, false);
         }
+        if (provider.authSource === "local-pi") {
+          const admission = checkOAuthAdmission(provider.id, {
+            kind: provider.kind,
+            mode: "shared",
+            isSubscriptionBuiltin:
+              provider.kind === "builtin" && runtime.getProvider(provider.id)?.auth.oauth?.isSubscription === true,
+            allowedSubscriptionOAuth: this.options.pi.allowedSubscriptionOAuth,
+          });
+          if (!admission.allowed || !sharedSnapshot) {
+            return toPublicProviderView(provider, false);
+          }
+          const readable = sharedSnapshot.status === "ok" || sharedSnapshot.status === "stale-fallback";
+          const shared = readable ? sharedSnapshot.credentials[provider.id] : undefined;
+          if (!shared) {
+            return toPublicProviderView(provider, false, sharedOAuthUnavailableStatus(provider.id, sharedSnapshot));
+          }
+          const status = oauthStatusFromCredential(shared, {
+            mode: "shared",
+            sourcePath: sharedSnapshot.path,
+          });
+          if (!status.expired) this.oauthRefreshErrors.delete(provider.id);
+          const refreshError = this.oauthRefreshErrors.get(provider.id);
+          const oauth: ProviderOAuthStatus = {
+            ...status,
+            ...(refreshError
+              ? { refreshFailed: true, errorCode: "shared_expired" as const, error: refreshError }
+              : {}),
+          };
+          return toPublicProviderView(provider, false, oauth);
+        }
+
         let stored: Credential | undefined;
         try {
           stored = await this.options.pi.readStoredCredential(provider.id);
@@ -689,9 +793,10 @@ export class ProviderService {
         if (stored?.type !== "oauth") {
           return toPublicProviderView(provider, false);
         }
-        // 二次核验准入边界（防止恢复或手工篡改 auth.json 绕过）
+        // 复制模式二次核验准入边界（防止恢复或手工篡改 auth.json 绕过）
         const admission = checkOAuthAdmission(provider.id, {
           kind: provider.kind,
+          mode: "copy",
           isSubscriptionBuiltin:
             provider.kind === "builtin" && runtime.getProvider(provider.id)?.auth.oauth?.isSubscription === true,
           allowedSubscriptionOAuth: this.options.pi.allowedSubscriptionOAuth,
@@ -702,7 +807,7 @@ export class ProviderService {
         // 真实刷新能力：纯自定义永远为 false；内置仅当 SDK 声明 oauth 适配器且具备 refresh token 时为 true
         const canRefresh =
           provider.kind === "builtin" && Boolean(runtime.getProvider(provider.id)?.auth.oauth);
-        const status = oauthStatusFromCredential(stored, { canRefresh });
+        const status = oauthStatusFromCredential(stored, { canRefresh, mode: "copy" });
         // 失败记录绝不在查询状态时自动清除；只在刷新成功、换凭据或删除后清除
         const refreshError = this.oauthRefreshErrors.get(provider.id);
         const oauth: ProviderOAuthStatus = {
@@ -792,7 +897,7 @@ export class ProviderService {
     const builtin = [...builtinMap.values()]
       .map((provider) => {
         const supportsApiKey = Boolean(provider.auth.apiKey);
-        const supportsOAuth = this.isBuiltinOAuthAdmitted(runtime, provider.id);
+        const supportsOAuth = this.isBuiltinOAuthAdmitted(runtime, provider.id, "shared");
         return {
           id: provider.id,
           name: provider.name,
@@ -800,7 +905,6 @@ export class ProviderService {
           supportsOAuth,
         };
       })
-      // 既不支持 API Key 且 OAuth 被阻断/未开放的内置项（如 google-ai-ultra）不作为可添加项列出
       .filter((entry) => entry.supportsApiKey || entry.supportsOAuth || configuredIds.has(entry.id))
       .sort((a, b) => a.name.localeCompare(b.name));
     const models: Record<string, ModelThinkingView[]> = {};
@@ -849,7 +953,40 @@ export class ProviderService {
     const secrets = readSecrets(this.options.home);
     const builtinMap = this.builtinCatalogMap(runtime);
     const pluginIds = this.pluginIds();
-    const customOAuthRefreshIds: string[] = [];
+    const oauthRefreshIds = new Set<string>();
+
+    // 1.5 先同步共享引用本机 pi auth.json 的服务商清单到引擎凭据存储
+    const nextShared = new Set<string>();
+    for (const provider of providers) {
+      const idLower = provider.id.toLowerCase();
+      if (pluginIds.has(idLower)) continue;
+      if (provider.authSource !== "local-pi") continue;
+      if (
+        provider.kind === "custom" &&
+        (builtinMap.has(provider.id) || STATIC_SDK_BUILTIN_IDS.has(idLower) || BLOCKED_SUBSCRIPTION_OAUTH_PROVIDERS.has(idLower))
+      ) {
+        continue;
+      }
+      const binding = parseCredentialBinding(secrets[providerBindingSecretName(provider.id)]);
+      const bindingOk = bindingMatchesProvider(binding, provider);
+      const rawKey = bindingOk ? (secrets[providerKeyName(provider.id)]?.trim() ?? "") : "";
+      const key = isCommandConfigString(rawKey) ? "" : rawKey;
+      if (key || !bindingOk) continue;
+      const admission = checkOAuthAdmission(provider.id, {
+        kind: provider.kind,
+        mode: "shared",
+        isSubscriptionBuiltin:
+          provider.kind === "builtin" && runtime.getProvider(provider.id)?.auth.oauth?.isSubscription === true,
+        allowedSubscriptionOAuth: this.options.pi.allowedSubscriptionOAuth,
+      });
+      if (admission.allowed) nextShared.add(provider.id);
+    }
+    this.options.pi.setSharedAuthProviders(nextShared);
+    for (const id of nextShared) oauthRefreshIds.add(id);
+    for (const id of this.appliedShared) {
+      if (!nextShared.has(id)) oauthRefreshIds.add(id);
+    }
+    this.appliedShared = nextShared;
 
     // 2. 应用当前全部服务商
     for (const provider of providers) {
@@ -888,8 +1025,9 @@ export class ProviderService {
         runtime.unregisterProvider(provider.id);
       }
 
+      const isSharedOAuth = nextShared.has(provider.id);
       let stored: Credential | undefined;
-      if (!key && bindingOk) {
+      if (!key && bindingOk && !isSharedOAuth) {
         try {
           stored = await this.options.pi.readStoredCredential(provider.id);
         } catch {
@@ -898,19 +1036,24 @@ export class ProviderService {
       }
       const oauthAdmission = checkOAuthAdmission(provider.id, {
         kind: "custom",
+        mode: isSharedOAuth ? "shared" : "copy",
         allowedSubscriptionOAuth: this.options.pi.allowedSubscriptionOAuth,
       });
-      const useStoredOAuth = stored?.type === "oauth" && oauthAdmission.allowed;
+      const useOAuth = (isSharedOAuth || stored?.type === "oauth") && oauthAdmission.allowed;
       let customOAuth: ProviderConfig["oauth"] | undefined;
-      if (useStoredOAuth) {
+      if (useOAuth) {
         // 纯自定义服务商不提供自动刷新端点，也绝不根据 extra.oauth 向任意地址发送 refresh token
         customOAuth = {
           name: provider.name,
           login: async () => {
-            throw new Error(oauthReloginHint(provider.id));
+            throw new Error(oauthReloginHint(provider.id, isSharedOAuth ? "shared" : "copy"));
           },
           refreshToken: async () => {
-            throw new Error(`OAuth refresh failed for ${provider.id}: custom provider has no refresh endpoint.`);
+            throw new Error(
+              isSharedOAuth
+                ? `OAuth refresh failed for ${provider.id}: shared local pi credential is expired.`
+                : `OAuth refresh failed for ${provider.id}: custom provider has no refresh endpoint.`,
+            );
           },
           getApiKey: (cred) => cred.access,
         };
@@ -923,7 +1066,7 @@ export class ProviderService {
         name: provider.name,
         baseUrl: provider.baseUrl,
         api: provider.api,
-        ...(useStoredOAuth
+        ...(useOAuth
           ? (customOAuth ? { oauth: customOAuth } : {})
           : escapedApiKey
             ? { apiKey: escapedApiKey }
@@ -933,7 +1076,7 @@ export class ProviderService {
         models: engineModels(provider, thinking, secretModelHeaders),
       } as ProviderConfig;
       runtime.registerProvider(provider.id, config);
-      if (useStoredOAuth || wasUsingOAuth) customOAuthRefreshIds.push(provider.id);
+      if (useOAuth || wasUsingOAuth) oauthRefreshIds.add(provider.id);
     }
 
     // 3. 先完成 bridge 与插件的注册/注销，再写 models.json 并串行刷新，避免并发回滚 modelOverrides（Blocker 8）
@@ -941,8 +1084,9 @@ export class ProviderService {
     await this.providerPlugins?.applyTo(runtime);
 
     const overridesUpdated = await this.applyBuiltinThinking(runtime);
-    if (!overridesUpdated && customOAuthRefreshIds.length) {
-      await runtime.refresh({ allowNetwork: false, providers: customOAuthRefreshIds });
+    const refreshList = [...oauthRefreshIds];
+    if (!overridesUpdated && refreshList.length) {
+      await runtime.refresh({ allowNetwork: false, providers: refreshList });
     } else if (!overridesUpdated) {
       // 等待 registerProvider / unregisterProvider 触发的串行刷新队列排空（不发起网络请求）
       await runtime.refresh({ allowNetwork: false, providers: [] });
@@ -1038,8 +1182,17 @@ export class ProviderService {
         normalizedOriginOf(existing.baseUrl) !== normalizedOriginOf(next.baseUrl),
       );
       const identityChanged = kindChanged || originChanged;
+      let savedNext: ProviderSettings = next;
+      if (key || clearKey || identityChanged) {
+        // 显式切到 API Key、清除 Key 或更换目标源/类型时，必须移除旧的共享本机 pi 引用
+        const { authSource: _drop, ...withoutSource } = next;
+        savedNext = withoutSource as ProviderSettings;
+      } else if (existing?.authSource === "local-pi" && bodyObj.authSource === undefined) {
+        // 未更改凭据来源的普通字段修改（如编辑模型列表）保留既有的共享本机 pi 引用
+        savedNext = { ...next, authSource: "local-pi" };
+      }
 
-      this.settings.setProvider(next);
+      this.settings.setProvider(savedNext);
 
       if (key) {
         writeSecret(this.options.home, providerKeyName(next.id), key);
@@ -1137,6 +1290,7 @@ export class ProviderService {
   private async importCandidates(
     options: {
       resolveEnvConsent?: Record<string, readonly string[]>;
+      oauthMode?: ProviderOAuthMode;
       env?: NodeJS.ProcessEnv;
     } = {},
   ): Promise<{ source: string; candidates: ProviderImportCandidate[] }> {
@@ -1144,6 +1298,7 @@ export class ProviderService {
     const builtinMap = this.builtinCatalogMap(runtime);
     const pluginIds = this.pluginIds();
     const source = localPiDir(options.env ?? process.env);
+    const oauthMode: ProviderOAuthMode = options.oauthMode === "copy" ? "copy" : "shared";
     const builtinOAuthIds = new Set(
       [...builtinMap.values()].filter((provider) => Boolean(provider.auth.oauth)).map((provider) => provider.id),
     );
@@ -1164,6 +1319,7 @@ export class ProviderService {
         builtinOAuthIds,
         builtinSubscriptionOAuthIds,
         allowedSubscriptionOAuth: this.options.pi.allowedSubscriptionOAuth,
+        oauthMode,
         builtinModelCount: (id) => builtinMap.get(id)?.getModels().length ?? 0,
         ...(options.resolveEnvConsent ? { resolveEnvConsent: options.resolveEnvConsent } : {}),
         ...(options.env ? { env: options.env } : {}),
@@ -1172,20 +1328,21 @@ export class ProviderService {
   }
 
   /** 设置 → 服务商「从本机导入」的列表（预览模式：不求值宿主 process.env）。 */
-  async importView(): Promise<ProviderImportView> {
-    const { source, candidates } = await this.importCandidates();
+  async importView(options: { oauthMode?: ProviderOAuthMode } = {}): Promise<ProviderImportView> {
+    const { source, candidates } = await this.importCandidates({ oauthMode: options.oauthMode });
     return { source, items: candidates.map((candidate) => candidate.item) };
   }
 
   /**
    * 批量导入所选服务商：
    * 1. 全量预校验（auth.json 可读、环境变量白名单+同意、协议、分区、OAuth 准入）；
-   * 2. 串行提交（清空旧 Key / 旧 OAuth / 旧请求头，避免残留串地址）；
+   * 2. 串行提交（OAuth 默认共享引用本机 pi auth.json、不复制凭据；复制模式受 oauth-policy 限制；清空旧 Key / 旧 OAuth / 旧请求头）；
    * 3. 任一步失败整体回滚设置、secrets 与 auth.json（CAS 保护不覆盖已轮换的新 OAuth 令牌）；
    * 4. 返回逐项导入结果（importResults）。
    */
   async importFromLocal(ids: string[], importOptions: ImportFromLocalOptions = {}): Promise<ProvidersView> {
     return this.runSerialized(async () => {
+      const oauthMode: ProviderOAuthMode = importOptions.oauthMode === "copy" ? "copy" : "shared";
       // 预校验环境变量同意清单：拒绝非白名单变量
       if (importOptions.allowEnv) {
         for (const vars of Object.values(importOptions.allowEnv)) {
@@ -1197,11 +1354,12 @@ export class ProviderService {
         }
       }
 
-      // 预校验目标 auth.json 未损坏且非符号链接
+      // 预校验目标 auth.json 未损坏且非符号链接（文件不存在时直接通过，不会建文件）
       await this.options.pi.verifyAuthStoreReadable();
 
       const { candidates } = await this.importCandidates({
         resolveEnvConsent: importOptions.allowEnv,
+        oauthMode,
         env: importOptions.env,
       });
       const candidateById = new Map(candidates.map((c) => [c.item.id, c]));
@@ -1234,9 +1392,10 @@ export class ProviderService {
         const validated = checkProvider(candidate.provider!.id, candidate.provider!);
         this.assertValidPartition(runtime, validated);
         assertEngineSupportsProvider(runtime, validated);
-        if (candidate.oauth) {
+        if (candidate.sharedOAuth || candidate.oauth) {
           const admission = checkOAuthAdmission(validated.id, {
             kind: validated.kind,
+            mode: candidate.sharedOAuth ? "shared" : "copy",
             isSubscriptionBuiltin:
               validated.kind === "builtin" && runtime.getProvider(validated.id)?.auth.oauth?.isSubscription === true,
             allowedSubscriptionOAuth: this.options.pi.allowedSubscriptionOAuth,
@@ -1265,8 +1424,22 @@ export class ProviderService {
         for (const candidate of picked) {
           const pid = candidate.item.id;
           const provider = candidate.provider!;
-          this.settings.setProvider(provider);
-          if (candidate.oauth) {
+          if (candidate.sharedOAuth) {
+            // 共享引用本机 pi auth.json：只登记 authSource="local-pi"，绝不复制凭据到 Hob 引擎目录；
+            // 同时清理旧复制副本（若有）和旧 API Key
+            this.settings.setProvider({ ...provider, authSource: "local-pi" });
+            if (prevAuth.get(pid) !== undefined) {
+              await this.options.pi.deleteStoredCredential(pid);
+              touchedAuthIds.add(pid);
+              writtenAuth.set(pid, undefined);
+            }
+            if (prevSecrets[providerKeyName(pid)]) {
+              writeSecret(this.options.home, providerKeyName(pid), "");
+            }
+            this.oauthRefreshErrors.delete(pid);
+          } else if (candidate.oauth) {
+            const { authSource: _drop, ...copyProvider } = provider;
+            this.settings.setProvider(copyProvider as ProviderSettings);
             await this.options.pi.writeOAuthCredential(pid, candidate.oauth);
             touchedAuthIds.add(pid);
             writtenAuth.set(pid, structuredClone(candidate.oauth));
@@ -1274,10 +1447,14 @@ export class ProviderService {
             this.oauthRefreshErrors.delete(pid);
           } else {
             // 非 OAuth 且新 Key 为空时必须清掉旧 Key（防止旧 Key 接到新地址）
+            const { authSource: _drop, ...plainProvider } = provider;
+            this.settings.setProvider(plainProvider as ProviderSettings);
             writeSecret(this.options.home, providerKeyName(pid), candidate.key ?? "");
-            await this.options.pi.deleteStoredCredential(pid);
-            touchedAuthIds.add(pid);
-            writtenAuth.set(pid, undefined);
+            if (prevAuth.get(pid) !== undefined) {
+              await this.options.pi.deleteStoredCredential(pid);
+              touchedAuthIds.add(pid);
+              writtenAuth.set(pid, undefined);
+            }
             this.oauthRefreshErrors.delete(pid);
           }
           // 请求头全部覆写（不保留旧地址残留头）
@@ -1389,17 +1566,30 @@ export class ProviderService {
     );
     const savedKey = existingBuiltin ? providerKey(this.options.home, id) : "";
     const key = explicitKey || savedKey;
+    const isSharedOAuth = !key && existingBuiltin?.authSource === "local-pi";
 
     let stored: Credential | undefined;
     if (!key) {
-      stored = await this.options.pi.readStoredCredential(id);
-      if (stored?.type === "oauth") {
-        if (!this.isBuiltinOAuthAdmitted(runtime, id)) {
+      if (isSharedOAuth) {
+        const snapshot = await this.options.pi.readSharedAuthSnapshot({ strict: true });
+        const readable = snapshot.status === "ok" || snapshot.status === "stale-fallback";
+        stored = readable ? snapshot.credentials[id] : undefined;
+        if (!stored) {
+          throw new Error(sharedOAuthMissingError(id, snapshot));
+        }
+        if (!this.isBuiltinOAuthAdmitted(runtime, id, "shared")) {
           throw new Error(`服务商「${id}」的订阅 OAuth 凭据未在允许名单内，已禁止使用。`);
+        }
+      } else {
+        stored = await this.options.pi.readStoredCredential(id);
+        if (stored?.type === "oauth") {
+          if (!this.isBuiltinOAuthAdmitted(runtime, id, "copy")) {
+            throw new Error(`服务商「${id}」的订阅 OAuth 凭据未在允许名单内，已禁止使用。`);
+          }
         }
       }
     }
-    const isOAuth = stored?.type === "oauth";
+    const isOAuth = isSharedOAuth || stored?.type === "oauth";
     const provider = runtime.getProvider(id);
     const model = provider?.getModels().find((item) => item.id && item.baseUrl && !item.baseUrl.includes("{"));
     if (!model) throw new Error("该服务商没有可用的测试模型或需要额外配置。");
@@ -1416,7 +1606,7 @@ export class ProviderService {
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error);
       if (isOAuth && isOAuthRefreshError(raw)) {
-        const hint = oauthReloginHint(id);
+        const hint = oauthReloginHint(id, isSharedOAuth ? "shared" : "copy");
         this.recordOAuthRefreshFailure(id, hint);
         throw new Error(hint);
       }
@@ -1463,16 +1653,27 @@ export class ProviderService {
 
     let key = explicitKey || (canCarryStoredCredentials ? (secrets[providerKeyName(id)]?.trim() ?? "") : "");
     const savedSecretHeaders = canCarryStoredCredentials ? parseSecretHeaders(secrets[providerHeadersSecretName(id)]) : {};
+    const isSharedOAuth = !key && canCarryStoredCredentials && existing?.authSource === "local-pi";
     let stored: Credential | undefined;
     if (!key && canCarryStoredCredentials) {
-      stored = await this.options.pi.readStoredCredential(id);
+      if (isSharedOAuth) {
+        const snapshot = await this.options.pi.readSharedAuthSnapshot({ strict: true });
+        const readable = snapshot.status === "ok" || snapshot.status === "stale-fallback";
+        stored = readable ? snapshot.credentials[id] : undefined;
+        if (!stored) {
+          throw new Error(sharedOAuthMissingError(id, snapshot));
+        }
+      } else {
+        stored = await this.options.pi.readStoredCredential(id);
+      }
     }
     const storedOAuth = stored?.type === "oauth" ? stored : undefined;
-    const isOAuth = Boolean(storedOAuth);
+    const isOAuth = isSharedOAuth || Boolean(storedOAuth);
     let oauthHeaders: Record<string, string> | undefined;
     if (storedOAuth) {
       const admission = checkOAuthAdmission(id, {
         kind: "custom",
+        mode: isSharedOAuth ? "shared" : "copy",
         allowedSubscriptionOAuth: this.options.pi.allowedSubscriptionOAuth,
       });
       if (!admission.allowed) {
@@ -1493,7 +1694,7 @@ export class ProviderService {
       } catch (error) {
         const raw = error instanceof Error ? error.message : String(error);
         if (isOAuthRefreshError(raw)) {
-          const hint = oauthReloginHint(id);
+          const hint = oauthReloginHint(id, isSharedOAuth ? "shared" : "copy");
           this.recordOAuthRefreshFailure(id, hint);
           throw new Error(hint);
         }

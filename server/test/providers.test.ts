@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -608,7 +608,7 @@ describe("引擎目录", () => {
     }
   });
 
-  it("Blocker 7 + 8：google-ai-ultra 订阅 OAuth 阻断导入与使用；内置思考档 modelOverrides 串行刷新无竞态", async () => {
+  it("Blocker 7 + 8：google-ai-ultra 共享引用模式可用且不复制凭据、复制模式保持阻断；内置思考档 modelOverrides 串行刷新无竞态", async () => {
     const localDir = mkdtempSync(join(tmpdir(), "hob-local-pi-ultra-"));
     const beforeLocalDir = process.env.HOB_LOCAL_PI_DIR;
     process.env.HOB_LOCAL_PI_DIR = localDir;
@@ -620,33 +620,54 @@ describe("引擎目录", () => {
       dpopKey: { kty: "EC", crv: "P-256", x: "test-x", y: "test-y", d: "test-d" },
       dpopNonce: "nonce-123",
     };
-    writeFileSync(join(localDir, "auth.json"), JSON.stringify({ "google-ai-ultra": ultraCred }, null, 2));
+    writeFileSync(join(localDir, "auth.json"), JSON.stringify({ "google-ai-ultra": ultraCred }, null, 2), { mode: 0o600 });
     const hob = makeHob();
     try {
       const app = createApp(hob.runtime, { home: hob.home });
       const cookie = await signIn(app);
 
-      // 1. google-ai-ultra 订阅 OAuth 已被阻断：既不作为可添加内置项开放 OAuth，导入列表也不可选
+      // 1a. google-ai-ultra 在内置目录中标记为仅 OAuth（通过共享引用本机 pi 登录接入）
       const beforeView = (await (await app.request("/api/providers", { headers: { cookie } })).json()) as ProvidersView;
-      expect(beforeView.builtin.find((p) => p.id === "google-ai-ultra")).toBeUndefined();
+      expect(beforeView.builtin.find((p) => p.id === "google-ai-ultra")).toMatchObject({
+        id: "google-ai-ultra",
+        supportsApiKey: false,
+        supportsOAuth: true,
+      });
 
-      const importsRes = await app.request("/api/providers/import", { headers: { cookie } });
-      expect(importsRes.status).toBe(200);
-      const listing = (await importsRes.json()) as { items: Array<{ id: string; kind: string; key: string; selectable: boolean; noteCode?: string }> };
-      expect(listing.items.find((item) => item.id === "google-ai-ultra")).toMatchObject({
+      // 1b. 复制模式依然硬阻断 google-ai-ultra
+      const copyImportsRes = await app.request("/api/providers/import?oauthMode=copy", { headers: { cookie } });
+      expect(copyImportsRes.status).toBe(200);
+      const copyListing = (await copyImportsRes.json()) as {
+        items: Array<{ id: string; kind: string; key: string; selectable: boolean; noteCode?: string }>;
+      };
+      expect(copyListing.items.find((item) => item.id === "google-ai-ultra")).toMatchObject({
         id: "google-ai-ultra",
         kind: "builtin",
         key: "oauth",
         selectable: false,
         noteCode: "oauth_blocked_subscription",
       });
+      const blockedCopyImport = await app.request("/api/providers/import", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ ids: ["google-ai-ultra"], oauthMode: "copy" }),
+      });
+      expect(blockedCopyImport.status).toBe(400);
 
-      const blockedImport = await app.request("/api/providers/import", {
+      // 1c. 默认共享引用模式可接入 google-ai-ultra，且绝不复制凭据到 Hob 引擎目录
+      const sharedImport = await app.request("/api/providers/import", {
         method: "POST",
         headers: { cookie, "content-type": "application/json" },
         body: JSON.stringify({ ids: ["google-ai-ultra"] }),
       });
-      expect(blockedImport.status).toBe(400);
+      expect(sharedImport.status).toBe(200);
+      expect(existsSync(hob.runtime.pi.authPath)).toBe(false);
+      const afterShared = (await sharedImport.json()) as ProvidersView;
+      expect(afterShared.providers.find((p) => p.id === "google-ai-ultra")).toMatchObject({
+        id: "google-ai-ultra",
+        authSource: "local-pi",
+        oauth: { loggedIn: true, source: "shared", expired: false },
+      });
 
       // 2. Blocker 8 竞态回归：内置服务商（如 openai）重复 apply 后 modelOverrides / thinkingLevelMap 稳定生效无短暂回滚
       const putOpenai = await app.request("/api/providers/openai", {

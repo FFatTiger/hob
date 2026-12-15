@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   createAssistantMessageEventStream,
+  ModelsError,
   type Api,
   type AuthOperationOptions,
   type Context,
@@ -53,6 +54,11 @@ import { repeatFailureGuard, type RepeatFailureLog } from "./tool-repeat.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
 import { isOAuthRefreshError, oauthReloginHint } from "./text.ts";
+import {
+  SharedPiAuthReader,
+  type SharedPiAuthReadOptions,
+  type SharedPiAuthSnapshot,
+} from "./shared-pi-auth.ts";
 import {
   assertNotSymlink,
   assertRegularFileOrMissing,
@@ -302,18 +308,35 @@ function turnProgressFactExtension(
 const MAX_AUTH_BYTES = 256 * 1024;
 
 /**
- * Hob 引擎专用 auth.json 存储（0700 私有目录 + 0600 独占随机临时文件原子写 + 符号链接/非普通文件/损坏防护 + 进程内串行互斥）：
- * 与本机 pi 的 ~/.pi/agent/auth.json 隔离，支持 pi-ai OAuth 自动 refresh 写回。
+ * Hob 引擎凭据存储：
+ * - 共享引用模式（authSource: "local-pi"）：只读透传用户本机 HOB_LOCAL_PI_DIR/auth.json 同 id 条目，
+ *   绝不复制到 Hob 数据目录、绝不写回本机文件、绝不主动刷新（刷新由本机 pi 统一完成并自动感知）；
+ * - 复制模式（受 oauth-policy 准入约束）：使用 Hob 独立 auth.json（0700 私有目录 + 0600 独占随机临时文件原子写 +
+ *   符号链接/非普通文件/损坏防护 + 进程内串行互斥），支持准入 OAuth 自动 refresh 写回。
  */
 export class EngineAuthStore implements CredentialStore {
   private chain: Promise<void> = Promise.resolve();
   private closing = false;
+  private readonly sharedProviders = new Set<string>();
+  readonly sharedReader: SharedPiAuthReader;
 
   constructor(
     readonly authPath: string,
     private readonly isOAuthAllowed: (providerId: string) => boolean = (providerId) =>
-      checkOAuthAdmission(providerId).allowed,
-  ) {}
+      checkOAuthAdmission(providerId, { mode: "copy" }).allowed,
+    sharedReader?: SharedPiAuthReader,
+  ) {
+    this.sharedReader = sharedReader ?? new SharedPiAuthReader({ forbiddenDir: dirname(authPath) });
+  }
+
+  setSharedProviders(providerIds: Iterable<string>): void {
+    this.sharedProviders.clear();
+    for (const id of providerIds) this.sharedProviders.add(id);
+  }
+
+  isSharedProvider(providerId: string): boolean {
+    return this.sharedProviders.has(providerId);
+  }
 
   private ensurePrivateDir(): string {
     const dir = dirname(this.authPath);
@@ -483,6 +506,9 @@ export class EngineAuthStore implements CredentialStore {
 
   async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
     options?.signal?.throwIfAborted();
+    if (this.sharedProviders.has(providerId)) {
+      return this.sharedReader.readOAuthCredential(providerId, { signal: options?.signal });
+    }
     await this.chain.catch(() => {});
     options?.signal?.throwIfAborted();
     const cred = this.readAllSync()[providerId];
@@ -494,9 +520,22 @@ export class EngineAuthStore implements CredentialStore {
     options?.signal?.throwIfAborted();
     await this.chain.catch(() => {});
     options?.signal?.throwIfAborted();
-    return Object.entries(this.readAllSync())
-      .filter(([providerId, cred]) => this.isCredentialUsable(providerId, cred))
-      .map(([providerId, cred]) => ({ providerId, type: cred.type }));
+    const entries = new Map<string, CredentialInfo>();
+    for (const [providerId, cred] of Object.entries(this.readAllSync())) {
+      if (this.sharedProviders.has(providerId)) continue;
+      if (this.isCredentialUsable(providerId, cred)) {
+        entries.set(providerId, { providerId, type: cred.type });
+      }
+    }
+    if (this.sharedProviders.size > 0) {
+      const snapshot = await this.sharedReader.readAll({ signal: options?.signal });
+      for (const providerId of this.sharedProviders) {
+        if (snapshot.credentials[providerId]) {
+          entries.set(providerId, { providerId, type: "oauth" });
+        }
+      }
+    }
+    return [...entries.values()];
   }
 
   async modify(
@@ -504,6 +543,21 @@ export class EngineAuthStore implements CredentialStore {
     fn: (current: Credential | undefined) => Promise<Credential | undefined>,
     options?: AuthOperationOptions,
   ): Promise<Credential | undefined> {
+    if (this.sharedProviders.has(providerId)) {
+      options?.signal?.throwIfAborted();
+      // 共享引用模式：绝不主动调用 refresh 消耗一次性 refresh_token，也绝不写回本机 pi auth.json。
+      // 严格重读本机 auth.json：若本机 pi 已刷新或仍在有效期内（含 5 分钟预刷新窗口）则直接复用；
+      // 若确实已过期则给出明确的共享模式过期错误，交由本机 pi 统一刷新。
+      const fresh = await this.sharedReader.readOAuthCredential(providerId, {
+        signal: options?.signal,
+        strict: true,
+      });
+      if (!fresh) return undefined;
+      if (fresh.expires > Date.now()) {
+        return structuredClone(fresh);
+      }
+      throw new ModelsError("oauth", `OAuth refresh failed for ${providerId}: shared local pi credential is expired`);
+    }
     return this.enqueue(async () => {
       const all = this.readAllSync();
       const rawCurrent = all[providerId];
@@ -589,14 +643,47 @@ export class PiHost {
     this.memory = options.memory ?? memoryRegistry;
     this.modelsPath = options.modelsPath ?? join(this.engineDir, "models.json");
     this.authPath = join(this.engineDir, "auth.json");
-    this.authStore = new EngineAuthStore(this.authPath, (providerId) =>
-      checkOAuthAdmission(providerId, { allowedSubscriptionOAuth: options.allowedSubscriptionOAuth }).allowed,
+    this.authStore = new EngineAuthStore(
+      this.authPath,
+      (providerId) =>
+        checkOAuthAdmission(providerId, { mode: "copy", allowedSubscriptionOAuth: options.allowedSubscriptionOAuth }).allowed,
+      new SharedPiAuthReader({ forbiddenDir: this.engineDir }),
     );
     this.configure = options.configure;
   }
 
   get allowedSubscriptionOAuth(): ReadonlySet<string> | undefined {
     return this.options.allowedSubscriptionOAuth;
+  }
+
+  /** 同步使用共享引用本机 pi auth.json 的服务商 id 列表。 */
+  setSharedAuthProviders(providerIds: Iterable<string>): void {
+    this.authStore.setSharedProviders(providerIds);
+  }
+
+  /** 判断某个服务商当前是否登记为共享引用本机 pi auth.json。 */
+  isSharedAuthProvider(providerId: string): boolean {
+    return this.authStore.isSharedProvider(providerId);
+  }
+
+  /** 当前指向的本机 pi auth.json 路径（HOB_LOCAL_PI_DIR/auth.json）。 */
+  sharedAuthPath(): string {
+    return this.authStore.sharedReader.authPath();
+  }
+
+  /** 本机 pi auth.json 的轻量变更指纹（模型目录缓存失效用）。 */
+  sharedAuthFingerprint(): string {
+    return this.authStore.sharedReader.fingerprint();
+  }
+
+  /** 原子读取本机 pi auth.json 快照（含缺失/不可读/安全校验状态；只读不落盘）。 */
+  async readSharedAuthSnapshot(options?: SharedPiAuthReadOptions): Promise<SharedPiAuthSnapshot> {
+    return this.authStore.sharedReader.readAll(options);
+  }
+
+  /** 直接原子读取本机 pi auth.json 中某个服务商的 OAuth 凭据（只读，不落盘）。 */
+  async readSharedCredential(providerId: string, options?: SharedPiAuthReadOptions): Promise<OAuthCredential | undefined> {
+    return this.authStore.sharedReader.readOAuthCredential(providerId, options);
   }
 
   /** 校验引擎 auth.json 可安全读取（用于导入预检）。 */
@@ -645,16 +732,18 @@ export class PiHost {
     nextStreamSimple: ModelRuntime["streamSimple"],
   ): ModelRuntime["streamSimple"] {
     return (model: Model<Api>, context: Context, options?: Parameters<ModelRuntime["streamSimple"]>[2]) => {
-      if (!runtime.isUsingOAuth(model.provider)) {
+      const isShared = this.isSharedAuthProvider(model.provider);
+      if (!runtime.isUsingOAuth(model.provider) && !isShared) {
         return nextStreamSimple(model, context, options);
       }
+      const mode = isShared ? "shared" : "copy";
       const inner = nextStreamSimple(model, context, options);
       const output = createAssistantMessageEventStream();
       void (async () => {
         try {
           for await (const event of inner) {
             if (event.type === "error" && event.reason === "error" && isOAuthRefreshError(event.error.errorMessage)) {
-              const hint = oauthReloginHint(model.provider);
+              const hint = oauthReloginHint(model.provider, mode);
               this.onOAuthRefreshFailure?.(model.provider, hint);
               const patched = { ...event.error, errorMessage: hint };
               output.push({ ...event, error: patched });
@@ -668,7 +757,7 @@ export class PiHost {
           }
           const result = await inner.result();
           if (result.stopReason === "error" && isOAuthRefreshError(result.errorMessage)) {
-            const hint = oauthReloginHint(model.provider);
+            const hint = oauthReloginHint(model.provider, mode);
             this.onOAuthRefreshFailure?.(model.provider, hint);
             output.end({ ...result, errorMessage: hint });
             return;
@@ -680,7 +769,7 @@ export class PiHost {
         } catch (error) {
           const raw = error instanceof Error ? error.message : String(error);
           const isOAuthErr = isOAuthRefreshError(raw);
-          const message = isOAuthErr ? oauthReloginHint(model.provider) : raw;
+          const message = isOAuthErr ? oauthReloginHint(model.provider, mode) : raw;
           if (isOAuthErr) this.onOAuthRefreshFailure?.(model.provider, message);
           const failed = {
             role: "assistant" as const,

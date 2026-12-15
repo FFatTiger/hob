@@ -31,6 +31,7 @@ import type {
   ProviderImportItem,
   ProviderImportView,
   ProviderModelSetting,
+  ProviderOAuthMode,
   ProviderSettings,
   ProviderView,
   ProvidersView,
@@ -1113,10 +1114,14 @@ export function localizedImportNote(item: Pick<ProviderImportItem, "id" | "noteC
       return t("Key 引用了环境变量 {vars}，默认不读取宿主环境变量；如需带入请在下方明确勾选授权，或导入后手动填写。", { vars });
     case "env_not_allowed":
       return t("Key 引用了不在白名单内的环境变量 {vars}，默认不读取，请导入后手动填写。", { vars });
+    case "oauth_shared":
+      return t("引用本机 pi 登录（不复制凭据），令牌刷新由本机 pi 统一完成并自动同步。");
+    case "oauth_shared_expired":
+      return t("访问令牌已过期；引用本机 pi 登录（不复制凭据），待本机 pi 刷新后自动生效（无需重新导入）。");
     case "oauth_blocked_subscription":
-      return t("依据服务商合规与客户端授权边界，已禁止导入和使用「{id}」的订阅 OAuth 凭据。", { id: item.id });
+      return t("依据服务商合规与客户端授权边界，复制模式禁止导入「{id}」的订阅 OAuth 凭据；请改用「引用本机 pi 登录（不复制）」。", { id: item.id });
     case "oauth_subscription_disabled":
-      return t("订阅类 OAuth「{id}」默认关闭（尚未纳入白名单），暂不可导入。", { id: item.id });
+      return t("订阅类 OAuth「{id}」在复制模式下默认关闭（尚未纳入白名单）；请改用「引用本机 pi 登录（不复制）」。", { id: item.id });
     case "oauth_unsupported_builtin":
       return t("该内置服务商不支持 OAuth 登录凭据。");
     case "oauth_invalid":
@@ -1157,6 +1162,14 @@ export function localizedImportNote(item: Pick<ProviderImportItem, "id" | "noteC
 export function localizedOAuthError(oauth: ProviderView["oauth"]): string {
   if (!oauth) return "";
   switch (oauth.errorCode) {
+    case "shared_missing":
+      return t("未找到本机 pi 登录凭据，请先在本机 pi 登录（登录后自动生效）。");
+    case "shared_unreadable":
+      return t("无法读取本机 pi 的 auth.json，请检查文件权限或先在本机 pi 重新登录。");
+    case "shared_unsafe":
+      return t("本机 pi 的 auth.json 未通过安全校验（符号链接或权限不安全），已拒绝读取。");
+    case "shared_expired":
+      return t("引用的本机 pi 登录凭据已过期，请先在本机 pi 刷新或重新登录（刷新后自动生效）。");
     case "refresh_failed":
       return t("登录已过期且自动刷新失败，请先在本机 pi 重新登录后重新导入。");
     case "expired_no_refresh":
@@ -1187,12 +1200,17 @@ export function providerStatusBadge(
   provider: Pick<ProviderView, "keyConfigured" | "oauth"> | undefined,
   connectionStatus?: "connected" | "failed",
 ): { cls: string; text: string } {
-  if (provider?.oauth?.loggedIn) {
-    if (provider.oauth.refreshFailed) return { cls: "badline", text: t("需要重新登录") };
-    if (connectionStatus === "failed") return { cls: "badline", text: t("连接失败") };
-    if (provider.oauth.expired) return { cls: "provider-status-warn", text: t("已过期") };
-    if (connectionStatus === "connected") return { cls: "provider-status-ok", text: t("已连接") };
-    return { cls: "provider-status-ok", text: t("已登录") };
+  if (provider?.oauth) {
+    const shared = provider.oauth.source === "shared";
+    if (!provider.oauth.loggedIn) {
+      if (shared || provider.oauth.missing) return { cls: "badline", text: t("本机未登录") };
+    } else {
+      if (provider.oauth.refreshFailed) return { cls: "badline", text: t("需要重新登录") };
+      if (connectionStatus === "failed") return { cls: "badline", text: t("连接失败") };
+      if (provider.oauth.expired) return { cls: "provider-status-warn", text: t("已过期") };
+      if (connectionStatus === "connected") return { cls: "provider-status-ok", text: t("已连接") };
+      return { cls: "provider-status-ok", text: shared ? t("引用本机登录") : t("已登录") };
+    }
   }
   if (provider?.keyConfigured && connectionStatus !== "failed") {
     return connectionStatus === "connected"
@@ -1593,6 +1611,7 @@ export function ImportProviders({
   const [view, setView] = useState<ProviderImportView | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [consentedEnv, setConsentedEnv] = useState<Record<string, Set<string>>>({});
+  const [oauthMode, setOauthMode] = useState<ProviderOAuthMode>("shared");
   const [showAll, setShowAll] = useState(!targetId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1602,11 +1621,14 @@ export function ImportProviders({
   }, [targetId]);
 
   useEffect(() => {
-    void loadProviderImports().then((result) => {
+    let active = true;
+    void loadProviderImports(oauthMode === "copy" ? "copy" : undefined).then((result) => {
+      if (!active) return;
       if (!result.ok) {
         setError(result.error);
         return;
       }
+      setError(null);
       setView(result.view);
       // 通用导入默认不自动全选；仅在从特定服务商点击「重新导入」时预选该目标项
       if (targetId) {
@@ -1616,7 +1638,10 @@ export function ImportProviders({
         setChosen(new Set());
       }
     });
-  }, [targetId]);
+    return () => {
+      active = false;
+    };
+  }, [targetId, oauthMode]);
 
   const toggle = (id: string) =>
     setChosen((current) => {
@@ -1634,6 +1659,11 @@ export function ImportProviders({
       return { ...current, [providerId]: prev };
     });
 
+  const visibleItems = view
+    ? (targetId && !showAll ? view.items.filter((item) => item.id === targetId) : view.items)
+    : [];
+  const hasOAuthItems = visibleItems.some((item) => item.key === "oauth");
+
   const commit = async () => {
     if (busy || !chosen.size) return;
     setBusy(true);
@@ -1644,7 +1674,11 @@ export function ImportProviders({
       const vars = [...(consentedEnv[id] ?? [])];
       if (vars.length) allowEnv[id] = vars;
     }
-    const result = await importProviders(ids, Object.keys(allowEnv).length ? allowEnv : undefined);
+    const result = await importProviders(
+      ids,
+      Object.keys(allowEnv).length ? allowEnv : undefined,
+      hasOAuthItems ? oauthMode : undefined,
+    );
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -1666,16 +1700,12 @@ export function ImportProviders({
     onSaved(result.view, summary);
   };
 
-  const visibleItems = view
-    ? (targetId && !showAll ? view.items.filter((item) => item.id === targetId) : view.items)
-    : [];
-
   return (
     <>
       <SubBack label={t("服务商")} />
       <PageHead
         title={targetId && !showAll ? t("重新导入：{id}", { id: targetId }) : t("从本机导入")}
-        desc={t("读取本机其他客户端保存的服务商配置。来源文件只读，导入后 Key 与请求头存入 Hob 密钥存储，不再显示。")}
+        desc={t("读取本机其他客户端保存的服务商配置。来源文件只读，OAuth 默认引用本机 pi 登录（不复制凭据），Key 与请求头存入 Hob 密钥存储后不再显示。")}
       />
       {view === null ? (
         error ? null : <Empty>{t("正在读取…")}</Empty>
@@ -1688,11 +1718,31 @@ export function ImportProviders({
               <button type="button" className="link" onClick={() => setShowAll(true)}>{t("查看全部")}</button>
             </div>
           ) : null}
+          {hasOAuthItems ? (
+            <div className="formcard" style={{ marginTop: 8 }} data-import-oauth-mode-picker={oauthMode}>
+              <div className="lbl sub">{t("OAuth 接入方式")}</div>
+              <Seg
+                items={[
+                  { key: "shared" as const, label: t("引用本机 pi 登录（不复制凭据）") },
+                  { key: "copy" as const, label: t("复制到 Hob 独立目录") },
+                ]}
+                value={oauthMode}
+                disabled={busy}
+                onChange={(nextMode) => setOauthMode(nextMode)}
+              />
+              <div className="note">
+                {oauthMode === "shared"
+                  ? t("推荐：适用于订阅 OAuth 与自定义 OAuth，Hob 不保存令牌，由本机 pi 统一刷新并自动同步。")
+                  : t("仅适用于非订阅或白名单 OAuth；订阅类（如 google-ai-ultra、anthropic）在复制模式下受限。")}
+              </div>
+            </div>
+          ) : null}
           {visibleItems.length ? (
             <div className="group-card settings-card" style={{ marginTop: 8 }}>
               {visibleItems.map((item) => {
                 const origin = importTargetOrigin(item);
                 const noteText = localizedImportNote(item);
+                const effectiveOAuthMode = item.oauthMode ?? oauthMode;
                 return (
                   <label className={`list-row setting-row${item.selectable ? "" : " gone"}`} key={item.id}>
                     <input
@@ -1731,6 +1781,13 @@ export function ImportProviders({
                         >
                           {importKeyLabel(item.key)}
                         </span>
+                        {item.key === "oauth" && item.selectable ? (
+                          <span className="hob-tag" data-import-oauth-mode={effectiveOAuthMode}>
+                            {effectiveOAuthMode === "copy"
+                              ? t("复制到独立目录")
+                              : t("引用本机 pi 登录（不复制）")}
+                          </span>
+                        ) : null}
                         {item.envVars?.length ? (
                           <span className="hob-tag" data-import-env-vars={item.envVars.join(",")}>
                             {t("环境变量：{vars}", { vars: item.envVars.join(", ") })}
@@ -1745,7 +1802,7 @@ export function ImportProviders({
                               ? (item.oauth.usableUntil || item.oauth.expiresAt
                                   ? t("已过期 · {time}", { time: formatOAuthExpiry((item.oauth.usableUntil || item.oauth.expiresAt)!) })
                                   : t("已过期"))
-                              : (item.oauth.usableUntil && item.oauth.canRefresh === false
+                              : (effectiveOAuthMode === "copy" && item.oauth.usableUntil && item.oauth.canRefresh === false
                                   ? t("已登录 · 最晚可用至 {time}", { time: formatOAuthExpiry(item.oauth.usableUntil) })
                                   : item.oauth.expiresAt
                                     ? t("已登录 · 有效期至 {time}", { time: formatOAuthExpiry(item.oauth.expiresAt) })
@@ -1883,7 +1940,10 @@ function ProviderForm({
   const [found, setFound] = useState<{ id: string; name?: string }[]>([]);
   const currentProvider = view.providers.find((provider) => provider.id === initial.id);
   const [changingKey, setChangingKey] = useState(
-    initial.isNew || (!currentProvider?.keyConfigured && !currentProvider?.oauth?.loggedIn),
+    initial.isNew ||
+      (!currentProvider?.keyConfigured &&
+        !currentProvider?.oauth?.loggedIn &&
+        currentProvider?.oauth?.source !== "shared"),
   );
   const [tested, setTested] = useState<string | null>(null);
   const [testStatus, setTestStatus] = useState<string | null>(null);
@@ -2132,6 +2192,8 @@ function ProviderForm({
   const activeProvider = view.providers.find((provider) => provider.id === draft.id);
   const activeBuiltin = draft.kind === "builtin" ? view.builtin.find((item) => item.id === draft.id) : undefined;
   const oauthStatus = activeProvider?.oauth;
+  const isSharedOAuth = oauthStatus?.source === "shared";
+  const showOAuthPanel = Boolean((oauthStatus?.loggedIn || isSharedOAuth) && !changingKey);
   const headerBadge = !draft.isNew ? providerStatusBadge(activeProvider, connectionStatus) : null;
   const oauthOnlyNewBuiltin =
     draft.kind === "builtin" &&
@@ -2139,7 +2201,8 @@ function ProviderForm({
     activeBuiltin?.supportsApiKey === false &&
     activeBuiltin?.supportsOAuth === true;
   const canRefreshOAuth = oauthStatus?.canRefresh === true;
-  const isNonRefreshableOAuth = Boolean(oauthStatus?.loggedIn) && !canRefreshOAuth && Boolean(oauthStatus?.expiresAt);
+  const isNonRefreshableOAuth =
+    !isSharedOAuth && Boolean(oauthStatus?.loggedIn) && !canRefreshOAuth && Boolean(oauthStatus?.expiresAt);
   const oauthDeadlineIso = oauthStatus?.usableUntil ?? oauthStatus?.expiresAt;
   const oauthDeadlineMs = oauthDeadlineIso ? Date.parse(oauthDeadlineIso) : Number.NaN;
   const customOAuthNearExpiry =
@@ -2149,6 +2212,86 @@ function ProviderForm({
     Number.isFinite(oauthDeadlineMs) &&
     oauthDeadlineMs - Date.now() <= PURE_CUSTOM_OAUTH_NEAR_EXPIRY_MS;
   const canListCustomModels = draft.kind === "custom" && isListableProviderApi(draft.api);
+
+  const renderOAuthPanel = (allowSwitchToKey: boolean, disableTest: boolean, isCustom: boolean) => {
+    if (!oauthStatus) return null;
+    const isMissingShared = isSharedOAuth && !oauthStatus.loggedIn;
+    const statusAttr = isMissingShared
+      ? "missing"
+      : oauthStatus.refreshFailed
+        ? "refresh-failed"
+        : oauthStatus.expired
+          ? "expired"
+          : "logged-in";
+    const statusCls = isMissingShared || oauthStatus.refreshFailed
+      ? "badline"
+      : oauthStatus.expired
+        ? "provider-status-warn"
+        : "okline";
+    const statusText = isMissingShared
+      ? localizedOAuthError(oauthStatus)
+      : oauthStatus.refreshFailed
+        ? localizedOAuthError(oauthStatus)
+        : oauthStatus.expired
+          ? isSharedOAuth
+            ? t("已过期（请先在本机 pi 刷新或重新登录，刷新后自动生效）")
+            : canRefreshOAuth
+              ? t("已过期（使用时将自动刷新；若失败请先在本机 pi 重新登录后重新导入）")
+              : isCustom
+                ? t("已过期（自定义服务商的 OAuth 凭据无法在 Hob 内自动刷新，且已进入到期前 5 分钟失效窗口，请先在本机 pi 重新登录后重新导入）")
+                : t("已过期或进入到期前 5 分钟不可刷新窗口，请先在本机 pi 重新登录后重新导入。")
+          : isSharedOAuth
+            ? t("已登录 · 引用本机 pi 登录（不复制凭据）")
+            : t("已登录（OAuth）");
+    return (
+      <>
+        <div className="lbl sub">{t("登录状态")}</div>
+        <div className={statusCls} role="status" data-provider-oauth-status={statusAttr}>
+          {statusText}
+        </div>
+        {isCustom && customOAuthNearExpiry ? (
+          <div className="provider-status-warn" role="status" data-provider-oauth-near-expiry="true">
+            {t("即将过期：自定义服务商的 OAuth 令牌无法在 Hob 内自动刷新，请先在本机 pi 重新登录后重新导入。")}
+          </div>
+        ) : null}
+        {oauthStatus.expiresAt ? (
+          <div className="note" data-provider-oauth-expires={oauthStatus.expiresAt}>
+            {t("过期时间：{time}", { time: formatOAuthExpiry(oauthStatus.expiresAt) })}
+          </div>
+        ) : null}
+        {!isSharedOAuth && !canRefreshOAuth && oauthStatus.usableUntil && oauthStatus.usableUntil !== oauthStatus.expiresAt ? (
+          <div className="note" data-provider-oauth-usable-until={oauthStatus.usableUntil}>
+            {t("最晚可用时间：{time}（到期前 5 分钟起无法自动刷新）", { time: formatOAuthExpiry(oauthStatus.usableUntil) })}
+          </div>
+        ) : null}
+        {isSharedOAuth && oauthStatus.sourcePath ? (
+          <div className="note" data-provider-oauth-source-path={oauthStatus.sourcePath}>
+            {t("引用文件：{path}（只读，不复制到 Hob 数据目录）", { path: oauthStatus.sourcePath })}
+          </div>
+        ) : null}
+        <div className="note">
+          {isMissingShared
+            ? t("请先在本机 pi 完成登录（写入 auth.json），登录后将自动生效，无需重新导入。")
+            : isSharedOAuth
+              ? t("凭据保留在本机 pi 的 auth.json，不复制到 Hob 数据目录或备份中；令牌刷新由本机 pi 统一完成并自动同步。")
+              : isCustom && !canRefreshOAuth
+                ? t("凭据已复制到 Hob 独立目录（0600）。自定义服务商的 OAuth 令牌无法在 Hob 内自动刷新，将在到期前 5 分钟失效，届时请先在本机 pi 重新登录后重新导入。")
+                : canRefreshOAuth
+                  ? t("凭据已复制到 Hob 独立目录（0600）。若同时在本机 pi 使用同一账号，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。")
+                  : t("凭据已复制到 Hob 独立目录（0600），来源文件只读。")}
+        </div>
+        <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
+          <button className="hob-btn" disabled={busy} onClick={() => openSub({ kind: "importProviders", title: t("从本机导入"), targetId: draft.id })}>{t("从本机重新导入")}</button>
+          <button className="hob-btn" disabled={busy || disableTest} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
+          {allowSwitchToKey ? (
+            <button className="hob-btn" disabled={busy} onClick={() => setChangingKey(true)}>{t("改用 API Key")}</button>
+          ) : null}
+          {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
+          {testError ? <span className="badline" role="status">{testError}</span> : null}
+        </div>
+      </>
+    );
+  };
 
   return (
     <>
@@ -2167,47 +2310,8 @@ function ProviderForm({
           <div className="ctl">
             <Select className="grow" value={draft.id} onChange={(value) => patch({ id: value })} disabled options={view.builtin.filter((item) => !draft.isNew || !configured.has(item.id)).map((item) => ({ value: item.id, label: `${item.name}${configured.has(item.id) ? t("（已配置）") : ""}` }))} />
           </div>
-          {oauthStatus?.loggedIn && !changingKey ? (
-            <>
-              <div className="lbl sub">{t("登录状态")}</div>
-              <div
-                className={oauthStatus.refreshFailed ? "badline" : oauthStatus.expired ? "provider-status-warn" : "okline"}
-                role="status"
-                data-provider-oauth-status={oauthStatus.refreshFailed ? "refresh-failed" : oauthStatus.expired ? "expired" : "logged-in"}
-              >
-                {oauthStatus.refreshFailed
-                  ? localizedOAuthError(oauthStatus)
-                  : oauthStatus.expired
-                    ? (canRefreshOAuth
-                        ? t("已过期（使用时将自动刷新；若失败请先在本机 pi 重新登录后重新导入）")
-                        : t("已过期或进入到期前 5 分钟不可刷新窗口，请先在本机 pi 重新登录后重新导入。"))
-                    : t("已登录（OAuth）")}
-              </div>
-              {oauthStatus.expiresAt ? (
-                <div className="note" data-provider-oauth-expires={oauthStatus.expiresAt}>
-                  {t("过期时间：{time}", { time: formatOAuthExpiry(oauthStatus.expiresAt) })}
-                </div>
-              ) : null}
-              {!canRefreshOAuth && oauthStatus.usableUntil && oauthStatus.usableUntil !== oauthStatus.expiresAt ? (
-                <div className="note" data-provider-oauth-usable-until={oauthStatus.usableUntil}>
-                  {t("最晚可用时间：{time}（到期前 5 分钟起无法自动刷新）", { time: formatOAuthExpiry(oauthStatus.usableUntil) })}
-                </div>
-              ) : null}
-              <div className="note">
-                {canRefreshOAuth
-                  ? t("凭据已复制到 Hob 独立目录（0600）。若同时在本机 pi 使用同一账号，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。")
-                  : t("凭据已复制到 Hob 独立目录（0600），来源文件只读。")}
-              </div>
-              <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
-                <button className="hob-btn" disabled={busy} onClick={() => openSub({ kind: "importProviders", title: t("从本机导入"), targetId: draft.id })}>{t("从本机重新导入")}</button>
-                <button className="hob-btn" disabled={busy} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
-                {activeBuiltin?.supportsApiKey !== false ? (
-                  <button className="hob-btn" disabled={busy} onClick={() => setChangingKey(true)}>{t("改用 API Key")}</button>
-                ) : null}
-                {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
-                {testError ? <span className="badline" role="status">{testError}</span> : null}
-              </div>
-            </>
+          {showOAuthPanel ? (
+            renderOAuthPanel(activeBuiltin?.supportsApiKey !== false, false, false)
           ) : oauthOnlyNewBuiltin ? (
             <>
               <div className="note">
@@ -2275,50 +2379,8 @@ function ProviderForm({
                 disabled={busy}
               />
             </div>
-            {oauthStatus?.loggedIn && !changingKey ? (
-              <>
-                <div className="lbl sub">{t("登录状态")}</div>
-                <div
-                  className={oauthStatus.refreshFailed ? "badline" : oauthStatus.expired ? "provider-status-warn" : "okline"}
-                  role="status"
-                  data-provider-oauth-status={oauthStatus.refreshFailed ? "refresh-failed" : oauthStatus.expired ? "expired" : "logged-in"}
-                >
-                  {oauthStatus.refreshFailed
-                    ? localizedOAuthError(oauthStatus)
-                    : oauthStatus.expired
-                      ? (canRefreshOAuth
-                          ? t("已过期（使用时将自动刷新；若失败请先在本机 pi 重新登录后重新导入）")
-                          : t("已过期（自定义服务商的 OAuth 凭据无法在 Hob 内自动刷新，且已进入到期前 5 分钟失效窗口，请先在本机 pi 重新登录后重新导入）"))
-                      : t("已登录（OAuth）")}
-                </div>
-                {customOAuthNearExpiry ? (
-                  <div className="provider-status-warn" role="status" data-provider-oauth-near-expiry="true">
-                    {t("即将过期：自定义服务商的 OAuth 令牌无法在 Hob 内自动刷新，请先在本机 pi 重新登录后重新导入。")}
-                  </div>
-                ) : null}
-                {oauthStatus.expiresAt ? (
-                  <div className="note" data-provider-oauth-expires={oauthStatus.expiresAt}>
-                    {t("过期时间：{time}", { time: formatOAuthExpiry(oauthStatus.expiresAt) })}
-                  </div>
-                ) : null}
-                {!canRefreshOAuth && oauthStatus.usableUntil && oauthStatus.usableUntil !== oauthStatus.expiresAt ? (
-                  <div className="note" data-provider-oauth-usable-until={oauthStatus.usableUntil}>
-                    {t("最晚可用时间：{time}（到期前 5 分钟起无法自动刷新）", { time: formatOAuthExpiry(oauthStatus.usableUntil) })}
-                  </div>
-                ) : null}
-                <div className="note">
-                  {!canRefreshOAuth
-                    ? t("凭据已复制到 Hob 独立目录（0600）。自定义服务商的 OAuth 令牌无法在 Hob 内自动刷新，将在到期前 5 分钟失效，届时请先在本机 pi 重新登录后重新导入。")
-                    : t("凭据已复制到 Hob 独立目录（0600）。若同时在本机 pi 使用同一账号，一方刷新令牌可能导致另一方失效，建议避免并发使用；如失效请先在本机 pi 重新登录后重新导入。")}
-                </div>
-                <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
-                  <button className="hob-btn" disabled={busy} onClick={() => openSub({ kind: "importProviders", title: t("从本机导入"), targetId: draft.id })}>{t("从本机重新导入")}</button>
-                  <button className="hob-btn" disabled={busy || !draft.baseUrl.trim() || !canListCustomModels} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
-                  <button className="hob-btn" disabled={busy} onClick={() => setChangingKey(true)}>{t("改用 API Key")}</button>
-                  {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
-                  {testError ? <span className="badline" role="status">{testError}</span> : null}
-                </div>
-              </>
+            {showOAuthPanel ? (
+              renderOAuthPanel(true, !draft.baseUrl.trim() || !canListCustomModels, true)
             ) : (
               <>
                 <div className="lbl sub">API Key</div>

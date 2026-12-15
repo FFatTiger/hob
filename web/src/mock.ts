@@ -4639,27 +4639,31 @@ const MOCK_PROVIDER_IMPORTS: ProviderImportItem[] = [
     kind: "builtin",
     models: 20,
     key: "oauth",
-    oauth: { loggedIn: true, expired: false, canRefresh: false },
+    oauthMode: "shared",
+    oauth: { loggedIn: true, source: "shared", expired: false, canRefresh: false },
     exists: false,
     selectable: true,
-    noteCode: "oauth_static_copy",
-    note: "凭据将复制到 Hob 独立目录（0600），来源文件只读。",
+    noteCode: "oauth_shared",
+    note: "引用本机 pi 登录（不复制凭据），令牌刷新由本机 pi 统一完成并自动同步。",
   },
   {
     id: "openai-codex",
     kind: "builtin",
     models: 10,
     key: "oauth",
+    oauthMode: "shared",
+    oauth: { loggedIn: true, source: "shared", expiresAt: "2027-01-01T00:00:00.000Z", expired: false, canRefresh: false },
     exists: false,
-    selectable: false,
-    noteCode: "oauth_subscription_disabled",
-    note: "订阅类 OAuth「openai-codex」默认关闭（尚未纳入白名单），暂不可导入。",
+    selectable: true,
+    noteCode: "oauth_shared",
+    note: "引用本机 pi 登录（不复制凭据），令牌刷新由本机 pi 统一完成并自动同步。",
   },
 ];
 /** 导入时写进设置的服务商（演示模式里只要形状对）。 */
 const MOCK_IMPORTED_PROVIDERS: Record<string, ProviderSettings> = {
   anthropic: { kind: "builtin", id: "anthropic" },
   openrouter: { kind: "builtin", id: "openrouter" },
+  "openai-codex": { kind: "builtin", id: "openai-codex" },
   "my-proxy": {
     kind: "custom",
     id: "my-proxy",
@@ -6810,21 +6814,50 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         { id: "gpt-x-vision" },
       ],
     }),
-    providersImport: async () => ({
+    providersImport: async (oauthMode?: "shared" | "copy") => ({
       source: MOCK_IMPORT_SOURCE,
-      items: MOCK_PROVIDER_IMPORTS.map((item) => ({
-        ...item,
-        exists:
-          item.exists || db.settings.settings.providers.some((provider) => provider.id === item.id),
-      })),
+      items: MOCK_PROVIDER_IMPORTS.map((item) => {
+        const exists =
+          item.exists || db.settings.settings.providers.some((provider) => provider.id === item.id);
+        if (item.key !== "oauth") return { ...item, exists };
+        if (oauthMode === "copy") {
+          if (item.id === "openai-codex") {
+            return {
+              ...item,
+              exists,
+              oauthMode: "copy" as const,
+              selectable: false,
+              noteCode: "oauth_subscription_disabled" as const,
+              note: "订阅类 OAuth「openai-codex」在复制模式下默认关闭（尚未纳入白名单）；请改用「引用本机 pi 登录（不复制）」。",
+            };
+          }
+          return {
+            ...item,
+            exists,
+            oauthMode: "copy" as const,
+            oauth: item.oauth ? { ...item.oauth, source: "copy" as const } : undefined,
+            noteCode: "oauth_static_copy" as const,
+            note: "凭据将复制到 Hob 独立目录（0600），来源文件只读。",
+          };
+        }
+        return { ...item, exists, oauthMode: "shared" as const };
+      }),
     }),
-    importProviders: async (ids: string[]) => {
+    importProviders: async (ids: string[], _allowEnv?: Record<string, string[]>, oauthMode?: "shared" | "copy") => {
       const itemsById = new Map(MOCK_PROVIDER_IMPORTS.map((item) => [item.id, item]));
       const picked = ids
-        .map((id) => ({ item: itemsById.get(id), provider: MOCK_IMPORTED_PROVIDERS[id] }))
+        .map((id) => {
+          const item = itemsById.get(id);
+          const base = MOCK_IMPORTED_PROVIDERS[id];
+          if (!item || !base) return undefined;
+          if (item.key === "oauth" && oauthMode === "copy" && id === "openai-codex") return undefined;
+          const provider: ProviderSettings =
+            item.key === "oauth" && oauthMode !== "copy" ? { ...base, authSource: "local-pi" } : base;
+          return { item, provider };
+        })
         .filter(
           (entry): entry is { item: ProviderImportItem; provider: ProviderSettings } =>
-            Boolean(entry.item?.selectable && entry.provider),
+            Boolean(entry?.item.selectable && entry.provider),
         );
       if (!picked.length) throw new ApiError(400, "没有可导入的服务商：请选择状态为可导入的项目。");
       const providers = db.settings.settings.providers.filter(
@@ -6837,7 +6870,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       for (const { item, provider } of picked) {
         if (item.oauth) {
           keys.delete(provider.id);
-          oauthStates.set(provider.id, clone(item.oauth));
+          oauthStates.set(provider.id, {
+            ...clone(item.oauth),
+            source: oauthMode === "copy" ? "copy" : "shared",
+          });
         } else if (item.key === "literal") {
           oauthStates.delete(provider.id);
           keys.add(provider.id);

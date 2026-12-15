@@ -75,6 +75,7 @@ import type {
   ModelThinkingView,
   Profile,
   ProviderImportView,
+  ProviderOAuthMode,
   ProvidersView,
   PushView,
   Routine,
@@ -1154,23 +1155,24 @@ export async function discoverModels(
 }
 
 /** 设置 → 服务商「从本机导入」：列出本机能导入的服务商（只读来源文件）。 */
-export async function loadProviderImports(): Promise<
-  { ok: true; view: ProviderImportView } | { ok: false; error: string }
-> {
+export async function loadProviderImports(
+  oauthMode?: ProviderOAuthMode,
+): Promise<{ ok: true; view: ProviderImportView } | { ok: false; error: string }> {
   try {
-    return { ok: true, view: await api.providersImport() };
+    return { ok: true, view: await api.providersImport(oauthMode) };
   } catch (e) {
     return { ok: false, error: errText(e) };
   }
 }
 
-/** 导入所选的服务商（同 id 覆盖，Key 由服务端写进密钥文件）。 */
+/** 导入所选的服务商（同 id 覆盖；OAuth 默认引用本机 pi auth.json 不复制，Key 由服务端写进密钥文件）。 */
 export async function importProviders(
   ids: string[],
   allowEnv?: Record<string, string[]>,
+  oauthMode?: ProviderOAuthMode,
 ): Promise<{ ok: true; view: ProvidersView } | { ok: false; error: string }> {
   try {
-    return { ok: true, view: await adoptProviders(await api.importProviders(ids, allowEnv)) };
+    return { ok: true, view: await adoptProviders(await api.importProviders(ids, allowEnv, oauthMode)) };
   } catch (e) {
     return { ok: false, error: errText(e) };
   }

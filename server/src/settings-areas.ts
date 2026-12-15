@@ -1274,7 +1274,7 @@ const PROVIDERS_AREA: SettingsArea = {
         api: [...PROVIDER_APIS],
       },
       secrets: view.providers
-        .filter((p) => !p.oauth?.loggedIn)
+        .filter((p) => !p.oauth?.loggedIn && p.oauth?.source !== "shared")
         .map((p) => ({
           field: `key:${p.id}`,
           label: p.kind === "custom" ? `服务商「${p.name}」的 API Key` : `内置服务商「${p.id}」的 API Key`,
@@ -1344,6 +1344,8 @@ const PROVIDERS_AREA: SettingsArea = {
         } catch (error) {
           testResult = `连通测试未通过：${error instanceof Error ? error.message : String(error)}`;
         }
+      } else if (saved.oauth?.source === "shared") {
+        testResult = saved.oauth.error || "本机 pi 的 auth.json 中未找到该服务商的登录凭据，请先在本机 pi 登录。";
       } else {
         testResult = `尚未填写 API Key，请使用 request_secret(area="providers", field="key:${saved.id}", reason="...") 请用户填写。`;
       }

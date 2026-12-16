@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AppMissingConfigError,
+  appConfigSecretKey,
+  appCustomEnvSecretKey,
   assertAllowedAppEnvKey,
   buildAppProcessEnv,
   clearAppSchemaCache,
@@ -974,5 +976,80 @@ describe("market updates missingConfig, custom env preservation, obsolete secret
     const updates = findAppUpdates(runtime.apps, runtime.plugins.store.sources);
     expect(updates).toHaveLength(1);
     expect(Object.keys(updates[0]!.missingConfig ?? {}).sort()).toEqual(["LIMIT", "MODE"]);
+  });
+
+  it("redacts declared and custom app secrets in $notify and $handoff relay messages", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    hobs.push(hob);
+    const { runtime } = hob;
+    const dir = tempDir("hob-relay-redact-");
+    writeFileSync(
+      join(dir, "app.json"),
+      JSON.stringify({
+        id: "relay-app",
+        version: "1.0.0",
+        name: "Relay App",
+        description: "Test relay redaction",
+        run: "node server.mjs",
+        web: false,
+        autostart: false,
+        license: "MIT",
+        config: {
+          API_TOKEN: { type: "string", sensitive: true, required: true },
+        },
+      }),
+    );
+    const rec = {
+      id: "relay-app",
+      name: "Relay App",
+      summary: "Test relay redaction",
+      assistantId: "hob",
+      dir,
+      command: "node server.mjs",
+      web: false,
+      access: "private" as const,
+      running: true,
+      status: "running" as const,
+      since: new Date().toISOString(),
+      autostart: false,
+      createdAt: new Date().toISOString(),
+    };
+    runtime.apps.save(rec);
+    const apiSecret = "sk-relay-declared-secret-9988";
+    const customSecret = "whsec-relay-custom-secret-7766";
+    writeSecret(runtime.home, appConfigSecretKey(rec.id, "API_TOKEN"), JSON.stringify(apiSecret));
+    writeSecret(runtime.home, appCustomEnvSecretKey(rec.id, "CUSTOM_HOOK_SECRET"), customSecret);
+
+    const notified: string[] = [];
+    const handedOff: string[] = [];
+    const origAddItem = runtime.router.addItem.bind(runtime.router);
+    const origEvent = runtime.router.event.bind(runtime.router);
+    runtime.router.addItem = (async (_assistantId, item) => {
+      if (item && typeof item === "object" && "text" in item && typeof item.text === "string") {
+        notified.push(item.text);
+      }
+      return item;
+    }) as typeof runtime.router.addItem;
+    runtime.router.event = (async (_assistantId, text) => {
+      handedOff.push(text);
+    }) as typeof runtime.router.event;
+
+    try {
+      runtime.apps.relay(rec.id, `synced with ${apiSecret} and ${customSecret}`, false);
+      runtime.apps.relay(rec.id, `handoff error ${apiSecret} / ${customSecret}`, true);
+    } finally {
+      runtime.router.addItem = origAddItem;
+      runtime.router.event = origEvent;
+    }
+
+    expect(notified).toHaveLength(1);
+    expect(notified[0]).not.toContain(apiSecret);
+    expect(notified[0]).not.toContain(customSecret);
+    expect(notified[0]).toContain("[已隐藏]");
+
+    expect(handedOff).toHaveLength(1);
+    expect(handedOff[0]).not.toContain(apiSecret);
+    expect(handedOff[0]).not.toContain(customSecret);
+    expect(handedOff[0]).toContain("[已隐藏]");
   });
 });

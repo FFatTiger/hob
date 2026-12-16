@@ -842,12 +842,13 @@ export class AppHost {
   relay(id: string, text: string, handoff: boolean): { ok: true; dropped?: "duplicate" | "hourly" | "stopped" } {
     const rec = this.records.get(id);
     if (!rec?.running) return { ok: true, dropped: "stopped" };
+    const safeText = this.redact(rec, text);
     const now = Date.now();
     const seen = this.sent.get(id) ?? new Map<string, number>();
     this.sent.set(id, seen);
     for (const [key, at] of seen) if (now - at >= DEDUPE_MS) seen.delete(key);
-    if (seen.has(text)) return { ok: true, dropped: "duplicate" };
-    seen.set(text, now);
+    if (seen.has(safeText)) return { ok: true, dropped: "duplicate" };
+    seen.set(safeText, now);
     const hour = Math.floor(now / 3_600_000);
     let bucket = this.hourly.get(id);
     if (!bucket || bucket.hour !== hour) this.hourly.set(id, (bucket = { hour, count: 0, noticed: false }));
@@ -860,9 +861,9 @@ export class AppHost {
       return { ok: true, dropped: "hourly" };
     }
     if (handoff) {
-      this.runtime.router.event(rec.assistantId, `应用「${rec.name}」交来：${text}`, undefined, rec.place).catch((error: unknown) => console.error("应用交接没送到：", error));
+      this.runtime.router.event(rec.assistantId, `应用「${rec.name}」交来：${safeText}`, undefined, rec.place).catch((error: unknown) => console.error("应用交接没送到：", error));
     } else {
-      void this.runtime.router.addItem(rec.assistantId, { kind: "assistant", text: t("应用「{name}」：{text}", { name: rec.name, text }) }, rec.place);
+      void this.runtime.router.addItem(rec.assistantId, { kind: "assistant", text: t("应用「{name}」：{text}", { name: rec.name, text: safeText }) }, rec.place);
     }
     return { ok: true };
   }

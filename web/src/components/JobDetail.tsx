@@ -508,7 +508,7 @@ function ReplyBox({ job }: { job: Job }) {
   );
 }
 
-function Step({ step, cwd }: { step: StepRow; cwd?: string }) {
+export function Step({ step, cwd }: { step: StepRow; cwd?: string }) {
   const [open, setOpen] = useState(false);
 
   if (step.kind === "text") {
@@ -595,7 +595,7 @@ function ThinkingBlock({ text, open: startOpen }: { text: string; open: boolean 
 }
 
 /** 最后一段思考后面还没有步骤：任务还在想，单留一行。 */
-function ThinkingLive({ text }: { text: string }) {
+export function ThinkingLive({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return (
     <Disclosure

@@ -69,6 +69,7 @@ import type {
   PushSubscriptionJson,
   PushView,
   TokenPrice,
+  TurnTranscript,
   UpdateCheck,
   UsageAssistant,
   UsageModelPrice,
@@ -228,7 +229,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "app-env-demo"
   | "app-market-env-cards" | "app-market-env-cards-dark"
   // 466：Mermaid 图示卡片与查看器演示（浅色、深色）
-  | "mermaid" | "mermaid-dark";
+  | "mermaid" | "mermaid-dark"
+  // 468：每轮执行过程入口效果图（进行中正常、进行中无新动作、跑完对比，浅色/深色）
+  | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -444,6 +447,12 @@ export const SCENE_UI: Record<
   "cards-380-form-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-380-form-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-380-form-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-run": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-run-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "turn-stuck": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-stuck-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "turn-done": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-done-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
 };
 
 /** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
@@ -595,6 +604,10 @@ function at(daysAgo: number, h: number, m = 0): string {
 
 function minsAgo(n: number): string {
   return new Date(Date.now() - n * 60000).toISOString();
+}
+
+function secsAgo(n: number): string {
+  return new Date(Date.now() - n * 1000).toISOString();
 }
 
 /** 具体时间点的写法（设置时区里的钟点）：相对今天的那一天几点几分，形如 2026-11-08T09:00。 */
@@ -1034,6 +1047,7 @@ interface Db {
   groupItems: Record<string, GroupItem[]>;
   items: Record<string, Item[]>;
   jobs: Record<string, Job>;
+  turns: Record<string, TurnTranscript>;
   delegations: Record<string, Delegation>;
   approvals: Record<string, Approval>;
   drafts: Record<string, Draft>;
@@ -2046,6 +2060,22 @@ cp now.txt "$seen"`,
         "已记录：每月 1 号凌晨 3 点清理一次。",
       ),
       { kind: "job", id: "i-s4", at: at(1, 3, 5), jobId: "t-0927" },
+      { kind: "user", id: "i-s-light-u", at: minsAgo(24), text: "查一下播客构建目录里第 14 期导出的 RSS 校验有没有报错。" },
+      {
+        kind: "assistant",
+        id: "i-s-light-a",
+        at: minsAgo(23),
+        text: "查过了，RSS 校验本身没有报错，音频文件大小和时长字段都完整，只是第 14 期的 6 个章节时间戳整体晚了约 3 秒。",
+        turn: { tools: 3, durationMs: 18_000 },
+      },
+      { kind: "user", id: "i-s-heavy-u", at: minsAgo(16), text: "顺便把自动切章和音频响度校准脚本一起修掉，重新生成第 14 期的章节索引并跑一遍验证。" },
+      {
+        kind: "assistant",
+        id: "i-s-heavy-a",
+        at: minsAgo(13),
+        text: "已经修好并重新验证了第 14 期：\n\n- **章节偏移**：`build_chapters.py` 没有扣掉片头淡入插入的 3.0s 静音缓冲，已在偏移计算里统一减去 `intro_pad_ms`\n- **响度漂移**：两遍 `loudnorm` 第二遍漏传实测 `measured_thresh`，导致成片偏低 1.4 LUFS，已补齐参数\n- **回归校验**：重跑批处理与 6 项校验测试全部通过，第 14 期章节文件与 RSS 已更新",
+        turn: { tools: 12, durationMs: 154_000 },
+      },
     ],
     house: small(
       "i-ho",
@@ -2075,6 +2105,160 @@ cp now.txt "$seen"`,
     ],
     leaf: small("i-lf", "本周三次训练已记录。", "下周增加到四次。", "好的，下周安排四次。"),
   };
+
+  const turns: Record<string, TurnTranscript> = {
+    "server::i-s-light-a": {
+      assistantId: "server",
+      itemId: "i-s-light-a",
+      running: false,
+      startedAt: minsAgo(24),
+      endedAt: minsAgo(23),
+      durationMs: 18_000,
+      toolCount: 3,
+      lastStepAt: minsAgo(23),
+      cwd: "/srv/podcast-studio",
+      steps: [
+        { id: "sl-1", kind: "thinking", at: minsAgo(24), text: "先看 dist/ep14 下的导出产物和校验日志。" },
+        { id: "sl-2", kind: "tool", at: minsAgo(24), name: "ls", title: "看目录 `dist/ep14`", args: { path: "dist/ep14" }, output: "ep14_master.m4a\nep14_chapters.json\nfeed.xml\nvalidate.log", durationMs: 120 },
+        { id: "sl-3", kind: "tool", at: minsAgo(24), name: "read", title: "读 `dist/ep14/validate.log`", args: { path: "dist/ep14/validate.log" }, output: "OK enclosure length=48219440 duration=00:46:18\nWARN chapter[0] starts at 00:00:03.000 (expected 00:00:00.000)", durationMs: 90 },
+        { id: "sl-4", kind: "tool", at: minsAgo(24), name: "bash", title: "跑 `python3 scripts/check_rss.py dist/ep14/feed.xml`", args: { command: "python3 scripts/check_rss.py dist/ep14/feed.xml" }, output: "RSS 2.0 + iTunes tags valid (14 episodes, 0 errors)", durationMs: 1420 },
+        { id: "sl-5", kind: "text", at: minsAgo(23), from: "assistant", text: "查过了，RSS 校验本身没有报错，音频文件大小和时长字段都完整，只是第 14 期的 6 个章节时间戳整体晚了约 3 秒。" },
+      ],
+    },
+    "server::i-s-heavy-a": {
+      assistantId: "server",
+      itemId: "i-s-heavy-a",
+      running: false,
+      startedAt: minsAgo(16),
+      endedAt: minsAgo(13),
+      durationMs: 154_000,
+      toolCount: 12,
+      lastStepAt: minsAgo(13),
+      cwd: "/srv/podcast-studio",
+      steps: [
+        { id: "sh-k1", kind: "thinking", at: minsAgo(16), text: "先找出切章脚本、响度脚本和相关测试的位置，再对照第 14 期原始标记文件确认偏移来源。" },
+        { id: "sh-1", kind: "tool", at: minsAgo(16), name: "find", title: "找 `scripts/*.py`", args: { path: "scripts" }, output: "scripts/build_chapters.py\nscripts/loudnorm_pass.py\nscripts/check_rss.py\nscripts/render_episode.py", durationMs: 140 },
+        { id: "sh-2", kind: "tool", at: minsAgo(16), name: "read", title: "读 `scripts/build_chapters.py`", args: { path: "scripts/build_chapters.py", offset: 1, limit: 90 }, output: "def export_chapters(markers, intro_pad_ms=3000):\n    out = []\n    for item in markers:\n        out.append({\"title\": item.title, \"start_ms\": item.ms + intro_pad_ms})\n    return out", durationMs: 110 },
+        { id: "sh-3", kind: "tool", at: minsAgo(16), name: "grep", title: "搜 `intro_pad_ms`", args: { pattern: "intro_pad_ms", path: "scripts" }, output: "scripts/build_chapters.py:18: def export_chapters(markers, intro_pad_ms=3000):\nscripts/render_episode.py:42: pad_ms = cfg[\"intro_pad_ms\"]", durationMs: 180 },
+        { id: "sh-4", kind: "tool", at: minsAgo(15), name: "read", title: "读 `scripts/render_episode.py`", args: { path: "scripts/render_episode.py", offset: 30, limit: 60 }, output: "# markers 已经基于混音后的成片导出，包含片头淡入；切章时不应再次叠加 intro_pad_ms", durationMs: 95 },
+        { id: "sh-5", kind: "tool", at: minsAgo(15), name: "read", title: "读 `dist/ep14/ep14_chapters.json`", args: { path: "dist/ep14/ep14_chapters.json" }, output: "[{\"title\":\"开场与本周选题\",\"start_ms\":3000},{\"title\":\"户外录音降噪对比\",\"start_ms\":428000}]", durationMs: 85 },
+        { id: "sh-k2", kind: "thinking", at: minsAgo(15), text: "切章偏移已经定位：render_episode 导出的标记本来就带片头，build_chapters 又加了一次 intro_pad_ms。接着看 loudnorm_pass.py 的两遍参数。" },
+        { id: "sh-6", kind: "tool", at: minsAgo(15), name: "read", title: "读 `scripts/loudnorm_pass.py`", args: { path: "scripts/loudnorm_pass.py", offset: 1, limit: 100 }, output: "second_pass = f\"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_LRA={m['input_lra']}:measured_TP={m['input_tp']}:linear=true\"", durationMs: 105 },
+        { id: "sh-7", kind: "tool", at: minsAgo(15), name: "bash", title: "跑 `ffprobe -v error -show_entries format=duration dist/ep14/ep14_master.m4a`", args: { command: "ffprobe -v error -show_entries format=duration dist/ep14/ep14_master.m4a" }, output: "duration=2778.412000", durationMs: 1240 },
+        {
+          id: "sh-8",
+          kind: "tool",
+          at: minsAgo(15),
+          name: "edit",
+          title: "改 `scripts/build_chapters.py`",
+          args: {
+            path: "scripts/build_chapters.py",
+            edits: [{
+              oldText: "    for item in markers:\n        out.append({\"title\": item.title, \"start_ms\": item.ms + intro_pad_ms})",
+              newText: "    for item in markers:\n        start_ms = max(0, item.ms - intro_pad_ms) if item.includes_intro else item.ms\n        out.append({\"title\": item.title, \"start_ms\": start_ms})",
+            }],
+          },
+          output: "已更新 scripts/build_chapters.py",
+          durationMs: 130,
+        },
+        {
+          id: "sh-9",
+          kind: "tool",
+          at: minsAgo(14),
+          name: "edit",
+          title: "改 `scripts/loudnorm_pass.py`",
+          args: {
+            path: "scripts/loudnorm_pass.py",
+            edits: [{
+              oldText: "second_pass = f\"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_LRA={m['input_lra']}:measured_TP={m['input_tp']}:linear=true\"",
+              newText: "second_pass = f\"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_LRA={m['input_lra']}:measured_TP={m['input_tp']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true\"",
+            }],
+          },
+          output: "已更新 scripts/loudnorm_pass.py",
+          durationMs: 120,
+        },
+        { id: "sh-10", kind: "tool", at: minsAgo(14), name: "bash", title: "跑 `python3 scripts/render_episode.py --episode 14 --rebuild`", args: { command: "python3 scripts/render_episode.py --episode 14 --rebuild" }, output: "pass 1 measured: I=-17.4 LUFS, TP=-1.2 dBTP, thresh=-27.9\npass 2 output: I=-16.0 LUFS, TP=-1.5 dBTP\nchapters written: 6 entries (00:00:00.000 .. 00:39:14.000)", durationMs: 41200 },
+        { id: "sh-11", kind: "tool", at: minsAgo(14), name: "bash", title: "跑 `pytest tests/test_chapters.py tests/test_loudnorm.py`", args: { command: "pytest tests/test_chapters.py tests/test_loudnorm.py" }, output: "6 passed in 1.84s", durationMs: 2150 },
+        { id: "sh-12", kind: "tool", at: minsAgo(13), name: "bash", title: "跑 `python3 scripts/check_rss.py dist/ep14/feed.xml`", args: { command: "python3 scripts/check_rss.py dist/ep14/feed.xml" }, output: "RSS 2.0 + chapters valid (14 episodes, 0 warnings, 0 errors)", durationMs: 1180 },
+        { id: "sh-13", kind: "text", at: minsAgo(13), from: "assistant", text: "已经修好并重新验证了第 14 期：\n\n- **章节偏移**：`build_chapters.py` 没有扣掉片头淡入插入的 3.0s 静音缓冲，已在偏移计算里统一减去 `intro_pad_ms`\n- **响度漂移**：两遍 `loudnorm` 第二遍漏传实测 `measured_thresh`，导致成片偏低 1.4 LUFS，已补齐参数\n- **回归校验**：重跑批处理与 6 项校验测试全部通过，第 14 期章节文件与 RSS 已更新" },
+      ],
+    },
+  };
+
+  if (scene === "turn-run" || scene === "turn-run-dark") {
+    const srv = assistants.find((a) => a.id === "server")!;
+    const started = secsAgo(78);
+    const lastStep = secsAgo(12);
+    srv.busy = true;
+    srv.activity = {
+      state: "tool",
+      label: "跑 `ffmpeg -i ep15_raw.wav -af loudnorm=I=-16:print_format=json -f null -`",
+      startedAt: started,
+      step: 6,
+      lastStepAt: lastStep,
+    };
+    items.server.push({
+      kind: "user",
+      id: "i-s-run-u",
+      at: started,
+      text: "把第 15 期的原始音轨也按新脚本做一遍响度校准，顺便检查封面图和字幕时间轴。",
+    });
+    turns["server::current"] = {
+      assistantId: "server",
+      running: true,
+      startedAt: started,
+      toolCount: 6,
+      lastStepAt: lastStep,
+      cwd: "/srv/podcast-studio",
+      steps: [
+        { id: "sr-k1", kind: "thinking", at: secsAgo(76), text: "先确认第 15 期素材目录里的原始音轨、封面图和字幕文件是否齐全。" },
+        { id: "sr-1", kind: "tool", at: secsAgo(75), name: "ls", title: "看目录 `raw/ep15`", args: { path: "raw/ep15" }, output: "ep15_raw.wav (612 MB)\nep15_cover.png\nep15_subs.srt\nmarkers.csv", durationMs: 110 },
+        { id: "sr-2", kind: "tool", at: secsAgo(71), name: "bash", title: "跑 `file raw/ep15/ep15_cover.png`", args: { command: "file raw/ep15/ep15_cover.png" }, output: "PNG image data, 3000 x 3000, 8-bit/color RGB, non-interlaced", durationMs: 260 },
+        { id: "sr-3", kind: "tool", at: secsAgo(64), name: "read", title: "读 `raw/ep15/markers.csv`", args: { path: "raw/ep15/markers.csv" }, output: "00:00:00,开场\n00:08:15,冬季登山装备复盘\n00:26:40,轻量化帐篷实测\n00:44:10,听众来信", durationMs: 95 },
+        { id: "sr-4", kind: "tool", at: secsAgo(52), name: "bash", title: "跑 `python3 scripts/check_srt.py raw/ep15/ep15_subs.srt`", args: { command: "python3 scripts/check_srt.py raw/ep15/ep15_subs.srt" }, output: "642 cues checked: 0 overlaps, 2 minor gaps (>4s) noted", durationMs: 1480 },
+        { id: "sr-5", kind: "tool", at: secsAgo(34), name: "read", title: "读 `configs/ep15.toml`", args: { path: "configs/ep15.toml" }, output: "episode = 15\ntarget_lufs = -16.0\nintro_pad_ms = 3000", durationMs: 80 },
+        { id: "sr-6", kind: "tool", at: lastStep, name: "bash", title: "跑 `ffmpeg -i ep15_raw.wav -af loudnorm=I=-16:print_format=json -f null -`", args: { command: "ffmpeg -i raw/ep15/ep15_raw.wav -af loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json -f null -" }, running: true },
+      ],
+    };
+  }
+
+  if (scene === "turn-stuck" || scene === "turn-stuck-dark") {
+    const srv = assistants.find((a) => a.id === "server")!;
+    const started = secsAgo(265);
+    const lastStep = secsAgo(195);
+    srv.busy = true;
+    srv.activity = {
+      state: "tool",
+      label: "跑 `ffprobe -v error -show_frames -select_streams a dist/ep15/ep15_master.m4a`",
+      startedAt: started,
+      step: 7,
+      lastStepAt: lastStep,
+    };
+    items.server.push({
+      kind: "user",
+      id: "i-s-run-u",
+      at: started,
+      text: "把第 15 期的原始音轨也按新脚本做一遍响度校准，顺便检查封面图和字幕时间轴。",
+    });
+    turns["server::current"] = {
+      assistantId: "server",
+      running: true,
+      startedAt: started,
+      toolCount: 7,
+      lastStepAt: lastStep,
+      cwd: "/srv/podcast-studio",
+      steps: [
+        { id: "ss-k1", kind: "thinking", at: secsAgo(262), text: "依次核对素材、字幕时间轴，然后跑两遍响度校准并抽帧检查成片。" },
+        { id: "ss-1", kind: "tool", at: secsAgo(260), name: "ls", title: "看目录 `raw/ep15`", args: { path: "raw/ep15" }, output: "ep15_raw.wav (612 MB)\nep15_cover.png\nep15_subs.srt\nmarkers.csv", durationMs: 115 },
+        { id: "ss-2", kind: "tool", at: secsAgo(254), name: "bash", title: "跑 `file raw/ep15/ep15_cover.png`", args: { command: "file raw/ep15/ep15_cover.png" }, output: "PNG image data, 3000 x 3000, 8-bit/color RGB", durationMs: 240 },
+        { id: "ss-3", kind: "tool", at: secsAgo(246), name: "read", title: "读 `raw/ep15/markers.csv`", args: { path: "raw/ep15/markers.csv" }, output: "00:00:00,开场\n00:08:15,冬季登山装备复盘\n00:26:40,轻量化帐篷实测\n00:44:10,听众来信", durationMs: 90 },
+        { id: "ss-4", kind: "tool", at: secsAgo(238), name: "bash", title: "跑 `python3 scripts/check_srt.py raw/ep15/ep15_subs.srt`", args: { command: "python3 scripts/check_srt.py raw/ep15/ep15_subs.srt" }, output: "642 cues checked: 0 overlaps", durationMs: 1320 },
+        { id: "ss-5", kind: "tool", at: secsAgo(225), name: "bash", title: "跑 `python3 scripts/loudnorm_pass.py --episode 15 --pass 1`", args: { command: "python3 scripts/loudnorm_pass.py --episode 15 --pass 1" }, output: "measured_I=-18.1, measured_TP=-1.4, measured_thresh=-28.6", durationMs: 14800 },
+        { id: "ss-6", kind: "tool", at: secsAgo(208), name: "bash", title: "跑 `python3 scripts/loudnorm_pass.py --episode 15 --pass 2`", args: { command: "python3 scripts/loudnorm_pass.py --episode 15 --pass 2" }, output: "wrote dist/ep15/ep15_master.m4a (51.4 MB)", durationMs: 12100 },
+        { id: "ss-7", kind: "tool", at: lastStep, name: "bash", title: "跑 `ffprobe -v error -show_frames -select_streams a dist/ep15/ep15_master.m4a`", args: { command: "ffprobe -v error -show_frames -select_streams a dist/ep15/ep15_master.m4a" }, running: true },
+      ],
+    };
+  }
 
   if (scene === "image") {
     items.hob = [
@@ -4557,6 +4741,7 @@ cp now.txt "$seen"`,
     groupItems: { "g-home": homeItems, "g-dev": devItems, ...readmeTopicItems, ...topicItems },
     items,
     jobs,
+    turns,
     delegations,
     approvals,
     drafts: { "d-bird": draft },
@@ -10097,6 +10282,12 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const job = db.jobs[jobId];
       if (!job) throw new Error(`没有这个任务：${jobId}`);
       return { job: clone(job), steps: stepsOf(job) };
+    },
+    turnTranscript: async (assistantId, itemId, topicId) => {
+      const key = `${assistantId}:${topicId ?? ""}:${itemId}`;
+      const found = db.turns[key];
+      if (!found) throw new Error("找不到这一轮的记录");
+      return clone(found);
     },
     jobs: async (query = {}) => {
       let list = Object.values(db.jobs).sort((a, b) => b.createdAt.localeCompare(a.createdAt));

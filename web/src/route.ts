@@ -15,8 +15,16 @@ function decode(arg: string | undefined): string | null {
 }
 
 /** 右栏的页：#/chat/<助手>/skills、/job/<id>、/file/<路径> 这样接在助手后面。 */
-function parsePanel(kind: string | undefined, arg: string | null): PanelPage | undefined {
+function parsePanel(kind: string | undefined, arg: string | null, assistantId?: string, topicId?: string): PanelPage | undefined {
   if (kind === "job" || kind === "routine" || kind === "groupSettings" || kind === "member") return arg ? { kind, id: arg } : undefined;
+  if (kind === "turn" && assistantId) {
+    return {
+      kind: "turn",
+      assistantId,
+      ...(topicId ? { topicId } : {}),
+      ...(arg && arg !== "current" ? { itemId: arg } : {}),
+    };
+  }
   if (kind === "file") return arg ? { kind, path: arg, full: false } : undefined;
   if (kind === "assistantField") return arg === "dutyLong" || arg === "instructions" ? { kind, field: arg } : undefined;
   if (kind === "assistantPick") {
@@ -27,6 +35,7 @@ function parsePanel(kind: string | undefined, arg: string | null): PanelPage | u
 
 function panelHash(page: PanelPage): string {
   if (page.kind === "job" || page.kind === "routine" || page.kind === "groupSettings" || page.kind === "member") return `/${page.kind}/${encodeURIComponent(page.id)}`;
+  if (page.kind === "turn") return `/turn/${encodeURIComponent(page.itemId ?? "current")}`;
   if (page.kind === "assistantField" || page.kind === "assistantPick") return `/${page.kind}/${page.field}`;
   if (page.kind === "file") return page.liveId || !page.path ? "" : `/file/${encodeURIComponent(page.path)}`;
   return `/${page.kind}`;
@@ -55,9 +64,9 @@ export function parseRoute(hash: string): { sel: string | null; topic?: string; 
     if (panel === "topic") {
       const topic = decode(panelArg);
       if (!topic) return { sel: value, settings: false, section: null };
-      return { sel: value, topic, settings: false, section: null, panel: parsePanel(subPanel, decode(subPanelArg)) };
+      return { sel: value, topic, settings: false, section: null, panel: parsePanel(subPanel, decode(subPanelArg), value, topic) };
     }
-    return { sel: value, settings: false, section: null, panel: parsePanel(panel, decode(panelArg)) };
+    return { sel: value, settings: false, section: null, panel: parsePanel(panel, decode(panelArg), value) };
   }
   if (kind === "settings") {
     if (value === "mcp") return { sel: null, settings: false, section: null, plugins: true, pluginId: null, pluginPage: "installed" };

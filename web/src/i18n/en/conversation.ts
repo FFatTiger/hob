@@ -685,4 +685,8 @@ export const conversationEn: Record<string, TranslationEntry> = {
   },
   "保留工作目录": "Keep work directory",
   "设置失败：{error}": "Couldn't update setting: {error}",
+  "无法加载执行过程": "Couldn't load process",
+  "{n} 步": { one: "{n} step", other: "{n} steps" },
+  "上一步 刚刚": "Last step just now",
+  "上一步 {n} 分钟前": { one: "Last step {n} min ago", other: "Last step {n} mins ago" },
 };

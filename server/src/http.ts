@@ -2317,6 +2317,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(router.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }));
   });
 
+  app.get("/api/assistants/:id/turns/:itemId", (c) => {
+    const id = c.req.param("id");
+    if (!store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
+    const turn = router.turnTranscript(id, c.req.param("itemId"));
+    if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
+    return c.json(turn);
+  });
+
   app.get("/api/assistants/:id/export", (c) => {
     const id = c.req.param("id");
     const assistant = store.assistant(id);
@@ -2494,6 +2502,19 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const before = c.req.query("before") ?? undefined;
       const around = c.req.query("around") ?? undefined;
       return c.json(router.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }, { topicId: tid }));
+    } catch (error) {
+      return topicErr(c, error);
+    }
+  });
+
+  app.get("/api/assistants/:id/topics/:tid/turns/:itemId", (c) => {
+    const id = c.req.param("id");
+    const tid = c.req.param("tid");
+    try {
+      runtime.assistantTopics.requireTopic(id, tid);
+      const turn = router.turnTranscript(id, c.req.param("itemId"), { topicId: tid });
+      if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
+      return c.json(turn);
     } catch (error) {
       return topicErr(c, error);
     }

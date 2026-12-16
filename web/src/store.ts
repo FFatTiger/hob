@@ -92,6 +92,7 @@ import type {
   ThinkingLevelMapSetting,
   TokenPrice,
   TopicConfigView,
+  TurnTranscript,
   UpdateCheck,
   UsageModelPrice,
   UsageRange,
@@ -319,6 +320,9 @@ export interface State {
   viewer: ImageGroup | null; // 全屏看图
   livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
+  turns: Record<string, TurnTranscript>; // 打开了过程面板的回复轮次
+  turnLoading: Record<string, boolean>;
+  turnErrors: Record<string, string | null>;
   worklog: WorklogState | null;
   collapsed: boolean;
   sideCollapsed: boolean;
@@ -591,6 +595,9 @@ function initial(): State {
     viewer: null,
     livePages: {},
     steps: {},
+    turns: {},
+    turnLoading: {},
+    turnErrors: {},
     worklog: null,
     collapsed: false,
     sideCollapsed: loadSideCollapsed(),
@@ -1845,6 +1852,7 @@ async function loadBootstrap(reconnect = false) {
     // 刷新前开着的任务页：内容要自己拉
     const top = state.panelStack.at(-1);
     if (top?.kind === "job") void loadTranscript(top.id);
+    if (top?.kind === "turn") void loadTurnTranscript(top.assistantId, top.itemId, top.topicId);
     if (top?.kind === "jobs" && !state.worklog) void loadWorklog();
     if (top?.kind === "watch") void loadFeedWatch();
   } catch (e) {
@@ -1934,7 +1942,7 @@ function applyEventState(ev: HobEvent) {
       set((s) => ({ assistantTopics: upsert(s.assistantTopics, topic) }));
       break;
     }
-    case "router-activity":
+    case "router-activity": {
       if (ev.topicId) {
         set((s) => ({
           assistantTopics: s.assistantTopics.map((topic) => (topic.id === ev.topicId ? { ...topic, activity: ev.activity } : topic)),
@@ -1942,7 +1950,12 @@ function applyEventState(ev: HobEvent) {
       } else {
         set((s) => ({ assistants: s.assistants.map((a) => a.id === ev.assistantId ? { ...a, activity: ev.activity } : a) }));
       }
+      const openRunning = state.panelStack.some(
+        (page) => page.kind === "turn" && page.assistantId === ev.assistantId && (page.topicId ?? undefined) === ev.topicId && !page.itemId,
+      );
+      if (openRunning) void loadTurnTranscript(ev.assistantId, undefined, ev.topicId);
       break;
+    }
     case "assistant_removed":
       for (const key of [...assistantTopicConfigRequests.keys()]) {
         if (key.startsWith(`${ev.id}@`)) assistantTopicConfigRequests.delete(key);
@@ -2671,6 +2684,7 @@ export function goHome() {
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
   if (!panel) return;
   if (panel.kind === "job") void loadTranscript(panel.id);
+  else if (panel.kind === "turn") void loadTurnTranscript(panel.assistantId, panel.itemId, panel.topicId);
   else if (panel.kind === "jobs" && (!state.worklog || state.worklog.assistantId !== assistantId)) void loadWorklog({ assistantId, status: null });
   else if (panel.kind === "member") void loadProfile(panel.id);
   else if (panel.kind === "watch") void loadFeedWatch();
@@ -4471,6 +4485,49 @@ export async function resetAssistantTopicRule(assistantId: string, topicId: stri
 /* ---------------- 任务详情 / 任务记录 ---------------- */
 
 /** 详情页要全文时拉 transcript（从任务会话推导，长输出已落盘）。minWaitMs 用于避开抽屉滑入动画帧，防止回包恰好撞在动画中段。 */
+export function turnKey(assistantId: string, itemId?: string, topicId?: string): string {
+  return `${assistantId}:${topicId ?? ""}:${itemId ?? "current"}`;
+}
+
+export async function loadTurnTranscript(assistantId: string, itemId?: string, topicId?: string, minWaitMs = 0) {
+  const key = turnKey(assistantId, itemId, topicId);
+  const started = minWaitMs > 0 ? performance.now() : 0;
+  set((s) => ({
+    turnLoading: { ...s.turnLoading, [key]: true },
+    turnErrors: { ...s.turnErrors, [key]: null },
+  }));
+  try {
+    const turn = await api.turnTranscript(assistantId, itemId ?? "current", topicId);
+    if (minWaitMs > 0) {
+      const remain = minWaitMs - (performance.now() - started);
+      if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
+    }
+    set((s) => ({
+      turns: { ...s.turns, [key]: turn },
+      turnLoading: { ...s.turnLoading, [key]: false },
+      turnErrors: { ...s.turnErrors, [key]: null },
+    }));
+  } catch (e) {
+    set((s) => ({
+      turnLoading: { ...s.turnLoading, [key]: false },
+      turnErrors: { ...s.turnErrors, [key]: errText(e) },
+    }));
+  }
+}
+
+export function openTurn(assistantId: string, itemId?: string, topicId?: string) {
+  set((s) => ({
+    panelStack: pushPage(s.panelStack, {
+      kind: "turn",
+      assistantId,
+      ...(topicId ? { topicId } : {}),
+      ...(itemId ? { itemId } : {}),
+    }),
+  }));
+  const animate = typeof window !== "undefined" && typeof window.matchMedia === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  void loadTurnTranscript(assistantId, itemId, topicId, animate ? 250 : 0);
+}
+
 export async function loadTranscript(jobId: string, minWaitMs = 0) {
   const started = minWaitMs > 0 ? performance.now() : 0;
   try {
@@ -5838,6 +5895,6 @@ export function openLivePreview(callId: string) {
 export function togglePreviewFull() {
   set((s) => {
     const top = s.panelStack.at(-1);
-    return top?.kind === "file" || top?.kind === "job" ? { panelStack: replacePage(s.panelStack, { ...top, full: !top.full }) } : {};
+    return top?.kind === "file" || top?.kind === "job" || top?.kind === "turn" ? { panelStack: replacePage(s.panelStack, { ...top, full: !top.full }) } : {};
   });
 }

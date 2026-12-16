@@ -675,14 +675,42 @@ const ConversationBody = memo(function ConversationBody({
   think: ReturnType<typeof useLeave>;
   stick: { atBottom: boolean; toBottom: () => void; pinnedRef: React.RefObject<boolean> };
 }) {
-  const suggestions = think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
+  const suggestions = hasMoreAfter || think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
   const needAssistants = Boolean(g?.parentId || topic || suggestions?.length);
   const assistants = useAppSelect((s) => (needAssistants ? s.assistants : EMPTY_ASSISTANTS));
   const ready = useAppSelect((s) => hasConfiguredChatModel(s.settings?.settings?.models));
   const failed = Boolean(!loaded && error);
+  const colRef = useRef<HTMLDivElement>(null);
+  // 推荐问消失时暂用之前列高兜底，自然高度够了或换会话再清，避免贴底气泡往下跳。
+  const floorRef = useRef({ key: "", height: 0, width: 0 });
+  useLayoutEffect(() => {
+    const col = colRef.current, sc = scrollRef.current, floor = floorRef.current;
+    if (!col || !sc) return;
+    if (floor.key !== resetKey || hasMoreAfter) {
+      col.style.minHeight = "";
+      floor.key = resetKey;
+      floor.height = 0;
+    }
+    if (suggestions?.length) {
+      col.style.minHeight = "";
+      floor.height = col.getBoundingClientRect().height;
+      floor.width = col.clientWidth;
+      return;
+    }
+    if (floor.height <= 0) return;
+    const holding = col.style.minHeight !== "";
+    const prevTop = holding ? sc.scrollTop : expectRef.current;
+    const keep = col.clientWidth === floor.width && (holding || stick.pinnedRef.current || sc.scrollHeight <= sc.clientHeight + 1);
+    col.style.minHeight = "";
+    if (keep && col.getBoundingClientRect().height < floor.height - 0.5) {
+      col.style.minHeight = `${floor.height}px`;
+      if (sc.scrollTop < prevTop) { sc.scrollTop = prevTop; expectRef.current = sc.scrollTop; }
+    } else floor.height = 0;
+  }, [resetKey, hasMoreAfter, suggestions, items.length, think.mounted, busy, scrollRef, expectRef, stick.pinnedRef]);
+
   return <>
     <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty || failed ? " mid" : ""}`}
-      data-image-group="" ref={el => { if (el) conversations.set(el, items); }}
+      data-image-group="" ref={el => { colRef.current = el; if (el) conversations.set(el, items); }}
       onClickCapture={event => {
         // 在卡片自己的链接和交互容器之前接住图片，不触发提交。
         if (event.target instanceof HTMLImageElement && event.target.matches("[data-markdown] img")) {
@@ -730,7 +758,7 @@ const ConversationBody = memo(function ConversationBody({
       {!isNewTopic && hasMoreAfter ? <NewerStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {!isNewTopic && !empty && !g && !topic && a && !ready ? <div className="hello setup-stay"><SetupModelCard /></div> : null}
       {think.mounted && !hasMoreAfter && g ? <GroupThinking g={g} /> : think.mounted && !hasMoreAfter && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
-      <FollowUpStrip items={hasMoreAfter ? undefined : suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
+      <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
         const hasText = typeof getState === "function" ? composerDraft(getState()).text.length > 0 : false;
         setText(text);
         if (!hasText) void send();
@@ -874,11 +902,10 @@ export const Chat = memo(function Chat({ covered = false }: { covered?: boolean 
 
 /** 推荐提问：接在最后一条回复气泡下面（群里和气泡一样缩进到头像右边）。 */
 function FollowUpStrip({ items, group, prefix, onPick }: { items?: string[]; group?: boolean; prefix?: string; onPick: (text: string) => void }) {
-  const leave = useLeave(Boolean(items?.length), 180);
-  if (!leave.mounted) return null;
+  if (!items?.length) return null;
   return (
-    <div className={`followup-strip${group ? " in-group" : ""}${leave.leaving ? " leaving" : ""}`} role="list" aria-label={t("推荐提问")}>
-      {(items ?? []).map((item) => <button className="hob-chip" key={item} role="listitem" onClick={() => onPick(`${prefix ?? ""}${item}`)}>{item}</button>)}
+    <div className={`followup-strip${group ? " in-group" : ""}`} role="list" aria-label={t("推荐提问")}>
+      {items.map((item) => <button className="hob-chip" key={item} role="listitem" onClick={() => onPick(`${prefix ?? ""}${item}`)}>{item}</button>)}
     </div>
   );
 }

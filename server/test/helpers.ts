@@ -89,7 +89,7 @@ export interface MakeHobOptions {
   settings?: SettingsPatch;
   tokensPerSecond?: number;
   /** 假模型注册表里的模型（第一个是默认）；thinkingLevelMap 模拟引擎注册表里自带的映射（Hob 不读它） */
-  models?: { id: string; input?: ("text" | "image")[]; reasoning?: boolean; thinkingLevelMap?: ThinkingLevelMap }[];
+  models?: { id: string; input?: ("text" | "image")[]; reasoning?: boolean; contextWindow?: number; maxTokens?: number; thinkingLevelMap?: ThinkingLevelMap }[];
   /** 测试是否显式开启推荐提问；默认关闭以隔离旧测试的模型响应队列 */
   followUpSuggestions?: boolean;
   /** 测试要不要开「新建助手后在后台写形象定义」；默认关（那一次会抢假模型排好的回答） */

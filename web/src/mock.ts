@@ -226,7 +226,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "card-showcase-gemini" | "card-showcase-gemini-dark"
   | "card-showcase-qwen" | "card-showcase-qwen-dark"
   | "app-env-demo"
-  | "app-market-env-cards" | "app-market-env-cards-dark";
+  | "app-market-env-cards" | "app-market-env-cards-dark"
+  // 466：Mermaid 图示卡片与查看器演示（浅色、深色）
+  | "mermaid" | "mermaid-dark";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -317,6 +319,8 @@ export const SCENE_UI: Record<
   "app-env-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "app-market-env-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "app-market-env-cards-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  mermaid: { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "mermaid-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "readme-knowledge": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-profile": { sel: "page", panel: "assistant", collapsed: false, dark: false, mobile: "chat" },
   "readme-group-now": { sel: null, gsel: "t-readme", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -3956,6 +3960,41 @@ cp now.txt "$seen"`,
     if (scene === "inline-cards-streaming" && hob) hob.busy = true;
   }
 
+  if (scene === "mermaid" || scene === "mermaid-dark") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.activity = undefined;
+      hob.last = { text: L("把借阅预约到还书验收的流程画出来了，点图能放大看细节。", "Here is the borrowing and return flow—click the diagram to zoom in."), at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "mmd-u1", at: minsAgo(4), text: L("帮我画一下社区图书角的预约、借出和还书流转流程。", "Draw the reservation, checkout, and return flow for our community library.") },
+      asst(
+        "mmd-a1",
+        minsAgo(1),
+        [
+          L("按现有借阅规则整理了一版流程图，预约保留 3 天，归还后先检查品相再重新上架：", "Here is the current circulation flow—holds stay active for 3 days, and returned books go through a quick check before reshelving:"),
+          "",
+          "```mermaid",
+          "flowchart TD",
+          L("  A[读者预约] --> B{书在架上?}", "  A[Reserve] --> B{On Shelf?}"),
+          L("  B -- 是 --> C[锁书通知取书]", "  B -- Yes --> C[Hold & Notify]"),
+          L("  B -- 否 --> D[进入等候队列]", "  B -- No --> D[Join Waitlist]"),
+          L("  D --> C", "  D --> C"),
+          L("  C --> E[扫码借出 · 14天]", "  C --> E[Checkout · 14d]"),
+          L("  E --> F[还书验收上架]", "  E --> F[Return & Reshelve]"),
+          "```",
+          "",
+          L("如果后面要加续借或逾期提醒，我可以顺着「扫码借出」这一步再补一条分支。", "If you want to add renewals or overdue reminders later, I can branch them off the checkout step."),
+        ].join("\n"),
+      ),
+    ];
+  }
+
   const chartsEntry = CHARTS_SCENES[scene];
   if (chartsEntry) {
     const hob = assistants.find((item) => item.id === "hob");
@@ -5160,7 +5199,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;

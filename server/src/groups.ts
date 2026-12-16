@@ -980,7 +980,7 @@ export class GroupManager {
       this.flushWavePush(gid, wave);
       this.reportWaveTurnEnd(gid, wave);
     }
-    if (wave.finalSpeaker && !wave.stopped) void this.runtime.router.generateSuggestionsFor(wave.finalSpeaker, { groupId: gid });
+    if (wave.finalSpeaker && !wave.stopped && wave.userInitiated) void this.runtime.router.generateSuggestionsFor(wave.finalSpeaker, { groupId: gid });
   }
 
   private itemSeq(id: string): number {

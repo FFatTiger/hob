@@ -2917,9 +2917,7 @@ svg.i {
 /* 手机上群消息不缩进（头像缩小放在名字前），推荐跟着气泡左对齐 */
 .mmsgs .followup-strip.in-group { margin-left: 0; }
 .followup-strip .hob-chip { max-width: 280px; }
-.followup-strip.leaving { animation: followup-out 180ms ease forwards; }
 @keyframes followup-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes followup-out { to { opacity: 0; transform: translateY(3px); } }
 .comp .pl {
   width: 34px;
   height: 34px;
@@ -11501,7 +11499,8 @@ main.home { align-items: flex-start; }
 .hc-card-menu,
 .hc-sheet-mask,
 .hc-badge,
-.hc-skeleton-title {
+.hc-skeleton-title,
+.siu-mmd-viewer {
   --siu-bg: var(--bg);
   --siu-panel: var(--panel);
   --siu-card: var(--card);

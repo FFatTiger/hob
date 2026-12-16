@@ -14,7 +14,10 @@ import {
 import type { Assistant, BackgroundModelCategory, ModelInfo, ModelSettings } from "../../shared/types.ts";
 import { repairCards } from "../src/card-repair.ts";
 import { backgroundModelPick, checkModelsPatch, type ModelCatalog } from "../src/models.ts";
+import { buildRouterTools } from "../src/router-tools.ts";
 import { SettingsStore, defaultSettings } from "../src/settings.ts";
+import { UsageService } from "../src/usage.ts";
+import type { UsagePrices } from "../src/usage-prices.ts";
 import { makeHob, waitFor } from "./helpers.ts";
 
 function fakeInfo(ref: string, reasoning = false): ModelInfo {
@@ -600,6 +603,123 @@ describe("background model call sites", () => {
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("任务执行模型"));
       warnSpy.mockRestore();
       openSpy.mockRestore();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("主助手 show_settings / update_settings 支持读写三类后台功能模型，且 usage 把它们算进配置模型单价表", async () => {
+    const hob = makeHob({}, {
+      memory: "off",
+      models: [
+        { id: "conv", reasoning: true },
+        { id: "work", reasoning: true },
+        { id: "assist-m" },
+        { id: "feed-m", reasoning: true },
+        { id: "upkeep-m" },
+      ],
+      settings: {
+        models: {
+          roster: [
+            { ref: "hob-faux/conv", note: "" },
+            { ref: "hob-faux/work", note: "" },
+            { ref: "hob-faux/assist-m", note: "" },
+            { ref: "hob-faux/feed-m", note: "" },
+            { ref: "hob-faux/upkeep-m", note: "" },
+          ],
+          conversation: { ref: "hob-faux/conv", thinking: "low" },
+          work: { ref: "hob-faux/work", thinking: "high" },
+        },
+      },
+    });
+    try {
+      const tools = buildRouterTools(hob.runtime, "hob");
+      const show = tools.find((tool) => tool.name === "show_settings") as {
+        execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ text?: string }>; isError?: boolean }>;
+      };
+      const update = tools.find((tool) => tool.name === "update_settings") as {
+        execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ text?: string }>; isError?: boolean }>;
+      };
+
+      // 初始读取显示 background 三类
+      const before = await show.execute("s1", { area: "models" });
+      expect(before.isError).toBeUndefined();
+      const beforeText = before.content.map((c) => c.text ?? "").join("\n");
+      expect(beforeText).toContain("assist");
+      expect(beforeText).toContain("feed");
+      expect(beforeText).toContain("upkeep");
+
+      // 主助手一次改三类后台模型
+      const updated = await update.execute("u1", {
+        area: "models",
+        changes: {
+          background: {
+            assist: { ref: "hob-faux/assist-m", thinking: "off" },
+            feed: { ref: "hob-faux/feed-m", thinking: "medium" },
+            upkeep: { ref: "hob-faux/upkeep-m", thinking: "off" },
+          },
+        },
+      });
+      expect(updated.isError).toBeUndefined();
+      const updatedText = updated.content.map((c) => c.text ?? "").join("\n");
+      expect(updatedText).toContain("辅助模型：hob-faux/assist-m");
+      expect(updatedText).toContain("动态模型：hob-faux/feed-m（medium）");
+      expect(updatedText).toContain("整理模型：hob-faux/upkeep-m");
+      expect(hob.runtime.settings.settings.models.background).toEqual({
+        assist: { ref: "hob-faux/assist-m", thinking: "off" },
+        feed: { ref: "hob-faux/feed-m", thinking: "medium" },
+        upkeep: { ref: "hob-faux/upkeep-m", thinking: "off" },
+      });
+
+      // 清空 feed，验证详情写「跟随任务执行模型」
+      const cleared = await update.execute("u2", {
+        area: "models",
+        changes: { background: { feed: { ref: "", thinking: "off" } } },
+      });
+      expect(cleared.isError).toBeUndefined();
+      const clearedText = cleared.content.map((c) => c.text ?? "").join("\n");
+      expect(clearedText).toContain("动态模型：跟随任务执行模型");
+      expect(hob.runtime.settings.settings.models.background?.feed).toBeUndefined();
+
+      // usage 单价表把 models.background 引用的模型（即使不在 roster 中）也纳入统计范围
+      const baseSnap = hob.runtime.settings.settings;
+      const settingsSpy = vi.spyOn(hob.runtime.settings, "settings", "get").mockReturnValue({
+        ...baseSnap,
+        models: {
+          ...baseSnap.models,
+          roster: [{ ref: "hob-faux/conv", note: "" }],
+          background: {
+            assist: { ref: "hob-faux/assist-only", thinking: "off" },
+            feed: { ref: "hob-faux/feed-only", thinking: "low" },
+            upkeep: { ref: "hob-faux/upkeep-only", thinking: "off" },
+          },
+        },
+      });
+      const samplePrice = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 };
+      const fakePrices = {
+        ensure: async () => undefined,
+        table: () => ({
+          fetchedAt: new Date().toISOString(),
+          prices: {
+            "assist-only": samplePrice,
+            "feed-only": samplePrice,
+            "upkeep-only": samplePrice,
+            "unused-other": samplePrice,
+          },
+        }),
+      } as unknown as UsagePrices;
+      const usage = new UsageService({
+        home: hob.home,
+        store: hob.runtime.store,
+        settings: hob.runtime.settings,
+        prices: fakePrices,
+      });
+      const view = await usage.view({ range: "today" });
+      settingsSpy.mockRestore();
+      expect(Object.keys(view.prices.models)).toEqual(
+        expect.arrayContaining(["assist-only", "feed-only", "upkeep-only"]),
+      );
+      expect(view.prices.models["unused-other"]).toBeUndefined();
     } finally {
       hob.close();
     }

@@ -2,6 +2,7 @@
 // 读会话文件时直接按 30 分钟 UTC 槽位累加进汇总桶并持久化到 HOB_HOME/cache/usage-rollup.json，原始记录读完即丢。
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
+import { configuredBackgroundModels } from "../../shared/background.ts";
 import type {
   Settings,
   TokenPrice,
@@ -532,7 +533,7 @@ function configuredModelIds(settings: Settings): string[] {
   for (const entry of settings.models.roster) push(entry.ref);
   push(settings.models.conversation.ref);
   push(settings.models.work.ref);
-  push(settings.models.suggest?.ref);
+  for (const pick of Object.values(configuredBackgroundModels(settings.models))) push(pick.ref);
   return out;
 }
 

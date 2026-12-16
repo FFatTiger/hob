@@ -57,6 +57,7 @@ vi.mock("../src/store.ts", () => ({
   leaveTopicList: () => undefined,
   goHome: () => undefined,
   closeImageViewer: () => undefined,
+  closeTextReader: () => undefined,
   closeKnowledge: () => undefined,
   closePlugins: () => undefined,
   openPlugins: () => undefined,

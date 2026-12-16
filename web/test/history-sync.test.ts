@@ -12,6 +12,7 @@ const { app, listeners } = vi.hoisted(() => ({
     sheet: false,
     panelStack: [] as { kind: string; id?: string }[],
     viewer: null,
+    textReader: null as { kind: "user" | "assistant"; text: string } | null,
     openAppId: null as string | null,
     appReturn: null as { kind: string; id?: string }[] | null,
     appReturnSheet: false,
@@ -39,7 +40,7 @@ vi.mock("../src/store.ts", () => ({
   leaveChat: () => change({ mobile: app.gsel ? "topics" : "list" }),
   leaveTopicList: () => change({ mobile: "list", gsel: null }),
   goHome: () => change({ page: "main", mobile: "list", gsel: null, sel: null, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, feedWatchOpen: false, feedFromTab: false, settingsReturn: null }),
-  closeImageViewer: () => undefined, closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined,
+  closeImageViewer: () => undefined, closeTextReader: () => change({ textReader: null }), closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined,
   closeSettings: () => change({ page: "main", mobile: "list", section: null, settingsReturn: null }),
   closeSheet: () => change({ sheet: false }),
   closeSub: () => change({ sub: null }),
@@ -199,5 +200,29 @@ describe("手机历史", () => {
     pop();
     await Promise.resolve();
     expect(app).toMatchObject({ page: "main", sel: "hob", mobile: "chat", sheet: true, panelStack: [] });
+  });
+
+  it("票 469：手机打开全屏文字阅读页压一层历史，侧滑返回只关阅读页不退对话", async () => {
+    change({ page: "main", mobile: "list", sel: null, gsel: null, panelStack: [], sheet: false, textReader: null, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, feedWatchOpen: false, feedFromTab: false, settingsReturn: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    change({ sel: "hob", mobile: "chat" });
+    await Promise.resolve();
+    change({ textReader: { kind: "assistant", text: "一段很长的消息" } });
+    await Promise.resolve();
+    expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1, 2]);
+    // 侧滑 / 返回键：只关闭阅读页，留在对话里
+    index--;
+    pop();
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", sel: "hob", mobile: "chat", textReader: null });
+    // 再打开一次，通过页面关闭按钮关掉：历史也同步回退，再侧滑回列表不需退两次
+    change({ textReader: { kind: "user", text: "用户原文" } });
+    await Promise.resolve();
+    expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1, 2]);
+    change({ textReader: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1]);
   });
 });

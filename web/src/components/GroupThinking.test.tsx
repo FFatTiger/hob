@@ -156,7 +156,7 @@ function resetState() {
     { id: "server", name: "服务器", duty: "运维检查", sprite: "server", primary: false, pinned: false, hidden: false, notify: true, createdAt: at, unread: 0, busy: false },
   ];
   state.groups = [
-    { id: "g-home", name: "家里机器", purpose: "存储、备份和服务", ownerId: "hob", members: ["hob", "server"], createdAt: at, unread: 0, busy: ["server"] },
+    { id: "g-home", name: "运维", purpose: "存储、备份和服务", ownerId: "hob", members: ["hob", "server"], createdAt: at, unread: 0, busy: ["server"] },
     { id: "t-disk", parentId: "g-home", name: "清理下载目录", purpose: "存储、备份和服务", ownerId: "hob", members: ["hob", "server"], createdAt: at, unread: 0, busy: ["server"] },
   ];
   state.groupItems = {

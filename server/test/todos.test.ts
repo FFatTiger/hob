@@ -20,7 +20,7 @@ function setup(): { hob: TestHob; group: Group } {
   const hob = makeHob({}, { memory: "off" });
   addAssistant(hob, "ops", "服务器", "机器");
   addAssistant(hob, "write", "写作", "周报");
-  const group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops", "write"] });
+  const group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops", "write"] });
   return { hob, group };
 }
 

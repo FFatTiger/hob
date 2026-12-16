@@ -27,7 +27,7 @@ function addAssistant(hob: TestHob, id: string, name: string, duty: string, chat
 function setup(): { hob: TestHob; group: Group; topic: Group } {
   const hob = makeHob({}, { memory: "off", models: MODELS, settings: { models: { roster: ROSTER } } });
   addAssistant(hob, "ops", "运维", "机器", "hob-faux/faux-2");
-  const group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
+  const group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
   const topic = hob.runtime.groups.createTopic(group.id, "清理磁盘", "user");
   return { hob, group, topic };
 }
@@ -201,7 +201,7 @@ describe("交给群的话题关掉时，结论后面附任务记录", () => {
 
       hob.runtime.groups.closeByOwner(topic.id, "清掉了 3 GB");
       const result = hob.runtime.store.group(topic.id)!.handover!.result!;
-      expect(result).toBe(`交给群「家里机器」的话题「清理磁盘」关了。结论：清掉了 3 GB\n话题里的任务：运维「查磁盘」已完成；Hob「写结论」受阻`);
+      expect(result).toBe(`交给群「运维」的话题「清理磁盘」关了。结论：清掉了 3 GB\n话题里的任务：运维「查磁盘」已完成；Hob「写结论」受阻`);
     } finally { hob.close(); }
   });
 
@@ -212,7 +212,7 @@ describe("交给群的话题关掉时，结论后面附任务记录", () => {
       const topic = handoverTopic(hob, group, "清理磁盘");
       hob.runtime.groups.closeByOwner(topic.id, "没什么要做的");
       const result = hob.runtime.store.group(topic.id)!.handover!.result!;
-      expect(result).toBe("交给群「家里机器」的话题「清理磁盘」关了。结论：没什么要做的");
+      expect(result).toBe("交给群「运维」的话题「清理磁盘」关了。结论：没什么要做的");
     } finally { hob.close(); }
   });
 });

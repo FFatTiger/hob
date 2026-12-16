@@ -55,7 +55,7 @@ const state = vi.hoisted(() => ({
     { id: "tp-1", assistantId: "travel", name: "川西行程", createdAt: "2026-01-01", unread: 0, busy: false },
   ] as AssistantTopicSummary[],
   groups: [
-    { id: "g-1", name: "家里设备", purpose: "维护", ownerId: "hob", members: ["hob", "coin"], createdAt: "2026-01-01", unread: 0, busy: [] },
+    { id: "g-1", name: "设备运维", purpose: "维护", ownerId: "hob", members: ["hob", "coin"], createdAt: "2026-01-01", unread: 0, busy: [] },
   ] as any[],
   groupPrefs: {},
   groupProfiles: { "g-1": { value: { rules: [], models: {} } } } as Record<string, any>,

@@ -42,7 +42,7 @@ function setup(tokensPerSecond?: number): { hob: TestHob; group: Group } {
   const hob = makeHob({}, { memory: "off", ...(tokensPerSecond ? { tokensPerSecond } : {}) });
   addAssistant(hob, "ops", "服务器", "机器");
   addAssistant(hob, "write", "写作 搭档", "周报");
-  const group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops", "write"] });
+  const group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops", "write"] });
   return { hob, group };
 }
 
@@ -180,18 +180,18 @@ describe("群", () => {
       const groups = hob.runtime.groups;
 
       expect(() => groups.create({ name: "", purpose: "机器", ownerId: "ops", members: ["ops", "write"] })).toThrow("群名不能为空");
-      expect(() => groups.create({ name: "家里", purpose: " ", ownerId: "ops", members: ["ops", "write"] })).toThrow("职责不能为空");
-      expect(() => groups.create({ name: "家里", purpose: "机器", ownerId: "ops", members: [] })).toThrow("群里至少要有一个助手");
-      expect(() => groups.create({ name: "家里", purpose: "机器", ownerId: "ops", members: ["ops", "nobody"] })).toThrow("助手不存在或已归档：nobody");
-      expect(() => groups.create({ name: "家里", purpose: "机器", ownerId: "write", members: ["ops", "hob"] })).toThrow("群主必须是成员之一");
+      expect(() => groups.create({ name: "运维", purpose: " ", ownerId: "ops", members: ["ops", "write"] })).toThrow("职责不能为空");
+      expect(() => groups.create({ name: "运维", purpose: "机器", ownerId: "ops", members: [] })).toThrow("群里至少要有一个助手");
+      expect(() => groups.create({ name: "运维", purpose: "机器", ownerId: "ops", members: ["ops", "nobody"] })).toThrow("助手不存在或已归档：nobody");
+      expect(() => groups.create({ name: "运维", purpose: "机器", ownerId: "write", members: ["ops", "hob"] })).toThrow("群主必须是成员之一");
 
-      const group = groups.create({ name: "家里", purpose: "机器上的事", ownerId: "ops", members: ["ops", "write"] });
-      expect(groups.summary(group.id)).toMatchObject({ name: "家里", purpose: "机器上的事", ownerId: "ops", members: ["ops", "write"], unread: 0, busy: [] });
+      const group = groups.create({ name: "运维", purpose: "机器上的事", ownerId: "ops", members: ["ops", "write"] });
+      expect(groups.summary(group.id)).toMatchObject({ name: "运维", purpose: "机器上的事", ownerId: "ops", members: ["ops", "write"], unread: 0, busy: [] });
 
       expect(() => groups.update(group.id, { ownerId: "hob" })).toThrow("群主必须是成员之一");
       expect(() => groups.update(group.id, { name: "" })).toThrow("群名不能为空");
-      const renamed = groups.update(group.id, { name: "家里的机器", purpose: "只管家里的机器", members: ["ops", "write", "hob"], ownerId: "hob" });
-      expect(renamed).toMatchObject({ name: "家里的机器", ownerId: "hob", members: ["ops", "write", "hob"] });
+      const renamed = groups.update(group.id, { name: "设备运维", purpose: "只管机器", members: ["ops", "write", "hob"], ownerId: "hob" });
+      expect(renamed).toMatchObject({ name: "设备运维", ownerId: "hob", members: ["ops", "write", "hob"] });
 
       await groups.archive(group.id);
       expect(hob.runtime.store.group(group.id)).toBeUndefined();
@@ -343,7 +343,7 @@ describe("群", () => {
       const inputs = userTexts(memberFile(hob, group.id, "ops"));
       expect(inputs).toHaveLength(1);
       expect(inputs[0]!.slice(inputs[0]!.indexOf("\n\n") + 2).split("\n")).toEqual([
-        "系统：已创建群「家里机器」",
+        "系统：已创建群「运维」",
         "用户：@服务器 第一句",
         "用户：@服务器 第二句",
       ]);
@@ -369,7 +369,7 @@ describe("群", () => {
       expect(inputs).toHaveLength(1);
       const body = inputs[0]!.slice(inputs[0]!.indexOf("\n\n") + 2);
       expect(body.split("\n\n")).toEqual([
-        "系统：已创建群「家里机器」\n用户：@服务器 先别急，等我看下",
+        "系统：已创建群「运维」\n用户：@服务器 先别急，等我看下",
         "[hob-event] 任务「查磁盘」完成了。",
       ]);
       expect(hob.faux.getPendingResponseCount()).toBe(1);
@@ -426,7 +426,7 @@ describe("群", () => {
       await settled(hob, group.id, 2);
       const input = userTexts(memberFile(hob, group.id, "ops")).at(-1)!;
       const body = input.slice(input.indexOf("\n\n") + 2);
-      expect(body.split("\n")).toEqual(["系统：已创建群「家里机器」", "用户：第一件事", "Hob：第一件事收到", "用户：第二件事 @服务器 你看"]);
+      expect(body.split("\n")).toEqual(["系统：已创建群「运维」", "用户：第一件事", "Hob：第一件事收到", "用户：第二件事 @服务器 你看"]);
       expect(body.endsWith("用户：第二件事 @服务器 你看")).toBe(true);
 
       // 它上次说完以后：再叫它一次，输入从它的上一条回复之后开始
@@ -677,7 +677,7 @@ describe("群", () => {
       const list = await app.request("/api/groups", { headers: { cookie } });
       expect(list.status).toBe(200);
       const listed = (await list.json()) as Group[];
-      expect(listed.find((item) => item.id === group.id)).toMatchObject({ name: "家里机器", members: ["hob", "ops", "write"] });
+      expect(listed.find((item) => item.id === group.id)).toMatchObject({ name: "运维", members: ["hob", "ops", "write"] });
 
       const bad = await app.request("/api/groups", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "x", purpose: "y", ownerId: "hob", members: [] }) });
       expect(bad.status).toBe(400);

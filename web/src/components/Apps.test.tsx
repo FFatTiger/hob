@@ -43,7 +43,7 @@ const apps: AppSummary[] = [
   { id: "stock", name: "库存盘点", summary: "扫一件记一件。", assistantId: "hob", status: "running", since: ago(3 * 1440), autostart: true, web: { access: "private" }, unavailable: "应用端口 30149 没对外开放。" },
 ];
 const groups: GroupSummary[] = [
-  { id: "g-home", name: "家里机器", purpose: "", ownerId: "hob", members: ["hob", "house"], createdAt: "2026-01-01", unread: 0, busy: [] },
+  { id: "g-home", name: "运维", purpose: "", ownerId: "hob", members: ["hob", "house"], createdAt: "2026-01-01", unread: 0, busy: [] },
   { id: "g-nas", name: "备份脚本", purpose: "", ownerId: "hob", members: ["hob", "house"], createdAt: "2026-01-01", parentId: "g-home", unread: 0, busy: [] },
 ];
 const placed: AppSummary[] = [
@@ -57,7 +57,7 @@ beforeEach(() => {
   // 浏览器里才有 location：测试里给一个 Hob 的源，用来判断应用能不能嵌
   vi.stubGlobal("location", { origin: "https://hob.example.com" });
   vi.stubGlobal("document", { body: {} });
-  state.assistants = [{ id: "hob", name: "Hob", duty: "", primary: true, createdAt: "2026-01-01" }, { id: "house", name: "家里 NAS", duty: "", primary: false, createdAt: "2026-01-01" }] as AssistantSummary[];
+  state.assistants = [{ id: "hob", name: "Hob", duty: "", primary: true, createdAt: "2026-01-01" }, { id: "house", name: "存储", duty: "", primary: false, createdAt: "2026-01-01" }] as AssistantSummary[];
   state.groups = [];
   state.assistantTopics = [];
   state.apps = apps;
@@ -154,7 +154,7 @@ describe("应用", () => {
     expect(ids(appsInPlace(placed, { assistantId: "g-nas", groupId: "g-nas" }, groups))).toEqual(["backup"]);
     // 右栏里群的应用每行带助手名；手动启动的有标记
     const html = renderToStaticMarkup(<AssistantApps apps={appsInPlace(placed, { assistantId: "g-home", groupId: "g-home" }, groups)} showAssistant />);
-    expect(html).toContain("家里 NAS");
+    expect(html).toContain("存储");
     expect(html).toContain("状态板");
   });
 
@@ -163,7 +163,7 @@ describe("应用", () => {
     state.groups = groups;
     state.assistantTopics = [{ id: "tp-move", name: "下月搬家" }];
     const html = renderToStaticMarkup(<Apps narrow={false} />);
-    expect(html).toContain("家里机器");
+    expect(html).toContain("运维");
     expect(html).toContain("备份脚本");
     expect(html).toContain("下月搬家");
     expect(html).toContain("手动启动");

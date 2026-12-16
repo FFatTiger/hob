@@ -58,7 +58,7 @@ const assistantTopics: AssistantTopicSummary[] = [
 ] as AssistantTopicSummary[];
 
 const groups: GroupSummary[] = [
-  { id: "g-home", name: "家里机器", purpose: "", ownerId: "hob", members: ["hob"], createdAt: "2026-01-01", unread: 0, busy: [] },
+  { id: "g-home", name: "运维", purpose: "", ownerId: "hob", members: ["hob"], createdAt: "2026-01-01", unread: 0, busy: [] },
   { id: "g-nas", name: "备份", purpose: "", ownerId: "hob", members: ["hob"], parentId: "g-home", createdAt: "2026-01-01", unread: 0, busy: [] },
 ];
 

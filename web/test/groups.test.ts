@@ -5,7 +5,7 @@ import { applyMention, filterMembers, isImeCompositionEvent, mentionAt, stepPick
 
 const members = [
   { id: "hob", name: "Hob", duty: "主助手" },
-  { id: "house", name: "家里 NAS", duty: "相册和备份" },
+  { id: "house", name: "存储", duty: "相册和备份" },
   { id: "server", name: "服务器", duty: "线上和机器" },
 ];
 const names = members.map((m) => m.name);
@@ -13,8 +13,8 @@ const names = members.map((m) => m.name);
 describe("@ 点名", () => {
   it("打到 @ 就认出在点名；名字写完（后面跟了空格）就不算", () => {
     expect(mentionAt("发到群里，@", 6, names)).toEqual({ start: 5, query: "" });
-    expect(mentionAt("@家", 2, names)).toEqual({ start: 0, query: "家" });
-    expect(mentionAt("@家里 NAS ", 8, names)).toBeNull();
+    expect(mentionAt("@存", 2, names)).toEqual({ start: 0, query: "存" });
+    expect(mentionAt("@存储 ", 4, names)).toBeNull();
     expect(mentionAt("没问题", 3, names)).toBeNull();
   });
 
@@ -26,8 +26,8 @@ describe("@ 点名", () => {
   });
 
   it("选中后把 @输入 换成 @名字 加一个空格，光标落在空格后面", () => {
-    const at = mentionAt("@家", 2, names)!;
-    expect(applyMention("@家", at, "家里 NAS")).toEqual({ text: "@家里 NAS ", caret: 8 });
+    const at = mentionAt("@存", 2, names)!;
+    expect(applyMention("@存", at, "存储")).toEqual({ text: "@存储 ", caret: 4 });
   });
 
   it("键盘上下选到头会绕回去", () => {

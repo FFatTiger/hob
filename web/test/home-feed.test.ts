@@ -193,11 +193,11 @@ describe("首页上写给用户的那几句", () => {
 
   it("群里派的任务写群名，群话题写群名加话题名", () => {
     const groups: GroupSummary[] = [
-      { id: "g", name: "家里机器", purpose: "", ownerId: "hob", members: ["hob"], createdAt: iso(1), unread: 0, busy: [] },
+      { id: "g", name: "运维", purpose: "", ownerId: "hob", members: ["hob"], createdAt: iso(1), unread: 0, busy: [] },
       { id: "t", name: "备份", purpose: "", ownerId: "hob", members: ["hob"], parentId: "g", createdAt: iso(1), unread: 0, busy: [] },
     ];
-    expect(placeText(groups, "g")).toBe("家里机器");
-    expect(placeText(groups, "t")).toBe("家里机器 · 备份");
+    expect(placeText(groups, "g")).toBe("运维");
+    expect(placeText(groups, "t")).toBe("运维 · 备份");
     expect(placeText(groups, "gone")).toBe("");
   });
 });
@@ -288,7 +288,7 @@ describe("闲时首页「继续上次」与首次上手", () => {
       mkAssistant("book", { name: "读书", hidden: true, last: { text: "隐藏助手对话", at: iso(1) } }),
     ];
     const groups = [
-      mkGroup("g-ops", { name: "家里机器", last: { text: "群内消息", speaker: "server", at: iso(26) } }),
+      mkGroup("g-ops", { name: "运维", last: { text: "群内消息", speaker: "server", at: iso(26) } }),
       mkGroup("t-open", { name: "周末扩容", parentId: "g-ops", last: { text: "话题消息", speaker: "server", at: iso(19) } }),
       mkGroup("t-closed", { name: "旧方案", parentId: "g-ops", closedAt: iso(5), last: { text: "已关闭", speaker: "server", at: iso(2) } }),
     ];
@@ -316,7 +316,7 @@ describe("闲时首页「继续上次」与首次上手", () => {
       "assistant:hob",
     ]);
     expect(items[0]?.kind === "job" ? items[0].where : "").toBe("");
-    expect(items[1]?.kind === "job" ? items[1].where : "").toBe("家里机器");
+    expect(items[1]?.kind === "job" ? items[1].where : "").toBe("运维");
     // 若用户收起了「今天」模块，不传 excludeJobIds 时今天的任务也能展示
     const withToday = homeResume({ assistants, groups, jobs, approvals: {}, routines: [], apps: [], query: "" });
     expect(withToday[0]?.id).toBe("job:j-today");

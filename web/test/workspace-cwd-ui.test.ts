@@ -81,7 +81,7 @@ describe("工作目录前端交互与只读展示", () => {
     expect(await inheritedDialog.getByLabel("工作目录（可选）").count()).toBe(0);
     await inheritedDialog.getByRole("button", { name: "取消" }).click();
 
-    // 2. 切到未绑定目录的「家里机器」，打开新建话题对话框
+    // 2. 切到未绑定目录的「运维」，打开新建话题对话框
     await page.getByRole("button", { name: "返回首页" }).click();
     await page.locator('.home-row[data-row="g-home"]').click();
     await page.getByRole("button", { name: "创建新话题" }).click();

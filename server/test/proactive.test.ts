@@ -111,7 +111,7 @@ describe("主动看一眼：事实清单", () => {
       const store = hob.runtime.store;
       const base = store.assistant("hob")!;
       store.saveAssistant({ ...base, id: "tutor", name: "课程助手", duty: "课程报名", primary: false });
-      const group = hob.runtime.groups.create({ name: "家里维修", purpose: "维修协调", ownerId: "hob", members: ["hob"] });
+      const group = hob.runtime.groups.create({ name: "设备维修", purpose: "维修协调", ownerId: "hob", members: ["hob"] });
 
       writeTodosAt(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }], now);
       writeTodosAt(groupTodosPath(hob.home, group.id), [{ text: "等师傅回电", status: "doing" }], now);
@@ -127,8 +127,8 @@ describe("主动看一眼：事实清单", () => {
       const facts = new ProactiveService(hob.runtime).collectFacts(now, new Date(now.getTime() - 60 * 60 * 1000).toISOString());
       const all = facts.map((fact) => `${fact.where}：${fact.body}（${fact.label}）`).join("\n");
       expect(all).toContain("你的单聊：确认报名材料（还没开始，半天以内没动）");
-      expect(all).toContain("群「家里维修」：等师傅回电（做到一半，半天以内没动）");
-      expect(all).toContain("群「家里维修」：等你答复「确认是否更换整机」（等你确认，已等一天）");
+      expect(all).toContain("群「设备维修」：等师傅回电（做到一半，半天以内没动）");
+      expect(all).toContain("群「设备维修」：等你答复「确认是否更换整机」（等你确认，已等一天）");
       expect(all).toContain("任务「核对材料」在等你回复（在等你回复，等了不到半天）");
       expect(all).toContain("任务「整理报价」（失败——缺少材料，用户还没看到）");
       expect(all).toContain("你的单聊：周四面签（跟进）（今天 18:00 到点）");

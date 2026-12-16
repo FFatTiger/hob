@@ -7,6 +7,7 @@ import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DropFiles } from "./components/DropFiles.tsx";
 import { FilePreviewOverlay } from "./components/FilePreview.tsx";
 import { JobOverlay } from "./components/JobDetail.tsx";
+import { TurnOverlay } from "./components/TurnDetail.tsx";
 import { Login } from "./components/Login.tsx";
 import { Knowledge } from "./components/Knowledge.tsx";
 import { Plugins } from "./components/Plugins.tsx";
@@ -82,7 +83,7 @@ function LayerBox({
 }
 
 function isOpaqueWidePage(page: PanelPage): boolean {
-  return page.kind === "file" || page.kind === "job" || page.kind === "jobs";
+  return page.kind === "file" || page.kind === "job" || page.kind === "jobs" || page.kind === "turn";
 }
 
 /** 按当前视口与布局纯数学算出右栏宽度（零 DOM 读取），供退场层锁定原宽。 */
@@ -401,9 +402,9 @@ function AppShell() {
     Boolean(!s.gsel && !s.tsel && s.assistants.find((a) => a.id === panelAssistant(s.panelStack, s.sel))?.topics),
   ).awake);
   const mainTop = s.page === "main" ? top : undefined;
-  const fullPage = (mainTop?.kind === "file" || mainTop?.kind === "job") && mainTop.full;
+  const fullPage = (mainTop?.kind === "file" || mainTop?.kind === "job" || mainTop?.kind === "turn") && mainTop.full;
   // 任务、文件这类宽页打开时优先右栏变宽、把对话区挤窄；但如果左栏收起后对话仍会小于 420px（视口 < 852px），就改成从图标栏右缘盖在对话上，底下保持原宽不重排
-  const widePage = mainTop?.kind === "file" || mainTop?.kind === "job" || mainTop?.kind === "jobs";
+  const widePage = mainTop?.kind === "file" || mainTop?.kind === "job" || mainTop?.kind === "jobs" || mainTop?.kind === "turn";
   const overlayNeeded = pageOverlayNeeded(viewport.width);
   const pageOverlay = widePage && !fullPage && overlayNeeded;
   // 桌面没打开对话就是首页：右栏收起，点开的任务、文件在够宽时照样并排撑开，放不下时盖上来
@@ -432,6 +433,7 @@ function AppShell() {
     <LayerBox key={pageKey(page)} className={`mlayer${leaving ? " leaving" : ""}`} leaving={leaving}>
       {page.kind === "file" ? <FilePreviewOverlay page={page} leaving={leaving} />
         : page.kind === "job" || page.kind === "jobs" ? <JobOverlay page={page} leaving={leaving} covered={isCoveredJob(page, leaving)} />
+        : page.kind === "turn" ? <TurnOverlay page={page} leaving={leaving} />
         : <Sheet page={page} leaving={leaving} />}
     </LayerBox>
   ));
@@ -602,7 +604,7 @@ function AppShell() {
         {/* 首页右栏是收起的：不渲染根页，免得回首页那一刻在滑出去的面板里重画一遍主助手的资料 */}
         {home ? null : <Panel page={null} />}
         {!overlayActive ? layers.map(({ page, leaving, leaveWidth }) => {
-          const wideLayer = page.kind === "file" || page.kind === "job" || page.kind === "jobs";
+          const wideLayer = page.kind === "file" || page.kind === "job" || page.kind === "jobs" || page.kind === "turn";
           const overlayLayer = wideLayer && overlayNeeded && !(page.kind !== "jobs" && page.full);
           return (
             <LayerBox
@@ -614,6 +616,7 @@ function AppShell() {
             >
               {page.kind === "file" ? <FilePreviewOverlay embedded page={page} leaving={leaving} />
                 : page.kind === "job" || page.kind === "jobs" ? <JobOverlay embedded page={page} leaving={leaving} covered={isCoveredJob(page, leaving)} />
+                : page.kind === "turn" ? <TurnOverlay embedded page={page} leaving={leaving} />
                 : <Panel page={page} leaving={leaving} />}
             </LayerBox>
           );

@@ -26,12 +26,21 @@ export type PanelPage =
   | { kind: "routines" | "skills" | "knowledge" | "rules" | "topicRules" | "topicModels" | "watch"; groupId?: string; topicId?: string }
   | { kind: "jobs" }
   | { kind: "job"; id: string; round?: number; full?: boolean; instant?: boolean; jumpApprovalId?: string }
+  | { kind: "turn"; assistantId: string; groupId?: string; topicId?: string; itemId?: string; full?: boolean }
   | ({ kind: "file" } & FilePreviewState);
 
 function samePage(a: PanelPage, b: PanelPage): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === "routine" && b.kind === "routine") return a.id === b.id;
   if (a.kind === "job" && b.kind === "job") return a.id === b.id;
+  if (a.kind === "turn" && b.kind === "turn") {
+    return (
+      a.assistantId === b.assistantId &&
+      (a.groupId ?? "") === (b.groupId ?? "") &&
+      (a.topicId ?? "") === (b.topicId ?? "") &&
+      (a.itemId ?? "current") === (b.itemId ?? "current")
+    );
+  }
   if (a.kind === "member" && b.kind === "member") return a.id === b.id;
   if (a.kind === "assistantField" && b.kind === "assistantField") return a.field === b.field;
   if (a.kind === "assistantPick" && b.kind === "assistantPick") return a.field === b.field;
@@ -271,6 +280,7 @@ export function replacePage(stack: PanelPage[], page: PanelPage): PanelPage[] {
 }
 
 export function pageKey(page: PanelPage): string {
+  if (page.kind === "turn") return `turn:${page.assistantId}:${page.topicId ?? ""}:${page.itemId ?? "current"}`;
   return `${page.kind}:${"id" in page ? page.id : "path" in page ? page.liveId ?? page.path : ""}`;
 }
 

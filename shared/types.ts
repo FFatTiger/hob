@@ -993,7 +993,16 @@ export interface AvatarGenView {
   notice?: string;
 }
 
-export type RouterActivity = { state: "thinking" | "tool"; label: string };
+export type RouterActivity = {
+  state: "thinking" | "tool";
+  label: string;
+  /** 这一轮开始的时间 */
+  startedAt?: Iso;
+  /** 当前做到第几步 */
+  step?: number;
+  /** 最近一步推进的时间 */
+  lastStepAt?: Iso;
+};
 
 export interface AssistantSummary extends Assistant {
   last?: { text: string; at: Iso }; // 对话最后一条（列表第二行）
@@ -1302,6 +1311,32 @@ export interface JobStep {
 /** GET /api/jobs/:id/transcript */
 export interface JobTranscript {
   job: Job;
+  steps: JobStep[];
+}
+
+/** 这一轮对话在回复气泡上附带的轻量过程摘要（只在用过工具的最后一回复上带） */
+export interface TurnSummary {
+  tools: number;
+  durationMs?: number;
+  /** 群聊里对应成员会话中的助手消息 id（如 "a-6"），用于按轮切步骤时精确定位 */
+  sessionItemId?: string;
+}
+
+/** GET /api/assistants/:id/turns/:itemId（含 topic、群聊与正在跑的 current） */
+export interface TurnTranscript {
+  assistantId: string;
+  groupId?: string;
+  topicId?: string;
+  /** 这一轮最后一条助手消息的 item id；正在跑时为空 */
+  itemId?: string;
+  running: boolean;
+  startedAt: Iso;
+  endedAt?: Iso;
+  durationMs?: number;
+  toolCount: number;
+  /** 最近一步推进的时间（正在跑时显示「上一步 x 分钟前」） */
+  lastStepAt?: Iso;
+  cwd?: string;
   steps: JobStep[];
 }
 
@@ -1849,7 +1884,7 @@ export type NoteIcon = "memory" | "rule" | "routine" | "split" | "info" | "skill
 
 export type Item = (
   | { kind: "user"; id: string; at: Iso; text: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string }; reactions?: { by: string; emoji: string }[] }
-  | { kind: "assistant"; id: string; at: Iso; text: string; streaming?: boolean; routine?: { id: string; name: string; jobId?: string }; quote?: { itemId: string; text: string }; cards?: (string | null)[]; holdCards?: number[] } // holdCards：这几张卡片（从 0 数）写坏了正在后台重写，界面照「还在写」的样子显示，只在推送里带、不落盘；cards：回复正文里的卡片按顺序对应，交互卡片是它的记录 id（CardRecord），展示卡片为 null；回复写完时由服务端解析并追加（hob.item.update）
+  | { kind: "assistant"; id: string; at: Iso; text: string; streaming?: boolean; routine?: { id: string; name: string; jobId?: string }; quote?: { itemId: string; text: string }; cards?: (string | null)[]; holdCards?: number[]; turn?: TurnSummary } // holdCards：这几张卡片（从 0 数）写坏了正在后台重写，界面照「还在写」的样子显示，只在推送里带、不落盘；cards：回复正文里的卡片按顺序对应，交互卡片是它的记录 id（CardRecord），展示卡片为 null；回复写完时由服务端解析并追加（hob.item.update）；turn：这一轮用过工具时附带的轻量摘要
   | { kind: "note"; id: string; at: Iso; icon: NoteIcon; text: string; request?: string; routineId?: string; handbackId?: string; path?: string; targetGroupId?: string; targetTopicId?: string; detail?: string; files?: string[] } // request：定时任务到点时交给群主的全文，界面不显示，转进话题、派任务时带上 // path：点了预览这个文件（如技能的 SKILL.md） // detail：点开才看的原因（工具报错的原文）或较长的汇报正文 // 居中灰色一行，如 "记忆已更新 · 不看融资新闻"
   | { kind: "todos"; id: string; at: Iso; items: TodoItem[]; why: TodoArchiveWhy } // 老数据：以前收起的一份待办。现在不再写入，界面不显示（对话里只放用户需要看的东西）
   | { kind: "question"; id: string; at: Iso; approvalId: string }

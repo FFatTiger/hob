@@ -34,6 +34,7 @@ import {
   openAddProvider,
   openSettings,
   openSheet,
+  openTurn,
   removeAttachment,
   renameAssistantTopic,
   send,
@@ -96,17 +97,88 @@ export function conversationState(s: State) {
   return { g, a, topic, isNewTopic, items, loaded, loading, error, busy, empty: Boolean((g || a) && loaded && items.length === 0 && !busy && !error), thinking: busy && !isStreamingTail(items) };
 }
 
-/** 忙、但字还没出来时显示当前活动。 */
-function Thinking({ leaving, gap, a, activity }: { leaving: boolean; gap: boolean; a: AssistantSummary; activity?: RouterActivity | null }) {
+/** 把毫秒格式化为 m:ss（满 1 小时为 h:mm:ss），用于进行中状态行的实时用时。 */
+export function fmtClockElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+const LONG_THINK_MS = 20_000;
+const VERY_LONG_THINK_MS = 60_000;
+
+function isGenericThinkingActivity(act: RouterActivity | null | undefined): boolean {
+  const label = act?.label?.trim();
+  if (!label) return true;
+  if (act?.state === "tool") return false;
+  return label === t("正在思考…", {}, "zh-CN") || label === t("正在思考…", {}, "en") || label === t("正在思考…");
+}
+
+/** 进行中状态行文案：通用「正在思考…」随已耗时在 20 秒 / 1 分钟换说法；具体活动或思考摘要保持原样。 */
+export function activityRowLabel(
+  act: RouterActivity | null | undefined,
+  elapsedMs: number | null,
+  speakerName?: string,
+): string {
+  const label = act?.label?.trim();
+  if (!isGenericThinkingActivity(act) && label) {
+    return speakerName ? t("{name}：{label}", { name: speakerName, label }) : label;
+  }
+  const long = elapsedMs !== null && elapsedMs >= LONG_THINK_MS;
+  const veryLong = elapsedMs !== null && elapsedMs >= VERY_LONG_THINK_MS;
+  if (speakerName) {
+    if (veryLong) return t("{name} 想得比较久…", { name: speakerName });
+    if (long) return t("{name} 还在想…", { name: speakerName });
+    return t("{name} 正在思考…", { name: speakerName });
+  }
+  if (veryLong) return t("想得比较久…");
+  if (long) return t("还在想…");
+  return t("正在思考…");
+}
+
+/** 忙、但字还没出来时显示当前活动与实时耗时，点击打开本轮执行过程。 */
+function Thinking({ leaving, gap, a, activity, topicId }: { leaving: boolean; gap: boolean; a: AssistantSummary; activity?: RouterActivity | null; topicId?: string }) {
   const act = activity === undefined ? a.activity : activity;
+  const startedMs = act?.startedAt ? Date.parse(act.startedAt) : Number.NaN;
+  const hasStartedAt = Number.isFinite(startedMs);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasStartedAt || leaving) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasStartedAt, startedMs, leaving]);
+
+  const elapsedMs = hasStartedAt ? Math.max(0, now - startedMs) : null;
+  const elapsed = elapsedMs !== null ? fmtClockElapsed(elapsedMs) : null;
+  const text = activityRowLabel(act, elapsedMs);
+
   return (
     <>
       {gap ? <div className="g" /> : null}
       <div className={`hov think${leaving ? " leaving" : ""}`}>
-        <div className="activity-line" role="status">
+        <button
+          type="button"
+          className="activity-line activity-btn"
+          role="status"
+          title={t("查看过程")}
+          aria-label={t("查看过程")}
+          onClick={() => openTurn(a.id, undefined, topicId ? { topicId } : undefined)}
+        >
           <Avatar assistantId={a.id} sprite={a.sprite} size={46} free motion={act?.state === "tool" ? "work" : "think"} />
-          <span className="activity-shimmer">{act?.label ?? t("正在思考…")}</span>
-        </div>
+          <span className="activity-text">
+            <span className="activity-shimmer">{text}</span>
+            {elapsed ? (
+              <>
+                <span className="activity-elapsed" aria-hidden="true">·</span>
+                <span className="activity-elapsed">{elapsed}</span>
+              </>
+            ) : null}
+          </span>
+        </button>
       </div>
     </>
   );
@@ -526,7 +598,7 @@ function EmptyChat({ a }: { a: AssistantSummary }) {
   );
 }
 
-/** 群里正在说话的成员：底部一行一个人，头像 + 当前活动（没有具体活动时是「名字 正在思考…」）。 */
+/** 群里正在说话的成员：底部一行一个人，头像 + 当前活动与实时耗时（没有具体活动时是「名字 正在思考…」），整行可点查看该成员本轮过程。 */
 function GroupThinking({ g }: { g: GroupSummary }) {
   const { speaking, assistants, groupActivity } = useAppSelect(
     (s) => ({
@@ -536,6 +608,18 @@ function GroupThinking({ g }: { g: GroupSummary }) {
     }),
     shallow,
   );
+  const hasTimer = speaking.some((id) => {
+    const startedAt = groupActivity?.[id]?.startedAt;
+    return Boolean(startedAt && Number.isFinite(Date.parse(startedAt)));
+  });
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasTimer) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasTimer]);
+
   if (!speaking.length) return null;
   return (
     <>
@@ -544,16 +628,31 @@ function GroupThinking({ g }: { g: GroupSummary }) {
         const m = assistants.find((a) => a.id === id);
         if (!m) return null;
         const act = groupActivity?.[id];
-        const label = act?.label?.trim();
-        const text = label && label !== t("正在思考…", {}, "zh-CN") && label !== t("正在思考…")
-          ? t("{name}：{label}", { name: m.name, label })
-          : t("{name} 正在思考…", { name: sendName(m.name) });
+        const startedMs = act?.startedAt ? Date.parse(act.startedAt) : Number.NaN;
+        const elapsedMs = Number.isFinite(startedMs) ? Math.max(0, now - startedMs) : null;
+        const elapsed = elapsedMs !== null ? fmtClockElapsed(elapsedMs) : null;
+        const text = activityRowLabel(act, elapsedMs, m.name);
         return (
           <div className="hov think" key={id}>
-            <div className="activity-line" role="status">
+            <button
+              type="button"
+              className="activity-line activity-btn"
+              role="status"
+              title={t("查看过程")}
+              aria-label={t("查看过程")}
+              onClick={() => openTurn(m.id, undefined, { groupId: g.id })}
+            >
               <Avatar assistantId={m.id} sprite={m.sprite} size={40} free motion={act?.state === "tool" ? "work" : "think"} />
-              <span className="activity-shimmer">{text}</span>
-            </div>
+              <span className="activity-text">
+                <span className="activity-shimmer">{text}</span>
+                {elapsed ? (
+                  <>
+                    <span className="activity-elapsed" aria-hidden="true">·</span>
+                    <span className="activity-elapsed">{elapsed}</span>
+                  </>
+                ) : null}
+              </span>
+            </button>
           </div>
         );
       })}
@@ -757,7 +856,7 @@ const ConversationBody = memo(function ConversationBody({
       )}
       {!isNewTopic && hasMoreAfter ? <NewerStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {!isNewTopic && !empty && !g && !topic && a && !ready ? <div className="hello setup-stay"><SetupModelCard /></div> : null}
-      {think.mounted && !hasMoreAfter && g ? <GroupThinking g={g} /> : think.mounted && !hasMoreAfter && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
+      {think.mounted && !hasMoreAfter && g ? <GroupThinking g={g} /> : think.mounted && !hasMoreAfter && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} topicId={topic?.id} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
       <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
         const hasText = typeof getState === "function" ? composerDraft(getState()).text.length > 0 : false;
         setText(text);

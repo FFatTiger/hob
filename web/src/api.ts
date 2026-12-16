@@ -70,6 +70,7 @@ import type {
   JobsPage,
   JobStatus,
   JobTranscript,
+  TurnTranscript,
   FileMeta,
   KiokuDevicePollResult,
   KiokuDeviceStartResult,
@@ -572,6 +573,7 @@ export interface HobApi {
   refreshStorage(): Promise<{ stats: StorageStats }>;
   runCleanup(): Promise<{ result: CleanupRunResult; stats: StorageStats | null }>;
   transcript(jobId: string): Promise<JobTranscript>;
+  turnTranscript(assistantId: string, itemId: string, place?: { topicId?: string; groupId?: string }): Promise<TurnTranscript>;
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
   upload(file: File, target: { assistantId?: string; groupId?: string }): Promise<string>;
   groupProfile(groupId: string): Promise<GroupProfile>;
@@ -1035,6 +1037,17 @@ export const realApi: HobApi = {
   refreshStorage: () => req<{ stats: StorageStats }>("api/storage/refresh", { method: "POST" }),
   runCleanup: () => req<{ result: CleanupRunResult; stats: StorageStats | null }>("api/storage/cleanup", { method: "POST" }),
   transcript: (jobId) => req<JobTranscript>(`api/jobs/${encodeURIComponent(jobId)}/transcript`),
+  turnTranscript: (assistantId, itemId, place) => {
+    if (place?.groupId) {
+      const qs = assistantId ? `?assistantId=${encodeURIComponent(assistantId)}` : "";
+      return req<TurnTranscript>(`api/groups/${encodeURIComponent(place.groupId)}/turns/${encodeURIComponent(itemId)}${qs}`);
+    }
+    return req<TurnTranscript>(
+      place?.topicId
+        ? `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(place.topicId)}/turns/${encodeURIComponent(itemId)}`
+        : `api/assistants/${encodeURIComponent(assistantId)}/turns/${encodeURIComponent(itemId)}`,
+    );
+  },
   jobs: (query = {}) => {
     const params = new URLSearchParams();
     if (query.assistantId) params.set("assistantId", query.assistantId);

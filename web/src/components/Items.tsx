@@ -48,6 +48,7 @@ import {
   openNoteGroup,
   openJob,
   openTextReader,
+  openTurn,
   replyJob,
   retryDelegation,
   saveLoginCapture,
@@ -147,12 +148,14 @@ const Tools = memo(function Tools({
   text,
   getCopyText,
   itemId,
+  onOpenTurn,
   menu = false,
   close,
 }: {
   text: string;
   getCopyText?: () => string;
   itemId: string;
+  onOpenTurn?: () => void;
   menu?: boolean;
   close?: () => void;
 }) {
@@ -204,23 +207,41 @@ const Tools = memo(function Tools({
       >
         <Icon name={copied ? "check" : "copy"} size={16} />{menu ? t("复制") : null}
       </button>
+      {onOpenTurn ? (
+        <button
+          title={t("查看过程")}
+          aria-label={t("查看过程")}
+          onClick={() => {
+            onOpenTurn();
+            close?.();
+          }}
+        >
+          <Icon name="tasks" size={16} />{menu ? t("查看过程") : null}
+        </button>
+      ) : null}
     </div>
     </>
   );
 });
 
-type Popup = { anchor: HTMLElement; item: Item; text: string; right: boolean };
+type Popup = { anchor: HTMLElement; item: Item | GroupItem; text: string; right: boolean };
 
 function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; close: () => void; selectText: () => void; closing: boolean }) {
-  const { convKind, convId, starred } = useAppSelect((s) => {
+  const groupSpeaker = "speaker" in popup.item && typeof popup.item.speaker === "string" && popup.item.speaker !== "user" ? popup.item.speaker : null;
+  const { convKind, convId, starred, assistantId, topicId, groupId } = useAppSelect((s) => {
     const conv = starConversation(s);
     return {
       convKind: conv.kind,
       convId: conv.id,
       starred: isStarredInState(s, conv, popup.item.id),
+      assistantId: s.gsel ? groupSpeaker : s.sel,
+      topicId: s.gsel ? null : s.tsel,
+      groupId: s.gsel ?? null,
     };
   }, shallow);
   const conversation = { kind: convKind, id: convId };
+  const hasTurn = popup.item.kind === "assistant" && !popup.item.streaming && Boolean(popup.item.turn?.tools) && Boolean(assistantId);
+  const actions = actionsFor(popup.item.kind, { hasTurn });
   const menu = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number; above: boolean } | null>(null);
   useLayoutEffect(() => {
@@ -230,7 +251,7 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     el.style.transition = "none";
     el.style.transform = "none";
     const box = el.getBoundingClientRect();
-    const pos = menuPosition(box, { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight }, popup.right, actionsFor(popup.item.kind).length);
+    const pos = menuPosition(box, { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight }, popup.right, actions.length);
     const placeholder = document.createElement("div");
     const computed = getComputedStyle(el);
     const { padding, backgroundColor, border } = computed;
@@ -270,15 +291,19 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     if (action === "star") { void toggleStar(conversation, popup.item.id); close(); }
     if (action === "select") selectText();
     if (action === "job" && popup.item.kind === "job") { openJob(popup.item.jobId); close(); }
+    if (action === "turn" && assistantId) {
+      openTurn(assistantId, popup.item.id, { ...(topicId ? { topicId } : {}), ...(groupId ? { groupId } : {}) });
+      close();
+    }
   };
   return createPortal(<div ref={menu} popover="manual" className={`message-popup-menu${popup.right ? " right" : ""}${position.above ? " above" : ""}${closing ? " closing" : ""}`} style={{ top: position.top, left: position.left }} onPointerDown={(event) => {
     if (event.target !== event.currentTarget) return;
     const r = event.currentTarget.getBoundingClientRect();
     if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
   }}>
-    {actionsFor(popup.item.kind).map((action) => <button key={action} onClick={() => run(action)}>
-      <span>{action === "reply" ? t("回复") : action === "copy" ? t("复制") : action === "select" ? t("选择文字") : action === "star" ? (starred ? t("取消收藏") : tIn("消息", "收藏")) : t("查看任务详情")}</span>
-      <Icon name={action === "reply" ? "reply" : action === "copy" ? "copy" : action === "select" ? "textSelect" : action === "star" ? (starred ? "starFilled" : "star") : "chev"} size={17} />
+    {actions.map((action) => <button key={action} onClick={() => run(action)}>
+      <span>{action === "reply" ? t("回复") : action === "copy" ? t("复制") : action === "select" ? t("选择文字") : action === "star" ? (starred ? t("取消收藏") : tIn("消息", "收藏")) : action === "turn" ? t("查看过程") : t("查看任务详情")}</span>
+      <Icon name={action === "reply" ? "reply" : action === "copy" ? "copy" : action === "select" ? "textSelect" : action === "star" ? (starred ? "starFilled" : "star") : action === "turn" ? "tasks" : "chev"} size={17} />
     </button>)}
   </div>, document.body);
 }
@@ -1290,7 +1315,7 @@ const ItemView = memo(function ItemView({
   quoteSenderName,
   forwarded,
 }: {
-  item: Item;
+  item: Item | GroupItem;
   inlineDraftId?: string;
   fresh: boolean;
   touch: boolean;
@@ -1322,6 +1347,19 @@ const ItemView = memo(function ItemView({
   const swipeIcon = swipeDistance > 0 ? <span className={`swipe-reply${swipeReady ? " ready" : ""}`} style={{ opacity: progress, transform: `scale(${progress})`, ...(swipeTop !== undefined ? { top: swipeTop + 8 } : {}) }}><span className="swipe-reply-inner"><Icon name="reply" size={18} /></span></span> : null;
   const pend = useAppSelect((s) => (item.kind === "user" ? pendingOf(s, pendingKeyOf(s), item.id) : undefined));
   const noteSel = useAppSelect((s) => (item.kind === "note" && item.targetTopicId ? s.sel : null));
+  const groupSpeaker = "speaker" in item && typeof item.speaker === "string" && item.speaker !== "user" ? item.speaker : null;
+  const turnTarget = useAppSelect(
+    (s) => {
+      if (item.kind !== "assistant" || item.streaming || !item.turn?.tools) {
+        return { assistantId: null as string | null, topicId: undefined as string | undefined, groupId: undefined as string | undefined };
+      }
+      if (s.gsel) {
+        return { assistantId: groupSpeaker, topicId: undefined, groupId: s.gsel };
+      }
+      return { assistantId: s.sel, topicId: s.tsel ?? undefined, groupId: undefined };
+    },
+    shallow,
+  );
 
   if (item.kind === "user") {
     const photos = item.files?.filter(isImagePath) ?? [];
@@ -1435,7 +1473,16 @@ const ItemView = memo(function ItemView({
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
             </div>
           ))}
-          <Tools text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text} getCopyText={() => itemCopyText(item)} itemId={item.id} />
+          <Tools
+            text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text}
+            getCopyText={() => itemCopyText(item)}
+            itemId={item.id}
+            onOpenTurn={
+              turnTarget.assistantId
+                ? () => openTurn(turnTarget.assistantId!, item.id, { ...(turnTarget.topicId ? { topicId: turnTarget.topicId } : {}), ...(turnTarget.groupId ? { groupId: turnTarget.groupId } : {}) })
+                : undefined
+            }
+          />
           </div>
         </div>
       </>

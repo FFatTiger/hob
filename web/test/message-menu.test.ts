@@ -14,6 +14,7 @@ describe("长按菜单定位", () => {
   it("按条目类型提供动作", () => {
     expect(actionsFor("user")).toEqual(["reply", "copy", "star", "select"]);
     expect(actionsFor("assistant")).toEqual(["reply", "copy", "star", "select"]);
+    expect(actionsFor("assistant", { hasTurn: true })).toEqual(["reply", "copy", "star", "select", "turn"]);
     expect(actionsFor("job")).toEqual(["reply", "job"]);
     for (const kind of ["question", "image", "file"]) expect(actionsFor(kind)).toEqual(["reply"]);
     expect(actionsFor("note")).toEqual([]);

@@ -80,3 +80,24 @@ export {
   type CompactOutcomeLike,
   type HobCompactionMeta,
 } from "./fallback.ts";
+
+export {
+  appendCompactionRecord,
+  appendCompactionVerification,
+  compactionLogPath,
+  createCompactionRecordId,
+  readCompactionRecords,
+  type CompactionEffectiveness,
+  type CompactionRecord,
+  type CompactionRecordFailureKind,
+  type CompactionRecordOutcome,
+  type CompactionSummaryKind,
+  type CompactionVerificationUpdate,
+} from "./record.ts";
+
+export {
+  briefCompactionError,
+  compactionStartActivityLabel,
+  decideCompactionNotice,
+  type CompactionNoticeInput,
+} from "./notice.ts";

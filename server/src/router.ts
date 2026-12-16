@@ -91,7 +91,14 @@ import { groupNodeOf, resolveCwd } from "./ownership.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
 import { backgroundSettings } from "../../shared/background.ts";
-import { computeCompactionThreshold, shouldTriggerCompaction, type CompactionGuard } from "./compaction/index.ts";
+import {
+  compactionStartActivityLabel,
+  computeCompactionThreshold,
+  decideCompactionNotice,
+  extractHobCompactionMeta,
+  shouldTriggerCompaction,
+  type CompactionGuard,
+} from "./compaction/index.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 const IDLE_COMPACTION_INTERVAL_MS = 10 * 60 * 1000;
@@ -304,6 +311,10 @@ interface RouterState {
   lastTurnEndedAt?: number;
   /** 闲置整理正在进行时，新消息等它完成再进入模型 */
   compactionPromise?: Promise<void>;
+  /** 本次 manual 整理是否由后台闲置整理触发（用于区分用户提示策略） */
+  idleCompacting?: boolean;
+  /** 已向用户发过断路器告警的冷却截止时间，避免同一冷却期内重复刷屏 */
+  lastBreakerNoticeUntil?: number;
   /** 本会话的压缩防反复与失败状态机 */
   compactionGuard?: CompactionGuard;
   /** 最近一次成功整理对应的回合结束时间；真实会话重启后由 compaction 条目判断 */
@@ -1766,22 +1777,62 @@ export class RouterManager {
     }
     // 工具跑完、整理上下文时不再挂着上一个工具的名字
     if (event.type === "turn_end" && state.activity?.state === "tool") this.setActivity(state, { state: "thinking", label: t("正在思考…") });
-    if (event.type === "compaction_start" && state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在整理前面的对话…") });
+    if (event.type === "compaction_start") {
+      this.setActivity(state, { state: "thinking", label: compactionStartActivityLabel() });
+    }
     if (event.type === "compaction_end") {
       if (state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
-      const guardFailure =
-        event.aborted && event.reason !== "manual"
-          ? state.compactionGuard?.consumeFailure(event.reason)
-          : undefined;
+      else this.setActivity(state, null);
+
+      const isIdle = Boolean(state.idleCompacting);
+      const isRoutineTurn = Boolean(state.turnRoutine);
+      const guardFailure = event.aborted
+        ? isIdle && event.reason === "manual"
+          ? state.compactionGuard?.peekFailure("manual")
+          : state.compactionGuard?.consumeFailure(event.reason)
+        : undefined;
       const rawError = !event.aborted ? event.errorMessage : guardFailure?.message;
       if (rawError) {
         const providerId = state.session?.model?.provider;
         const knownSecrets = providerId ? this.runtime.providers.collectKnownSecrets(providerId) : undefined;
         const safeCompactionErr = sanitizeModelErrorMessage(rawError, { providerId, knownSecrets });
         if (event.reason !== "manual") console.error(`会话整理失败（${event.reason}）：${state.key} ${safeCompactionErr}`);
-        if (event.reason === "overflow") state.overflowCompactionError = safeCompactionErr;
+        if (event.reason === "overflow") {
+          state.overflowCompactionError = safeCompactionErr;
+        } else {
+          const breakerUntil = state.compactionGuard?.snapshot().circuitOpenUntil;
+          const breakerAlreadyNotified =
+            guardFailure?.blockReason === "circuit_breaker" &&
+            breakerUntil !== undefined &&
+            state.lastBreakerNoticeUntil === breakerUntil;
+          const notice = decideCompactionNotice({
+            outcome: "failure",
+            reason: event.reason,
+            ...(guardFailure ? { failure: { ...guardFailure, message: safeCompactionErr } } : {}),
+            rawError: safeCompactionErr,
+            isRoutineTurn,
+            breakerAlreadyNotified,
+          });
+          if (notice) {
+            if (guardFailure?.blockReason === "circuit_breaker" && breakerUntil !== undefined) {
+              state.lastBreakerNoticeUntil = breakerUntil;
+            }
+            void this.note(state, "info", notice).catch(() => undefined);
+          }
+        }
       } else if (!event.aborted) {
         state.overflowCompactionError = undefined;
+        const meta = extractHobCompactionMeta(event.result?.details);
+        const notice = decideCompactionNotice({
+          outcome: "success",
+          mode: meta?.mode ?? "model",
+          reason: event.reason,
+          isIdle,
+          isRoutineTurn,
+        });
+        if (notice) {
+          void this.note(state, "info", notice).catch(() => undefined);
+        }
         void this.scheduleMemoryCompactionRefresh(state);
       }
     }
@@ -2437,6 +2488,7 @@ export class RouterManager {
     let ran = false;
     const run = (async () => {
       ran = true;
+      state.idleCompacting = true;
       try {
         const compactionsBefore = countCompactions(state.manager?.getEntries() ?? []);
         const epochBefore = state.compactEpoch;
@@ -2470,6 +2522,8 @@ export class RouterManager {
           });
         }
         console.error(`闲置会话整理失败：${state.key}`, guardFailure ? new Error(message) : error);
+      } finally {
+        state.idleCompacting = false;
       }
     })();
     state.compactionPromise = run;

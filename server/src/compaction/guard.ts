@@ -34,6 +34,12 @@ import {
   tagModelCompactionResult,
   type CompactionDirectAbortReason,
 } from "./fallback.ts";
+import {
+  appendCompactionRecord,
+  appendCompactionVerification,
+  createCompactionRecordId,
+  type CompactionRecord,
+} from "./record.ts";
 
 /** 连续无效压缩达到此次数后，断路器跳闸暂停自动压缩（A38）。 */
 export const MAX_INEFFECTIVE_COMPACTIONS = 2;
@@ -130,11 +136,12 @@ export class CompactionGuard {
   private ineffectiveCount = 0;
   private circuitOpenUntil?: number;
   private circuitKind?: "ineffective" | "failure";
-  private pendingVerification?: { modelKey: string; thresholdTokens: number };
+  private pendingVerification?: { modelKey: string; thresholdTokens: number; recordId?: string };
   private structuralBackoff?: { until: number; entryCount: number };
   private turnAttempts = 0;
   private lastTurnAttempt?: { entryCount: number; estimatedTokens: number; postEstimatedTokens?: number; postEntryCount?: number };
   private pendingFailure?: CompactionFailureInfo;
+  private lastRecordEntry?: CompactionRecord;
 
   constructor(options: CompactionGuardOptions = {}) {
     this.policyOptions = {
@@ -250,6 +257,13 @@ export class CompactionGuard {
     };
   }
 
+  /** 读取但不消费最近一次扩展侧失败信息（供 compaction_end 在不与 compactIfIdle 争抢的情况下提示用户）。 */
+  peekFailure(expectedReason?: CompactionReason): CompactionFailureInfo | undefined {
+    if (!this.pendingFailure) return undefined;
+    if (expectedReason && this.pendingFailure.reason !== expectedReason) return undefined;
+    return this.pendingFailure;
+  }
+
   /** 读取并消费最近一次因扩展侧取消（超时、报错、溢出被断路器阻断）记录的真实失败原因。 */
   consumeFailure(expectedReason?: CompactionReason): CompactionFailureInfo | undefined {
     if (!this.pendingFailure) return undefined;
@@ -257,6 +271,17 @@ export class CompactionGuard {
     const failure = this.pendingFailure;
     this.pendingFailure = undefined;
     return failure;
+  }
+
+  /** 最近一条已写入的压缩结构化记录（内存快照）。 */
+  lastRecord(): CompactionRecord | undefined {
+    return this.lastRecordEntry;
+  }
+
+  /** 记录并落盘一条压缩结构化记录（A52）。 */
+  recordCompactionAttempt(record: CompactionRecord, sessionManager?: SessionManager): void {
+    this.lastRecordEntry = record;
+    appendCompactionRecord(sessionManager?.getSessionFile(), record);
   }
 
   /**
@@ -393,6 +418,7 @@ export class CompactionGuard {
     thresholdTokens: number,
     postEntryCount?: number,
     postEstimatedTokens?: number,
+    recordId?: string,
   ): void {
     if (modelKey) this.modelKey = modelKey;
     this.structuralBackoff = undefined;
@@ -405,7 +431,7 @@ export class CompactionGuard {
       this.lastTurnAttempt.postEstimatedTokens = postEstimatedTokens;
     }
     if (thresholdTokens > 0) {
-      this.pendingVerification = { modelKey, thresholdTokens };
+      this.pendingVerification = { modelKey, thresholdTokens, ...(recordId ? { recordId } : {}) };
     }
   }
 
@@ -433,9 +459,28 @@ export class CompactionGuard {
       model && model.contextWindow > 0
         ? computeCompactionThreshold(model, this.policyOptions)
         : this.pendingVerification.thresholdTokens;
+    const verifiedRecordId = this.pendingVerification.recordId;
     this.pendingVerification = undefined;
 
-    if (realInputTokens < threshold) {
+    const effective = realInputTokens < threshold;
+    if (verifiedRecordId) {
+      const verdict = effective ? "effective" : "ineffective";
+      if (this.lastRecordEntry?.id === verifiedRecordId) {
+        this.lastRecordEntry = {
+          ...this.lastRecordEntry,
+          effective: verdict,
+          realInputTokensAfter: realInputTokens,
+        };
+      }
+      appendCompactionVerification(sessionManager?.getSessionFile(), {
+        recordId: verifiedRecordId,
+        at: new Date(this.now()).toISOString(),
+        effective: verdict,
+        realInputTokensAfter: realInputTokens,
+      });
+    }
+
+    if (effective) {
       this.ineffectiveCount = 0;
       this.circuitOpenUntil = undefined;
       this.circuitKind = undefined;
@@ -745,8 +790,33 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     });
 
     pi.on("session_before_compact", async (event, ctx) => {
+      const startedAt = Date.now();
+      const recordId = createCompactionRecordId();
+      const writeRecord = (
+        partial: Omit<CompactionRecord, "id" | "at" | "reason" | "durationMs">,
+      ) => {
+        guard.recordCompactionAttempt(
+          {
+            id: recordId,
+            at: new Date().toISOString(),
+            reason: event.reason,
+            durationMs: Math.max(0, Date.now() - startedAt),
+            ...partial,
+          },
+          sessionManager,
+        );
+      };
+
       guard.clearPendingFailure();
       if (isSessionClosed?.() || event.signal.aborted) {
+        writeRecord({
+          model: modelKeyOf(ctx.model) || undefined,
+          tokensBefore: event.preparation.tokensBefore,
+          summaryKind: "none",
+          outcome: "aborted",
+          failureKind: isSessionClosed?.() ? "session_closed" : "user_aborted",
+          effective: "not_applicable",
+        });
         return { cancel: true };
       }
       const model = ctx.model;
@@ -768,6 +838,14 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             gate.blockReason,
           );
         }
+        writeRecord({
+          model: key || undefined,
+          tokensBefore: event.preparation.tokensBefore,
+          summaryKind: "none",
+          outcome: "skipped",
+          failureKind: "gate_blocked",
+          effective: "not_applicable",
+        });
         return { cancel: true };
       }
 
@@ -784,6 +862,14 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         if (event.reason === "overflow") {
           guard.setPendingFailure("overflow", "Nothing compressible in current context", "structural_no_op");
         }
+        writeRecord({
+          model: key || undefined,
+          tokensBefore: event.preparation.tokensBefore,
+          summaryKind: "none",
+          outcome: "skipped",
+          failureKind: "structural_no_op",
+          effective: "not_applicable",
+        });
         return { cancel: true };
       }
 
@@ -811,6 +897,15 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           // 忽略插件错误，继续执行压缩
         }
         if (isSessionClosed?.() || event.signal.aborted) {
+          writeRecord({
+            model: key || undefined,
+            tokensBefore: hobPrep.preparation.tokensBefore,
+            replacedTokens: hobPrep.replacedEstimatedTokens,
+            summaryKind: "none",
+            outcome: "aborted",
+            failureKind: isSessionClosed?.() ? "session_closed" : "user_aborted",
+            effective: "not_applicable",
+          });
           return { cancel: true };
         }
       }
@@ -838,11 +933,32 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             sessionManager,
             "timeout",
           );
+          writeRecord({
+            model: key || undefined,
+            tokensBefore: hobPrep.preparation.tokensBefore,
+            replacedTokens: hobPrep.replacedEstimatedTokens,
+            summaryKind: "none",
+            outcome: "failed",
+            failureKind: "timeout",
+            effective: "not_applicable",
+          });
+        } else {
+          writeRecord({
+            model: key || undefined,
+            tokensBefore: hobPrep.preparation.tokensBefore,
+            replacedTokens: hobPrep.replacedEstimatedTokens,
+            summaryKind: "none",
+            outcome: "aborted",
+            failureKind: decision.reason,
+            effective: "not_applicable",
+          });
         }
         return { cancel: true };
       }
 
       let finalResult: CompactionResult;
+      let summaryKind: "model" | "fallback";
+      let fallbackReason: CompactionRecord["failureKind"];
       if (decision.action === "fallback") {
         const fallback = buildFallbackCompactionResult(hobPrep.preparation, {
           reason: decision.reason,
@@ -857,9 +973,20 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             sessionManager,
             "fallback_failed",
           );
+          writeRecord({
+            model: key || undefined,
+            tokensBefore: hobPrep.preparation.tokensBefore,
+            replacedTokens: hobPrep.replacedEstimatedTokens,
+            summaryKind: "fallback",
+            outcome: "failed",
+            failureKind: "fallback_failed",
+            effective: "not_applicable",
+          });
           return { cancel: true };
         }
         finalResult = fallback;
+        summaryKind = "fallback";
+        fallbackReason = decision.reason;
       } else {
         if (guard.isAntiGrowthViolation(decision.result.summary, hobPrep.replacedEstimatedTokens)) {
           guard.recordIneffective(key, sessionManager);
@@ -868,9 +995,20 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             "Compaction summary was not smaller than replaced context",
             "anti_growth",
           );
+          writeRecord({
+            model: key || undefined,
+            tokensBefore: hobPrep.preparation.tokensBefore,
+            replacedTokens: hobPrep.replacedEstimatedTokens,
+            summaryTokens: estimateSummaryTokens(decision.result.summary),
+            summaryKind: "model",
+            outcome: "failed",
+            failureKind: "anti_growth",
+            effective: "ineffective",
+          });
           return { cancel: true };
         }
         finalResult = tagModelCompactionResult(decision.result);
+        summaryKind = "model";
       }
 
       const postSummaryTokens = estimateSummaryTokens(finalResult.summary);
@@ -878,12 +1016,25 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         0,
         hobPrep.preparation.tokensBefore - hobPrep.replacedEstimatedTokens,
       );
+      const tokensAfter = keptEstimatedTokens + postSummaryTokens;
       guard.recordCompactionCommitted(
         key,
         hobPrep.resolved.thresholdTokens,
         hobPrep.keptEntryCount + 1,
-        keptEstimatedTokens + postSummaryTokens,
+        tokensAfter,
+        recordId,
       );
+      writeRecord({
+        model: key || undefined,
+        tokensBefore: hobPrep.preparation.tokensBefore,
+        tokensAfter,
+        replacedTokens: hobPrep.replacedEstimatedTokens,
+        summaryTokens: postSummaryTokens,
+        summaryKind,
+        outcome: summaryKind === "fallback" ? "fallback" : "committed",
+        ...(fallbackReason ? { failureKind: fallbackReason } : {}),
+        effective: "pending",
+      });
 
       return { compaction: finalResult };
     });

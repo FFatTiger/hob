@@ -1318,11 +1318,14 @@ export interface JobTranscript {
 export interface TurnSummary {
   tools: number;
   durationMs?: number;
+  /** 群聊里对应成员会话中的助手消息 id（如 "a-6"），用于按轮切步骤时精确定位 */
+  sessionItemId?: string;
 }
 
-/** GET /api/assistants/:id/turns/:itemId（含 topic 与正在跑的 current） */
+/** GET /api/assistants/:id/turns/:itemId（含 topic、群聊与正在跑的 current） */
 export interface TurnTranscript {
   assistantId: string;
+  groupId?: string;
   topicId?: string;
   /** 这一轮最后一条助手消息的 item id；正在跑时为空 */
   itemId?: string;

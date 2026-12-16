@@ -28,6 +28,7 @@ import type {
   Profile,
   SendMessageBody,
   RouterActivity,
+  TurnSummary,
   TurnTranscript,
 } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -73,6 +74,7 @@ import {
   hasPossibleInterruptionFromTail,
   ITEM_TYPE,
   ITEM_UPDATE_TYPE,
+  readGroupWindowFromFile,
   readSessionHeadFromTail,
   readSessionTailSliceFromEntries,
   readSessionTailSliceFromFile,
@@ -85,6 +87,7 @@ import {
   type SessionHeadInfo,
 } from "./session-tail.ts";
 import { TOPIC_CLOSED } from "./groups.ts";
+import { groupNodeOf, resolveCwd } from "./ownership.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
 import { backgroundSettings } from "../../shared/background.ts";
@@ -1762,7 +1765,9 @@ export class RouterManager {
     if (event.type === "message_start" && event.message.role === "user") {
       state.eventTurn = undefined;
       state.turnOnOutcome = undefined;
-      if (!state.place.groupId) {
+      if (state.place.groupId) {
+        this.runtime.groups?.finalizeSegmentTurn(state.place.groupId, state.assistantId);
+      } else {
         const msgText = messageText(event.message.content).trim();
         const queue = state.pendingMemoryUsers;
         let matched: { promptText: string; text?: string } | undefined;
@@ -3771,19 +3776,28 @@ export class RouterManager {
     return { ok: true, itemId: target.id };
   }
 
-  /** 从主会话（或话题会话）按轮切出步骤列表，复用 deriveSteps 的解析。 */
-  turnTranscript(assistantId: string, itemId: string, place?: Place): TurnTranscript | null {
+  /** 从主会话、话题会话或群成员会话按轮切出步骤列表，复用 deriveSteps 的解析。 */
+  turnTranscript(
+    assistantId: string,
+    itemId: string,
+    place?: Place,
+    extra?: { displayItemId?: string; match?: { text?: string; at?: string } },
+  ): TurnTranscript | null {
     const assistant = this.store.assistant(assistantId);
     if (!assistant) return null;
     const state = this.routers.get(sessionKey(assistantId, place));
     const entries = state?.manager ? state.manager.getEntries() : readTranscriptEntries(this.sessionFile(assistantId, place));
     const running = Boolean(state && (state.running > 0 || state.session?.isStreaming || state.activity));
+    const group = place?.groupId ? this.store.group(place.groupId) : undefined;
     const topic = place?.topicId ? this.store.assistantTopic(assistantId, place.topicId) : undefined;
-    const cwd = topic?.cwd ?? assistant.cwd ?? "";
+    const cwd = (group ? resolveCwd(groupNodeOf(group), this.store).value : undefined) ?? topic?.cwd ?? assistant.cwd ?? "";
     return deriveTurnTranscript(entries, {
       assistantId,
+      ...(place?.groupId ? { groupId: place.groupId } : {}),
       ...(place?.topicId ? { topicId: place.topicId } : {}),
       itemId,
+      ...(extra?.displayItemId ? { displayItemId: extra.displayItemId } : {}),
+      ...(extra?.match ? { match: extra.match } : {}),
       running,
       runningStartedAt: state?.turnStartedAt,
       runningLastStepAt: state?.turnLastStepAt,
@@ -3793,6 +3807,56 @@ export class RouterManager {
       resolvePath: (path) => resolveMovedPath(this.runtime.home, path),
       memory: this.runtime.memory,
     });
+  }
+
+  /**
+   * 群聊（含群话题）按轮查步骤：
+   * - itemId === "current"：按成员 + 群定位该成员正在跑的那一轮；
+   * - 其他 itemId：先按群时间线条目找到发言成员与会话定位，再复用 turnTranscript 切出那一轮。
+   */
+  groupTurnTranscript(groupId: string, itemId: string, assistantId?: string): TurnTranscript | null {
+    const group = this.store.group(groupId);
+    if (!group) return null;
+    if (itemId === "current") {
+      if (!assistantId) return null;
+      return this.turnTranscript(assistantId, "current", { groupId });
+    }
+    const item = readGroupWindowFromFile(this.store.groupTimelineFile(groupId), { around: itemId, limit: 5 }).items.find((entry) => entry.id === itemId)
+      ?? this.store.groupItems(groupId).find((entry) => entry.id === itemId);
+    if (item) {
+      if (item.kind !== "assistant" || item.speaker === "user") return null;
+      if (assistantId && item.speaker !== assistantId) return null;
+      return this.turnTranscript(
+        item.speaker,
+        item.turn?.sessionItemId ?? item.id,
+        { groupId },
+        { displayItemId: item.id, match: { text: item.text, at: item.at } },
+      );
+    }
+    if (!assistantId) return null;
+    return this.turnTranscript(assistantId, itemId, { groupId });
+  }
+
+  /** 刚结束的那一轮若用过工具，返回附在回复上的轻量摘要（含群成员会话定位 id）。 */
+  lastCompletedTurnSummary(assistantId: string, place?: Place): TurnSummary | undefined {
+    const state = this.routers.get(sessionKey(assistantId, place));
+    const entries = state?.manager ? state.manager.getEntries() : readTranscriptEntries(this.sessionFile(assistantId, place));
+    const turn = deriveTurnTranscript(entries, {
+      assistantId,
+      ...(place?.groupId ? { groupId: place.groupId } : {}),
+      ...(place?.topicId ? { topicId: place.topicId } : {}),
+      itemId: "current",
+      running: false,
+      mcpServers: pluginToolDisplayNames(this.runtime.plugins),
+      resolvePath: (path) => resolveMovedPath(this.runtime.home, path),
+      memory: this.runtime.memory,
+    });
+    if (!turn || turn.toolCount <= 0) return undefined;
+    return {
+      tools: turn.toolCount,
+      ...(turn.durationMs !== undefined ? { durationMs: turn.durationMs } : {}),
+      ...(turn.itemId ? { sessionItemId: turn.itemId } : {}),
+    };
   }
 
   items(assistantId: string, options: { before?: string; around?: string; limit?: number } = {}, place?: Place): ItemsPage {

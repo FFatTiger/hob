@@ -119,6 +119,7 @@ interface Wave {
 interface RunningTurn {
   itemId?: string;
   lastId?: string;
+  summarizedId?: string;
   text: string;
   triggerId?: string;
   wave?: Wave;
@@ -1297,6 +1298,7 @@ export class GroupManager {
       wave.suppressedByAction = true;
       wave.lastPushable = undefined;
     } finally {
+      this.finalizeSegmentTurn(gid, assistantId, false);
       this.turns.delete(key);
     }
     // 这一轮收到了用户的消息、回了 NO_REPLY、自己也没点表情也没有发展示卡片：替它挂 👀，用户看得出消息到了
@@ -1544,6 +1546,24 @@ export class GroupManager {
     return interactive;
   }
 
+  /** 这一轮（或中途插话前的那一段）结束时：若用过工具，把轻量摘要附在最后一条可见回复上。 */
+  finalizeSegmentTurn(gid: string, assistantId: string, clearLast = true): void {
+    const turn = this.turns.get(`${gid}@${assistantId}`);
+    const itemId = turn?.lastId;
+    if (!turn || !itemId || turn.summarizedId === itemId) return;
+    turn.summarizedId = itemId;
+    if (clearLast) turn.lastId = undefined;
+    const summary = this.runtime.router.lastCompletedTurnSummary(assistantId, { groupId: gid });
+    if (!summary) return;
+    const existing = readGroupWindowFromFile(this.store.groupTimelineFile(gid), { around: itemId, limit: 5 }).items.find((entry) => entry.id === itemId)
+      ?? this.store.groupItems(gid).find((entry) => entry.id === itemId);
+    if (!existing || existing.kind !== "assistant") return;
+    const updated: GroupItem = { ...existing, turn: summary };
+    this.store.appendGroupItem(gid, updated);
+    this.syncGroupHead(gid, updated);
+    this.bus.emit({ type: "group-item", groupId: gid, item: updated });
+  }
+
   /** 占着位的那条回复重写完（或没修成）：同一个 id 再写一行，正文换成修好的，卡片照常建记录。 */
   private settleHeld(gid: string, assistantId: string, item: GroupItem, text: string, stopReason?: string): void {
     try {
@@ -1551,8 +1571,10 @@ export class GroupManager {
     } catch {
       return;
     }
+    const latest = readGroupWindowFromFile(this.store.groupTimelineFile(gid), { around: item.id, limit: 5 }).items.find((entry) => entry.id === item.id);
+    const turnSummary = latest?.kind === "assistant" ? latest.turn : undefined;
     const { cards } = this.inlineCards(gid, assistantId, text, item.id, stopReason);
-    const full = { ...item, text, ...(cards.some((cid) => cid !== null) ? { cards } : {}) } as GroupItem;
+    const full = { ...item, text, ...(cards.some((cid) => cid !== null) ? { cards } : {}), ...(turnSummary ? { turn: turnSummary } : {}) } as GroupItem;
     this.store.appendGroupItem(gid, full);
     this.syncGroupHead(gid, full);
     this.bus.emit({ type: "group-item", groupId: gid, item: full });

@@ -5,6 +5,7 @@ import { t } from "../../shared/i18n.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { commandSummary } from "../../shared/command.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
+import { stripNoReply } from "../../shared/no-reply.ts";
 import type { JobStep, TurnTranscript } from "../../shared/types.ts";
 import { showPath } from "./text.ts";
 import { desktopActionLabel, desktopScreenshotLabel, desktopWindowLabel } from "./desktop-windows.ts";
@@ -399,9 +400,14 @@ export interface DeriveOptions {
 
 export interface TurnDeriveOptions extends DeriveOptions {
   assistantId: string;
+  groupId?: string;
   topicId?: string;
   /** 这一轮助手消息的 item id（如 "a-12"），或 "current" 表示正在跑/最近一轮 */
   itemId: string;
+  /** 群聊场景下对外返回的条目 id（如 "g-12"）；缺省时返回会话内的 "a-N" */
+  displayItemId?: string;
+  /** 旧群消息没有 sessionItemId 时的兜底定位条件（正文与时间） */
+  match?: { text?: string; at?: string };
   running?: boolean;
   runningStartedAt?: string;
   runningLastStepAt?: string;
@@ -509,11 +515,11 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
 }
 
 /**
- * 从主会话（或话题会话）的条目里按「一轮」切出步骤，复用 deriveStepsFromEntries。
+ * 从主会话（或话题、群成员会话）的条目里按「一轮」切出步骤，复用 deriveStepsFromEntries。
  * 一轮 = 从触发消息（用户消息或 hob.event）开始，到下一条触发消息之前结束。
  */
 export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriveOptions): TurnTranscript | null {
-  type TurnSlice = { triggerAt?: string; entries: any[]; assistantIds: string[]; lastEntryAt?: string };
+  type TurnSlice = { triggerAt?: string; entries: any[]; assistantIds: string[]; assistantTexts: string[]; lastEntryAt?: string };
   const turns: TurnSlice[] = [];
   let current: TurnSlice | null = null;
   let assistantIndex = 0;
@@ -524,7 +530,7 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
     const isEventTrigger = entry.type === "custom_message" && entry.customType === "hob.event";
     if (isUserTrigger || isEventTrigger) {
       const at = stamp(entry.message?.timestamp, entry.timestamp);
-      current = { triggerAt: at, entries: [entry], assistantIds: [], lastEntryAt: at };
+      current = { triggerAt: at, entries: [entry], assistantIds: [], assistantTexts: [], lastEntryAt: at };
       turns.push(current);
       continue;
     }
@@ -532,11 +538,13 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
       assistantIndex += 1;
       const at = stamp(entry.message.timestamp, entry.timestamp);
       if (!current) {
-        current = { triggerAt: at, entries: [], assistantIds: [], lastEntryAt: at };
+        current = { triggerAt: at, entries: [], assistantIds: [], assistantTexts: [], lastEntryAt: at };
         turns.push(current);
       }
       current.entries.push(entry);
       current.assistantIds.push(`a-${assistantIndex}`);
+      const visible = stripNoReply(redactWebhookSecrets(textOfContent(entry.message.content).trim())).trim();
+      if (visible) current.assistantTexts.push(visible);
       current.lastEntryAt = at;
       continue;
     }
@@ -559,12 +567,39 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
       (!last || (last.assistantIds.length > 0 && Number.isFinite(runningStartMs) && Number.isFinite(lastEntryMs) && runningStartMs - lastEntryMs > 2000));
     if (waitingForNewTurn) {
       const startedAt = options.runningStartedAt ?? new Date().toISOString();
-      target = { triggerAt: startedAt, entries: [], assistantIds: [], lastEntryAt: startedAt };
+      target = { triggerAt: startedAt, entries: [], assistantIds: [], assistantTexts: [], lastEntryAt: startedAt };
     } else {
       target = last;
     }
   } else {
     target = turns.find((turn) => turn.assistantIds.includes(options.itemId));
+    if (!target && options.match) {
+      const needle = options.match.text?.trim();
+      const targetMs = options.match.at ? Date.parse(options.match.at) : NaN;
+      const closest = (list: TurnSlice[], maxDiffMs = Number.POSITIVE_INFINITY): TurnSlice | undefined => {
+        if (!list.length) return undefined;
+        if (!Number.isFinite(targetMs)) return list.at(-1);
+        let best: TurnSlice | undefined;
+        let bestDiff = Number.POSITIVE_INFINITY;
+        for (const turn of list) {
+          const ms = turn.lastEntryAt ? Date.parse(turn.lastEntryAt) : NaN;
+          if (!Number.isFinite(ms)) continue;
+          const diff = Math.abs(ms - targetMs);
+          if (diff <= maxDiffMs && diff < bestDiff) {
+            best = turn;
+            bestDiff = diff;
+          }
+        }
+        return best;
+      };
+      if (needle) {
+        const byText = turns.filter((turn) => turn.assistantTexts.includes(needle));
+        target = closest(byText);
+      }
+      if (!target && Number.isFinite(targetMs)) {
+        target = closest(turns.filter((turn) => turn.assistantIds.length > 0), 60_000);
+      }
+    }
   }
 
   if (!target) return null;
@@ -603,10 +638,13 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
       .sort()
       .at(-1)
     : (stepLastAt ?? endedAt ?? startedAt);
-  const resolvedItemId = isRunning ? undefined : (target.assistantIds.at(-1) ?? (isCurrentQuery ? undefined : options.itemId));
+  const resolvedItemId = isRunning
+    ? undefined
+    : (options.displayItemId ?? target.assistantIds.at(-1) ?? (isCurrentQuery ? undefined : options.itemId));
 
   return {
     assistantId: options.assistantId,
+    ...(options.groupId ? { groupId: options.groupId } : {}),
     ...(options.topicId ? { topicId: options.topicId } : {}),
     ...(resolvedItemId ? { itemId: resolvedItemId } : {}),
     running: isRunning,

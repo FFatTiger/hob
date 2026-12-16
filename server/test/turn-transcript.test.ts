@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { HobEvent, TurnTranscript } from "../../shared/types.ts";
+import type { Assistant, HobEvent, TurnTranscript } from "../../shared/types.ts";
 import { deriveTurnTranscript } from "../src/transcript.ts";
 import { createApp } from "../src/http.ts";
 import { readSessionWindowFromEntries, walkSessionEntries } from "../src/session-tail.ts";
-import { call, makeHob, text, waitFor } from "./helpers.ts";
+import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+
+function addAssistant(hob: TestHob, id: string, name: string, duty: string): Assistant {
+  const base = hob.runtime.store.assistant("hob")!;
+  const assistant: Assistant = { ...base, id, name, duty, primary: false, pinned: false, sprite: "page" };
+  hob.runtime.store.saveAssistant(assistant);
+  return assistant;
+}
 
 function msgEntry(id: string, timestamp: string, message: Record<string, unknown>): SessionEntry {
   return {
@@ -195,6 +202,136 @@ describe("单轮执行过程切片与接口", () => {
 
       const missingRes = await app.request("/api/assistants/hob/turns/a-999", { headers: { cookie } });
       expect(missingRes.status).toBe(404);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("deriveTurnTranscript 支持群聊 displayItemId 与无 sessionItemId 时的正文/时间兜底匹配", () => {
+    const entries: SessionEntry[] = [
+      msgEntry("e1", "2026-05-15T10:00:00.000Z", { role: "user", content: [{ type: "text", text: "第一问" }] }),
+      msgEntry("e2", "2026-05-15T10:00:04.000Z", { role: "assistant", content: [{ type: "text", text: "收到，已经处理。" }] }),
+      msgEntry("e3", "2026-05-15T10:05:00.000Z", { role: "user", content: [{ type: "text", text: "第二问" }] }),
+      msgEntry("e4", "2026-05-15T10:05:02.000Z", {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "tc-g1", name: "bash", arguments: { command: "df -h" } }],
+      }),
+      msgEntry("e5", "2026-05-15T10:05:05.000Z", {
+        role: "toolResult",
+        toolCallId: "tc-g1",
+        toolName: "bash",
+        content: [{ type: "text", text: "87G free" }],
+        isError: false,
+      }),
+      msgEntry("e6", "2026-05-15T10:05:08.000Z", { role: "assistant", content: [{ type: "text", text: "收到，已经处理。" }] }),
+    ];
+
+    const matched = deriveTurnTranscript(entries, {
+      assistantId: "ops",
+      groupId: "g-1",
+      itemId: "g-12",
+      displayItemId: "g-12",
+      match: { text: "收到，已经处理。", at: "2026-05-15T10:05:09.000Z" },
+    });
+    expect(matched).not.toBeNull();
+    expect(matched!.groupId).toBe("g-1");
+    expect(matched!.itemId).toBe("g-12");
+    expect(matched!.toolCount).toBe(1);
+    expect(matched!.steps.map((s) => s.kind)).toEqual(["tool", "text"]);
+  });
+
+  it("群聊接口可查正在跑的成员与已完成回复的步骤，且只给用过工具的群回复附带 turn 摘要", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    const events: HobEvent[] = [];
+    hob.runtime.bus.subscribe((event) => events.push(event));
+    try {
+      addAssistant(hob, "ops", "巡检员", "检查日志");
+      const group = hob.runtime.groups.create({
+        name: "值班群",
+        purpose: "排查告警与巡检",
+        ownerId: "hob",
+        members: ["hob", "ops"],
+      });
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      hob.faux.setResponses([
+        async () => {
+          await gate;
+          return call("set_rule", { text: "群聊值班规则" });
+        },
+        text("规则已经记到我这边了。"),
+      ]);
+
+      await hob.runtime.groups.send(group.id, { text: "@巡检员 记一条值班规则" });
+      await waitFor(() => hob.runtime.router.groupActivity(group.id).ops?.state === "thinking");
+
+      // 正在跑时查 current 需要带 assistantId
+      const missingAid = await app.request(`/api/groups/${group.id}/turns/current`, { headers: { cookie } });
+      expect(missingAid.status).toBe(404);
+
+      const runningRes = await app.request(`/api/groups/${group.id}/turns/current?assistantId=ops`, { headers: { cookie } });
+      expect(runningRes.status).toBe(200);
+      const runningTurn = (await runningRes.json()) as TurnTranscript;
+      expect(runningTurn.running).toBe(true);
+      expect(runningTurn.groupId).toBe(group.id);
+      expect(runningTurn.assistantId).toBe("ops");
+      expect(runningTurn.startedAt).toBeTruthy();
+
+      release();
+      await hob.runtime.router.waitIdle("ops", 15_000, { groupId: group.id });
+      await waitFor(() => {
+        const reply = hob.runtime.groups.items(group.id).items.findLast((item) => item.kind === "assistant" && item.speaker === "ops");
+        return Boolean(reply && reply.kind === "assistant" && reply.turn?.tools === 1);
+      });
+
+      const groupActs = events.filter((e) => e.type === "group-activity" && e.groupId === group.id && e.speaker === "ops" && e.activity);
+      expect(groupActs.length).toBeGreaterThan(0);
+      const toolAct = groupActs.find((e) => e.type === "group-activity" && e.activity?.state === "tool");
+      expect(toolAct && toolAct.type === "group-activity" ? toolAct.activity : undefined).toMatchObject({
+        state: "tool",
+        step: 1,
+      });
+      expect(toolAct && toolAct.type === "group-activity" ? toolAct.activity?.startedAt : undefined).toBeTruthy();
+
+      const toolReply = hob.runtime.groups.items(group.id).items.findLast((item) => item.kind === "assistant" && item.speaker === "ops");
+      expect(toolReply?.kind).toBe("assistant");
+      if (toolReply?.kind === "assistant") {
+        expect(toolReply.turn?.tools).toBe(1);
+        expect(toolReply.turn?.sessionItemId).toMatch(/^a-\d+$/);
+
+        const doneRes = await app.request(`/api/groups/${group.id}/turns/${encodeURIComponent(toolReply.id)}`, { headers: { cookie } });
+        expect(doneRes.status).toBe(200);
+        const doneTurn = (await doneRes.json()) as TurnTranscript;
+        expect(doneTurn.running).toBe(false);
+        expect(doneTurn.groupId).toBe(group.id);
+        expect(doneTurn.assistantId).toBe("ops");
+        expect(doneTurn.itemId).toBe(toolReply.id);
+        expect(doneTurn.toolCount).toBe(1);
+        expect(doneTurn.steps.some((s) => s.kind === "tool" && s.name === "set_rule")).toBe(true);
+        expect(doneTurn.steps.some((s) => s.kind === "text" && s.text?.includes("规则已经记到我这边了"))).toBe(true);
+      }
+
+      // 纯文字回复不带 turn 摘要
+      hob.faux.setResponses([text("收到，不用调工具。")]);
+      await hob.runtime.groups.send(group.id, { text: "@巡检员 简单回个收到" });
+      await hob.runtime.router.waitIdle("ops", 15_000, { groupId: group.id });
+      await waitFor(() =>
+        hob.runtime.groups.items(group.id).items.some((item) => item.kind === "assistant" && item.speaker === "ops" && item.text.includes("收到，不用调工具")),
+      );
+      const plainReply = hob.runtime.groups.items(group.id).items.findLast((item) => item.kind === "assistant" && item.speaker === "ops");
+      expect(plainReply?.kind).toBe("assistant");
+      if (plainReply?.kind === "assistant") {
+        expect(plainReply.turn).toBeUndefined();
+      }
+
+      const missingGroup = await app.request("/api/groups/g-nope/turns/g-1", { headers: { cookie } });
+      expect(missingGroup.status).toBe(404);
+      const missingItem = await app.request(`/api/groups/${group.id}/turns/g-999`, { headers: { cookie } });
+      expect(missingItem.status).toBe(404);
     } finally {
       hob.close();
     }

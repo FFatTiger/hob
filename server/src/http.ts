@@ -2908,6 +2908,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(runtime.groups.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }));
   });
 
+  app.get("/api/groups/:id/turns/:itemId", (c) => {
+    const id = c.req.param("id");
+    if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
+    const assistantId = c.req.query("assistantId") || undefined;
+    const turn = router.groupTurnTranscript(id, c.req.param("itemId"), assistantId);
+    if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
+    return c.json(turn);
+  });
+
   app.get("/api/groups/:id/export", (c) => {
     const id = c.req.param("id");
     const group = store.group(id);

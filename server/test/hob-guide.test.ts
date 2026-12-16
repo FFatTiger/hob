@@ -13,6 +13,7 @@ import { SETTINGS_AREAS } from "../src/settings-areas.ts";
 import { STATIC_KIOKU_TOOLS } from "../src/memory/providers/kioku-tools.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { READ_TOOL_OUTPUT_TOOL_NAME } from "../src/compaction/index.ts";
 import { DesktopToolSession } from "../src/desktop-tools.ts";
 import { searchTools } from "../src/search.ts";
 import { hobBuiltinSkillFile, hobBuiltinSkillsDir, visibleSkills } from "../src/skills.ts";
@@ -204,6 +205,7 @@ describe("自带技能 hob-guide", () => {
         desktopSession.filesTool({ cwd: hob.home, allowedWriteRoots: [hob.home] }).name,
         ...searchTools(hob.home, () => [{ name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" }]).map((t) => t.name),
         ...STATIC_KIOKU_TOOLS.map((t) => t.name),
+        READ_TOOL_OUTPUT_TOOL_NAME,
       ]);
       await desktopSession.dispose();
 

@@ -57,3 +57,25 @@ export {
   type RunCompactWithTimeoutOutcome,
   type RunCompactWithTimeoutParams,
 } from "./guard.ts";
+
+export {
+  formatSpillTrailer,
+  PRUNED_TOOL_PREFIX,
+  SPILL_PREVIEW_CHARS,
+  spillFilePath,
+} from "./prune-summary.ts";
+
+export {
+  ContextPruneController,
+  planContextPrune,
+  type ContextPruneOptions,
+  type PruneDecision,
+  type PrunePlanOptions,
+  type PrunePlanResult,
+  type PrunePlanStats,
+} from "./prune.ts";
+
+export {
+  createReadToolOutputTool,
+  READ_TOOL_OUTPUT_TOOL_NAME,
+} from "./tool-output.ts";

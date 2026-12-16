@@ -91,7 +91,12 @@ import { groupNodeOf, resolveCwd } from "./ownership.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
 import { backgroundSettings } from "../../shared/background.ts";
-import { computeCompactionThreshold, shouldTriggerCompaction, type CompactionGuard } from "./compaction/index.ts";
+import {
+  computeCompactionThreshold,
+  READ_TOOL_OUTPUT_TOOL_NAME,
+  shouldTriggerCompaction,
+  type CompactionGuard,
+} from "./compaction/index.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 const IDLE_COMPACTION_INTERVAL_MS = 10 * 60 * 1000;
@@ -250,7 +255,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  * 群里给做事、沟通和管理本群规则、定时、技能的工具；页面按助手存，进群要另做。
  */
 const GROUP_TOOL_NAMES = new Set([
-  "read", "bash", "desktop_exec", "desktop_app", "edit", "write", "search_history", "search_plugins", "search_market_apps", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app", "install_market_app", "show_app_env", "update_app_env", "request_app_secrets",
+  "read", "read_tool_output", "bash", "desktop_exec", "desktop_app", "edit", "write", "search_history", "search_plugins", "search_market_apps", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app", "install_market_app", "show_app_env", "update_app_env", "request_app_secrets",
   "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "desktop_files", "desktop_screen",
   "desktop_window", "desktop_screenshot", "desktop_action", "desktop_browser_ui",
   "open_topic", "close_topic", "report_back",
@@ -838,7 +843,7 @@ function isTinyLengthReply(message: { stopReason?: string; content: unknown }): 
  * 只读的工具失败了不留提示行：模型看得见，接着说就行，用户不需要知道这次没读到。
  * 其余工具都算有副作用，以后新加的也照样算。
  */
-const READ_ONLY_TOOLS = new Set(["read", "search_history", "search_plugins", "check_job", "overview", "show_assistant", "show_group", "find_knowledge", "search_knowledge", "web_search", "web_fetch", "tool_search"]);
+const READ_ONLY_TOOLS = new Set(["read", "read_tool_output", "search_history", "search_plugins", "check_job", "overview", "show_assistant", "show_group", "find_knowledge", "search_knowledge", "web_search", "web_fetch", "tool_search"]);
 
 function countCompactions(entries: readonly SessionEntry[]): number {
   let count = 0;
@@ -1392,13 +1397,13 @@ export class RouterManager {
       }));
     }
     const memoryTools = await this.runtime.memory.getCustomTools(openMemoryCtx);
-    const existingNames = new Set([...directToolNames, ...customTools.map(tool => tool.name), ...memoryTools.map(tool => tool.name), "tool_search"]);
+    const existingNames = new Set([...directToolNames, ...customTools.map(tool => tool.name), ...memoryTools.map(tool => tool.name), "tool_search", READ_TOOL_OUTPUT_TOOL_NAME]);
     const pluginTools = pluginToolsForAssistant(this.runtime.plugins, assistant.id, existingNames, {
       onCard: async (payload) => { await this.addPluginCard(assistant.id, place, payload); },
       onCardError: (pluginId, message) => this.addPluginCardError(assistant.id, place, message),
       onElicitation: (payload) => this.addPluginCard(assistant.id, place, payload),
     });
-    const availableToolNames = [...new Set([...directToolNames, ...customTools.map((tool) => tool.name), ...memoryTools.map((tool) => tool.name)])];
+    const availableToolNames = [...new Set([...directToolNames, ...customTools.map((tool) => tool.name), ...memoryTools.map((tool) => tool.name), READ_TOOL_OUTPUT_TOOL_NAME])];
     const isGroupOwner = this.isGroupOwner(place.groupId, assistant.id);
     const allowedTools = place.groupId ? availableToolNames.filter((name) => groupTool(name, assistant.primary, isGroupOwner, this.runtime.memory)) : availableToolNames;
     const tools = [

@@ -8,13 +8,24 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai";
+import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { PiHost } from "../src/pi.ts";
-import { CIRCUIT_BREAKER_COOLDOWN_MS } from "../src/compaction/index.ts";
+import {
+  CIRCUIT_BREAKER_COOLDOWN_MS,
+  PRUNED_TOOL_PREFIX,
+  READ_TOOL_OUTPUT_TOOL_NAME,
+} from "../src/compaction/index.ts";
 
 function makeTempPiHost(options: {
-  models?: Array<{ id: string; contextWindow: number; maxTokens?: number }>;
+  models?: Array<{
+    id: string;
+    contextWindow: number;
+    maxTokens?: number;
+    promptCache?: { short?: number; long?: number };
+  }>;
   compaction?: ConstructorParameters<typeof PiHost>[0]["compaction"];
+  prune?: ConstructorParameters<typeof PiHost>[0]["prune"];
 }) {
   const dir = mkdtempSync(join(tmpdir(), "hob-compact-int-"));
   const faux = fauxProvider({
@@ -28,6 +39,7 @@ function makeTempPiHost(options: {
     nativeProviders: [faux.provider],
     retry: { maxRetries: 0, baseDelayMs: 1 },
     compaction: options.compaction,
+    prune: options.prune,
   });
   return {
     dir,
@@ -264,16 +276,16 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
             description: "读取大段日志",
             parameters: Type.Object({}),
             execute: async () => ({
-              // ~35K token 工具结果 + 前面 20K 历史 -> 总估算约 55K > 64K 触发线（47_436）
-              content: [{ type: "text", text: `${unreadSecret}\n` + "日".repeat(140_000) }],
+              // ~9K token 未读工具结果（<= 20% 有效窗口豁免上限 11,161）+ 前面 40K 历史 -> 总估算约 49K > 47_436 触发线
+              content: [{ type: "text", text: `${unreadSecret}\n` + "日".repeat(36_000) }],
               details: {},
             }),
           },
         ],
       });
 
-      // 积累足够长的早期历史（4 轮 ~20K token，大于 10K 尾部预算且低于 47_436 触发线）
-      for (let i = 0; i < 4; i++) {
+      // 积累足够长的早期纯对话历史（8 轮 ~40K token，小于 47_436 触发线且无可瘦身工具结果）
+      for (let i = 0; i < 8; i++) {
         env.faux.setResponses([() => fauxAssistantMessage(`旧对话 ${i}：` + "旧".repeat(16_000))]);
         await opened.session.prompt(`旧问题 ${i}：` + "老".repeat(4_000));
       }
@@ -303,6 +315,263 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
       expect(opened.manager.getEntries().filter((e) => e.type === "compaction")).toHaveLength(1);
       expect(summaryPromptSeen).not.toContain(unreadSecret);
       expect(nextTurnSawUnread).toBe(true);
+
+      opened.session.dispose();
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("479 无 LLM 瘦身：大工具结果积累时先持久化 context_edit，跳过调模型压缩且重启后仍生效", async () => {
+    const modelSpec = { id: "m-64k", contextWindow: 64_000, maxTokens: 8_192 };
+    const env = makeTempPiHost({
+      models: [modelSpec],
+      prune: {
+        warmMinReclaimTokens: 4_096,
+      },
+    });
+    try {
+      let callSeq = 0;
+      const opened = await env.host.open({
+        file: env.file,
+        cwd: env.dir,
+        model: "hob-faux/m-64k",
+        thinking: "off",
+        systemPrompt: () => "你是一个测试助手。",
+        tools: ["inspect_doc"],
+        customTools: [
+          {
+            name: "inspect_doc",
+            label: "inspect_doc",
+            description: "读取长文档",
+            parameters: Type.Object({ name: Type.String() }),
+            execute: async (_id, params: { name: string }) => {
+              callSeq += 1;
+              return {
+                content: [{ type: "text", text: `DOC(${params.name}) #${callSeq}\n` + "文".repeat(24_000) }],
+                details: {},
+              };
+            },
+          },
+        ],
+      });
+
+      // 连续 6 轮各读一份 24K 字（~6K token）文档 -> 不瘦身将达到 36K+，但主动瘦身在达到 24K 后会把旧文档缩成一行桩
+      for (let i = 1; i <= 6; i++) {
+        env.faux.setResponses([
+          () => fauxAssistantMessage([fauxToolCall("inspect_doc", { name: `report-${i}.md` })], { stopReason: "toolUse" }),
+          () => fauxAssistantMessage(`已读完 report-${i}.md。`),
+        ]);
+        await opened.session.prompt(`请读取 report-${i}.md`);
+      }
+
+      // 持久化了 context_edit，且全程未触发调模型压缩
+      const edits = opened.manager.getEntries().filter((e) => e.type === "context_edit");
+      expect(edits.length).toBeGreaterThan(0);
+      expect(opened.manager.getEntries().filter((e) => e.type === "compaction")).toHaveLength(0);
+
+      opened.session.dispose();
+
+      // 重启后重新打开会话文件：投影中仍保留瘦身结果，原始 JSONL 仍保留完整原文
+      const reopened = SessionManager.open(env.file, env.dir, env.dir);
+      const projectedMessages = buildSessionProjection(reopened.getBranch()).messages;
+      const prunedToolMessages = projectedMessages.filter(
+        (m) =>
+          m.role === "toolResult" &&
+          m.content.some((b) => b.type === "text" && b.text.includes(PRUNED_TOOL_PREFIX)),
+      );
+      expect(prunedToolMessages.length).toBeGreaterThan(0);
+
+      const rawFirstTool = reopened
+        .getBranch()
+        .find((e) => e.type === "message" && e.message.role === "toolResult");
+      expect(rawFirstTool?.type === "message" && rawFirstTool.message.role === "toolResult").toBe(true);
+      if (rawFirstTool?.type === "message" && rawFirstTool.message.role === "toolResult") {
+        const rawText = rawFirstTool.message.content
+          .filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text)
+          .join("");
+        expect(rawText.length).toBeGreaterThan(20_000);
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("479 细节找回场景：旧工具结果被瘦身后，助手按桩里的 callId 调用 read_tool_output 取回精确数字", async () => {
+    const modelSpec = { id: "m-64k", contextWindow: 64_000, maxTokens: 8_192 };
+    const env = makeTempPiHost({
+      models: [modelSpec],
+      prune: {
+        warmMinReclaimTokens: 3_000,
+      },
+    });
+    try {
+      const opened = await env.host.open({
+        file: env.file,
+        cwd: env.dir,
+        model: "hob-faux/m-64k",
+        thinking: "off",
+        systemPrompt: () => "你是一个家装报价审核助手。",
+        tools: ["read_quote", READ_TOOL_OUTPUT_TOOL_NAME],
+        customTools: [
+          {
+            name: "read_quote",
+            label: "read_quote",
+            description: "读取装修报价单",
+            parameters: Type.Object({ section: Type.String() }),
+            execute: async (_id, params: { section: string }) => {
+              if (params.section === "bathroom") {
+                const body = [
+                  "报价单：主卧与客卫翻新",
+                  "条款 1：拆除清运 3,200 元",
+                  ...Array.from({ length: 240 }, (_, k) => `明细行 ${k + 1}：标准辅材施工说明 ${"细".repeat(80)}`),
+                  "核心价格：浴室防水单价 185 元/㎡，总预算 42,680 元",
+                  "备注：质保 5 年",
+                ].join("\n");
+                return { content: [{ type: "text", text: body }], details: {} };
+              }
+              return {
+                content: [{ type: "text", text: `分项 ${params.section}：\n` + "材".repeat(22_000) }],
+                details: {},
+              };
+            },
+          },
+        ],
+      });
+
+      expect(opened.session.getActiveToolNames()).toContain(READ_TOOL_OUTPUT_TOOL_NAME);
+
+      // 第 1 轮读浴室报价单（含关键数字）
+      env.faux.setResponses([
+        () =>
+          fauxAssistantMessage([fauxToolCall("read_quote", { section: "bathroom" }, { id: "call_quote_bath" })], {
+            stopReason: "toolUse",
+          }),
+        () => fauxAssistantMessage("浴室报价单已经核对完毕。"),
+      ]);
+      await opened.session.prompt("先看看浴室翻新报价单");
+
+      // 后面连续几轮读取其他分项，把浴室报价单推到保留尾部之外并触发主动瘦身
+      for (const sec of ["kitchen", "living", "bedroom", "balcony", "study"]) {
+        env.faux.setResponses([
+          () => fauxAssistantMessage([fauxToolCall("read_quote", { section: sec })], { stopReason: "toolUse" }),
+          () => fauxAssistantMessage(`分项 ${sec} 已核对。`),
+        ]);
+        await opened.session.prompt(`再看看 ${sec} 分项`);
+      }
+
+      // 确认浴室报价单在模型上下文里已被缩略成一行桩（不再包含原数字，但带 callId 指引）
+      let sawPrunedStubNotRaw = false;
+      let recoveredTextSeenByModel = "";
+      env.faux.setResponses([
+        (ctx) => {
+          const allTexts = ctx.messages
+            .flatMap((m) =>
+              Array.isArray(m.content)
+                ? m.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text)
+                : typeof m.content === "string"
+                  ? [m.content]
+                  : [],
+            )
+            .join("\n");
+          sawPrunedStubNotRaw =
+            !allTexts.includes("42,680") &&
+            allTexts.includes('read_tool_output(callId="call_quote_bath")');
+          return fauxAssistantMessage(
+            [fauxToolCall(READ_TOOL_OUTPUT_TOOL_NAME, { callId: "call_quote_bath", offset: 18_000, limit: 8_000 })],
+            { stopReason: "toolUse" },
+          );
+        },
+        (ctx) => {
+          const lastTool = [...ctx.messages].reverse().find((m) => m.role === "toolResult");
+          recoveredTextSeenByModel = JSON.stringify(lastTool ?? "");
+          return fauxAssistantMessage("核对原文：浴室防水单价 185 元/㎡，总预算 42,680 元。");
+        },
+      ]);
+
+      await opened.session.prompt("前面那份浴室报价单里，防水单价和总预算分别是多少？");
+
+      expect(sawPrunedStubNotRaw).toBe(true);
+      expect(recoveredTextSeenByModel).toContain("185 元/㎡");
+      expect(recoveredTextSeenByModel).toContain("42,680 元");
+
+      opened.session.dispose();
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("479 冷缓存路径：缓存过期后新发消息，before_agent_start 先持久化瘦身再发给模型", async () => {
+    let clock = 1_000_000;
+    const modelSpec = {
+      id: "m-256k",
+      contextWindow: 256_000,
+      maxTokens: 16_384,
+      promptCache: { short: 300, long: 3600 },
+    };
+    const env = makeTempPiHost({
+      models: [modelSpec],
+      prune: {
+        // 256K 窗口默认暖触发线 ~108K，验证暖态不动、冷态由 before_agent_start 触发
+        coldMinReclaimTokens: 8_000,
+        warmMinReclaimTokens: 4_096,
+        now: () => clock,
+      },
+    });
+    try {
+      const opened = await env.host.open({
+        file: env.file,
+        cwd: env.dir,
+        model: "hob-faux/m-256k",
+        thinking: "off",
+        systemPrompt: () => "你是一个测试助手。",
+        tools: ["load_data"],
+        customTools: [
+          {
+            name: "load_data",
+            label: "load_data",
+            description: "加载数据",
+            parameters: Type.Object({ idx: Type.Number() }),
+            execute: async (_id, params: { idx: number }) => ({
+              content: [{ type: "text", text: `DATA_${params.idx}\n` + "数".repeat(24_000) }],
+              details: {},
+            }),
+          },
+        ],
+      });
+      // 给 faux 模型挂上与 Claude 相同的 5 分钟短缓存 TTL（fauxProvider 默认不透传 promptCache 字段）
+      if (opened.session.model) {
+        (opened.session.model as { promptCache?: { short: number; long: number } }).promptCache = {
+          short: 300,
+          long: 3600,
+        };
+      }
+
+      // 暖缓存下跑 6 轮（总量 ~36K < 120K 暖触发线）：不应该瘦身
+      for (let i = 1; i <= 6; i++) {
+        clock += 5_000;
+        env.faux.setResponses([
+          () => fauxAssistantMessage([fauxToolCall("load_data", { idx: i })], { stopReason: "toolUse" }),
+          () => fauxAssistantMessage(`收到第 ${i} 批数据。`),
+        ]);
+        await opened.session.prompt(`加载第 ${i} 批`);
+      }
+      expect(opened.manager.getEntries().filter((e) => e.type === "context_edit")).toHaveLength(0);
+
+      // 闲置 10 分钟（> 300s 提示缓存 TTL）：缓存已冷，下一条消息发出前应先瘦身
+      clock += 600_000;
+      let providerSawPrunedBeforeReply = false;
+      env.faux.setResponses([
+        (ctx) => {
+          providerSawPrunedBeforeReply = JSON.stringify(ctx.messages).includes(PRUNED_TOOL_PREFIX);
+          return fauxAssistantMessage("好的，继续处理。");
+        },
+      ]);
+      await opened.session.prompt("我回来了，继续吧");
+
+      expect(providerSawPrunedBeforeReply).toBe(true);
+      expect(opened.manager.getEntries().filter((e) => e.type === "context_edit").length).toBeGreaterThan(0);
 
       opened.session.dispose();
     } finally {

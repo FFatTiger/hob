@@ -43,9 +43,16 @@ import { CONTEXT_OVERFLOW_ERROR, isTinyLengthOverflow, wouldClampToTinyOutput } 
 import {
   applyCompactionPolicyToSettings,
   CompactionGuard,
+  ContextPruneController,
   createCompactionExtension,
+  createReadToolOutputTool,
+  formatSpillTrailer,
   modelKeyOf,
+  READ_TOOL_OUTPUT_TOOL_NAME,
+  SPILL_PREVIEW_CHARS,
+  spillFilePath,
   type CompactionGuardOptions,
+  type ContextPruneOptions,
 } from "./compaction/index.ts";
 import {
   classifyOAuthFailure,
@@ -96,6 +103,8 @@ export interface PiHostOptions {
   allowedSubscriptionOAuth?: ReadonlySet<string>;
   /** 压缩策略与断路器/超时覆盖（默认按模型上下文窗口自适应）。 */
   compaction?: CompactionGuardOptions;
+  /** 无 LLM 瘦身策略与提示缓存门控覆盖。 */
+  prune?: ContextPruneOptions;
 }
 
 export interface OpenSessionOptions {
@@ -134,12 +143,15 @@ export interface OpenSessionOptions {
   stall?: { milliseconds: () => number; onRetry: () => void };
   /** 本会话的压缩策略与断路器/超时覆盖（与 PiHostOptions.compaction 合并）。 */
   compaction?: CompactionGuardOptions;
+  /** 本会话的无 LLM 瘦身策略覆盖（与 PiHostOptions.prune 合并）。 */
+  prune?: ContextPruneOptions;
 }
 
 export interface OpenedSession {
   session: AgentSession;
   manager: SessionManager;
   compactionGuard: CompactionGuard;
+  pruneController: ContextPruneController;
 }
 
 /**
@@ -1465,15 +1477,14 @@ export class PiHost {
         ...(this.claudeFactory ? [this.claudeFactory] : []),
         ...(options.toolSearch ? [createToolSearchExtension()] : []),
         ...(options.spillDir ? [((pi) => {
-          const SPILL_EXEMPT_TOOLS = new Set(["read", "show_assistant", "show_webhook", "create_webhook", "update_webhook"]);
+          const SPILL_EXEMPT_TOOLS = new Set(["read", READ_TOOL_OUTPUT_TOOL_NAME, "show_assistant", "show_webhook", "create_webhook", "update_webhook"]);
           pi.on("tool_result", async (event) => {
             if (SPILL_EXEMPT_TOOLS.has(event.toolName)) return;
             const full = event.content.filter((block) => block.type === "text").map((block) => block.text).join("");
-            if (full.length <= 4000) return;
-            const dir = resolve(options.spillDir!);
-            const file = join(dir, `${event.toolCallId.replace(/[^a-zA-Z0-9_-]/g, "") || "tool"}.txt`);
+            if (full.length <= SPILL_PREVIEW_CHARS) return;
+            const file = spillFilePath(options.spillDir!, event.toolCallId);
             try {
-              mkdirSync(dir, { recursive: true });
+              mkdirSync(dirname(file), { recursive: true });
               writeFileSync(file, full);
             } catch (error) {
               console.error(`工具结果落盘失败：${file}`, error);
@@ -1484,7 +1495,7 @@ export class PiHost {
               if (block.type !== "text") return [block];
               if (!first) return [];
               first = false;
-              return [{ type: "text" as const, text: `${full.slice(0, 4000)}\n\n（共 ${full.length} 字，这里是前 4,000 字；全文：${file}）` }];
+              return [{ type: "text" as const, text: `${full.slice(0, SPILL_PREVIEW_CHARS)}${formatSpillTrailer(full.length, file)}` }];
             });
             return { content };
           });
@@ -1530,25 +1541,43 @@ export class PiHost {
       ...(this.options.compaction ?? {}),
       ...(options.compaction ?? {}),
     };
+    const pruneOptions: ContextPruneOptions = {
+      ...compactionOptions,
+      ...(this.options.prune ?? {}),
+      ...(options.prune ?? {}),
+      ...(options.spillDir ? { spillDir: options.spillDir } : {}),
+    };
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
     applyCompactionPolicyToSettings(settingsManager, compactionOptions);
     const compactionGuard = new CompactionGuard(compactionOptions);
     compactionGuard.restoreFromEntries(manager.getEntries(), modelKeyOf(model));
+    const pruneController = new ContextPruneController(pruneOptions);
+    pruneController.restoreFromEntries(manager.getBranch(), modelKeyOf(model));
     let activeSession: AgentSession | undefined;
     const compactionExtension = createCompactionExtension({
       guard: compactionGuard,
+      pruneController,
       getStreamFn: () => activeSession?.agent.streamFunction,
       getRetrySettings: () => settingsManager.getRetrySettings(),
       sessionManager: manager,
+      refreshContext: () => {
+        if (activeSession) {
+          activeSession.agent.state.messages = manager.buildSessionProjection().messages;
+        }
+      },
     });
     const resourceLoader = await this.resourceLoader(options, settingsManager, compactionExtension);
     const provider = options.memory ?? "off";
     const adapter = this.memory.get(provider);
     const extSpec = adapter?.getExtensionSpec?.(this.home);
     const memoryTools = this.memory.allowedToolPatterns(provider);
+    const includeReadToolOutput =
+      options.tools.includes(READ_TOOL_OUTPUT_TOOL_NAME) &&
+      !(options.customTools ?? []).some((tool) => tool.name === READ_TOOL_OUTPUT_TOOL_NAME);
     const customTools = [
       ...(options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
       ...(options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
+      ...(includeReadToolOutput ? [createReadToolOutputTool(manager, { spillDir: options.spillDir })] : []),
       ...strictTools(options.customTools ?? []),
     ];
     // 本轮里每个失败调用的记录（工具名 + 清理后的参数）；新的一轮从零计
@@ -1610,6 +1639,6 @@ export class PiHost {
     // 但不能随白名单直接声明。搜索后 pi 仍允许按原名激活这些普通工具。
     const deferred = new Set((options.customTools ?? []).filter(tool => tool.exposure === "deferred").map(tool => tool.name));
     if (deferred.size) session.setActiveToolsByName(session.getActiveToolNames().filter(name => !deferred.has(name)));
-    return { session, manager, compactionGuard };
+    return { session, manager, compactionGuard, pruneController };
   }
 }

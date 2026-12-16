@@ -289,6 +289,9 @@ describe("动态会话记忆与工具边界", () => {
       await hob.runtime.feed.runRound(assistant, now);
 
       expect(captured).toHaveLength(2);
+      // 判断会话只保留显式传入的 post_feed 与 web_fetch，不自动注入 read_tool_output 或记忆工具
+      expect(captured[0]!.tools).toEqual(["post_feed", "web_fetch"]);
+      expect(captured[1]!.tools).not.toContain("read_tool_output");
       for (const entry of captured) {
         expect(entry.system.split(marker).length - 1).toBe(1);
         expect(entry.system).not.toContain(supersededMarker);

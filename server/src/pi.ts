@@ -1440,7 +1440,7 @@ export class PiHost {
   private async resourceLoader(
     options: OpenSessionOptions,
     settingsManager: SettingsManager,
-    compactionExtension: ExtensionFactory,
+    compactionExtension?: ExtensionFactory,
   ): Promise<ResourceLoader> {
     const provider = options.memory ?? "off";
     const adapter = this.memory.get(provider);
@@ -1490,7 +1490,7 @@ export class PiHost {
           });
         }) satisfies ExtensionFactory] : []),
         ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact, this.memory)] : []),
-        compactionExtension,
+        ...(compactionExtension ? [compactionExtension] : []),
       ],
       extensionsOverride: (result) => this.memory.filterExtensions(result, provider, home),
     });

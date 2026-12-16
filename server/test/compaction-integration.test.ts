@@ -153,6 +153,8 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
       // 下一次请求服务商仍返回 50_000 >= 47_436 ->
       // 1) message_end 先核验第 1 次压缩无效（计数 -> 1，尚未跳闸）；
       // 2) 本轮结束后仍超阈值且历史已超尾部预算 -> 放行第 2 次阈值压缩。
+      // 隔开至少 5ms，避免 fauxProvider 亚毫秒回复和上一条 compaction 条目落在同一毫秒而被 pi 当作压缩前旧消息跳过。
+      await new Promise((resolve) => setTimeout(resolve, 5));
       reportedInputTokens = 50_000;
       env.faux.setResponses([
         () => fauxAssistantMessage("核验1回复：" + "答".repeat(16_000)),
@@ -165,6 +167,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
       // 再下一轮服务商仍返回 50_000 >= 47_436 ->
       // 1) message_end 核验第 2 次压缩无效（计数 -> 2），断路器当场跳闸！
       // 2) 本轮结束后虽仍超阈值，但立刻被断路器拦截，不再白压第 3 次（仅消费 1 条对话响应）。
+      await new Promise((resolve) => setTimeout(resolve, 5));
       reportedInputTokens = 50_000;
       env.faux.setResponses([() => fauxAssistantMessage("核验2回复：" + "答".repeat(16_000))]);
       await opened.session.prompt("核验2问题：" + "问".repeat(4_000));

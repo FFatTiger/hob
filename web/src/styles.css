@@ -4854,7 +4854,7 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   .message-lifted::backdrop { background: var(--jump-shadow); backdrop-filter: blur(8px); animation: enter-fade 200ms ease; }
   .message-lifted.message-closing:popover-open { animation: message-lift-out 180ms ease forwards; }
   .message-lifted.message-closing::backdrop { animation: message-fade-out 180ms ease forwards; }
-  .message-lifted.message-clipped { mask-image: linear-gradient(to bottom, black calc(100% - 36px), transparent); }
+  .message-lifted.message-scrollable { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .hov.msg > .message-selecting, .message-selecting, .message-selecting * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
   /* 浮起来的消息可以直接长按选文字（系统的选择手柄），菜单留着 */
   .hov.msg > .message-lifted, .message-lifted, .message-lifted * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }

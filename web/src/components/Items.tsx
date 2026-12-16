@@ -237,8 +237,8 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     el.before(placeholder);
     el.classList.add("message-lifted");
     el.setAttribute("popover", "manual");
-    Object.assign(el.style, { position: "fixed", left: `${box.left}px`, top: `${pos.bubbleTop}px`, width: `${box.width}px`, maxWidth: `${box.width}px`, margin: "0", padding, backgroundColor, border, maxHeight: pos.maxHeight === undefined ? "none" : `${pos.maxHeight}px`, overflow: pos.maxHeight === undefined ? "visible" : "hidden" });
-    if (pos.maxHeight !== undefined) el.classList.add("message-clipped");
+    Object.assign(el.style, { position: "fixed", left: `${box.left}px`, top: `${pos.bubbleTop}px`, width: `${box.width}px`, maxWidth: `${box.width}px`, margin: "0", padding, backgroundColor, border, maxHeight: pos.maxHeight === undefined ? "none" : `${pos.maxHeight}px`, overflow: pos.maxHeight === undefined ? "visible" : "auto" });
+    if (pos.maxHeight !== undefined) el.classList.add("message-scrollable");
     el.showPopover();
     el.style.removeProperty("transform");
     el.style.removeProperty("transition");
@@ -253,7 +253,9 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
       el.removeEventListener("pointerdown", backdrop);
       if (el.matches(":popover-open")) el.hidePopover();
       el.removeAttribute("popover");
-      el.classList.remove("message-lifted", "message-clipped", "message-closing");
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+      el.classList.remove("message-lifted", "message-scrollable", "message-closing");
       if (oldStyle === null) el.removeAttribute("style"); else el.setAttribute("style", oldStyle);
       placeholder.remove();
     };
@@ -1595,7 +1597,14 @@ function useItemGestures() {
       if (swipeReply(p.swipe)) { setQuote({ itemId: p.item.id, text: (partText || plain(p.text)).slice(0, 60) }); focusComposer(); }
       cancel();
     };
-    const scroll = () => { cancel(); if (popupRef.current) close(); if (selected) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); } };
+    const scroll = (event: Event) => {
+      cancel();
+      if (popupRef.current) {
+        if (event.target instanceof Node && popupRef.current.anchor.contains(event.target)) return;
+        close();
+      }
+      if (selected) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); }
+    };
     const click = (event: MouseEvent) => { if (suppressClick.current && event.target instanceof Element && !event.target.closest(".message-popup-menu")) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false; } };
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointermove", move, true);

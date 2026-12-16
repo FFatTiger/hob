@@ -23,17 +23,17 @@ const FORBIDDEN_APP_ENV_EXACT = new Set([
   "PS4",
   "FPATH",
   "ZDOTDIR",
+  "LESSOPEN",
+  "PAGER",
+  "EDITOR",
+  "VISUAL",
   // 语言运行时注入
   "NODE_OPTIONS",
   "NODE_PATH",
   "NODE_REDIRECT_WARNINGS",
-  "PYTHONSTARTUP",
-  "PYTHONPATH",
-  "PYTHONHOME",
+  "NODE_EXTRA_CA_CERTS",
   "RUBYOPT",
   "RUBYLIB",
-  "PERL5OPT",
-  "PERL5LIB",
   "PERLLIB",
   "JAVA_TOOL_OPTIONS",
   "_JAVA_OPTIONS",
@@ -43,6 +43,11 @@ const FORBIDDEN_APP_ENV_EXACT = new Set([
   "LOCPATH",
   "HOSTALIASES",
   "RES_OPTIONS",
+  // 网络代理（由 Hob 代理设置统一注入，大小写归一化后一起挡住）
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
   // 系统身份与目录锚点
   "HOME",
   "USER",
@@ -59,7 +64,19 @@ const FORBIDDEN_APP_ENV_EXACT = new Set([
 ]);
 
 /** 禁止覆盖或注入的变量前缀（全部大写归一化）。 */
-const FORBIDDEN_APP_ENV_PREFIXES = ["HOB_", "PI_", "LD_", "DYLD_", "BASH_FUNC_"] as const;
+const FORBIDDEN_APP_ENV_PREFIXES = [
+  "HOB_",
+  "PI_",
+  "LD_",
+  "DYLD_",
+  "BASH_FUNC_",
+  "NPM_CONFIG_",
+  "GIT_",
+  "PYTHON",
+  "PERL5",
+  "LUA_INIT",
+  "SSL_CERT_",
+] as const;
 
 export function isValidAppEnvKey(key: string): boolean {
   return ENV_KEY_RE.test(key);

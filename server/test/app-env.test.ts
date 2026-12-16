@@ -150,7 +150,36 @@ describe("app-env security gates and forbidden keys", () => {
     "TMPDIR",
     "XDG_CONFIG_HOME",
     "PYTHONSTARTUP",
+    "PYTHONBREAKPOINT",
+    "PYTHONPATH",
+    "python_custom_flag",
     "JAVA_TOOL_OPTIONS",
+    "npm_config_registry",
+    "NPM_CONFIG_SCRIPT_SHELL",
+    "GIT_SSH_COMMAND",
+    "GIT_CONFIG_PARAMETERS",
+    "git_exec_path",
+    "LESSOPEN",
+    "PAGER",
+    "EDITOR",
+    "VISUAL",
+    "PERL5OPT",
+    "PERL5DB",
+    "perl5lib",
+    "RUBYOPT",
+    "LUA_INIT",
+    "LUA_INIT_5_4",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "ssl_cert_dir",
   ];
 
   it("blocks all forbidden env keys case-insensitively in validator and parseAppManifest, while allowing normal business keys", () => {
@@ -173,7 +202,7 @@ describe("app-env security gates and forbidden keys", () => {
     }
 
     // 刻意放行的常见业务变量
-    for (const okKey of ["NODE_ENV", "TZ", "DEBUG", "LOG_LEVEL", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "API_TOKEN", "PORT_TITLE"]) {
+    for (const okKey of ["NODE_ENV", "TZ", "DEBUG", "LOG_LEVEL", "API_TOKEN", "PORT_TITLE"]) {
       expect(isForbiddenAppEnvKey(okKey), `${okKey} should be allowed`).toBe(false);
       expect(() => assertAllowedAppEnvKey(okKey)).not.toThrow();
     }

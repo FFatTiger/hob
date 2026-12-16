@@ -3,8 +3,142 @@ import { commandSummary } from "../../shared/command.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
 import { basename } from "node:path";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
-import { browserCommandLabel, desktopFilesLabel, desktopScreenLabel, mcpToolDisplay } from "./transcript.ts";
+import { browserCommandLabel, desktopFilesLabel, desktopScreenLabel, mcpToolDisplay, shellWords } from "./transcript.ts";
 import { desktopActionLabel, desktopScreenshotLabel, desktopWindowLabel } from "./desktop-windows.ts";
+
+const GIT_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+const NODE_VALUE_FLAGS = new Set(["-r", "--require", "--import", "--loader", "--env-file", "-C", "--conditions"]);
+const CURL_VALUE_FLAGS = new Set([
+  "-X", "--request", "-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json",
+  "-F", "--form", "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-b", "--cookie", "-c", "--cookie-jar",
+  "-o", "--output", "-w", "--write-out", "-m", "--max-time", "--connect-timeout", "-x", "--proxy", "-U", "--proxy-user",
+  "-T", "--upload-file", "-K", "--config", "-r", "--range", "--resolve", "--cacert", "--cert", "--key", "-E",
+  "--retry", "--retry-delay", "--interface", "--limit-rate",
+]);
+const WGET_VALUE_FLAGS = new Set([
+  "-O", "--output-document", "-P", "--directory-prefix", "-o", "--output-file", "-a", "--append-output",
+  "-T", "--timeout", "-t", "--tries", "-U", "--user-agent", "--header", "--post-data", "--post-file",
+  "--user", "--password", "--http-user", "--http-password", "-i", "--input-file", "--limit-rate", "-e", "--execute",
+]);
+
+function firstPositional(words: string[], from: number): string | undefined {
+  for (let i = from; i < words.length; i++) {
+    if (words[i] === "--") return words[i + 1];
+    if (!words[i].startsWith("-")) return words[i];
+  }
+  return undefined;
+}
+
+function scriptFile(bin: string, words: string[]): string | undefined {
+  if (bin === "python" || bin === "python3") {
+    let i = 1;
+    while (i < words.length && words[i].startsWith("-")) {
+      const flag = words[i];
+      if (flag === "--") { i += 1; break; }
+      if (flag === "-c" || flag === "-m") return undefined;
+      i += flag === "-W" || flag === "-X" ? 2 : 1;
+    }
+    const target = words[i];
+    return target && /\.py$/i.test(target) ? target : undefined;
+  }
+  if (bin === "node") {
+    let i = 1;
+    while (i < words.length && words[i].startsWith("-")) {
+      const flag = words[i];
+      if (flag === "--") { i += 1; break; }
+      if (flag === "-e" || flag === "--eval" || flag === "-p" || flag === "--print") return undefined;
+      i += NODE_VALUE_FLAGS.has(flag) ? 2 : 1;
+    }
+    const target = words[i];
+    return target && /\.(?:[cm]?js|[cm]?ts)$/i.test(target) ? target : undefined;
+  }
+  if (bin === "bash" || bin === "sh") {
+    let i = 1;
+    while (i < words.length && (words[i].startsWith("-") || words[i].startsWith("+"))) {
+      const flag = words[i];
+      if (flag === "--") { i += 1; break; }
+      if (/^-[a-zA-Z]*c/.test(flag)) return undefined;
+      i += flag === "-o" || flag === "+o" || /^-[a-zA-Z]*o$/.test(flag) ? 2 : 1;
+    }
+    const target = words[i];
+    return target && /\.sh$/i.test(target) ? target : undefined;
+  }
+  return undefined;
+}
+
+function urlHost(raw: string): string | undefined {
+  if (!raw || raw.startsWith("$") || raw.startsWith("/") || raw.startsWith(".")) return undefined;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const host = new URL(withScheme).hostname;
+    if (!host || /[$%{}]/.test(host)) return undefined;
+    if (withScheme !== raw && !host.includes(".") && host !== "localhost") return undefined;
+    return host;
+  } catch {
+    return undefined;
+  }
+}
+
+function requestHost(bin: "curl" | "wget", words: string[]): string | undefined {
+  const valueFlags = bin === "curl" ? CURL_VALUE_FLAGS : WGET_VALUE_FLAGS;
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i];
+    if (bin === "curl" && word === "--url" && words[i + 1]) return urlHost(words[i + 1]);
+    if (bin === "curl" && word.startsWith("--url=")) return urlHost(word.slice("--url=".length));
+    if (word === "--") return urlHost(words[i + 1] ?? "");
+    if (valueFlags.has(word)) { i += 1; continue; }
+    if (word.startsWith("-")) continue;
+    const host = urlHost(word);
+    if (host) return host;
+  }
+  return undefined;
+}
+
+/** 识别常见命令的用途；认不出来时返回 undefined，交回原命令展示。 */
+function bashCommandLabel(command: string, withValue: (label: string, text: string) => string): string | undefined {
+  const firstLine = commandSummary(command).replace(/\\\r?\n/g, " ").split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (!firstLine) return undefined;
+  const allWords = shellWords(firstLine);
+  const opIndex = allWords.findIndex((word) => word === "&&" || word === "||" || word === "|" || word === ";");
+  const segment = opIndex >= 0 ? allWords.slice(0, opIndex) : allWords;
+  let start = 0;
+  while (start < segment.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(segment[start])) start += 1;
+  const words = segment.slice(start);
+  if (!words.length) return undefined;
+  const bin = basename(words[0]);
+
+  if (bin === "git") {
+    let i = 1;
+    while (i < words.length && words[i].startsWith("-")) {
+      i += GIT_VALUE_FLAGS.has(words[i]) ? 2 : 1;
+    }
+    const sub = words[i]?.replace(/;+$/, "");
+    return sub && /^[a-z][a-z0-9-]*$/i.test(sub) ? `Git · ${sub}` : undefined;
+  }
+  if (
+    bin === "pytest"
+    || bin === "vitest"
+    || (bin === "npm" && (words[1] === "test" || (words[1] === "run" && Boolean(words[2]?.startsWith("test")))))
+    || (bin === "pnpm" && (words[1] === "test" || words[1] === "vitest" || (words[1] === "run" && Boolean(words[2]?.startsWith("test"))) || (words[1] === "exec" && words[2] === "vitest")))
+    || (bin === "npx" && firstPositional(words, 1) === "vitest")
+    || ((bin === "python" || bin === "python3") && words[1] === "-m" && words[2] === "pytest")
+    || (bin === "go" && words[1] === "test")
+    || (bin === "cargo" && words[1] === "test")
+  ) return t("跑测试");
+  if (
+    (bin === "npm" && (words[1] === "install" || words[1] === "i" || words[1] === "ci"))
+    || (bin === "pnpm" && (words[1] === "install" || words[1] === "i"))
+    || ((bin === "pip" || bin === "pip3") && words[1] === "install")
+    || ((bin === "python" || bin === "python3") && words[1] === "-m" && words[2] === "pip" && words[3] === "install")
+  ) return t("安装依赖");
+  const script = scriptFile(bin, words);
+  if (script) return withValue(t("运行脚本"), basename(script));
+  if (bin === "curl" || bin === "wget") {
+    const host = requestHost(bin, words);
+    return host ? withValue(t("请求网址"), host) : undefined;
+  }
+  return undefined;
+}
 
 /** 把 Router 工具和流式参数压成界面上的一句话。 */
 export function activityLabel(
@@ -19,7 +153,11 @@ export function activityLabel(
   let labelText: string;
   switch (name) {
     case "read": labelText = withValue(t("正在读取"), basename(value("path"))); break;
-    case "bash": labelText = browserCommandLabel(value("command")) ?? withValue(t("正在运行"), value("command")); break;
+    case "bash": {
+      const command = value("command");
+      labelText = browserCommandLabel(command) ?? bashCommandLabel(command, withValue) ?? withValue(t("正在运行"), command);
+      break;
+    }
     case "desktop_exec": labelText = withValue(t("云桌面运行"), commandSummary(value("command")).split(/\r?\n/, 1)[0]?.trim() ?? ""); break;
     case "edit": labelText = withValue(t("正在修改"), basename(value("path"))); break;
     case "write": labelText = withValue(t("正在写入"), basename(value("path"))); break;

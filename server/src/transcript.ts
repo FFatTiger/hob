@@ -116,7 +116,7 @@ export function toolArgs(name: string, raw: Record<string, unknown>, cwd = "", r
   }
 }
 
-function shellWords(command: string): string[] {
+export function shellWords(command: string): string[] {
   const words: string[] = [];
   let word = "";
   let quote = "";

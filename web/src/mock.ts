@@ -1,5 +1,6 @@
 // 浏览器内的假后端：只有 URL 带 ?mock=1 时才会用它。数据照 docs/design/v2 的 6 张效果图。
 import { appUrl } from "./base-url.ts";
+import { configuredBackgroundModels, mergeBackgroundModels } from "../../shared/background.ts";
 import type {
   Approval,
   ApprovalQuestion,
@@ -6722,6 +6723,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       conversation: { ref: "anthropic/claude-sonnet-4-5", thinking: "medium" },
       work: { ref: "plugin-copilot/gpt-4.1", thinking: "off" },
       suggest: { ref: "plugin-zen-free/qwen3-coder-free", thinking: "off" },
+      background: {
+        assist: { ref: "plugin-zen-free/qwen3-coder-free", thinking: "off" },
+      },
       roster: [
         { ref: "anthropic/claude-sonnet-4-5", note: "", scores: { smart: 85, cost: 55, speed: 70 }, scoresConfirmed: true, thinking: "medium" },
         { ref: "plugin-copilot/gpt-4.1", note: "", scores: { smart: 80, cost: 10, speed: 80 }, scoresConfirmed: true, thinking: "off" },
@@ -7752,7 +7756,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         ...models.roster.map((entry) => entry.ref),
         models.conversation.ref,
         models.work.ref,
-        ...(models.suggest ? [models.suggest.ref] : []),
+        ...Object.values(configuredBackgroundModels(models)).map((pick) => pick.ref),
       ];
       const configuredModels = [
         ...refs.map((ref) => {
@@ -8729,6 +8733,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     putSettings: async (revision, patch) => {
       if (revision !== db.settings.revision) throw new ApiError(409, "设置已在别处修改，已刷新");
       const models = patch.models ?? {};
+      const nextBackground = mergeBackgroundModels(db.settings.settings.models, models);
       db.settings = {
         revision: db.settings.revision + 1,
         settings: {
@@ -8741,7 +8746,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
             roster: models.roster ?? db.settings.settings.models.roster,
             conversation: models.conversation ?? db.settings.settings.models.conversation,
             work: models.work ?? db.settings.settings.models.work,
-            ...(models.suggest !== undefined ? { suggest: models.suggest } : db.settings.settings.models.suggest !== undefined ? { suggest: db.settings.settings.models.suggest } : {}),
+            ...(nextBackground?.assist ? { suggest: nextBackground.assist } : {}),
+            ...(nextBackground ? { background: nextBackground } : {}),
             thinkingChoice: models.thinkingChoice ?? db.settings.settings.models.thinkingChoice,
             ...(models.thinking ?? db.settings.settings.models.thinking
               ? { thinking: models.thinking ?? db.settings.settings.models.thinking }

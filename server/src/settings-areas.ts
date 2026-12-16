@@ -1,7 +1,11 @@
 // 设置登记表：把设置页的每一块登记在一处，HTTP 接口与主助手设置工具共用校验、保存与生效动作。
 import {
+  BACKGROUND_MODEL_CATEGORIES,
+  BACKGROUND_MODEL_FALLBACK,
+  BACKGROUND_MODEL_LABELS,
   BACKGROUND_SWITCHES,
   backgroundSettings,
+  savedBackgroundModel,
 } from "../../shared/background.ts";
 import {
   BACKUP_CATEGORIES,
@@ -1421,14 +1425,21 @@ const PROVIDERS_AREA: SettingsArea = {
 const MODELS_AREA: SettingsArea = {
   id: "models",
   name: "模型",
-  summary: "默认对话/任务/推荐提问模型、可用模型名单与思考档设置。",
+  summary: "默认对话/任务/后台功能模型、可用模型名单与思考档设置。",
   where: "设置 → 模型",
   editable: true,
   settingsKeys: ["models"],
   fields: [
     { name: "conversation", label: "默认对话模型", type: "object", description: "{ ref: \"provider/modelId\", thinking: \"off|minimal|low|medium|high|xhigh\" }" },
     { name: "work", label: "默认任务模型", type: "object", description: "{ ref: \"provider/modelId\", thinking: \"off|minimal|low|medium|high|xhigh\" }" },
-    { name: "suggest", label: "推荐提问模型", type: "object", description: "{ ref: \"\" | \"provider/modelId\", thinking: \"off\" }；ref 留空表示跟随对话模型" },
+    {
+      name: "background",
+      label: "后台功能模型",
+      type: "object",
+      description:
+        "对象 { assist?（辅助：推荐提问、首页推荐、话题自动起名、头像标志物、头像构思；默认跟随对话模型）, feed?（动态：动态生成与挑选判断；默认跟随任务执行模型）, upkeep?（整理：长对话压缩摘要、修复卡片；默认跟随该对话的对话模型） }；每项为 { ref: \"\" | \"provider/modelId\", thinking?: \"off|minimal|low|medium|high|xhigh|max\" }，ref 留空或传 null 表示恢复默认跟随",
+    },
+    { name: "suggest", label: "推荐提问模型（旧字段）", type: "object", description: "旧字段，等同于 background.assist（辅助模型）；推荐改用 background" },
     { name: "thinkingChoice", label: "任务思考档选择", type: "enum", description: "auto（按任务选择）或 fixed（固定默认档）", options: ["auto", "fixed"] },
     { name: "roster", label: "可用模型名单", type: "array", description: "数组 [{ ref, note?, thinking?, scores?, scoresConfirmed? }]" },
     { name: "thinking", label: "自定义思考档", type: "object", description: "对象 { \"provider/modelId\": { off?: ..., low?: ..., ... } | null }，值为 null 表示恢复默认" },
@@ -1440,7 +1451,11 @@ const MODELS_AREA: SettingsArea = {
       values: {
         conversation: current.conversation,
         work: current.work,
-        suggest: current.suggest ?? { ref: "", thinking: "off" },
+        background: {
+          assist: savedBackgroundModel(current, "assist") ?? { ref: "", thinking: "off" },
+          feed: savedBackgroundModel(current, "feed") ?? { ref: "", thinking: "off" },
+          upkeep: savedBackgroundModel(current, "upkeep") ?? { ref: "", thinking: "off" },
+        },
         thinkingChoice: current.thinkingChoice ?? "auto",
         roster: current.roster,
         ...(current.thinking ? { thinking: current.thinking } : {}),
@@ -1466,6 +1481,7 @@ const MODELS_AREA: SettingsArea = {
       const modelPatch: NonNullable<SettingsPatch["models"]> = {};
       if ("conversation" in rest) modelPatch.conversation = rest.conversation as typeof current.conversation;
       if ("work" in rest) modelPatch.work = rest.work as typeof current.work;
+      if ("background" in rest) modelPatch.background = rest.background as typeof current.background;
       if ("suggest" in rest) modelPatch.suggest = rest.suggest as typeof current.suggest;
       if ("thinkingChoice" in rest) modelPatch.thinkingChoice = rest.thinkingChoice as typeof current.thinkingChoice;
       if ("roster" in rest) modelPatch.roster = rest.roster as typeof current.roster;
@@ -1484,9 +1500,21 @@ const MODELS_AREA: SettingsArea = {
         changed.push(labelOf("work"));
         details.push(`默认任务模型：${current.work.ref}（${current.work.thinking}） → ${after.work.ref}（${after.work.thinking}）`);
       }
-      if ("suggest" in modelPatch && JSON.stringify(after.suggest ?? null) !== JSON.stringify(current.suggest ?? null)) {
-        changed.push(labelOf("suggest"));
-        details.push(`推荐提问模型：${after.suggest?.ref || "跟随对话模型"}`);
+      if ("background" in modelPatch || "suggest" in modelPatch) {
+        for (const category of BACKGROUND_MODEL_CATEGORIES) {
+          const prevPick = savedBackgroundModel(current, category);
+          const nextPick = savedBackgroundModel(after, category);
+          if (JSON.stringify(nextPick ?? null) === JSON.stringify(prevPick ?? null)) continue;
+          const label = `${BACKGROUND_MODEL_LABELS[category]}模型`;
+          const fallbackText = BACKGROUND_MODEL_FALLBACK[category] === "work" ? "跟随任务执行模型" : "跟随对话模型";
+          const afterText = nextPick
+            ? category === "assist"
+              ? nextPick.ref
+              : `${nextPick.ref}（${nextPick.thinking}）`
+            : fallbackText;
+          changed.push(label);
+          details.push(`${label}：${afterText}`);
+        }
       }
       if ("thinkingChoice" in modelPatch && after.thinkingChoice !== current.thinkingChoice) {
         changed.push(labelOf("thinkingChoice"));

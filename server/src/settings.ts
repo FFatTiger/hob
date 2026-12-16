@@ -33,7 +33,15 @@ import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "
 import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets } from "./desktop-proxy.ts";
 import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
-import { backgroundSettings, BACKGROUND_SWITCHES, DEFAULT_BACKGROUND } from "../../shared/background.ts";
+import {
+  BACKGROUND_MODEL_CATEGORIES,
+  BACKGROUND_SWITCHES,
+  DEFAULT_BACKGROUND,
+  backgroundSettings,
+  isBackgroundModelCategory,
+  mergeBackgroundModels,
+  savedBackgroundModel,
+} from "../../shared/background.ts";
 import {
   DEFAULT_BACKUP_SETTINGS,
   isBackupClockTime,
@@ -52,7 +60,7 @@ import {
   isJobWorkDays,
   isJobWorkMaxGb,
 } from "../../shared/cleanup.ts";
-import type { BackgroundSettings, BackupSettings, CleanupSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
+import type { BackgroundModelSettings, BackgroundSettings, BackupSettings, CleanupSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
 
@@ -194,16 +202,46 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
       thinking: isThinkingLevel(raw.thinking) ? raw.thinking : fallback.thinking,
     };
   };
-  const rawSuggest = input.suggest;
-  const rawSuggestRef = rawSuggest && typeof rawSuggest === "object" && !Array.isArray(rawSuggest) ? (rawSuggest as Partial<ModelPick>).ref : undefined;
-  const suggestRef = typeof rawSuggestRef === "string" ? rawSuggestRef.trim() : "";
-  const suggest = suggestRef ? pick(rawSuggest, base.conversation) : rawSuggest === undefined ? base.suggest : undefined;
+  const conversation = pick(input.conversation, base.conversation);
+  const work = pick(input.work, base.work);
+  const normalizeBgPick = (value: unknown, fallbackThinking: ThinkingLevel): ModelPick | undefined => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const raw = value as Partial<ModelPick>;
+    const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
+    if (!ref || !roster.some((entry) => entry.ref === ref)) return undefined;
+    return {
+      ref,
+      thinking: isThinkingLevel(raw.thinking) ? raw.thinking : fallbackThinking,
+    };
+  };
+  const hasRawBg = input.background !== undefined && input.background !== null && typeof input.background === "object" && !Array.isArray(input.background);
+  const rawBg = hasRawBg ? (input.background as Record<string, unknown>) : undefined;
+  const background: BackgroundModelSettings = {};
+  for (const category of BACKGROUND_MODEL_CATEGORIES) {
+    const fallbackThinking: ThinkingLevel = category === "feed" ? work.thinking : "off";
+    let chosen: ModelPick | undefined;
+    if (rawBg) {
+      if (Object.prototype.hasOwnProperty.call(rawBg, category)) {
+        chosen = normalizeBgPick(rawBg[category], fallbackThinking);
+      } else if (category === "assist" && input.suggest !== undefined) {
+        chosen = normalizeBgPick(input.suggest, "off");
+      }
+    } else if (category === "assist" && input.suggest !== undefined) {
+      chosen = normalizeBgPick(input.suggest, "off");
+    } else {
+      const prev = savedBackgroundModel(base, category);
+      chosen = prev && roster.some((entry) => entry.ref === prev.ref) ? prev : undefined;
+    }
+    if (chosen) background[category] = chosen;
+  }
+  const suggest = background.assist;
   const thinking = input.thinking === undefined ? undefined : normalizeThinking(input.thinking);
   return {
     roster,
-    conversation: pick(input.conversation, base.conversation),
-    work: pick(input.work, base.work),
+    conversation,
+    work,
     ...(suggest !== undefined ? { suggest } : {}),
+    ...(Object.keys(background).length ? { background } : {}),
     ...(input.thinkingChoice === "auto" || input.thinkingChoice === "fixed" ? { thinkingChoice: input.thinkingChoice } : {}),
     ...(thinking ? { thinking } : {}),
   };
@@ -580,6 +618,17 @@ export class SettingsStore {
         if (entry?.scoresConfirmed !== undefined && typeof entry.scoresConfirmed !== "boolean") throw new Error("模型用途确认状态无效。");
       }
     }
+    if (models.background !== undefined) {
+      if (!models.background || typeof models.background !== "object" || Array.isArray(models.background)) {
+        throw new Error("后台功能模型配置格式无效。");
+      }
+      for (const key of Object.keys(models.background)) {
+        if (!isBackgroundModelCategory(key)) {
+          throw new Error(`后台功能模型不支持字段 ${key}。可选：${BACKGROUND_MODEL_CATEGORIES.join("、")}。`);
+        }
+      }
+    }
+    const nextBackground = mergeBackgroundModels(current.models, models);
     const merged = normalize(
       {
         general: {
@@ -591,7 +640,7 @@ export class SettingsStore {
           roster: models.roster ?? current.models.roster,
           conversation: models.conversation ?? current.models.conversation,
           work: models.work ?? current.models.work,
-          ...(models.suggest !== undefined ? { suggest: models.suggest } : current.models.suggest !== undefined ? { suggest: current.models.suggest } : {}),
+          background: nextBackground ?? {},
           thinkingChoice: models.thinkingChoice ?? current.models.thinkingChoice,
           ...((models.thinking ?? current.models.thinking) ? { thinking: models.thinking ?? current.models.thinking } : {}),
         },

@@ -6447,6 +6447,53 @@ a.lbl-aside {
 .mline .k {
   flex: none;
 }
+.mline.bg-model-row {
+  padding: var(--sp-5) 0;
+  gap: var(--sp-6);
+}
+.mline.bg-model-row .rmain {
+  min-width: 0;
+}
+.mline.bg-model-row .vals {
+  flex: none;
+}
+@media (max-width: 600px) {
+  .mline.bg-model-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: minmax(46px, auto) auto;
+    align-items: center;
+    column-gap: var(--sp-8);
+    row-gap: 0;
+    padding: 0 0 var(--sp-6);
+  }
+  .mline.bg-model-row .rmain {
+    display: contents;
+  }
+  .mline.bg-model-row .rname {
+    grid-column: 1;
+    grid-row: 1;
+    white-space: nowrap;
+  }
+  .mline.bg-model-row .vals {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    justify-content: flex-end;
+  }
+  .mline.bg-model-row .vals > .ctl:first-child {
+    min-width: 0;
+  }
+  .mline.bg-model-row .vals > .ctl:not(:first-child) {
+    flex: none;
+  }
+  .mline.bg-model-row .rprov {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin-top: calc(var(--sp-2) * -1);
+    line-height: 1.45;
+  }
+}
 /* 可用模型的一行：整行可点进详情。名称、默认角色、能力图标、箭头；下面是用途说明 */
 .model-row { flex-direction: column; align-items: stretch; gap: var(--sp-1); padding-left: 0; padding-right: 0; }
 .mtop {

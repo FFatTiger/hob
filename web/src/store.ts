@@ -10,6 +10,7 @@ import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
 import { setCustomFaces } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { mergeBackgroundModels } from "../../shared/background.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { localMemoryIssueText } from "../../shared/local-memory.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
@@ -832,6 +833,7 @@ export function setLocale(locale: Locale, save = true) {
 
 function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
   const models = patch.models ?? {};
+  const nextBackground = mergeBackgroundModels(base.models, models);
   return {
     ...base,
     ...(patch.skills ? { skills: patch.skills } : {}),
@@ -844,7 +846,8 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
       roster: models.roster ?? base.models.roster,
       conversation: models.conversation ?? base.models.conversation,
       work: models.work ?? base.models.work,
-      ...(models.suggest !== undefined ? { suggest: models.suggest } : base.models.suggest !== undefined ? { suggest: base.models.suggest } : {}),
+      ...(nextBackground?.assist ? { suggest: nextBackground.assist } : {}),
+      ...(nextBackground ? { background: nextBackground } : {}),
       thinkingChoice: models.thinkingChoice ?? base.models.thinkingChoice,
       ...(models.thinking ?? base.models.thinking ? { thinking: models.thinking ?? base.models.thinking } : {}),
     },

@@ -33,7 +33,7 @@ import type {
 } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { refreshSystemPrompt } from "./pi.ts";
-import { conversationPick, assistantForPlace, defaultWorkRef, followUpPick, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, NO_MODEL_NOTE, NoModelError } from "./models.ts";
+import { backgroundModelPick, conversationPick, assistantForPlace, defaultWorkRef, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, NO_MODEL_NOTE, NoModelError } from "./models.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { buildRouterTools } from "./router-tools.ts";
@@ -1993,7 +1993,7 @@ export class RouterManager {
       const heldCards = parseReply(clean).segments.filter((segment) => segment.type === "card").filter((_, index) => held.includes(index));
       if (heldCards.some((segment) => segment.type === "card" && cardIsInteractive(segment.card))) state.turnDispatched = true;
       setTimeout(() => this.emitSettledAssistant(assistantId, clean, itemId, state.place, held), 0);
-      void repairCards(this.runtime, assistantId, clean, held)
+      void repairCards(this.runtime, assistantId, clean, held, state.place)
         .catch(() => null)
         .then((fixed) => {
           if (state.disposed || this.disposed) return;
@@ -4234,7 +4234,7 @@ export class RouterManager {
     try {
       await this.runtime.models.get();
       const effective = assistantForPlace(this.store, assistant, place, this.runtime.models, this.runtime.settings.settings.models);
-      const pick = followUpPick(this.runtime.settings.settings.models, effective, this.runtime.models);
+      const pick = backgroundModelPick("assist", this.runtime.settings.settings.models, this.runtime.models, { assistant: effective, thinking: "off" });
       if (!pick) return;
       const model = await this.runtime.pi.model(pick.ref);
       const turns = place?.groupId

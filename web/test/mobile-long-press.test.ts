@@ -39,7 +39,7 @@ async function newPhonePage() {
 }
 
 /** 模拟触屏长按指定消息气泡直到菜单弹出。 */
-async function longPressBubble(page: Page, itemId: string, pointerId = 10) {
+async function longPressBubble(page: Page, itemId: string, pointerId = 10, release = true) {
   await page.locator(`[data-item-id="${itemId}"]`).scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);
   await page.evaluate(
@@ -54,6 +54,7 @@ async function longPressBubble(page: Page, itemId: string, pointerId = 10) {
     { id: itemId, pid: pointerId },
   );
   await page.waitForSelector(".message-popup-menu", { timeout: 5000 });
+  if (!release) return;
   await page.evaluate((pid) => {
     document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: pid, pointerType: "touch" }));
   }, pointerId);
@@ -129,6 +130,21 @@ describe("手机长按长消息与全屏文字阅读页", () => {
       });
       await page.waitForFunction(() => !document.querySelector(".message-popup-menu"), { timeout: 3000 });
       expect(await page.locator(".message-lifted").count()).toBe(0);
+    } finally {
+      await ctx.close();
+    }
+  }, TIMEOUT);
+
+  it("长按唤起菜单时按着不放不能选字，松手后浮起的气泡才可以选字", async () => {
+    const { ctx, page } = await newPhonePage();
+    try {
+      await page.goto(`${base}/?mock=1&lang=zh-CN&scene=long-message#/chat/hob`, { waitUntil: "load" });
+      await page.waitForSelector('[data-item-id="long-reply"] .b');
+      await longPressBubble(page, "long-reply", 3, false);
+      const selectAt = () => page.evaluate(() => getComputedStyle(document.querySelector<HTMLElement>(".message-lifted p")!).userSelect);
+      expect(await selectAt()).toBe("none");
+      await page.evaluate(() => document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 3, pointerType: "touch" })));
+      expect(await selectAt()).toBe("text");
     } finally {
       await ctx.close();
     }

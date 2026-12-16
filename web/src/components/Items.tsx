@@ -271,13 +271,19 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
       if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) { event.stopPropagation(); close(); }
     };
     el.addEventListener("pointerdown", backdrop);
+    // 浮起时手指还按着：这时就能选字，系统会把同一次长按接着当成选字。先清掉已有选区，松手后才放开选字
+    window.getSelection()?.removeAllRanges();
+    const allowSelect = () => el.classList.add("message-selectable");
+    const ends = ["pointerup", "touchend", "touchcancel"] as const;
+    for (const type of ends) document.addEventListener(type, allowSelect, { once: true, capture: true });
     return () => {
+      for (const type of ends) document.removeEventListener(type, allowSelect, { capture: true });
       el.removeEventListener("pointerdown", backdrop);
       if (el.matches(":popover-open")) el.hidePopover();
       el.removeAttribute("popover");
       el.scrollTop = 0;
       el.scrollLeft = 0;
-      el.classList.remove("message-lifted", "message-scrollable", "message-closing");
+      el.classList.remove("message-lifted", "message-scrollable", "message-closing", "message-selectable");
       if (oldStyle === null) el.removeAttribute("style"); else el.setAttribute("style", oldStyle);
       placeholder.remove();
     };

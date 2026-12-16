@@ -4889,8 +4889,8 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   .message-lifted.message-closing:popover-open { animation: message-lift-out 180ms ease forwards; }
   .message-lifted.message-closing::backdrop { animation: message-fade-out 180ms ease forwards; }
   .message-lifted.message-scrollable { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-  /* 浮起来的消息可以直接长按选文字（系统的选择手柄），菜单留着 */
-  .hov.msg > .message-lifted, .message-lifted, .message-lifted * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+  /* 浮起来、手指松开以后可以长按选文字（系统的选择手柄），菜单留着；按着没松时不能选，免得唤起菜单的那次长按直接变成选字 */
+  .hov.msg > .message-lifted.message-selectable, .message-lifted.message-selectable, .message-lifted.message-selectable * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
   .message-popup-menu:popover-open {
     position: fixed; inset: auto; margin: 0; width: min(240px, calc(100vw - 16px)); padding: 0; overflow: hidden;
     border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); color: var(--text);

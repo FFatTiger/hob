@@ -34,6 +34,7 @@ import {
   openAddProvider,
   openSettings,
   openSheet,
+  openTurn,
   removeAttachment,
   renameAssistantTopic,
   send,
@@ -96,17 +97,24 @@ export function conversationState(s: State) {
   return { g, a, topic, isNewTopic, items, loaded, loading, error, busy, empty: Boolean((g || a) && loaded && items.length === 0 && !busy && !error), thinking: busy && !isStreamingTail(items) };
 }
 
-/** 忙、但字还没出来时显示当前活动。 */
-function Thinking({ leaving, gap, a, activity }: { leaving: boolean; gap: boolean; a: AssistantSummary; activity?: RouterActivity | null }) {
+/** 忙、但字还没出来时显示当前活动，点击打开本轮执行过程。 */
+function Thinking({ leaving, gap, a, activity, topicId }: { leaving: boolean; gap: boolean; a: AssistantSummary; activity?: RouterActivity | null; topicId?: string }) {
   const act = activity === undefined ? a.activity : activity;
   return (
     <>
       {gap ? <div className="g" /> : null}
       <div className={`hov think${leaving ? " leaving" : ""}`}>
-        <div className="activity-line" role="status">
+        <button
+          type="button"
+          className="activity-line activity-btn"
+          role="status"
+          title={t("查看过程")}
+          aria-label={t("查看过程")}
+          onClick={() => openTurn(a.id, undefined, topicId)}
+        >
           <Avatar assistantId={a.id} sprite={a.sprite} size={46} free motion={act?.state === "tool" ? "work" : "think"} />
           <span className="activity-shimmer">{act?.label ?? t("正在思考…")}</span>
-        </div>
+        </button>
       </div>
     </>
   );
@@ -757,7 +765,7 @@ const ConversationBody = memo(function ConversationBody({
       )}
       {!isNewTopic && hasMoreAfter ? <NewerStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {!isNewTopic && !empty && !g && !topic && a && !ready ? <div className="hello setup-stay"><SetupModelCard /></div> : null}
-      {think.mounted && !hasMoreAfter && g ? <GroupThinking g={g} /> : think.mounted && !hasMoreAfter && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
+      {think.mounted && !hasMoreAfter && g ? <GroupThinking g={g} /> : think.mounted && !hasMoreAfter && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} topicId={topic?.id} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
       <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
         const hasText = typeof getState === "function" ? composerDraft(getState()).text.length > 0 : false;
         setText(text);

@@ -689,4 +689,5 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "{n} 步": { one: "{n} step", other: "{n} steps" },
   "上一步 刚刚": "Last step just now",
   "上一步 {n} 分钟前": { one: "Last step {n} min ago", other: "Last step {n} mins ago" },
+  "查看过程": "View process",
 };

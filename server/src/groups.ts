@@ -1532,7 +1532,7 @@ export class GroupManager {
       turn.lastId = item.id;
       this.bus.emit({ type: "group-item", groupId: gid, item: { ...item, holdCards: held } as GroupItem });
       this.publish(gid);
-      void repairCards(this.runtime, assistantId, visible, held)
+      void repairCards(this.runtime, assistantId, visible, held, { groupId: gid })
         .catch(() => null)
         .then((fixed) => this.settleHeld(gid, assistantId, item, fixed ?? visible, fixed ? "stop" : stopReason));
       const heldCards = parseReply(visible).segments.filter((segment) => segment.type === "card").filter((_, index) => held.includes(index));

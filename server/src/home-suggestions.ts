@@ -19,7 +19,7 @@ import {
   HOME_SUGGESTIONS_SYSTEM_PROMPT,
   type FollowUpTurn,
 } from "./follow-up.ts";
-import { followUpPick } from "./models.ts";
+import { backgroundModelPick } from "./models.ts";
 import { backgroundSettings } from "../../shared/background.ts";
 import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -320,7 +320,7 @@ export class HomeSuggestionsService {
       const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
       if (!primary) return;
       await this.runtime.models.get();
-      const pick = followUpPick(this.runtime.settings.settings.models, primary, this.runtime.models);
+      const pick = backgroundModelPick("assist", this.runtime.settings.settings.models, this.runtime.models, { assistant: primary, thinking: "off" });
       if (!pick) return;
       const fingerprint = `${material.fingerprint}|${pick.ref}`;
       if (this.state().fingerprint === fingerprint) return;

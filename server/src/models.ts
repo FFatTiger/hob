@@ -488,11 +488,6 @@ export function backgroundModelPick(
   };
 }
 
-/** 推荐提问等辅助调用的旧入口兼容（将在调用点切换后移除）。 */
-export function followUpPick(settings: ModelSettings, assistant: Assistant, catalog: ModelCatalog): ModelPick | undefined {
-  return backgroundModelPick("assist", settings, catalog, { assistant, thinking: "off" });
-}
-
 export interface JobModelInput {
   settings: ModelSettings;
   assistant: Assistant;

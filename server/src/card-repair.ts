@@ -1,6 +1,7 @@
 import { isAbnormalStopReason, parseReply, repairReply, type ReplySegment } from "simple-intelligent-ui";
+import type { Place } from "../../shared/types.ts";
 import { completeWithUsage } from "./background-usage.ts";
-import { conversationPick } from "./models.ts";
+import { assistantForPlace, backgroundModelPick } from "./models.ts";
 import { CARD_CHEATSHEET_ZH } from "./prompt.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { textOfContent } from "./transcript.ts";
@@ -21,19 +22,18 @@ export function degradedCards(text: string, stopReason?: string): number[] {
 }
 
 /**
- * 让写这条回复的助手用它的对话模型把坏掉的卡片逐张重写，换回原文里原来的位置，前后的文字不动。
+ * 让写这条回复的助手用「整理」模型（没单独选时跟随该对话的对话模型）把坏掉的卡片逐张重写，换回原文里原来的位置，前后的文字不动。
  * 返回修好后的全文；一张也没修成（没配模型、调用失败、重写的还是坏的）返回 null，调用方照原文显示。
  */
-export async function repairCards(runtime: HobRuntime, assistantId: string, text: string, indices: readonly number[]): Promise<string | null> {
+export async function repairCards(runtime: HobRuntime, assistantId: string, text: string, indices: readonly number[], place?: Place): Promise<string | null> {
   const assistant = runtime.store.assistant(assistantId);
   if (!assistant || !indices.length) return null;
-  let ref: string;
-  try {
-    ref = conversationPick(runtime.settings.settings.models, assistant).ref!;
-  } catch {
-    return null;
-  }
-  const model = await runtime.pi.model(ref);
+  await runtime.models.get();
+  const settings = runtime.settings.settings.models;
+  const effective = assistantForPlace(runtime.store, assistant, place, runtime.models, settings);
+  const picked = backgroundModelPick("upkeep", settings, runtime.models, { assistant: effective, thinking: "off" });
+  if (!picked) return null;
+  const model = await runtime.pi.model(picked.ref);
   const piRuntime = await runtime.pi.runtime();
   const { reply, repaired } = await repairReply(
     text,

@@ -10,7 +10,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Assistant, FeedLink, FeedPost, FeedSettings, FeedWatchGroup, FeedWatchItem, FeedWatchKind, FeedWatchView } from "../../shared/types.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { assistantDir } from "./config.ts";
-import { fitThinking, thinkingLevelsOf, assistantForPlace, jobModel } from "./models.ts";
+import { assistantForPlace, backgroundModelPick } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { WebSearch, searchTools, webFetchTool } from "./search.ts";
 import { agoText, nowText } from "./time.ts";
@@ -983,22 +983,11 @@ export class FeedService {
     }
   }
 
-  /** 判断用的模型：有推荐模型用它，否则用这个助手的任务模型；思考档都用低档。 */
+  /** 判断用的模型：单独选了「动态」模型就用它，否则跟随该助手的任务执行模型；思考档收至低档。 */
   private judgeModel(assistant: Assistant): { ref: string; thinking: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" } | undefined {
     const settings = this.runtime.settings.settings.models;
-    const suggested = settings.suggest;
-    let ref: string | undefined;
-    if (suggested?.ref && this.runtime.models.find(suggested.ref)) ref = suggested.ref;
-    else {
-      try {
-        ref = jobModel({ settings, assistant: assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, settings), catalog: this.runtime.models }).model.ref;
-      } catch (error) {
-        console.error(`动态判断没有可用模型（${assistant.id}）：`, error);
-        return undefined;
-      }
-    }
-    if (!ref || !this.runtime.models.find(ref)) return undefined;
-    return { ref, thinking: fitThinking(thinkingLevelsOf(this.runtime.models.find(ref)), "low") };
+    const effective = assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, settings);
+    return backgroundModelPick("feed", settings, this.runtime.models, { assistant: effective, maxThinking: "low" });
   }
 
   /** 每日一轮：跟着巡查节拍走，一次最多一个；安静结束后的第一拍只巡查和判断。 */
@@ -1325,11 +1314,13 @@ export class FeedService {
       console.error(`动态这一轮读不到模型列表（${assistant.id}）：`, error);
       return;
     }
-    const picked = jobModel({
-      settings: this.runtime.settings.settings.models,
-      assistant: assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, this.runtime.settings.settings.models),
-      catalog: this.runtime.models,
-    });
+    const settings = this.runtime.settings.settings.models;
+    const effective = assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, settings);
+    const picked = backgroundModelPick("feed", settings, this.runtime.models, { assistant: effective });
+    if (!picked) {
+      console.error(`动态这一轮没有可用模型（${assistant.id}）。`);
+      return;
+    }
     const dir = assistantFeedDir(this.runtime.home, assistant.id);
     mkdirSync(dir, { recursive: true });
     const stamp = now.toISOString().replace(/[:.]/g, "-");
@@ -1338,8 +1329,8 @@ export class FeedService {
       const opened = await this.runtime.pi.open({
         file: join(dir, `${stamp}.jsonl`),
         cwd: dir,
-        model: picked.model.ref,
-        thinking: picked.model.thinking,
+        model: picked.ref,
+        thinking: picked.thinking,
         memory: "off",
         systemPrompt: () => this.systemPrompt(assistant, memory),
         tools: [...tools.map((tool) => tool.name), "post_feed", "set_watch"],

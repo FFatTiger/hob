@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import {
   BACKGROUND_MODEL_CATEGORIES,
   BACKGROUND_MODEL_FALLBACK,
@@ -11,8 +12,10 @@ import {
   savedBackgroundModel,
 } from "../../shared/background.ts";
 import type { Assistant, BackgroundModelCategory, ModelInfo, ModelSettings } from "../../shared/types.ts";
+import { repairCards } from "../src/card-repair.ts";
 import { backgroundModelPick, checkModelsPatch, type ModelCatalog } from "../src/models.ts";
 import { SettingsStore, defaultSettings } from "../src/settings.ts";
+import { makeHob, waitFor } from "./helpers.ts";
 
 function fakeInfo(ref: string, reasoning = false): ModelInfo {
   const slash = ref.indexOf("/");
@@ -350,5 +353,255 @@ describe("background model data & resolution", () => {
       upkeep: { ref: "p/conv", thinking: "off" },
     });
     expect(configuredBackgroundModels({ background: merged })).toEqual(merged);
+  });
+});
+
+function fakeCompleteMessage(model: Model<any>, content: string): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [{ type: "text", text: content }],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "stop",
+    timestamp: Date.now(),
+  };
+}
+
+describe("background model call sites", () => {
+  it("assist 与 upkeep 各调用点按分类选模型，并在未设或不可用时正确退回", async () => {
+    const hob = makeHob({}, {
+      followUpSuggestions: true,
+      memory: "off",
+      models: [{ id: "conv" }, { id: "work" }, { id: "assist-m" }, { id: "upkeep-m" }, { id: "group-conv" }],
+      settings: {
+        models: {
+          roster: [
+            { ref: "hob-faux/conv", note: "" },
+            { ref: "hob-faux/work", note: "" },
+            { ref: "hob-faux/assist-m", note: "" },
+            { ref: "hob-faux/upkeep-m", note: "" },
+            { ref: "hob-faux/group-conv", note: "" },
+            { ref: "gone/missing", note: "" },
+          ],
+          conversation: { ref: "hob-faux/conv", thinking: "off" },
+          work: { ref: "hob-faux/work", thinking: "off" },
+          background: {
+            assist: { ref: "hob-faux/assist-m", thinking: "off" },
+            upkeep: { ref: "hob-faux/upkeep-m", thinking: "off" },
+          },
+        },
+      },
+    });
+    try {
+      const piRuntime = await hob.runtime.pi.runtime();
+      const seenModels: string[] = [];
+      const spy = vi.spyOn(piRuntime, "completeSimple").mockImplementation((async (model: Model<any>) => {
+        seenModels.push(`${model.provider}/${model.id}`);
+        return fakeCompleteMessage(model, '["继续整理"]');
+      }) as typeof piRuntime.completeSimple);
+
+      // 1. 推荐提问 -> assist
+      hob.runtime.router.send("hob", { text: "帮我理一下计划" });
+      await waitFor(() => !hob.runtime.router.isBusy("hob"));
+      await hob.runtime.router.generateSuggestionsFor("hob");
+      expect(seenModels.at(-1)).toBe("hob-faux/assist-m");
+
+      // 2. 话题起名 -> assist
+      hob.runtime.store.saveAssistant({ ...hob.runtime.store.assistant("hob")!, topics: true });
+      spy.mockImplementationOnce((async (model: Model<any>) => {
+        seenModels.push(`${model.provider}/${model.id}`);
+        return fakeCompleteMessage(model, "周报整理");
+      }) as typeof piRuntime.completeSimple);
+      await hob.runtime.assistantTopics.create("hob", { text: "帮我整理这周的工作周报" });
+      await waitFor(() => hob.runtime.assistantTopics.list("hob").some((topic) => topic.name === "周报整理"));
+      expect(seenModels.at(-1)).toBe("hob-faux/assist-m");
+
+      // 3. 头像标志物 -> assist
+      hob.runtime.store.saveAssistant({
+        id: "helper",
+        name: "记账助手",
+        duty: "记账和预算",
+        sprite: "hob",
+        primary: false,
+        pinned: false,
+        hidden: false,
+        notify: true,
+        createdAt: new Date().toISOString(),
+      });
+      spy.mockImplementationOnce((async (model: Model<any>) => {
+        seenModels.push(`${model.provider}/${model.id}`);
+        return fakeCompleteMessage(model, "算盘");
+      }) as typeof piRuntime.completeSimple);
+      const lookResult = await hob.runtime.assistantLook.write("helper", { rewrite: true });
+      expect(lookResult.ok).toBe(true);
+      expect(seenModels.at(-1)).toBe("hob-faux/assist-m");
+
+      // 4. 头像构思 -> assist（需要配图像生成）
+      hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: "http://127.0.0.1:9", model: "gpt-image-1" });
+      const beforeAvatar = seenModels.length;
+      spy.mockImplementationOnce((async (model: Model<any>) => {
+        seenModels.push(`${model.provider}/${model.id}`);
+        return fakeCompleteMessage(model, "style: watercolor\nfox | 阿狐 | fox | holding a lantern\n");
+      }) as typeof piRuntime.completeSimple);
+      const started = hob.runtime.avatarDesign.start({ description: "童话小镇", styleId: "watercolor" });
+      expect(started.error).toBeUndefined();
+      await waitFor(() => seenModels.length > beforeAvatar);
+      expect(seenModels.at(-1)).toBe("hob-faux/assist-m");
+
+      // 5. 首页推荐 -> assist
+      spy.mockImplementationOnce((async (model: Model<any>) => {
+        seenModels.push(`${model.provider}/${model.id}`);
+        return fakeCompleteMessage(model, '[{"assistantId":"hob","prompt":"整理一下今天待办","label":"理待办"}]');
+      }) as typeof piRuntime.completeSimple);
+      hob.runtime.store.saveRoutine({
+        id: "r1",
+        assistantId: "hob",
+        name: "每日汇总",
+        instruction: "汇总进展",
+        schedules: ["0 9 * * *"],
+        active: true,
+        createdAt: new Date().toISOString(),
+        runs: [],
+      });
+      await hob.runtime.homeSuggestions.refresh(new Date("2026-12-16T09:00:00+08:00"));
+      expect(seenModels.at(-1)).toBe("hob-faux/assist-m");
+
+      // 6. 修复卡片 -> upkeep
+      spy.mockImplementationOnce((async (model: Model<any>) => {
+        seenModels.push(`${model.provider}/${model.id}`);
+        return fakeCompleteMessage(model, '<card><text content="修好了" /></card>');
+      }) as typeof piRuntime.completeSimple);
+      await repairCards(hob.runtime, "hob", "<card><text content=\"坏了\"", [0]);
+      expect(seenModels.at(-1)).toBe("hob-faux/upkeep-m");
+
+      // 7. 清空 upkeep 后，群里修复卡片跟随该群对话的对话模型
+      const group = hob.runtime.groups.create({
+        name: "设计讨论",
+        purpose: "讨论方案",
+        ownerId: "hob",
+        members: ["hob", "helper"],
+      });
+      hob.runtime.store.saveGroup({
+        ...group,
+        models: { default: { ref: "hob-faux/group-conv", thinking: "off" } },
+      });
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, {
+        models: { background: { upkeep: { ref: "", thinking: "off" } } },
+      });
+      spy.mockImplementationOnce((async (model: Model<any>) => {
+        seenModels.push(`${model.provider}/${model.id}`);
+        return fakeCompleteMessage(model, '<card><text content="群里修好了" /></card>');
+      }) as typeof piRuntime.completeSimple);
+      await repairCards(hob.runtime, "hob", "<card><text content=\"坏了\"", [0], { groupId: group.id });
+      expect(seenModels.at(-1)).toBe("hob-faux/group-conv");
+
+      // 8. 不可用模型退回对话模型并打告警日志
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, {
+        models: { background: { assist: { ref: "gone/missing", thinking: "off" } } },
+      });
+      spy.mockImplementationOnce((async (model: Model<any>) => {
+        seenModels.push(`${model.provider}/${model.id}`);
+        return fakeCompleteMessage(model, "账本");
+      }) as typeof piRuntime.completeSimple);
+      const fallbackLook = await hob.runtime.assistantLook.write("helper", { rewrite: true });
+      expect(fallbackLook.ok).toBe(true);
+      expect(seenModels.at(-1)).toBe("hob-faux/conv");
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("辅助"));
+      warnSpy.mockRestore();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("动态生成和判断统一读取 feed 分类；未设时跟随任务执行模型（不再受 suggest/assist 影响）且判断收至 low", async () => {
+    const hob = makeHob({}, {
+      followUpSuggestions: true,
+      memory: "off",
+      models: [
+        { id: "conv", reasoning: true },
+        { id: "work", reasoning: true },
+        { id: "assist-m", reasoning: true },
+        { id: "feed-m", reasoning: true },
+      ],
+      settings: {
+        general: {
+          feed: { enabled: true, dailyLimit: 5, searchBudget: 3 },
+        },
+        models: {
+          roster: [
+            { ref: "hob-faux/conv", note: "" },
+            { ref: "hob-faux/work", note: "" },
+            { ref: "hob-faux/assist-m", note: "" },
+            { ref: "hob-faux/feed-m", note: "" },
+            { ref: "gone/missing", note: "" },
+          ],
+          conversation: { ref: "hob-faux/conv", thinking: "medium" },
+          work: { ref: "hob-faux/work", thinking: "high" },
+          background: {
+            assist: { ref: "hob-faux/assist-m", thinking: "off" },
+            feed: { ref: "hob-faux/feed-m", thinking: "high" },
+          },
+        },
+      },
+    });
+    try {
+      const opened: Array<{ model: string; thinking?: string }> = [];
+      const openSpy = vi.spyOn(hob.runtime.pi, "open").mockImplementation((async (opts) => {
+        opened.push({ model: opts.model, thinking: opts.thinking });
+        return {
+          session: {
+            prompt: async () => undefined,
+            dispose: () => undefined,
+          },
+          manager: {},
+        } as never;
+      }) as typeof hob.runtime.pi.open);
+
+      hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "tavily", enabled: true }]);
+      const assistant = hob.runtime.store.assistant("hob")!;
+      const candidate = (id: string) => ({
+        id,
+        assistantId: "hob",
+        itemId: "w1",
+        kind: "rss" as const,
+        target: "https://example.com/rss",
+        why: "关注更新",
+        title: `新文章-${id}`,
+        foundAt: new Date().toISOString(),
+      });
+
+      // 1. 单独选了 feed（high）：生成用 feed-m / high，判断用 feed-m / low
+      await hob.runtime.feed.runRound(assistant, new Date());
+      expect(opened.at(-1)).toEqual({ model: "hob-faux/feed-m", thinking: "high" });
+
+      await hob.runtime.feed.runJudge(assistant, [candidate("c1")], new Date());
+      expect(opened.at(-1)).toEqual({ model: "hob-faux/feed-m", thinking: "low" });
+
+      // 2. 清掉 feed -> 生成和判断都跟随 work（不受 assist/suggest 影响），判断思考档收至 low
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, {
+        models: { background: { feed: { ref: "", thinking: "off" } } },
+      });
+      await hob.runtime.feed.runRound(assistant, new Date());
+      expect(opened.at(-1)).toEqual({ model: "hob-faux/work", thinking: "high" });
+
+      await hob.runtime.feed.runJudge(assistant, [candidate("c2")], new Date());
+      expect(opened.at(-1)).toEqual({ model: "hob-faux/work", thinking: "low" });
+
+      // 3. feed 指向不可用模型 -> 退回任务执行模型并打告警日志
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, {
+        models: { background: { feed: { ref: "gone/missing", thinking: "medium" } } },
+      });
+      await hob.runtime.feed.runRound(assistant, new Date());
+      expect(opened.at(-1)).toEqual({ model: "hob-faux/work", thinking: "high" });
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("任务执行模型"));
+      warnSpy.mockRestore();
+      openSpy.mockRestore();
+    } finally {
+      hob.close();
+    }
   });
 });

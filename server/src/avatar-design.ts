@@ -30,7 +30,8 @@ import type { AvatarStore } from "./avatars.ts";
 import { lookupFile } from "./files.ts";
 import { newId } from "./ids.ts";
 import { imageConfigured } from "./image.ts";
-import { conversationPick } from "./models.ts";
+import { savedBackgroundModel } from "../../shared/background.ts";
+import { NO_MODEL_NOTE, backgroundModelPick, conversationPick } from "./models.ts";
 import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { textOfContent } from "./transcript.ts";
@@ -159,11 +160,13 @@ export class AvatarSeriesDesigner {
     return this.runtime.avatarSeries.list().find((series) => series.design?.status === "draft");
   }
 
-  /** 出图和选角的前提：图像生成配了、默认对话模型也有。没有就返回原因。 */
+  /** 出图和选角的前提：图像生成配了、辅助模型或默认对话模型也有。没有就返回原因。 */
   private cannotGenerateReason(): string | undefined {
     if (!imageConfigured(this.runtime.settings.settings.image)) return t("设计系列要用图像生成，还没配置：请在「设置 → 图像生成」中配置。");
+    const models = this.runtime.settings.settings.models;
+    if (savedBackgroundModel(models, "assist")) return undefined;
     try {
-      conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT);
+      conversationPick(models, BLANK_ASSISTANT);
       return undefined;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
@@ -360,8 +363,10 @@ export class AvatarSeriesDesigner {
   /** 调一次选角模型：reasoning off，90 秒超时。没配模型、模型报错、超时都算失败，原因照实给。 */
   private async askCast(prompt: string, lines: number, assistantId: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     try {
-      const ref = conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT).ref;
-      const model = await this.runtime.pi.model(ref);
+      await this.runtime.models.get();
+      const picked = backgroundModelPick("assist", this.runtime.settings.settings.models, this.runtime.models, { thinking: "off" });
+      if (!picked) return { ok: false, error: t("构思失败：{reason}", { reason: NO_MODEL_NOTE }) };
+      const model = await this.runtime.pi.model(picked.ref);
       const piRuntime = await this.runtime.pi.runtime();
       const response = await completeWithUsage(
         piRuntime,

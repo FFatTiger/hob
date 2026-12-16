@@ -298,4 +298,41 @@ describe("回复正文里的卡片", () => {
     expect(itemCopyText({ kind: "assistant", id: "a-digest", at, text: reply, cards: ["c-form"] })).toContain("通风安排 [已提交]");
     state.cards = {};
   });
+
+  it("459：正文里的独立 mermaid 代码块渲染为独立图示卡片，不挤占 <card> 记录序号", () => {
+    const mermaidReply = [
+      "审核路径如下：",
+      "",
+      "```mermaid",
+      "flowchart TD",
+      "  A[提交] --> B{通过?}",
+      "  B -->|是| C[发布]",
+      "  B -->|否| D[退回]",
+      "```",
+      "",
+      FORM,
+    ].join("\n");
+    const seg = parseReply(mermaidReply).segments.find((s): s is Extract<typeof s, { type: "card" }> => s.type === "card")!;
+    state.cards = {
+      "c-after-mmd": {
+        id: "c-after-mmd",
+        owner: { type: "assistant", assistantId: "hob" },
+        status: "done",
+        card: seg.card,
+        source: { itemId: "a-mmd", cardIndex: 0, digest: seg.digest },
+        result: { action: { tag: "button" }, buttonText: "定下来", values: { vent: "今天" } },
+        createdAt: at,
+      },
+    };
+    const html = render({ kind: "assistant", id: "a-mmd", at, text: mermaidReply, cards: ["c-after-mmd"] });
+    expect(order(html)).toEqual(["bubble", "card", "card"]);
+    expect(html).toContain("siu-mmd");
+    expect(html).toContain("已提交");
+    expect(html).toContain("今天");
+    // 复制保留 mermaid 源码和卡片定格值
+    const copied = itemCopyText({ kind: "assistant", id: "a-mmd", at, text: mermaidReply, cards: ["c-after-mmd"] });
+    expect(copied).toContain("```mermaid");
+    expect(copied).toContain("通风安排 [已提交]");
+    state.cards = {};
+  });
 });

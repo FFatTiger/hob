@@ -1,5 +1,5 @@
 // 对话条目的渲染：气泡、选择题、任务卡、草稿卡、文件卡、灰字提示。
-import { t, tIn } from "../../../shared/i18n.ts";
+import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, FillLoginCandidate, LoginApprovalScope, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
@@ -72,6 +72,8 @@ import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
 import type { CardRecord } from "../../../shared/types.ts";
 import { cardRecordPlainText, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "simple-intelligent-ui";
+import { DEFAULT_CARD_MESSAGES, InlineCardMessage, ZH_CARD_MESSAGES } from "simple-intelligent-ui/react";
+import { hasMermaidFence, splitMermaidMarkdown } from "simple-intelligent-ui/mermaid";
 import { inlineCardRecordsForPlainText, resolveInlineCardRecord } from "../../../shared/cards.ts";
 
 /* ---------------- markdown ---------------- */
@@ -1208,18 +1210,65 @@ const InlineCard = memo(function InlineCard({
   return <CardView record={live} fresh={false} bare readOnly skeleton={streaming} className="inline-card" />;
 });
 
-/** 助手的一条回复切成几块：文字照旧走表格拆分，正文里的 `<card>` 按顺序画成卡片（气泡 → 卡片 → 气泡）。 */
-function replyParts(text: string, streaming: boolean): { part: { table: boolean; md: string }; card: Extract<ReplySegment, { type: "card" }> | null; cardIndex: number }[] {
+function fencedMermaid(source: string, closed: boolean): string {
+  let maxRun = 2;
+  for (const match of source.matchAll(/`+/g)) {
+    if (match[0].length > maxRun) maxRun = match[0].length;
+  }
+  const fence = "`".repeat(maxRun + 1);
+  return closed ? `${fence}mermaid\n${source}\n${fence}` : `${fence}mermaid\n${source}`;
+}
+
+/** 正文里独立的 ```mermaid 代码块：复用 SIU 的 InlineCardMessage 渲染成无标题图示卡片（懒加载 Mermaid 运行时）。 */
+const BareMermaidCard = memo(function BareMermaidCard({
+  source,
+  closed,
+  streaming,
+}: {
+  source: string;
+  closed: boolean;
+  streaming: boolean;
+}) {
+  const text = useMemo(() => fencedMermaid(source, closed || !streaming), [source, closed, streaming]);
+  return (
+    <InlineCardMessage
+      text={text}
+      streaming={streaming && !closed}
+      cardClassName="b q inline-card"
+      cardClassNames={{ root: "hob-card" }}
+      messages={currentLocale() === "en" ? DEFAULT_CARD_MESSAGES : ZH_CARD_MESSAGES}
+    />
+  );
+});
+
+type ReplyPart =
+  | { kind: "text"; part: { table: boolean; md: string } }
+  | { kind: "card"; card: Extract<ReplySegment, { type: "card" }>; cardIndex: number }
+  | { kind: "mermaid"; source: string; closed: boolean };
+
+/** 助手的一条回复切成几块：文字照旧走表格拆分，正文里的 `<card>` 与独立 `mermaid` 代码块按顺序画成卡片（气泡 → 卡片 → 气泡）。 */
+function replyParts(text: string, streaming: boolean): ReplyPart[] {
   const { segments } = parseReply(text, { streaming });
-  const out: { part: { table: boolean; md: string }; card: Extract<ReplySegment, { type: "card" }> | null; cardIndex: number }[] = [];
+  const out: ReplyPart[] = [];
   let cards = 0;
   for (const segment of segments) {
     if (segment.type === "card") {
-      out.push({ part: { table: false, md: "" }, card: segment, cardIndex: cards });
+      out.push({ kind: "card", card: segment, cardIndex: cards });
       cards += 1;
       continue;
     }
-    for (const part of splitTables(segment.text)) out.push({ part, card: null, cardIndex: -1 });
+    const mmd = splitMermaidMarkdown(segment.text, { streaming });
+    if (!mmd.hasMermaid && !mmd.pending) {
+      for (const part of splitTables(segment.text)) out.push({ kind: "text", part });
+      continue;
+    }
+    for (const piece of mmd.segments) {
+      if (piece.kind === "mermaid") {
+        out.push({ kind: "mermaid", source: piece.source, closed: piece.closed });
+      } else {
+        for (const part of splitTables(piece.text)) out.push({ kind: "text", part });
+      }
+    }
   }
   return out;
 }
@@ -1335,8 +1384,10 @@ const ItemView = memo(function ItemView({
   }
 
   if (item.kind === "assistant") {
-    const hasCards = Boolean(item.streaming) || Boolean(item.cards?.length) || mayHaveInlineCards(item.text);
-    const parts = hasCards ? replyParts(item.text, Boolean(item.streaming)) : splitTables(item.text).map((part) => ({ part, card: null, cardIndex: -1 }));
+    const hasCards = Boolean(item.streaming) || Boolean(item.cards?.length) || mayHaveInlineCards(item.text) || hasMermaidFence(item.text);
+    const parts: ReplyPart[] = hasCards
+      ? replyParts(item.text, Boolean(item.streaming))
+      : splitTables(item.text).map((part) => ({ kind: "text", part }));
     return (
       <>
         {item.routine ? (
@@ -1349,28 +1400,35 @@ const ItemView = memo(function ItemView({
         <div className="message-row" data-item-id={item.id} onPointerDown={startTouch} onContextMenu={preventMenu}>
           {swipeIcon}
           <div className={`hov msg${enter}`}>
-          {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；正文里的 <card> 按顺序画成卡片；第一块接住滑动回复和菜单定位 */}
-          {parts.map(({ part, card, cardIndex }, i) => card ? (
+          {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；正文里的 <card> 和独立 mermaid 按顺序画成卡片；第一块接住滑动回复和菜单定位 */}
+          {parts.map((entry, i) => entry.kind === "card" ? (
             <InlineCard
               key={`c${i}`}
-              card={card.card}
+              card={entry.card.card}
               cardIds={item.cards}
               itemId={item.id}
-              cardIndex={cardIndex}
-              digest={card.digest}
-              closed={card.closed}
-              interactionBroken={card.interactionBroken}
-              held={Boolean(item.holdCards?.includes(cardIndex))}
-              streaming={card.streaming || Boolean(item.holdCards?.includes(cardIndex))}
+              cardIndex={entry.cardIndex}
+              digest={entry.card.digest}
+              closed={entry.card.closed}
+              interactionBroken={entry.card.interactionBroken}
+              held={Boolean(item.holdCards?.includes(entry.cardIndex))}
+              streaming={entry.card.streaming || Boolean(item.holdCards?.includes(entry.cardIndex))}
             />
-          ) : part.table ? (
+          ) : entry.kind === "mermaid" ? (
+            <BareMermaidCard
+              key={`m${i}`}
+              source={entry.source}
+              closed={entry.closed}
+              streaming={Boolean(item.streaming)}
+            />
+          ) : entry.part.table ? (
             <div key={i} className="tablecard" data-part={i} ref={i === 0 ? bubble : undefined} style={i === swipePart ? swipeStyle : undefined}>
-              <Markdown text={part.md} />
+              <Markdown text={entry.part.md} />
             </div>
           ) : (
             <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} data-part={i} ref={i === 0 ? bubble : undefined} style={i === swipePart ? swipeStyle : undefined}>
               {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
-              <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
+              <Markdown text={entry.part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
             </div>
           ))}

@@ -12,6 +12,7 @@ metadata:
   # 442 核过：actions.ts 仅在归档助手时解绑渠道线路，不影响卡片写法或交互语义。
   # 2026-12-16 核过：cards.ts / actions.ts 新增应用安装确认卡（appInstall）与环境变量安全卡（appEnv）分派，不影响回复正文内联卡片写法。
   # 462 核过：actions.ts 仅改动新建助手随机 id 与按名字判重，不影响卡片写法或交互语义。
+  # 2026-12-16 核过：459 升级 simple-intelligent-ui 0.4.0，actions.ts 改用 SIU 生命周期函数，正文同步包内 CARD_GUIDE_ZH（新增「图示」一节及 references/mermaid*.md）。
   checked: 2026-12-16
   sources: server/src/cards.ts server/src/actions.ts
 ---
@@ -498,6 +499,10 @@ carousel 放 2–10 个 slide。title 和 cover 必填，alt 默认标题。sour
 支持算术、比较（`== != < > <= >=`，不能连写，区间写成 `1 < x && x < 10`）、`and`、`or`、`not`、`条件 ? 是 : 否` 及函数 `min max round floor ceil abs sqrt pow exp ln log10 sum avg if`。`round(x, 位数)` 的位数取 −10 到 10 的整数。单式最多 500 码元，全卡最多 200 个公式槽。曲线横轴用滑块、评分或数字框，端点须合法，1–3 条系列，每条 2–100 个样点。只在本地计算，不接脚本、网络和外部钩子。
 
 `when` 和 `steps` 都放在根级。每组 2–10 步，每步有标题。每步或条件块放 1–24 个纯展示组件，字段、动作、链接、图片、开关和其他容器放在外面。题干、控件、回执标题和地址保持静态。行内徽标也可写成 `<badge text="就绪" />`。
+
+## 图示
+
+要表达流程、先后、状态、结构这类关系，卡片组件表达不出来时，可以写 `mermaid` 代码块，它会渲染成一张图；首次画图或画不常见的类型时先读 `references/mermaid-zh.md`。
 
 ## 什么时候写卡片
 

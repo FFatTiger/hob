@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { pageHtml } from "../../shared/page-shell.ts";
 import { CARD_ICONS, parseReply, validateCard } from "simple-intelligent-ui";
-import { CARD_GUIDE_ZH } from "simple-intelligent-ui/prompt";
+import { CARD_GUIDE_ZH, getMermaidGuide } from "simple-intelligent-ui/prompt";
 import { CARD_CHEATSHEET_ZH } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { hobBuiltinSkillFile, loadedVisibleSkills, visibleSkills } from "../src/skills.ts";
@@ -42,6 +43,10 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
       expect(readFileSync(CARDS_SKILL_FILE, "utf8")).toContain("# 写卡片");
       const skillBody = readFileSync(CARDS_SKILL_FILE, "utf8").replace(/^---[\s\S]*?---\n\n/, "");
       expect(skillBody).toBe(CARD_GUIDE_ZH);
+      const cardsDir = dirname(CARDS_SKILL_FILE);
+      expect(readFileSync(join(cardsDir, "references", "mermaid-zh.md"), "utf8")).toBe(getMermaidGuide("zh"));
+      expect(readFileSync(join(cardsDir, "references", "mermaid.md"), "utf8")).toBe(getMermaidGuide("en"));
+      expect(CARD_CHEATSHEET_ZH).toContain("references/mermaid-zh.md");
       expect(readFileSync(PAGES_SKILL_FILE, "utf8")).toContain("# 做页面");
 
       const tools = buildRouterTools(hob.runtime, "hob");

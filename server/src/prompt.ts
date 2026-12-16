@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { MERMAID_SUMMARY_ZH } from "simple-intelligent-ui/prompt";
 import type { AssistantTopic, GeneralSettings, Group, MemoryProvider, ThinkingLevel } from "../../shared/types.ts";
 import type { VisibleSkill } from "../../shared/skills.ts";
 import type { Locale } from "../../shared/i18n.ts";
@@ -82,6 +83,7 @@ export const CARD_CHEATSHEET_ZH = [
   '- 用户想试着改数看结果时，写 `{n*2}` 引用同卡字段，重复用的中间量在根级写 `<calc name="v" value="{n*2}" />`，改值就在本地重算。只在某个条件下有用的说明用 `<when test="{n>0}">…</when>`，需要按顺序看懂的用 `<steps><step title="题">…</step>…</steps>` 分步看，两者只放展示内容。要看已知关系在一段范围里怎么变，用 `<trend x="n" from="0" to="10"><series value="{v}" /></trend>` 按公式画曲线。',
   '- 用户在卡片里改字段，值会保存下来，你下次开口时会看到改了什么，但不会因此被叫醒；用户按下按钮才算回话：整张卡的值作为一条消息回到对话，卡片随之定格。要用户答一个问题、拿一个主意，就放按钮；给用户一份他自己随时改着用的东西，可以不放按钮。只有一道单选、没有别的字段、也没有按钮时，选项就是按钮，用户点一个就是回答。',
   '链接按钮只打开地址。选能省用户一步的交互或一眼能扫清的简单排版就够了。汇报、调查结论通常在气泡里用几句话讲清，长材料写成文件或页面。',
+  `- ${MERMAID_SUMMARY_ZH}`,
   '完整属性、全部图标名和表单细节在技能「写卡片」（hob-cards）里。',
 ].join("\n");
 

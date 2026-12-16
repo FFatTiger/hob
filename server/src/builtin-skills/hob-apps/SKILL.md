@@ -4,7 +4,7 @@ description: 写一个应用、改已有应用的程序，或者给应用换图�
 metadata:
   title: 做应用
   requires: exec
-  # 2026-12-16 核过：新增市场应用搜索/确认安装卡、应用环境变量工具三件套与 appScriptTools 排除清单
+  # 2026-12-16 核过：补齐保留环境变量清单、$notify/$handoff 脱敏、网页安装/更新快照钉住、scriptToolList 白名单与安装失败清理密钥
   checked: 2026-12-16
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
@@ -20,7 +20,7 @@ metadata:
 - 网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。
 - 不带网页的不填 web，command 启动一个一直干活的进程。
 - 进程退出了 Hob 会自己重启它；短时间里连着退出几次，会停在「出错」，你会收到消息和最后的输出。
-- 需要外部密钥或可调参数时，从环境变量读取，并把它们声明在应用目录的 `app.json` `config` 里（密钥项标 `sensitive: true`，必填项标 `required: true`）。`PORT`、`HOB_*`、`PI_*`、`PATH`、`NODE_OPTIONS`、`LD_*`/`DYLD_*` 等系统保留或注入变量不能用作应用配置键。用户也可以在应用页「环境变量」中修改配置或添加自定义环境变量（敏感项加密保存，日志自动脱敏）。
+- 需要外部密钥或可调参数时，从环境变量读取，并把它们声明在应用目录的 `app.json` `config` 里（密钥项标 `sensitive: true`，必填项标 `required: true`）。`PORT`、`HOB_*`、`PI_*`、`PATH`、`NODE_OPTIONS`、`LD_*`/`DYLD_*`、`npm_config_*`、`GIT_*`、`PYTHON*`、`PERL5*`、`RUBYOPT`、`LUA_INIT*`、`LESSOPEN`/`PAGER`/`EDITOR`/`VISUAL`、代理（`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`）与证书（`NODE_EXTRA_CA_CERTS`/`SSL_CERT_*`）等系统保留或注入变量不能用作应用配置键。用户也可以在应用页「环境变量」中修改配置或添加自定义环境变量（敏感项加密保存，日志和 `$notify`/`$handoff` 转发自动脱敏）。
 
 ## 市场应用与环境变量工具
 

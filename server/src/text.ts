@@ -434,6 +434,36 @@ export function modelCallFailureText(raw: string | undefined, modelName?: string
   return forReply ? t("未能回复：{detail}。可重新发送。", { detail }) : detail;
 }
 
+export type OverflowCompactionReason =
+  | "timeout"
+  | "structural_no_op"
+  | "gate_blocked"
+  | "anti_growth"
+  | "fallback_failed"
+  | "other";
+
+function classifyOverflowCompactionReason(
+  raw: string | undefined,
+  kind?: string,
+): OverflowCompactionReason {
+  if (
+    kind === "timeout" ||
+    kind === "structural_no_op" ||
+    kind === "gate_blocked" ||
+    kind === "anti_growth" ||
+    kind === "fallback_failed"
+  ) {
+    return kind;
+  }
+  const text = (raw ?? "").trim();
+  if (/timed out|total timeout/i.test(text)) return "timeout";
+  if (/nothing compressible/i.test(text)) return "structural_no_op";
+  if (/auto-compaction paused|circuit_breaker/i.test(text)) return "gate_blocked";
+  if (/fallback summary could not shrink/i.test(text)) return "fallback_failed";
+  if (/not smaller|shrink context|anti_growth/i.test(text)) return "anti_growth";
+  return "other";
+}
+
 /** 把压缩内部失败原因翻成用户能看懂的简短中文/英文说明。 */
 export function briefCompactionError(raw: string | undefined): string {
   const text = (raw ?? "").trim();
@@ -453,11 +483,42 @@ export function briefCompactionError(raw: string | undefined): string {
   return briefModelError(text);
 }
 
-/** 上下文已满且连兜底整理也无法完成时的用户提示：告知原因并给出可行的恢复办法，不误导重发。 */
-export function overflowCompactionFailureText(raw: string | undefined): string {
-  return t("未能回复：对话已达到模型上下文上限，且无法继续整理或生成简版摘要（{error}）。请更换上下文更大的模型，或创建新话题继续。", {
-    error: briefCompactionError(raw),
-  });
+/** 上下文已满且自动整理未能完成时的用户提示：按实际原因说明并给出可行的恢复办法，不误导重发。 */
+export function overflowCompactionFailureText(raw: string | undefined, kind?: string): string {
+  switch (classifyOverflowCompactionReason(raw, kind)) {
+    case "timeout":
+      return t("未能回复：对话已达到模型上下文上限，自动整理超时未能完成。请更换上下文更大的模型，或创建新话题继续。");
+    case "structural_no_op":
+      return t("未能回复：对话已达到模型上下文上限，当前内容已无法继续压缩。请更换上下文更大的模型，或创建新话题继续。");
+    case "gate_blocked":
+      return t("未能回复：对话已达到模型上下文上限，自动整理已暂时暂停。请更换上下文更大的模型，或创建新话题继续。");
+    case "anti_growth":
+      return t("未能回复：对话已达到模型上下文上限，整理后未能缩减内容。请更换上下文更大的模型，或创建新话题继续。");
+    case "fallback_failed":
+      return t("未能回复：对话已达到模型上下文上限，无法生成更短的简版摘要继续。请更换上下文更大的模型，或创建新话题继续。");
+    default:
+      return t("未能回复：对话已达到模型上下文上限，自动整理未能完成（{error}）。请更换上下文更大的模型，或创建新话题继续。", {
+        error: briefCompactionError(raw),
+      });
+  }
+}
+
+/** 上下文已满且自动整理未能完成时写进模型上下文的事实说明（不翻、不带面向用户的操作提示）。 */
+export function overflowCompactionModelNote(raw: string | undefined, kind?: string): string {
+  switch (classifyOverflowCompactionReason(raw, kind)) {
+    case "timeout":
+      return "上一轮对话已达到模型上下文上限，自动整理超时未能完成，未向用户发出回复。";
+    case "structural_no_op":
+      return "上一轮对话已达到模型上下文上限，当前内容已无法继续压缩，未向用户发出回复。";
+    case "gate_blocked":
+      return "上一轮对话已达到模型上下文上限，自动整理已暂时暂停，未向用户发出回复。";
+    case "anti_growth":
+      return "上一轮对话已达到模型上下文上限，整理后未能缩减内容，未向用户发出回复。";
+    case "fallback_failed":
+      return "上一轮对话已达到模型上下文上限，摘要与简版兜底均未能缩减内容，未向用户发出回复。";
+    default:
+      return "上一轮对话已达到模型上下文上限，自动整理未能完成，未向用户发出回复。";
+  }
 }
 
 /** 模型因输出长度上限被截断、回复内容为空或极短时的用户提示。 */

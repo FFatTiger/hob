@@ -15,10 +15,37 @@ import {
   compactionLogPath,
   compactionStartActivityLabel,
   decideCompactionNotice,
-  readCompactionRecords,
+  type CompactionRecord,
 } from "../src/compaction/index.ts";
+import { overflowCompactionFailureText, overflowCompactionModelNote } from "../src/text.ts";
 import { IDLE_COMPACTION_IDLE_MS } from "../src/router.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
+
+/** 测试辅助：直接读取并解析会话旁的 `.compaction.ndjson` 文件，将 verification 回填到对应记录上。 */
+function loadCompactionLog(sessionFile: string): CompactionRecord[] {
+  const file = compactionLogPath(sessionFile);
+  if (!existsSync(file)) return [];
+  const records: CompactionRecord[] = [];
+  const byId = new Map<string, CompactionRecord>();
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (obj.kind === "attempt") {
+      const { kind: _kind, ...rest } = obj;
+      const rec = rest as unknown as CompactionRecord;
+      records.push(rec);
+      byId.set(rec.id, rec);
+    } else if (obj.kind === "verification") {
+      const target = byId.get(String(obj.recordId));
+      if (target) {
+        target.effective = obj.effective as CompactionRecord["effective"];
+        target.realInputTokensAfter = obj.realInputTokensAfter as number;
+      }
+    }
+  }
+  return records;
+}
 
 afterEach(() => setLocale("zh-CN"));
 
@@ -54,7 +81,7 @@ describe("压缩用户提示规则（A51）", () => {
       "已整理较早的对话内容",
     );
 
-    // 兜底（含 routine / 闲置 / 定时任务）-> 一律留一行
+    // 兜底（含 routine / 闲置 / 定时任务）：首次留一行，模型摘要恢复前常规触发不重复刷屏
     for (const ctx of [
       { reason: "threshold" as const },
       { reason: "manual" as const, isIdle: true },
@@ -63,17 +90,36 @@ describe("压缩用户提示规则（A51）", () => {
       const line = decideCompactionNotice({ outcome: "success", mode: "fallback", ...ctx });
       expect(line).toContain("简版摘要");
       expect(line).toContain("细节请以当前文件和实际状态为准");
+      expect(
+        decideCompactionNotice({ outcome: "success", mode: "fallback", fallbackAlreadyNotified: true, ...ctx }),
+      ).toBeUndefined();
     }
-  });
-
-  it("失败提示规则：超时/反缩水/兜底失败/断路器首次告警留一行；用户取消、无操作、overflow 不重复刷屏", () => {
+    // 非常规触发（如 overflow 且非 routine 回合）即便此前提示过仍留一行
     expect(
       decideCompactionNotice({
-        outcome: "failure",
-        reason: "threshold",
-        failure: { reason: "threshold", kind: "timeout", message: "Compaction timed out after 120000ms" },
+        outcome: "success",
+        mode: "fallback",
+        reason: "overflow",
+        fallbackAlreadyNotified: true,
       }),
-    ).toContain("整理超时");
+    ).toContain("简版摘要");
+  });
+
+  it("失败提示按实际原因区分：超时不提简版摘要、服务商故障提示稍后再试；用户/模型文案分离", () => {
+    const timeoutNotice = decideCompactionNotice({
+      outcome: "failure",
+      reason: "threshold",
+      failure: { reason: "threshold", kind: "timeout", message: "Compaction timed out after 120000ms" },
+    });
+    expect(timeoutNotice).toBe("自动整理超时未能完成，原对话内容已保留。");
+    expect(timeoutNotice).not.toContain("简版摘要");
+
+    const providerNotice = decideCompactionNotice({
+      outcome: "failure",
+      reason: "threshold",
+      failure: { reason: "threshold", kind: "provider_error", message: "模型服务返回 502：Bad Gateway" },
+    });
+    expect(providerNotice).toContain("稍后会再试");
 
     expect(
       decideCompactionNotice({
@@ -81,7 +127,22 @@ describe("压缩用户提示规则（A51）", () => {
         reason: "threshold",
         failure: { reason: "threshold", kind: "anti_growth", message: "not smaller" },
       }),
-    ).toContain("整理后未能缩减内容");
+    ).toContain("未能缩减内容");
+
+    // overflow 超时：给用户看的文案按实际原因写（不误说「无法生成简版摘要」），给模型看的是不翻的事实说明
+    setLocale("en");
+    const overflowUserEn = overflowCompactionFailureText("Compaction timed out after 120000ms", "timeout");
+    expect(overflowUserEn).toContain("timed out");
+    expect(overflowUserEn).not.toContain("brief fallback summary");
+    const overflowModel = overflowCompactionModelNote("Compaction timed out after 120000ms", "timeout");
+    expect(overflowModel).toBe("上一轮对话已达到模型上下文上限，自动整理超时未能完成，未向用户发出回复。");
+    setLocale("zh-CN");
+    expect(overflowCompactionFailureText("Compaction timed out after 120000ms", "timeout")).toContain(
+      "自动整理超时未能完成",
+    );
+    expect(overflowCompactionFailureText("Compaction timed out after 120000ms", "timeout")).not.toContain(
+      "简版摘要",
+    );
 
     // 断路器首次告警留一行，同一窗口内不再重复
     const firstBreaker = decideCompactionNotice({
@@ -192,6 +253,10 @@ describe("压缩结构化记录（A52）", () => {
         return wrapped;
       };
 
+      // 无可压缩内容跳过（没真的压缩）不写 .compaction.ndjson
+      await expect(opened.session.compact()).rejects.toThrow();
+      expect(existsSync(compactionLogPath(sessionFile))).toBe(false);
+
       for (let i = 0; i < 4; i++) {
         faux.setResponses([() => fauxAssistantMessage(`答复 ${i}：` + "答".repeat(16_000))]);
         await opened.session.prompt(`问题 ${i}：` + "问".repeat(4_000));
@@ -205,7 +270,7 @@ describe("压缩结构化记录（A52）", () => {
       expect(logFile.endsWith(".compaction.ndjson")).toBe(true);
       expect(existsSync(logFile)).toBe(true);
 
-      let records = readCompactionRecords(sessionFile);
+      let records = loadCompactionLog(sessionFile);
       expect(records).toHaveLength(1);
       expect(records[0]).toMatchObject({
         reason: "manual",
@@ -225,7 +290,7 @@ describe("压缩结构化记录（A52）", () => {
         faux.setResponses([() => fauxAssistantMessage(`后续答复 ${i}：` + "新".repeat(16_000))]);
         await opened.session.prompt(`后续问题 ${i}：` + "问".repeat(4_000));
       }
-      records = readCompactionRecords(sessionFile);
+      records = loadCompactionLog(sessionFile);
       expect(records[0]).toMatchObject({
         effective: "effective",
         realInputTokensAfter: 20_000,
@@ -234,7 +299,7 @@ describe("压缩结构化记录（A52）", () => {
       // 2. 摘要输出被截断走确定性兜底 -> 记录 summaryKind="fallback", outcome="fallback", failureKind="truncated"
       faux.setResponses([() => fauxAssistantMessage("## Goal\n半截", { stopReason: "length" })]);
       await opened.session.compact();
-      records = readCompactionRecords(sessionFile);
+      records = loadCompactionLog(sessionFile);
       expect(records).toHaveLength(2);
       expect(records[1]).toMatchObject({
         reason: "manual",
@@ -255,7 +320,7 @@ describe("压缩结构化记录（A52）", () => {
       forceTimeout = false;
 
       expect(opened.manager.getEntries().length).toBe(entriesBeforeTimeout);
-      records = readCompactionRecords(sessionFile);
+      records = loadCompactionLog(sessionFile);
       expect(records).toHaveLength(3);
       expect(records[2]).toMatchObject({
         reason: "manual",
@@ -264,6 +329,14 @@ describe("压缩结构化记录（A52）", () => {
         failureKind: "timeout",
         effective: "not_applicable",
       });
+
+      // 4. 门禁跳过（冷却期内 threshold 自动触发被门禁挡住，未真正压缩）不追加记录
+      // 模拟再发一轮对话使 threshold 触发但被刚刚超时打开的 failure_cooldown 挡住
+      const countBeforeGateSkip = loadCompactionLog(sessionFile).length;
+      reportedInputTokens = 55_000;
+      faux.setResponses([() => fauxAssistantMessage("短答复")]);
+      await opened.session.prompt("触发门禁跳过");
+      expect(loadCompactionLog(sessionFile)).toHaveLength(countBeforeGateSkip);
 
       // 确认记录文件不包含对话正文，且会话投影中没有任何记录条目
       const rawLog = readFileSync(logFile, "utf8");
@@ -313,7 +386,7 @@ describe("压缩结构化记录（A52）", () => {
       expect(activities).toContain("正在整理对话…");
       expect(hob.runtime.router.items("hob").items.filter((i) => i.kind === "note")).toHaveLength(notesBefore);
 
-      // 2) 再攒几轮，闲置整理摘要被截断走兜底 -> 对话留一行简版摘要提示
+      // 2) 再攒几轮，闲置整理摘要被截断走兜底 -> 第一次留一行，连续第二次常规兜底不重复刷屏
       for (let i = 0; i < 4; i++) {
         hob.faux.setResponses([text(`新历史 ${i}：` + "新".repeat(32_000))]);
         await hob.runtime.router.send("hob", { text: `新问题 ${i}：` + "问".repeat(4_000) });
@@ -326,8 +399,26 @@ describe("压缩结构化记录（A52）", () => {
           .items("hob")
           .items.some((i) => i.kind === "note" && i.text.includes("改用简版摘要整理较早的对话")),
       );
+      expect(
+        hob.runtime.router
+          .items("hob")
+          .items.filter((i) => i.kind === "note" && i.text.includes("改用简版摘要整理较早的对话")),
+      ).toHaveLength(1);
 
-      // 3) 再攒几轮，压缩超时失败 -> 对话留一行失败提示
+      for (let i = 0; i < 4; i++) {
+        hob.faux.setResponses([text(`二轮兜底历史 ${i}：` + "续".repeat(32_000))]);
+        await hob.runtime.router.send("hob", { text: `二轮兜底问题 ${i}：` + "问".repeat(4_000) });
+        await hob.runtime.router.waitIdle("hob");
+      }
+      hob.faux.setResponses([() => fauxAssistantMessage("又半截", { stopReason: "length" })]);
+      await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS * 3);
+      expect(
+        hob.runtime.router
+          .items("hob")
+          .items.filter((i) => i.kind === "note" && i.text.includes("改用简版摘要整理较早的对话")),
+      ).toHaveLength(1);
+
+      // 3) 再攒几轮，压缩超时失败 -> 对话留一行准确的超时提示（不误提简版摘要）
       for (let i = 0; i < 4; i++) {
         hob.faux.setResponses([text(`三轮历史 ${i}：` + "三".repeat(32_000))]);
         await hob.runtime.router.send("hob", { text: `三轮问题 ${i}：` + "问".repeat(4_000) });
@@ -338,16 +429,16 @@ describe("压缩结构化记录（A52）", () => {
         if (state.session!.isCompacting) return createAssistantMessageEventStream();
         return origStream(reqModel, context, request);
       };
-      await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS * 3);
+      await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS * 4);
       await waitFor(() =>
         hob.runtime.router
           .items("hob")
-          .items.some((i) => i.kind === "note" && i.text.includes("自动整理对话未能完成（整理超时）")),
+          .items.some((i) => i.kind === "note" && i.text.includes("自动整理超时未能完成")),
       );
 
-      // 检查会话旁的记录文件存在且包含这 3 次记录
-      const records = readCompactionRecords(hob.runtime.store.routerFile("hob"));
-      expect(records.length).toBeGreaterThanOrEqual(3);
+      // 检查会话旁的记录文件存在且包含这几次记录
+      const records = loadCompactionLog(hob.runtime.store.routerFile("hob"));
+      expect(records.length).toBeGreaterThanOrEqual(4);
       expect(records.map((r) => r.outcome)).toEqual(expect.arrayContaining(["committed", "fallback", "failed"]));
     } finally {
       errSpy.mockRestore();

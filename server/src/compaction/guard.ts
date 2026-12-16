@@ -146,7 +146,6 @@ export class CompactionGuard {
   private turnAttempts = 0;
   private lastTurnAttempt?: { entryCount: number; estimatedTokens: number; postEstimatedTokens?: number; postEntryCount?: number };
   private pendingFailure?: CompactionFailureInfo;
-  private lastRecordEntry?: CompactionRecord;
 
   constructor(options: CompactionGuardOptions = {}) {
     this.policyOptions = {
@@ -280,17 +279,6 @@ export class CompactionGuard {
     const failure = this.pendingFailure;
     this.pendingFailure = undefined;
     return failure;
-  }
-
-  /** 最近一条已写入的压缩结构化记录（内存快照）。 */
-  lastRecord(): CompactionRecord | undefined {
-    return this.lastRecordEntry;
-  }
-
-  /** 记录并落盘一条压缩结构化记录（A52）。 */
-  recordCompactionAttempt(record: CompactionRecord, sessionManager?: SessionManager): void {
-    this.lastRecordEntry = record;
-    appendCompactionRecord(sessionManager?.getSessionFile(), record);
   }
 
   /**
@@ -476,13 +464,6 @@ export class CompactionGuard {
     const effective = realInputTokens < threshold;
     if (verifiedRecordId) {
       const verdict = effective ? "effective" : "ineffective";
-      if (this.lastRecordEntry?.id === verifiedRecordId) {
-        this.lastRecordEntry = {
-          ...this.lastRecordEntry,
-          effective: verdict,
-          realInputTokensAfter: realInputTokens,
-        };
-      }
       appendCompactionVerification(sessionManager?.getSessionFile(), {
         recordId: verifiedRecordId,
         at: new Date(this.now()).toISOString(),
@@ -813,33 +794,8 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     });
 
     pi.on("session_before_compact", async (event, ctx) => {
-      const startedAt = Date.now();
-      const recordId = createCompactionRecordId();
-      const writeRecord = (
-        partial: Omit<CompactionRecord, "id" | "at" | "reason" | "durationMs">,
-      ) => {
-        guard.recordCompactionAttempt(
-          {
-            id: recordId,
-            at: new Date().toISOString(),
-            reason: event.reason,
-            durationMs: Math.max(0, Date.now() - startedAt),
-            ...partial,
-          },
-          sessionManager,
-        );
-      };
-
       guard.clearPendingFailure();
       if (isSessionClosed?.() || event.signal.aborted) {
-        writeRecord({
-          model: modelKeyOf(ctx.model) || undefined,
-          tokensBefore: event.preparation.tokensBefore,
-          summaryKind: "none",
-          outcome: "aborted",
-          failureKind: isSessionClosed?.() ? "session_closed" : "user_aborted",
-          effective: "not_applicable",
-        });
         return { cancel: true };
       }
       const model = ctx.model;
@@ -861,14 +817,6 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             gate.blockReason,
           );
         }
-        writeRecord({
-          model: key || undefined,
-          tokensBefore: event.preparation.tokensBefore,
-          summaryKind: "none",
-          outcome: "skipped",
-          failureKind: "gate_blocked",
-          effective: "not_applicable",
-        });
         return { cancel: true };
       }
 
@@ -885,14 +833,6 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         if (event.reason === "overflow") {
           guard.setPendingFailure("overflow", "Nothing compressible in current context", "structural_no_op");
         }
-        writeRecord({
-          model: key || undefined,
-          tokensBefore: event.preparation.tokensBefore,
-          summaryKind: "none",
-          outcome: "skipped",
-          failureKind: "structural_no_op",
-          effective: "not_applicable",
-        });
         return { cancel: true };
       }
 
@@ -903,6 +843,18 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
       );
 
       const attemptStartedAt = Date.now();
+      const recordId = createCompactionRecordId();
+      const writeRecord = (
+        partial: Omit<CompactionRecord, "id" | "at" | "reason" | "durationMs">,
+      ) => {
+        appendCompactionRecord(sessionManager?.getSessionFile(), {
+          id: recordId,
+          at: new Date().toISOString(),
+          reason: event.reason,
+          durationMs: Math.max(0, Date.now() - attemptStartedAt),
+          ...partial,
+        });
+      };
       const knownSecrets = getKnownSecrets ? [...getKnownSecrets(model.provider)] : undefined;
 
       // 压缩前通知记忆插件：计入压缩总时限，单次上限约 2 秒；超时或报错都跳过，不阻塞压缩

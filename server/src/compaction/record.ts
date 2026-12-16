@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { CompactionReason } from "./guard.ts";
 
@@ -7,9 +7,9 @@ import type { CompactionReason } from "./guard.ts";
 export type CompactionSummaryKind = "model" | "fallback" | "none";
 
 /** 压缩尝试结果闭集（A52）。 */
-export type CompactionRecordOutcome = "committed" | "fallback" | "aborted" | "failed" | "skipped";
+export type CompactionRecordOutcome = "committed" | "fallback" | "aborted" | "failed";
 
-/** 失败/跳过原因闭集 + other（A52）。 */
+/** 失败原因闭集 + other（A52）。 */
 export type CompactionRecordFailureKind =
   | "model_error"
   | "provider_error"
@@ -20,8 +20,6 @@ export type CompactionRecordFailureKind =
   | "user_aborted"
   | "session_closed"
   | "anti_growth"
-  | "gate_blocked"
-  | "structural_no_op"
   | "fallback_failed"
   | "other";
 
@@ -101,54 +99,4 @@ export function appendCompactionVerification(
   update: CompactionVerificationUpdate,
 ): void {
   appendLogLine(sessionFile, { kind: "verification", ...update });
-}
-
-/**
- * 读取会话旁的压缩记录，并将后续的有效性核验行折叠回对应的记录上。
- */
-export function readCompactionRecords(sessionFile: string): CompactionRecord[] {
-  const file = compactionLogPath(sessionFile);
-  if (!existsSync(file)) return [];
-  let raw: string;
-  try {
-    raw = readFileSync(file, "utf8");
-  } catch {
-    return [];
-  }
-  const records: CompactionRecord[] = [];
-  const byId = new Map<string, CompactionRecord>();
-
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
-    if (!parsed || typeof parsed !== "object") continue;
-    const obj = parsed as Record<string, unknown>;
-    if (obj.kind === "verification") {
-      const recordId = typeof obj.recordId === "string" ? obj.recordId : "";
-      const target = recordId ? byId.get(recordId) : undefined;
-      if (
-        target &&
-        (obj.effective === "effective" || obj.effective === "ineffective") &&
-        typeof obj.realInputTokensAfter === "number" &&
-        Number.isFinite(obj.realInputTokensAfter)
-      ) {
-        target.effective = obj.effective;
-        target.realInputTokensAfter = obj.realInputTokensAfter;
-      }
-      continue;
-    }
-    if (obj.kind === "attempt" && typeof obj.id === "string") {
-      const { kind: _kind, ...rest } = obj;
-      const rec = rest as unknown as CompactionRecord;
-      records.push(rec);
-      byId.set(rec.id, rec);
-    }
-  }
-  return records;
 }

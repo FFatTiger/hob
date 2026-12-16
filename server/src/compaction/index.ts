@@ -87,7 +87,6 @@ export {
   appendCompactionVerification,
   compactionLogPath,
   createCompactionRecordId,
-  readCompactionRecords,
   type CompactionEffectiveness,
   type CompactionRecord,
   type CompactionRecordFailureKind,

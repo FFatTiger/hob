@@ -508,7 +508,7 @@ describe("溢出自动整理的兜底恢复与兜底也做不了时的用户提�
           expect.objectContaining({ kind: "assistant", text: "整理后已继续回复" }),
         ]),
       );
-      expect(items.some((i) => i.kind === "note" && i.text.includes("无法继续整理或生成简版摘要"))).toBe(false);
+      expect(items.some((i) => i.kind === "note" && i.text.includes("未能回复：对话已达到模型上下文上限"))).toBe(false);
     } finally {
       errSpy.mockRestore();
       hob.close();
@@ -552,8 +552,8 @@ describe("溢出自动整理的兜底恢复与兜底也做不了时的用户提�
       expect(lastNote?.kind).toBe("note");
       if (lastNote?.kind === "note") {
         expect(lastNote.text).toContain("对话已达到模型上下文上限");
-        expect(lastNote.text).toContain("无法继续整理或生成简版摘要");
-        expect(lastNote.text).toContain("整理超时");
+        expect(lastNote.text).toContain("自动整理超时未能完成");
+        expect(lastNote.text).not.toContain("简版摘要");
         expect(lastNote.text).toContain("更换上下文更大的模型");
         expect(lastNote.text).toContain("创建新话题");
         expect(lastNote.text).not.toContain("可重新发送");

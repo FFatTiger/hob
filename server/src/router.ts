@@ -60,6 +60,7 @@ import { degradedCards, repairCards } from "./card-repair.ts";
 import {
   modelCallFailureText,
   overflowCompactionFailureText,
+  overflowCompactionModelNote,
   sanitizeErrorSummary,
   sanitizeModelErrorMessage,
   truncatedReplyText,
@@ -97,6 +98,7 @@ import {
   decideCompactionNotice,
   extractHobCompactionMeta,
   shouldTriggerCompaction,
+  type CompactionFailureInfo,
   type CompactionGuard,
 } from "./compaction/index.ts";
 
@@ -313,6 +315,8 @@ interface RouterState {
   compactionPromise?: Promise<void>;
   /** 本次 manual 整理是否由后台闲置整理触发（用于区分用户提示策略） */
   idleCompacting?: boolean;
+  /** 同一会话在模型摘要恢复成功前是否已展示过常规兜底提示，避免连续失败刷屏 */
+  fallbackNoticeShown?: boolean;
   /** 已向用户发过断路器告警的冷却截止时间，避免同一冷却期内重复刷屏 */
   lastBreakerNoticeUntil?: number;
   /** 本会话的压缩防反复与失败状态机 */
@@ -330,6 +334,8 @@ interface RouterState {
   turnErrorModel?: string;
   /** 这一轮触发上下文溢出自动整理，但整理也失败了：收尾时给出明确处理建议而不是提示重发 */
   overflowCompactionError?: string;
+  /** 与 overflowCompactionError 对应的结构化失败分类 */
+  overflowCompactionKind?: CompactionFailureInfo["kind"];
   /** 这一轮最后一条模型回复因输出长度上限被截断、内容为空或极短：收尾时给出提示 */
   turnTruncated?: boolean;
   /** 这一轮最后一条可见回复，用于完成通知正文 */
@@ -1738,7 +1744,9 @@ export class RouterManager {
       const failed = Boolean(state.turnError || state.turnTruncated || (state.overflowCompactionError && !state.turnLastText));
       if (state.turnError) state.turnFailure = state.turnError;
       else if (state.turnTruncated) state.turnFailure = t("模型输出被截断，回复内容为空或过短。");
-      else if (state.overflowCompactionError && !state.turnLastText) state.turnFailure = t("对话已达到模型上下文上限，且无法继续整理或生成简版摘要。");
+      else if (state.overflowCompactionError && !state.turnLastText) {
+        state.turnFailure = overflowCompactionFailureText(state.overflowCompactionError, state.overflowCompactionKind);
+      }
       void this.reportTurnFailure(state).catch((error) => console.error("写失败说明失败：", error));
       if (!failed) releaseIdleTodos(this.runtime, assistantId, state.place);
     }
@@ -1758,6 +1766,7 @@ export class RouterManager {
         state.turnLastText = undefined;
         state.turnFailure = undefined;
         state.overflowCompactionError = undefined;
+        state.overflowCompactionKind = undefined;
         state.turnTruncated = undefined;
         state.turnReacted = undefined;
         state.turnSilent = undefined;
@@ -1799,6 +1808,7 @@ export class RouterManager {
         if (event.reason !== "manual") console.error(`会话整理失败（${event.reason}）：${state.key} ${safeCompactionErr}`);
         if (event.reason === "overflow") {
           state.overflowCompactionError = safeCompactionErr;
+          state.overflowCompactionKind = guardFailure?.kind;
         } else {
           const breakerUntil = state.compactionGuard?.snapshot().circuitOpenUntil;
           const breakerAlreadyNotified =
@@ -1810,7 +1820,6 @@ export class RouterManager {
             reason: event.reason,
             ...(guardFailure ? { failure: { ...guardFailure, message: safeCompactionErr } } : {}),
             rawError: safeCompactionErr,
-            isRoutineTurn,
             breakerAlreadyNotified,
           });
           if (notice) {
@@ -1822,14 +1831,22 @@ export class RouterManager {
         }
       } else if (!event.aborted) {
         state.overflowCompactionError = undefined;
+        state.overflowCompactionKind = undefined;
         const meta = extractHobCompactionMeta(event.result?.details);
+        const mode = meta?.mode ?? "model";
         const notice = decideCompactionNotice({
           outcome: "success",
-          mode: meta?.mode ?? "model",
+          mode,
           reason: event.reason,
           isIdle,
           isRoutineTurn,
+          fallbackAlreadyNotified: Boolean(state.fallbackNoticeShown),
         });
+        if (mode === "model") {
+          state.fallbackNoticeShown = false;
+        } else if (notice) {
+          state.fallbackNoticeShown = true;
+        }
         if (notice) {
           void this.note(state, "info", notice).catch(() => undefined);
         }
@@ -3381,11 +3398,13 @@ export class RouterManager {
     const error = state.turnError;
     const modelName = state.turnErrorModel;
     const overflowError = state.overflowCompactionError;
+    const overflowKind = state.overflowCompactionKind;
     const truncated = state.turnTruncated;
     const hadReply = Boolean(state.turnLastText);
     state.turnError = undefined;
     state.turnErrorModel = undefined;
     state.overflowCompactionError = undefined;
+    state.overflowCompactionKind = undefined;
     state.turnTruncated = undefined;
     if (state.stalled) return;
     // 已经给出完整可见回复时，溢出的自动整理失败不再当成「未能回复」提示；
@@ -3393,13 +3412,14 @@ export class RouterManager {
     const showOverflow = Boolean(overflowError && (error || truncated || !hadReply));
     if (!error && !truncated && !showOverflow) return;
     const text = showOverflow && overflowError
-      ? overflowCompactionFailureText(overflowError)
+      ? overflowCompactionFailureText(overflowError, overflowKind)
       : truncated && !error
         ? truncatedReplyText(modelName)
         : modelCallFailureText(error, modelName, true);
     await this.note(state, "info", text);
-    // 单聊里这一行是卡片，不进模型上下文：另记一句，下一轮它知道上一轮没有回出去。群里那行本来就在时间线上
-    if (!state.place.groupId) await this.remember(state.assistantId, text, state.place).catch(() => undefined);
+    // 单聊里这一行是卡片，不进模型上下文：另记一句面向模型的事实说明，下一轮它知道上一轮没有回出去。群里那行本来就在时间线上
+    const modelNote = showOverflow && overflowError ? overflowCompactionModelNote(overflowError, overflowKind) : text;
+    if (!state.place.groupId) await this.remember(state.assistantId, modelNote, state.place).catch(() => undefined);
   }
 
   private async fail(state: RouterState, error: unknown): Promise<void> {

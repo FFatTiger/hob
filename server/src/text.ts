@@ -149,8 +149,12 @@ export function containsSensitiveFragment(text: string, knownSecrets?: Iterable<
   return SENSITIVE_TEST_PATTERNS.some((re) => re.test(text));
 }
 
-/** 对字符串脱敏：清除显式已知秘密值、Webhook 密钥、鉴权头、常见令牌格式、私钥、URL 凭据/查询参数与本机路径。 */
-export function redactSensitiveText(raw: string, knownSecrets?: Iterable<string>): string {
+/** 对字符串脱敏：清除显式已知秘密值、Webhook 密钥、鉴权头、常见令牌格式、私钥、URL 凭据/查询参数；默认也脱敏本机路径。 */
+export function redactSensitiveText(
+  raw: string,
+  knownSecrets?: Iterable<string>,
+  preserveLocalPaths = false,
+): string {
   let out = raw;
   if (knownSecrets) {
     const sorted = [...knownSecrets]
@@ -177,7 +181,9 @@ export function redactSensitiveText(raw: string, knownSecrets?: Iterable<string>
   out = out.replace(BEARER_TOKEN_RE, "Bearer [REDACTED]");
   out = out.replace(KV_SECRET_RE, "$1=[REDACTED]");
   out = out.replace(KNOWN_TOKEN_RE, "[REDACTED]");
-  out = out.replace(LOCAL_PATH_RE, "[REDACTED_PATH]");
+  if (!preserveLocalPaths) {
+    out = out.replace(LOCAL_PATH_RE, "[REDACTED_PATH]");
+  }
   return out;
 }
 

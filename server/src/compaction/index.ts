@@ -86,6 +86,7 @@ export {
   buildFallbackCompactionResult,
   classifyCompactOutcome,
   detectInvalidModelSummary,
+  extractCompactionAnchors,
   FALLBACK_MAX_ACTIONS,
   FALLBACK_MAX_ERRORS,
   FALLBACK_MAX_USER_REQUESTS,
@@ -100,6 +101,8 @@ export {
   type CompactionFailureDecision,
   type CompactionFallbackReason,
   type CompactOutcomeLike,
+  type ExtractCompactionAnchorsOptions,
+  type ExtractedCompactionAnchors,
   type HobCompactionMeta,
 } from "./fallback.ts";
 

@@ -33,7 +33,7 @@ import type {
 } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { refreshSystemPrompt } from "./pi.ts";
-import { backgroundModelPick, conversationPick, assistantForPlace, defaultWorkRef, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, NO_MODEL_NOTE, NoModelError } from "./models.ts";
+import { backgroundModelPick, compactionSummaryOptions, conversationPick, assistantForPlace, defaultWorkRef, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, NO_MODEL_NOTE, NoModelError } from "./models.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { buildRouterTools } from "./router-tools.ts";
@@ -1443,6 +1443,7 @@ export class RouterManager {
       onBeforeCompact: async (payload) => {
         await this.runtime.memory.onBeforeCompact(this.memoryContext(state), payload);
       },
+      ...compactionSummaryOptions(this.runtime),
       cwd: sessionCwd,
       agentsFiles,
       writeGuard: {

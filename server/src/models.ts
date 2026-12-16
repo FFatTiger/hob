@@ -488,6 +488,46 @@ export function backgroundModelPick(
   };
 }
 
+/**
+ * 解析长对话压缩摘要模型：优先采用「设置 → 模型 → 后台功能 → 整理（upkeep）」里单独指定的可用模型；
+ * 未单独指定或不可用时返回 undefined，调用方直接使用当前会话模型（避免覆写话题/群/任务自带模型）。
+ */
+export function resolveUpkeepSummaryModelRef(
+  settings: ModelSettings,
+  catalog: ModelCatalog,
+  options: { warn?: (message: string) => void } = {},
+): string | undefined {
+  const explicit = savedBackgroundModel(settings, "upkeep");
+  if (!explicit) return undefined;
+  if (catalog.find(explicit.ref)) return explicit.ref;
+  const warn = options.warn ?? console.warn;
+  warn(`[hob] 后台功能「${BACKGROUND_MODEL_LABELS.upkeep}」配置的模型 ${explicit.ref} 当前不可用，已退回当前会话模型。`);
+  return undefined;
+}
+
+/** 构造 PiHost.open 共用的压缩摘要选项（整理模型解析与会话时区），供 Router 与 Worker 复用。 */
+export function compactionSummaryOptions<TModel>(runtime: {
+  settings: { settings: { models: ModelSettings; general: { timezone?: string } } };
+  models: ModelCatalog;
+  pi: { model: (ref: string) => Promise<TModel> };
+}): {
+  resolveSummaryModel: (sessionModel: TModel) => Promise<TModel>;
+  getTimezone: () => string | undefined;
+} {
+  return {
+    resolveSummaryModel: async (sessionModel) => {
+      const ref = resolveUpkeepSummaryModelRef(runtime.settings.settings.models, runtime.models);
+      if (!ref) return sessionModel;
+      try {
+        return await runtime.pi.model(ref);
+      } catch {
+        return sessionModel;
+      }
+    },
+    getTimezone: () => runtime.settings.settings.general.timezone,
+  };
+}
+
 export interface JobModelInput {
   settings: ModelSettings;
   assistant: Assistant;

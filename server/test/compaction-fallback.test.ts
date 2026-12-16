@@ -17,6 +17,10 @@ import {
   isTransientProviderError,
   type CompactionPreparation,
 } from "../src/compaction/index.ts";
+import {
+  COMPACTION_HANDOFF_PREFIX,
+  COMPACTION_HANDOFF_SUFFIX,
+} from "../src/compaction/fallback.ts";
 import { redactSensitiveText } from "../src/text.ts";
 
 function makeUsage(input = 10_000, output = 100) {
@@ -547,7 +551,9 @@ describe("确定性兜底摘要（A30）", () => {
 
       env.faux.setResponses([response]);
       const compacted = await opened.session.compact();
-      expect(compacted.summary.startsWith(FALLBACK_SUMMARY_BANNER)).toBe(true);
+      expect(compacted.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(compacted.summary).toContain(FALLBACK_SUMMARY_BANNER);
+      expect(compacted.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
       expect(compacted.summary).toContain("用户交代 0：检查模块 0");
       expect((compacted.details as { hobCompaction?: unknown } | undefined)?.hobCompaction).toMatchObject({
         mode: "fallback",

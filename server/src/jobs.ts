@@ -38,7 +38,7 @@ import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
 import { engineDir } from "./config.ts";
-import { jobModel, assistantForPlace } from "./models.ts";
+import { jobModel, assistantForPlace, compactionSummaryOptions } from "./models.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
 import { overviewTool } from "./overview.ts";
 import { buildWorkerPrompt, type Abilities, type PromptSettings } from "./prompt.ts";
@@ -883,6 +883,7 @@ export class JobManager {
     const opened = await this.runtime.pi.open({
       file: this.store.workerFile(job.id),
       cwd: job.cwd ?? homedir(),
+      ...compactionSummaryOptions(this.runtime),
       agentsFiles,
       writeGuard: { home: this.runtime.home, roots: workerWriteRoots },
       model: job.model ?? this.runtime.settings.settings.models.work.ref,

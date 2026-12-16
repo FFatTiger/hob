@@ -230,7 +230,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 466：Mermaid 图示卡片与查看器演示（浅色、深色）
   | "mermaid" | "mermaid-dark"
   // 469：手机长按长消息（浮起滚动与全屏阅读页）
-  | "long-message";
+  | "long-message"
+  // 473：SIU 0.4.3 混合图标名条目卡（已知、新增、别名、未知圆点占位）
+  | "card-icons";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -447,6 +449,7 @@ export const SCENE_UI: Record<
   "cards-380-form-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-380-form-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "long-message": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-icons": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
 /** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
@@ -4060,6 +4063,44 @@ cp now.txt "$seen"`,
     ];
   }
 
+  if (scene === "card-icons") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.activity = undefined;
+      hob.last = { text: L("周末市集布展清单整理好了，8 项物料和现场布置都列在卡里。", "Here is the weekend craft market setup checklist with all 8 items."), at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "icons-u1", at: minsAgo(3), text: L("把周末市集的布展物料和现场准备项整理成一张清单卡片。", "Put together a checklist card for our weekend craft market booth setup.") },
+      asst(
+        "icons-a1",
+        minsAgo(1),
+        [
+          L("按摊位 B-12 的进度整理了一张清点卡，涵盖基础图标、新增图标、别名和未收录图标：", "Here is the booth B-12 setup checklist covering known icons, new icons, aliases, and fallback dots:"),
+          "",
+          '<card title="周末市集布展清单" subtitle="摊位 B-12 · 混合图标名验收" badge="筹备中" tone="info">',
+          "<stats>",
+          '<stat label="物料清点" value="64 件" icon="tag" />',
+          '<stat label="备选点位" value="3 处" icon="compass-pin" />',
+          "</stats>",
+          '<item icon="check" title="摊位供电与照明" sub="已有图标 check · 物业已接通电源" badge="就绪" tone="success" />',
+          '<item icon="spark" title="主视觉招牌灯箱" sub="新增图标 spark · Hob 图标集覆盖" badge="就绪" tone="success" />',
+          '<item icon="search" title="现场导览检索牌" sub="新增图标 search · Hob 图标集覆盖" badge="已核对" tone="info" />',
+          '<item icon="tag" title="手作价签与分类卡" sub="新增图标 tag · 由 SIU 绘制" value="64 张" />',
+          '<item icon="apps" title="展架分层陈列方案" sub="别名 apps → layers · 三层阶梯陈列" badge="已定稿" tone="info" />',
+          '<item icon="fa-info-circle" title="入场动线与须知" sub="前缀别名 fa-info-circle → info" value="2 页" />',
+          '<item icon="lantern" title="夜场氛围灯串" sub="编造图标名 lantern · 圆点占位" badge="待领用" tone="warning" />',
+          '<item icon="wrench" title="便携折叠桌备件" sub="编造图标名 wrench · 圆点占位" badge="待确认" tone="neutral" />',
+          "</card>",
+        ].join("\n"),
+      ),
+    ];
+  }
+
   const chartsEntry = CHARTS_SCENES[scene];
   if (chartsEntry) {
     const hob = assistants.find((item) => item.id === "hob");
@@ -5264,7 +5305,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;

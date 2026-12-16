@@ -1658,15 +1658,17 @@ svg.i {
   13.9% { transform: scaleY(0.1); }
   14.4%, 100% { transform: scaleY(1); }
 }
+.hov.think { width: 100%; }
 .activity-line { display: flex; align-items: center; gap: var(--sp-5); margin-top: var(--sp-4); color: var(--text2); font-size: var(--fs-base); }
-.activity-btn { max-width: 100%; padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-1); margin-left: calc(var(--sp-1) * -1); border-radius: var(--r-md); text-align: left; cursor: pointer; transition: background-color var(--t-fast) var(--ease-in); }
+.activity-line .av { flex: none; }
+.activity-btn { display: inline-flex; width: fit-content; max-width: 100%; padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-1); margin-left: calc(var(--sp-1) * -1); border-radius: var(--r-md); text-align: left; cursor: pointer; transition: background-color var(--t-fast) var(--ease-in); }
 @media (hover: hover) { .activity-btn:hover { background: color-mix(in srgb, var(--text) var(--tint-1), transparent); } }
 .activity-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 手机上思考 / 工作中的头像小一号：46px → 约 34px（头像尺寸是内联变量，按比例缩整个头像） */
 @media (max-width: 700px) { .activity-line .av { zoom: 0.74; } }
-.activity-line .activity-text { display: inline-flex; align-items: baseline; gap: 0.35em; min-width: 0; }
+.activity-line .activity-text { display: flex; align-items: baseline; gap: 0.35em; min-width: 0; flex: 0 1 auto; }
 .activity-line .activity-elapsed { flex: none; color: var(--text3); font-variant-numeric: tabular-nums; }
-.activity-line .activity-shimmer { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.activity-line .activity-shimmer { min-width: 0; flex: 0 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .activity-shimmer { background: linear-gradient(100deg, var(--text2) 25%, var(--text) 45%, var(--text2) 65%); background-size: 220% 100%; color: transparent; background-clip: text; animation: activity-shimmer 2s linear infinite; }
 @keyframes activity-shimmer { to { background-position: -220% 0; } }
 .boot-loading { display: flex; flex-direction: column; align-items: center; gap: var(--sp-8); }
@@ -8645,6 +8647,12 @@ button.screen,
 }
 .gblock-main .hov.msg {
   max-width: min(548px, 100%);
+}
+/* 桌面悬停工具条最多 4 个图标（回复、收藏、复制、查看过程），右栏展开时仍给气泡右侧留出完整工具条空间 */
+@media (min-width: 768px) {
+  .gblock-main .hov.msg {
+    max-width: min(548px, calc(100% - 104px));
+  }
 }
 .gblock-main .hov:has(> .b.jobcard:not(.delegation-card)) {
   width: var(--card-w);

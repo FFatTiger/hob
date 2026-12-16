@@ -42,6 +42,7 @@ export {
   CompactionGuard,
   createCompactionExtension,
   DEFAULT_MAX_ATTEMPTS_PER_TURN,
+  DEFAULT_PRE_COMPACT_HOOK_TIMEOUT_MS,
   getRealInputTokens,
   MAX_INEFFECTIVE_COMPACTIONS,
   MIN_PROGRESS_REDUCTION_RATIO,
@@ -53,6 +54,7 @@ export {
   type CompactionGateDecision,
   type CompactionGuardOptions,
   type CompactionGuardSnapshot,
+  type CompactionPreHookPayload,
   type CompactionReason,
   type RunCompactWithTimeoutOutcome,
   type RunCompactWithTimeoutParams,
@@ -79,3 +81,44 @@ export {
   createReadToolOutputTool,
   READ_TOOL_OUTPUT_TOOL_NAME,
 } from "./tool-output.ts";
+
+export {
+  buildFallbackCompactionResult,
+  classifyCompactOutcome,
+  detectInvalidModelSummary,
+  FALLBACK_MAX_ACTIONS,
+  FALLBACK_MAX_ERRORS,
+  FALLBACK_MAX_USER_REQUESTS,
+  FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS,
+  FALLBACK_SUMMARY_BANNER,
+  FALLBACK_SUMMARY_MAX_CHARS,
+  isTransientProviderError,
+  stripCompactionFileTags,
+  tagModelCompactionResult,
+  type BuildFallbackOptions,
+  type CompactionDirectAbortReason,
+  type CompactionFailureDecision,
+  type CompactionFallbackReason,
+  type CompactOutcomeLike,
+  type HobCompactionMeta,
+} from "./fallback.ts";
+
+export {
+  appendCompactionRecord,
+  appendCompactionVerification,
+  compactionLogPath,
+  createCompactionRecordId,
+  type CompactionEffectiveness,
+  type CompactionRecord,
+  type CompactionRecordFailureKind,
+  type CompactionRecordOutcome,
+  type CompactionSummaryKind,
+  type CompactionVerificationUpdate,
+} from "./record.ts";
+
+export {
+  briefCompactionError,
+  compactionStartActivityLabel,
+  decideCompactionNotice,
+  type CompactionNoticeInput,
+} from "./notice.ts";

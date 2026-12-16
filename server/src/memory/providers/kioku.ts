@@ -8,11 +8,13 @@ import type { Hono } from "hono";
 import { t } from "../../../../shared/i18n.ts";
 import type {
   MemoryBootPayload,
+  MemoryPreCompactionPayload,
   MemoryProviderAdapter,
   MemoryRouteContext,
   MemoryToolInfo,
   MemoryTurnContext,
 } from "../types.ts";
+import { formatPreCompactTranscript } from "../pre-compact.ts";
 import {
   kiokuConnection,
   kiokuMemoryConfig,
@@ -252,6 +254,24 @@ export class KiokuMemoryAdapter implements MemoryProviderAdapter {
       reply: turn.reply,
       ...(ctx.boundCwd ? { cwd: ctx.boundCwd, boundExternalCwd: true } : {}),
       chatType: toKiokuChatType(ctx),
+    });
+  }
+
+  onBeforeCompact(ctx: MemoryTurnContext, payload: MemoryPreCompactionPayload): Promise<void> {
+    if (!this.service) return Promise.resolve();
+    if (ctx.role === "worker" || ctx.chatType === "subagent" || ctx.chatType === "cron") {
+      return Promise.resolve();
+    }
+    const transcript = formatPreCompactTranscript(payload.messagesToCompact, undefined, payload.knownSecrets);
+    if (!transcript) return Promise.resolve();
+    return this.service.reportPreCompact({
+      sessionId: ctx.sessionId,
+      reason: payload.reason,
+      tokensBefore: payload.tokensBefore,
+      transcript,
+      ...(ctx.boundCwd ? { cwd: ctx.boundCwd, boundExternalCwd: true } : {}),
+      chatType: toKiokuChatType(ctx),
+      ...(payload.signal ? { signal: payload.signal } : {}),
     });
   }
 

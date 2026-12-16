@@ -1,5 +1,6 @@
 import { isAbsolute, relative } from "node:path";
 import { t } from "../../shared/i18n.ts";
+import { redactWebhookSecrets } from "../../shared/redact.ts";
 import type { ProviderOAuthErrorCode } from "../../shared/types.ts";
 
 /** 左栏头像下的小字：去掉多余空白，超过 max 个字符按 Unicode 码点截断（不劈开代理对，不补省略号）。 */
@@ -118,9 +119,11 @@ const HEADER_SECRET_RE =
   /["']?\b(authorization|proxy-authorization|x-api-key|x-goog-api-key|api-key|x-auth-token|cookie|set-cookie)\b["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?[^\s"',;}\]]+["']?/gi;
 const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const KV_SECRET_RE =
-  /["']?\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|secret|password|passwd|token|signature|x-amz-signature|sessionid)\b["']?\s*[:=]\s*["']?[^\s"',;}\]]+["']?/gi;
+  /["']?\b((?:[A-Za-z0-9_-]+_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|secret|password|passwd|token|signature|x-amz-signature|sessionid))\b["']?\s*[:=]\s*["']?[^\s"',;}\]]+["']?/gi;
 const KNOWN_TOKEN_RE =
-  /\b(?:sk-[A-Za-z0-9._-]{6,}|ya29\.[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?|gh[pousr]_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{16}|rt-[A-Za-z0-9._-]{8,})\b/g;
+  /\b(?:sk-[A-Za-z0-9._-]{6,}|ya29\.[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|rt-[A-Za-z0-9._-]{8,})\b/g;
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const URL_WITH_SENSITIVE_PARTS_RE = /https?:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/gi;
 const LOCAL_PATH_RE =
   /(?:(?:\/(?:home|Users|root|tmp|var|private|etc|opt|mnt|Volumes)\/[^\s"'<>)\]}]+)|(?:[A-Za-z]:\\[^\s"'<>)\]}]+)|(?:~\/\.[^\s"'<>)\]}]+))/g;
@@ -130,6 +133,7 @@ const SENSITIVE_TEST_PATTERNS = [
   BEARER_TOKEN_RE,
   KV_SECRET_RE,
   KNOWN_TOKEN_RE,
+  PEM_PRIVATE_KEY_RE,
   LOCAL_PATH_RE,
 ].map((re) => new RegExp(re.source, re.flags.replace("g", "")));
 
@@ -145,7 +149,7 @@ export function containsSensitiveFragment(text: string, knownSecrets?: Iterable<
   return SENSITIVE_TEST_PATTERNS.some((re) => re.test(text));
 }
 
-/** 对字符串脱敏：清除显式已知秘密值、鉴权头、常见令牌格式、URL 凭据/查询参数与本机路径。 */
+/** 对字符串脱敏：清除显式已知秘密值、Webhook 密钥、鉴权头、常见令牌格式、私钥、URL 凭据/查询参数与本机路径。 */
 export function redactSensitiveText(raw: string, knownSecrets?: Iterable<string>): string {
   let out = raw;
   if (knownSecrets) {
@@ -157,6 +161,8 @@ export function redactSensitiveText(raw: string, knownSecrets?: Iterable<string>
       if (out.includes(secret)) out = out.replaceAll(secret, "[REDACTED]");
     }
   }
+  out = redactWebhookSecrets(out);
+  out = out.replace(PEM_PRIVATE_KEY_RE, "[REDACTED]");
   out = out.replace(URL_WITH_SENSITIVE_PARTS_RE, (match) => {
     const trailing = match.match(/[.,;!?]+$/)?.[0] ?? "";
     const candidate = trailing ? match.slice(0, -trailing.length) : match;
@@ -428,11 +434,91 @@ export function modelCallFailureText(raw: string | undefined, modelName?: string
   return forReply ? t("未能回复：{detail}。可重新发送。", { detail }) : detail;
 }
 
-/** 上下文已满且自动整理对话也失败时的用户提示：告知原因并给出可行的恢复办法，不误导重发。 */
-export function overflowCompactionFailureText(raw: string | undefined): string {
-  return t("未能回复：对话已达到模型上下文上限，自动整理对话也未能完成（{error}）。请更换上下文更大的模型，或创建新话题继续。", {
-    error: briefModelError(raw),
-  });
+export type OverflowCompactionReason =
+  | "timeout"
+  | "structural_no_op"
+  | "gate_blocked"
+  | "anti_growth"
+  | "fallback_failed"
+  | "other";
+
+function classifyOverflowCompactionReason(
+  raw: string | undefined,
+  kind?: string,
+): OverflowCompactionReason {
+  if (
+    kind === "timeout" ||
+    kind === "structural_no_op" ||
+    kind === "gate_blocked" ||
+    kind === "anti_growth" ||
+    kind === "fallback_failed"
+  ) {
+    return kind;
+  }
+  const text = (raw ?? "").trim();
+  if (/timed out|total timeout/i.test(text)) return "timeout";
+  if (/nothing compressible/i.test(text)) return "structural_no_op";
+  if (/auto-compaction paused|circuit_breaker/i.test(text)) return "gate_blocked";
+  if (/fallback summary could not shrink/i.test(text)) return "fallback_failed";
+  if (/not smaller|shrink context|anti_growth/i.test(text)) return "anti_growth";
+  return "other";
+}
+
+/** 把压缩内部失败原因翻成用户能看懂的简短中文/英文说明。 */
+export function briefCompactionError(raw: string | undefined): string {
+  const text = (raw ?? "").trim();
+  if (!text) return t("未知原因");
+  if (/nothing compressible/i.test(text)) {
+    return t("当前内容无法再压缩");
+  }
+  if (/auto-compaction paused|circuit_breaker/i.test(text)) {
+    return t("自动整理已暂停");
+  }
+  if (/timed out|total timeout/i.test(text)) {
+    return t("整理超时");
+  }
+  if (/not smaller|shrink context|anti_growth/i.test(text)) {
+    return t("整理后未能缩减内容");
+  }
+  return briefModelError(text);
+}
+
+/** 上下文已满且自动整理未能完成时的用户提示：按实际原因说明并给出可行的恢复办法，不误导重发。 */
+export function overflowCompactionFailureText(raw: string | undefined, kind?: string): string {
+  switch (classifyOverflowCompactionReason(raw, kind)) {
+    case "timeout":
+      return t("未能回复：对话已达到模型上下文上限，自动整理超时未能完成。请更换上下文更大的模型，或创建新话题继续。");
+    case "structural_no_op":
+      return t("未能回复：对话已达到模型上下文上限，当前内容已无法继续压缩。请更换上下文更大的模型，或创建新话题继续。");
+    case "gate_blocked":
+      return t("未能回复：对话已达到模型上下文上限，自动整理已暂时暂停。请更换上下文更大的模型，或创建新话题继续。");
+    case "anti_growth":
+      return t("未能回复：对话已达到模型上下文上限，整理后未能缩减内容。请更换上下文更大的模型，或创建新话题继续。");
+    case "fallback_failed":
+      return t("未能回复：对话已达到模型上下文上限，无法生成更短的简版摘要继续。请更换上下文更大的模型，或创建新话题继续。");
+    default:
+      return t("未能回复：对话已达到模型上下文上限，自动整理未能完成（{error}）。请更换上下文更大的模型，或创建新话题继续。", {
+        error: briefCompactionError(raw),
+      });
+  }
+}
+
+/** 上下文已满且自动整理未能完成时写进模型上下文的事实说明（不翻、不带面向用户的操作提示）。 */
+export function overflowCompactionModelNote(raw: string | undefined, kind?: string): string {
+  switch (classifyOverflowCompactionReason(raw, kind)) {
+    case "timeout":
+      return "上一轮对话已达到模型上下文上限，自动整理超时未能完成，未向用户发出回复。";
+    case "structural_no_op":
+      return "上一轮对话已达到模型上下文上限，当前内容已无法继续压缩，未向用户发出回复。";
+    case "gate_blocked":
+      return "上一轮对话已达到模型上下文上限，自动整理已暂时暂停，未向用户发出回复。";
+    case "anti_growth":
+      return "上一轮对话已达到模型上下文上限，整理后未能缩减内容，未向用户发出回复。";
+    case "fallback_failed":
+      return "上一轮对话已达到模型上下文上限，摘要与简版兜底均未能缩减内容，未向用户发出回复。";
+    default:
+      return "上一轮对话已达到模型上下文上限，自动整理未能完成，未向用户发出回复。";
+  }
 }
 
 /** 模型因输出长度上限被截断、回复内容为空或极短时的用户提示。 */

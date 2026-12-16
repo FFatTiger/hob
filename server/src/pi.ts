@@ -53,6 +53,7 @@ import {
   spillFilePath,
   type CompactionGuardOptions,
   type ContextPruneOptions,
+  type CompactionPreHookPayload,
 } from "./compaction/index.ts";
 import {
   classifyOAuthFailure,
@@ -145,6 +146,10 @@ export interface OpenSessionOptions {
   compaction?: CompactionGuardOptions;
   /** 本会话的无 LLM 瘦身策略覆盖（与 PiHostOptions.prune 合并）。 */
   prune?: ContextPruneOptions;
+  /** 返回 true 表示宿主侧会话已关闭/销毁，压缩直接中止不兜底。 */
+  isSessionClosed?: () => boolean;
+  /** 压缩前回调（通知记忆插件提前保存将被压掉的内容）。 */
+  onBeforeCompact?: (payload: CompactionPreHookPayload) => void | Promise<void>;
 }
 
 export interface OpenedSession {
@@ -1559,12 +1564,15 @@ export class PiHost {
       pruneController,
       getStreamFn: () => activeSession?.agent.streamFunction,
       getRetrySettings: () => settingsManager.getRetrySettings(),
+      getKnownSecrets: (providerId) => this.collectSecretsForRequest(providerId),
       sessionManager: manager,
       refreshContext: () => {
         if (activeSession) {
           activeSession.agent.state.messages = manager.buildSessionProjection().messages;
         }
       },
+      ...(options.isSessionClosed ? { isSessionClosed: options.isSessionClosed } : {}),
+      ...(options.onBeforeCompact ? { onBeforeCompact: options.onBeforeCompact } : {}),
     });
     const resourceLoader = await this.resourceLoader(options, settingsManager, compactionExtension);
     const provider = options.memory ?? "off";

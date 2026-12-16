@@ -41,6 +41,13 @@ import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
 import { CONTEXT_OVERFLOW_ERROR, isTinyLengthOverflow, wouldClampToTinyOutput } from "./context-overflow.ts";
 import {
+  applyCompactionPolicyToSettings,
+  CompactionGuard,
+  createCompactionExtension,
+  modelKeyOf,
+  type CompactionGuardOptions,
+} from "./compaction/index.ts";
+import {
   classifyOAuthFailure,
   collectErrorChainText,
   containsSensitiveFragment,
@@ -87,6 +94,8 @@ export interface PiHostOptions {
   retry?: { maxRetries?: number; baseDelayMs?: number };
   /** 显式开放白名单内的订阅 OAuth 服务商（默认关闭；google-ai-ultra 与 anthropic 永远阻断） */
   allowedSubscriptionOAuth?: ReadonlySet<string>;
+  /** 压缩策略与断路器/超时覆盖（默认按模型上下文窗口自适应）。 */
+  compaction?: CompactionGuardOptions;
 }
 
 export interface OpenSessionOptions {
@@ -123,11 +132,14 @@ export interface OpenSessionOptions {
   };
   /** 工具和模型各自的无响应时限；每次调用时读取当前设置。 */
   stall?: { milliseconds: () => number; onRetry: () => void };
+  /** 本会话的压缩策略与断路器/超时覆盖（与 PiHostOptions.compaction 合并）。 */
+  compaction?: CompactionGuardOptions;
 }
 
 export interface OpenedSession {
   session: AgentSession;
   manager: SessionManager;
+  compactionGuard: CompactionGuard;
 }
 
 /**
@@ -1422,35 +1434,13 @@ export class PiHost {
   }
 
   /**
-   * 同一模型在常规对话触发阈值自动压缩失败后，不再每轮重复白试；换模型或压缩成功后再恢复。
-   */
-  private compactionThresholdGuardExtension(): ExtensionFactory {
-    let failedThresholdModel: string | undefined;
-    const modelKey = (model: Model<any> | undefined) => (model ? `${model.provider}/${model.id}` : "");
-    return (pi) => {
-      pi.on("session_before_compact", async (event, ctx) => {
-        if (event.reason === "threshold" && failedThresholdModel && failedThresholdModel === modelKey(ctx.model)) {
-          return { cancel: true };
-        }
-      });
-      pi.on("session_compact_failed", async (event, ctx) => {
-        if (event.reason === "threshold" && !event.aborted) {
-          failedThresholdModel = modelKey(ctx.model);
-        }
-      });
-      pi.on("session_compact", async () => {
-        failedThresholdModel = undefined;
-      });
-    };
-  }
-
-  /**
    * 会话用的资源：只加载当前记忆提供者的那个捆绑插件。
    * 别的工具装的扩展、技能、提示词、主题一份都不加载（`noExtensions` 只放我们给的路径）。
    */
   private async resourceLoader(
     options: OpenSessionOptions,
     settingsManager: SettingsManager,
+    compactionExtension: ExtensionFactory,
   ): Promise<ResourceLoader> {
     const provider = options.memory ?? "off";
     const adapter = this.memory.get(provider);
@@ -1500,7 +1490,7 @@ export class PiHost {
           });
         }) satisfies ExtensionFactory] : []),
         ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact, this.memory)] : []),
-        this.compactionThresholdGuardExtension(),
+        compactionExtension,
       ],
       extensionsOverride: (result) => this.memory.filterExtensions(result, provider, home),
     });
@@ -1536,8 +1526,22 @@ export class PiHost {
     mkdirSync(dirname(options.file), { recursive: true });
     const model = await this.model(options.model);
     const manager = options.sessionManager ?? SessionManager.open(options.file, dirname(options.file), options.cwd);
+    const compactionOptions: CompactionGuardOptions = {
+      ...(this.options.compaction ?? {}),
+      ...(options.compaction ?? {}),
+    };
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
-    const resourceLoader = await this.resourceLoader(options, settingsManager);
+    applyCompactionPolicyToSettings(settingsManager, compactionOptions);
+    const compactionGuard = new CompactionGuard(compactionOptions);
+    compactionGuard.restoreFromEntries(manager.getEntries(), modelKeyOf(model));
+    let activeSession: AgentSession | undefined;
+    const compactionExtension = createCompactionExtension({
+      guard: compactionGuard,
+      getStreamFn: () => activeSession?.agent.streamFunction,
+      getRetrySettings: () => settingsManager.getRetrySettings(),
+      sessionManager: manager,
+    });
+    const resourceLoader = await this.resourceLoader(options, settingsManager, compactionExtension);
     const provider = options.memory ?? "off";
     const adapter = this.memory.get(provider);
     const extSpec = adapter?.getExtensionSpec?.(this.home);
@@ -1561,6 +1565,7 @@ export class PiHost {
       tools: [...options.tools, ...memoryTools],
       customTools: toolFailureText(customTools),
     });
+    activeSession = session;
     session.subscribe((event) => {
       if (event.type === "agent_start") repeatFailures.clear();
     });
@@ -1605,6 +1610,6 @@ export class PiHost {
     // 但不能随白名单直接声明。搜索后 pi 仍允许按原名激活这些普通工具。
     const deferred = new Set((options.customTools ?? []).filter(tool => tool.exposure === "deferred").map(tool => tool.name));
     if (deferred.size) session.setActiveToolsByName(session.getActiveToolNames().filter(name => !deferred.has(name)));
-    return { session, manager };
+    return { session, manager, compactionGuard };
   }
 }

@@ -91,9 +91,9 @@ import { groupNodeOf, resolveCwd } from "./ownership.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
 import { backgroundSettings } from "../../shared/background.ts";
+import { computeCompactionThreshold, shouldTriggerCompaction, type CompactionGuard } from "./compaction/index.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
-export const IDLE_COMPACTION_TOKEN_THRESHOLD = 150_000;
 const IDLE_COMPACTION_INTERVAL_MS = 10 * 60 * 1000;
 /** 群会话里记录已送达卡片答案事件的自定义条目类型（与单聊 hob.event details.deliveryId 一同作为去重依据）。 */
 const CARD_DELIVERY_TYPE = "hob.card.delivery";
@@ -304,6 +304,8 @@ interface RouterState {
   lastTurnEndedAt?: number;
   /** 闲置整理正在进行时，新消息等它完成再进入模型 */
   compactionPromise?: Promise<void>;
+  /** 本会话的压缩防反复与失败状态机 */
+  compactionGuard?: CompactionGuard;
   /** 最近一次成功整理对应的回合结束时间；真实会话重启后由 compaction 条目判断 */
   compactedTurnAt?: number;
   /** 最近一次失败的闲置整理（同一轮、同一模型不反复重试） */
@@ -472,9 +474,10 @@ function entryUsageTokens(usage: unknown): number {
 
 /**
  * 打开会话前从文件末尾快速判断该会话是否可能满足闲置压缩条件（距最后一条助手消息 >= 6h、
- * 之后没有紧跟着压缩条目、且最后一次有效模型调用的 token 数超过阈值）。
+ * 之后没有紧跟着压缩条目、且最后一次有效模型调用的 token 数超过该模型的统一触发阈值）。
  */
-function needsIdleCompactionFromTail(file: string, now: number): boolean {
+function needsIdleCompactionFromTail(file: string, now: number, thresholdTokens: number): boolean {
+  if (!(thresholdTokens > 0)) return false;
   const stat = statSync(file, { throwIfNoEntry: false });
   if (!stat || stat.size === 0 || now - stat.mtimeMs < IDLE_COMPACTION_IDLE_MS) return false;
   for (const windowBytes of IDLE_TAIL_WINDOWS) {
@@ -511,7 +514,7 @@ function needsIdleCompactionFromTail(file: string, now: number): boolean {
       }
       if (entry.message.stopReason === "aborted" || entry.message.stopReason === "error") continue;
       const tokens = entryUsageTokens(entry.message.usage);
-      if (tokens > 0) return tokens > IDLE_COMPACTION_TOKEN_THRESHOLD;
+      if (tokens > 0) return tokens > thresholdTokens;
     }
     if (start === 0) return false;
   }
@@ -1512,6 +1515,7 @@ export class RouterManager {
       return decision ?? undefined;
     };
     state.session = opened.session;
+    state.compactionGuard = opened.compactionGuard;
     if (!state.knowledgeNames.length) refreshSystemPrompt(opened.session, opened.session.getActiveToolNames().filter((name) => name !== "search_knowledge"));
     state.manager = opened.manager;
     const existingEntries = opened.manager.getEntries();
@@ -1761,10 +1765,15 @@ export class RouterManager {
     if (event.type === "compaction_start" && state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在整理前面的对话…") });
     if (event.type === "compaction_end") {
       if (state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
-      if (!event.aborted && event.errorMessage) {
+      const guardFailure =
+        event.aborted && event.reason !== "manual"
+          ? state.compactionGuard?.consumeFailure(event.reason)
+          : undefined;
+      const rawError = !event.aborted ? event.errorMessage : guardFailure?.message;
+      if (rawError) {
         const providerId = state.session?.model?.provider;
         const knownSecrets = providerId ? this.runtime.providers.collectKnownSecrets(providerId) : undefined;
-        const safeCompactionErr = sanitizeModelErrorMessage(event.errorMessage, { providerId, knownSecrets });
+        const safeCompactionErr = sanitizeModelErrorMessage(rawError, { providerId, knownSecrets });
         if (event.reason !== "manual") console.error(`会话整理失败（${event.reason}）：${state.key} ${safeCompactionErr}`);
         if (event.reason === "overflow") state.overflowCompactionError = safeCompactionErr;
       } else if (!event.aborted) {
@@ -2189,6 +2198,7 @@ export class RouterManager {
     const desktop = state.desktop;
     state.desktop = undefined;
     state.session = undefined;
+    state.compactionGuard = undefined;
     state.manager = undefined;
     state.memoryBoot = undefined;
     state.memoryBoundCwd = undefined;
@@ -2378,6 +2388,20 @@ export class RouterManager {
     return Boolean(persisted && persisted.turnAt === endedAt && (!persisted.model || !model || persisted.model === model));
   }
 
+  /** 按同一套压缩阈值策略计算某个会话当前对话模型的触发门槛（用于空闲扫描）。 */
+  private async idleCompactionThresholdFor(assistantId: string, place?: Place): Promise<number | undefined> {
+    try {
+      const base = this.store.assistant(assistantId);
+      if (!base) return undefined;
+      const assistant = assistantForPlace(this.store, base, place ?? {}, this.runtime.models, this.runtime.settings.settings.models);
+      const pick = conversationPick(this.runtime.settings.settings.models, assistant);
+      const model = await this.runtime.pi.model(pick.ref);
+      return computeCompactionThreshold({ contextWindow: model.contextWindow, maxTokens: model.maxTokens });
+    } catch {
+      return undefined;
+    }
+  }
+
   private canCompactIdle(state: RouterState, now: number): boolean {
     if (!state.session || state.running > 0 || state.session.isStreaming || state.session.isCompacting || state.compactionPromise) return false;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
@@ -2391,8 +2415,14 @@ export class RouterManager {
     ) {
       return false;
     }
-    const tokens = state.session.getContextUsage()?.tokens;
-    return tokens !== null && tokens !== undefined && tokens > IDLE_COMPACTION_TOKEN_THRESHOLD;
+    const usage = state.session.getContextUsage();
+    const tokens = usage?.tokens;
+    if (tokens === null || tokens === undefined) return false;
+    const model = state.session.model;
+    const contextWindow = usage?.contextWindow || model?.contextWindow || 0;
+    if (!(contextWindow > 0)) return false;
+    const maxTokens = model && model.contextWindow === contextWindow ? model.maxTokens : undefined;
+    return shouldTriggerCompaction(tokens, { contextWindow, maxTokens });
   }
 
   private async compactIfIdle(state: RouterState, now = Date.now()): Promise<void> {
@@ -2419,12 +2449,13 @@ export class RouterManager {
           }
         }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const guardFailure = state.compactionGuard?.consumeFailure("manual");
+        const message = guardFailure?.message ?? (error instanceof Error ? error.message : String(error));
         const aborted =
           state.disposed ||
           !state.session ||
           state.session !== session ||
-          /aborted|cancelled/i.test(message);
+          (!guardFailure && /aborted|cancelled/i.test(message));
         if (!aborted && endedAt !== undefined) {
           state.compactionFailed = { turnAt: endedAt, ...(modelRef ? { model: modelRef } : {}), reason: message };
           state.manager?.appendCustomEntry(COMPACTION_FAILED_TYPE, {
@@ -2434,7 +2465,7 @@ export class RouterManager {
             at: new Date().toISOString(),
           });
         }
-        console.error(`闲置会话整理失败：${state.key}`, error);
+        console.error(`闲置会话整理失败：${state.key}`, guardFailure ? new Error(message) : error);
       }
     })();
     state.compactionPromise = run;
@@ -2477,7 +2508,8 @@ export class RouterManager {
       const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
       if (changedAt === undefined || now - changedAt < IDLE_COMPACTION_IDLE_MS || this.idleChecked.get(key) === changedAt) continue;
       if (this.hasIdleWorkFor(assistantId, place)) continue;
-      if (!needsIdleCompactionFromTail(file, now)) {
+      const threshold = await this.idleCompactionThresholdFor(assistantId, place);
+      if (threshold === undefined || !needsIdleCompactionFromTail(file, now, threshold)) {
         this.idleChecked.set(key, changedAt);
         continue;
       }

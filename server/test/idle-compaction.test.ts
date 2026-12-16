@@ -2,10 +2,19 @@ import { readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai";
 import type { Approval, Job } from "../../shared/types.ts";
-import { IDLE_COMPACTION_IDLE_MS, IDLE_COMPACTION_TOKEN_THRESHOLD, RouterManager } from "../src/router.ts";
+import { IDLE_COMPACTION_IDLE_MS, RouterManager } from "../src/router.ts";
+import { computeCompactionThreshold } from "../src/compaction/index.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 
-const context = { tokens: IDLE_COMPACTION_TOKEN_THRESHOLD + 1, contextWindow: 1_000_000, percent: 15 };
+function thresholdFor(hob: ReturnType<typeof makeHob>): number {
+  const model = hob.faux.models[0]!;
+  return computeCompactionThreshold({ contextWindow: model.contextWindow, maxTokens: model.maxTokens });
+}
+
+function overThresholdContext(hob: ReturnType<typeof makeHob>) {
+  const model = hob.faux.models[0]!;
+  return { tokens: thresholdFor(hob) + 1, contextWindow: model.contextWindow, percent: 80 };
+}
 
 async function openIdleConversation(hob: ReturnType<typeof makeHob>, groupId?: string) {
   hob.faux.setResponses([text("旧回复")]);
@@ -17,7 +26,7 @@ async function openIdleConversation(hob: ReturnType<typeof makeHob>, groupId?: s
     await hob.runtime.router.waitIdle("hob");
   }
   const state = await hob.runtime.router.ensure("hob", groupId ? { groupId } : undefined);
-  vi.spyOn(state.session!, "getContextUsage").mockReturnValue(context);
+  vi.spyOn(state.session!, "getContextUsage").mockReturnValue(overThresholdContext(hob));
   return state;
 }
 
@@ -65,7 +74,7 @@ function mockOpenedSessions(hob: ReturnType<typeof makeHob>, compactedFiles: str
   const originalOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
   return vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
     const result = await originalOpen(options);
-    vi.spyOn(result.session, "getContextUsage").mockReturnValue(context);
+    vi.spyOn(result.session, "getContextUsage").mockReturnValue(overThresholdContext(hob));
     vi.spyOn(result.session, "compact").mockImplementation(async () => {
       compactedFiles.push(options.file);
     });
@@ -99,7 +108,10 @@ describe("Router 闲置会话整理", () => {
       await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS / 2);
       expect(compact).not.toHaveBeenCalled();
 
-      vi.spyOn(state.session!, "getContextUsage").mockReturnValue({ ...context, tokens: IDLE_COMPACTION_TOKEN_THRESHOLD });
+      vi.spyOn(state.session!, "getContextUsage").mockReturnValue({
+        ...overThresholdContext(hob),
+        tokens: thresholdFor(hob),
+      });
       await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS);
       expect(compact).not.toHaveBeenCalled();
     } finally {
@@ -228,8 +240,8 @@ describe("Router 闲置会话整理", () => {
       await openIdleConversation(hob, group.id);
       const hobFile = hob.runtime.store.routerFile("hob");
       const groupFile = hob.runtime.store.groupMemberFile(group.id, "hob");
-      ageSession(hobFile, IDLE_COMPACTION_TOKEN_THRESHOLD + 1);
-      ageSession(groupFile, IDLE_COMPACTION_TOKEN_THRESHOLD + 1);
+      ageSession(hobFile, thresholdFor(hob) + 1);
+      ageSession(groupFile, thresholdFor(hob) + 1);
       hob.runtime.router.disposeAll();
       const compacted: string[] = [];
       const open = mockOpenedSessions(hob, compacted);
@@ -256,15 +268,16 @@ describe("Router 闲置会话整理", () => {
       hob.runtime.store.saveAssistant({ ...base, id: "compacted", name: "已压缩", primary: false });
 
       // 1. 过线待压缩的单聊会话
+      const threshold = thresholdFor(hob);
       await openIdleConversation(hob);
       const hobFile = hob.runtime.store.routerFile("hob");
-      ageSession(hobFile, IDLE_COMPACTION_TOKEN_THRESHOLD + 1);
+      ageSession(hobFile, threshold + 1);
 
       // 2. 未过线的会话
       hob.faux.setResponses([text("低用量回复")]);
       await hob.runtime.router.send("low", { text: "你好" });
       await hob.runtime.router.waitIdle("low");
-      ageSession(hob.runtime.store.routerFile("low"), IDLE_COMPACTION_TOKEN_THRESHOLD);
+      ageSession(hob.runtime.store.routerFile("low"), threshold);
 
       // 3. 已压缩过的会话
       hob.faux.setResponses([text("已压缩回复")]);
@@ -272,25 +285,25 @@ describe("Router 闲置会话整理", () => {
       await hob.runtime.router.waitIdle("compacted");
       const compactedState = await hob.runtime.router.ensure("compacted");
       const firstId = compactedState.manager!.getEntries()[0]!.id;
-      compactedState.manager!.appendCompaction("摘要", firstId, 160_000);
-      ageSession(hob.runtime.store.routerFile("compacted"), IDLE_COMPACTION_TOKEN_THRESHOLD + 50_000);
+      compactedState.manager!.appendCompaction("摘要", firstId, threshold + 10_000);
+      ageSession(hob.runtime.store.routerFile("compacted"), threshold + 50_000);
 
       // 4. 已关闭的助手话题（即使文件过线也不打开）；关闭话题会异步向主对话发说明，等空闲后再调主对话时间
       const closedTopic = (await hob.runtime.assistantTopics.create("hob", { title: "旧话题" })).topic;
       hob.faux.setResponses([text("旧话题回复")]);
       await hob.runtime.router.send("hob", { text: "话题消息" }, { topicId: closedTopic.id });
       await hob.runtime.router.waitIdle("hob", 15_000, { topicId: closedTopic.id });
-      ageSession(hob.runtime.store.assistantTopicRouterFile("hob", closedTopic.id), IDLE_COMPACTION_TOKEN_THRESHOLD + 1);
+      ageSession(hob.runtime.store.assistantTopicRouterFile("hob", closedTopic.id), threshold + 1);
       hob.faux.setResponses([text("收到关闭")]);
       hob.runtime.assistantTopics.close("hob", closedTopic.id, "关闭");
       await hob.runtime.router.waitIdle("hob");
-      ageSession(hobFile, IDLE_COMPACTION_TOKEN_THRESHOLD + 1);
+      ageSession(hobFile, threshold + 1);
 
       // 5. 已关闭的群话题（即使文件过线也不打开）
       const group = hob.runtime.groups.create({ name: "群", purpose: "测试", ownerId: "hob", members: ["hob"] });
       const closedGroupTopic = hob.runtime.groups.createTopic(group.id, "旧群话题", "user");
       await openIdleConversation(hob, closedGroupTopic.id);
-      ageSession(hob.runtime.store.groupMemberFile(closedGroupTopic.id, "hob"), IDLE_COMPACTION_TOKEN_THRESHOLD + 1);
+      ageSession(hob.runtime.store.groupMemberFile(closedGroupTopic.id, "hob"), threshold + 1);
       hob.runtime.groups.closeByUser(closedGroupTopic.id, "关闭");
 
       // 重启（新建 RouterManager）后执行检查：只打开需要压缩的 hob 主对话，且压缩写入 compaction 后从内存释放
@@ -299,10 +312,10 @@ describe("Router 闲置会话整理", () => {
       const originalOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
       const openSpy = vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
         const result = await originalOpen(options);
-        vi.spyOn(result.session, "getContextUsage").mockReturnValue(context);
+        vi.spyOn(result.session, "getContextUsage").mockReturnValue(overThresholdContext(hob));
         vi.spyOn(result.session, "compact").mockImplementation(async () => {
           const keepId = result.manager.getEntries()[0]!.id;
-          result.manager.appendCompaction("新摘要", keepId, 160_000);
+          result.manager.appendCompaction("新摘要", keepId, threshold + 10_000);
           return undefined as never;
         });
         return result;
@@ -364,7 +377,7 @@ describe("Router 闲置会话整理", () => {
       expect(seenReasoning.every((r) => r === "high")).toBe(true);
 
       const state = await hob.runtime.router.ensure("hob");
-      vi.spyOn(state.session!, "getContextUsage").mockReturnValue(context);
+      vi.spyOn(state.session!, "getContextUsage").mockReturnValue(overThresholdContext(hob));
       seenReasoning.length = 0;
       hob.faux.setResponses([summarize, summarize]);
       await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS);
@@ -406,7 +419,7 @@ describe("Router 闲置会话整理", () => {
         await hob.runtime.router.waitIdle("hob");
       }
       const state = await hob.runtime.router.ensure("hob");
-      vi.spyOn(state.session!, "getContextUsage").mockReturnValue(context);
+      vi.spyOn(state.session!, "getContextUsage").mockReturnValue(overThresholdContext(hob));
 
       const callsBefore = hob.faux.state.callCount;
       hob.faux.setResponses([() => fauxAssistantMessage("半截摘要", { stopReason: "length" })]);
@@ -482,6 +495,34 @@ describe("Router 闲置会话整理", () => {
     } finally {
       errSpy.mockRestore();
       hob.close();
+    }
+  });
+
+  it("闲置压缩按各模型上下文窗口使用同一套比例阈值，而不是固定 15 万", async () => {
+    const hob64k = makeHob({}, { memory: "off", models: [{ id: "m64k", contextWindow: 64_000, maxTokens: 8_192 }] });
+    const hob1m = makeHob({}, { memory: "off", models: [{ id: "m1m", contextWindow: 1_000_000, maxTokens: 65_536 }] });
+    try {
+      // 64K 模型的阈值是 47_436：50_000 token 就应当触发闲置压缩
+      const state64 = await openIdleConversation(hob64k);
+      vi.spyOn(state64.session!, "getContextUsage").mockReturnValue({ tokens: 50_000, contextWindow: 64_000, percent: 78 });
+      const compact64 = vi.spyOn(state64.session!, "compact").mockResolvedValue(undefined as never);
+      await hob64k.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS);
+      expect(compact64).toHaveBeenCalledTimes(1);
+
+      // 1M 模型的阈值是 467_232：160_000 token 远未过线，不触发闲置压缩
+      const state1m = await openIdleConversation(hob1m);
+      vi.spyOn(state1m.session!, "getContextUsage").mockReturnValue({ tokens: 160_000, contextWindow: 1_000_000, percent: 16 });
+      const compact1m = vi.spyOn(state1m.session!, "compact").mockResolvedValue(undefined as never);
+      await hob1m.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS);
+      expect(compact1m).not.toHaveBeenCalled();
+
+      // 超过 467_232 后才触发
+      vi.spyOn(state1m.session!, "getContextUsage").mockReturnValue({ tokens: 468_000, contextWindow: 1_000_000, percent: 47 });
+      await hob1m.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS);
+      expect(compact1m).toHaveBeenCalledTimes(1);
+    } finally {
+      hob64k.close();
+      hob1m.close();
     }
   });
 });

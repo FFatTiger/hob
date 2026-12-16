@@ -330,6 +330,17 @@ export function findTailCutPoint(
     if (advanced !== undefined) cutIndex = advanced;
   }
 
+  // 优先对齐到完整回合起点（避免把「user -> assistant」拦腰拆成两次摘要调用并在尾部留下孤立 assistant 回复）；
+  // 若后面已无新回合起点（如单回合多工具调用的 Worker 任务），则保持工具组边界做拆回合摘要。
+  if (!isProjectedTurnStart(entries[cutIndex]!)) {
+    const nextTurnStart = validCutPoints.find(
+      (candidate) => candidate > cutIndex && isProjectedTurnStart(entries[candidate]!),
+    );
+    if (nextTurnStart !== undefined) {
+      cutIndex = nextTurnStart;
+    }
+  }
+
   // A13：未读的工具轮必须整个留在保留区，不进摘要。
   const pendingStart = findPendingToolRoundStart(entries, startIndex, endIndex);
   if (pendingStart !== undefined) {
@@ -361,6 +372,8 @@ export function findTailCutPoint(
     }
   }
 
+  const firstVisibleCutIndex = cutIndex;
+
   // 向前吸附紧邻的不可见元数据条目（与 pi 行为一致）。
   while (cutIndex > startIndex) {
     const prev = entries[cutIndex - 1]!;
@@ -370,8 +383,8 @@ export function findTailCutPoint(
 
   if (cutIndex <= startIndex) return undefined;
 
-  const startsTurn = isProjectedTurnStart(entries[cutIndex]!);
-  const turnStartIndex = startsTurn ? -1 : findProjectedTurnStartIndex(entries, cutIndex, startIndex);
+  const startsTurn = isProjectedTurnStart(entries[firstVisibleCutIndex]!);
+  const turnStartIndex = startsTurn ? -1 : findProjectedTurnStartIndex(entries, firstVisibleCutIndex, startIndex);
   return {
     firstKeptEntryIndex: cutIndex,
     turnStartIndex,

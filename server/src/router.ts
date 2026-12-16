@@ -3173,8 +3173,12 @@ export class RouterManager {
     }
     state.turnOnOutcome?.(outcome);
     void this.runtime.jobs.finishUnansweredQuestions(state.assistantId, state.place).catch((error) => console.error("收尾任务提问失败：", error));
-    if (!state.place.groupId && !error && !busy && !state.stalled && !silent && state.turnLastText && !this.hasIdleWork(state)) {
-      void this.generateSuggestionsFor(state.assistantId, state.place);
+    if (!state.place.groupId) {
+      if (state.turnUserInitiated && !error && !busy && !state.stalled && !silent && state.turnLastText && !this.hasIdleWork(state)) {
+        void this.generateSuggestionsFor(state.assistantId, state.place);
+      } else if (!silent && bodyText) {
+        this.clearSuggestions(state.assistantId, state.place);
+      }
     }
     this.flushMemoryTurn(state, error);
     state.turnDispatched = false;

@@ -107,6 +107,38 @@ export function fmtClockElapsed(ms: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+const LONG_THINK_MS = 20_000;
+const VERY_LONG_THINK_MS = 60_000;
+
+function isGenericThinkingActivity(act: RouterActivity | null | undefined): boolean {
+  const label = act?.label?.trim();
+  if (!label) return true;
+  if (act?.state === "tool") return false;
+  return label === t("正在思考…", {}, "zh-CN") || label === t("正在思考…", {}, "en") || label === t("正在思考…");
+}
+
+/** 进行中状态行文案：通用「正在思考…」随已耗时在 20 秒 / 1 分钟换说法；具体活动或思考摘要保持原样。 */
+export function activityRowLabel(
+  act: RouterActivity | null | undefined,
+  elapsedMs: number | null,
+  speakerName?: string,
+): string {
+  const label = act?.label?.trim();
+  if (!isGenericThinkingActivity(act) && label) {
+    return speakerName ? t("{name}：{label}", { name: speakerName, label }) : label;
+  }
+  const long = elapsedMs !== null && elapsedMs >= LONG_THINK_MS;
+  const veryLong = elapsedMs !== null && elapsedMs >= VERY_LONG_THINK_MS;
+  if (speakerName) {
+    if (veryLong) return t("{name} 想得比较久…", { name: speakerName });
+    if (long) return t("{name} 还在想…", { name: speakerName });
+    return t("{name} 正在思考…", { name: speakerName });
+  }
+  if (veryLong) return t("想得比较久…");
+  if (long) return t("还在想…");
+  return t("正在思考…");
+}
+
 /** 忙、但字还没出来时显示当前活动与实时耗时，点击打开本轮执行过程。 */
 function Thinking({ leaving, gap, a, activity, topicId }: { leaving: boolean; gap: boolean; a: AssistantSummary; activity?: RouterActivity | null; topicId?: string }) {
   const act = activity === undefined ? a.activity : activity;
@@ -120,7 +152,9 @@ function Thinking({ leaving, gap, a, activity, topicId }: { leaving: boolean; ga
     return () => window.clearInterval(timer);
   }, [hasStartedAt, startedMs, leaving]);
 
-  const elapsed = hasStartedAt ? fmtClockElapsed(Math.max(0, now - startedMs)) : null;
+  const elapsedMs = hasStartedAt ? Math.max(0, now - startedMs) : null;
+  const elapsed = elapsedMs !== null ? fmtClockElapsed(elapsedMs) : null;
+  const text = activityRowLabel(act, elapsedMs);
 
   return (
     <>
@@ -136,7 +170,7 @@ function Thinking({ leaving, gap, a, activity, topicId }: { leaving: boolean; ga
         >
           <Avatar assistantId={a.id} sprite={a.sprite} size={46} free motion={act?.state === "tool" ? "work" : "think"} />
           <span className="activity-text">
-            <span className="activity-shimmer">{act?.label ?? t("正在思考…")}</span>
+            <span className="activity-shimmer">{text}</span>
             {elapsed ? (
               <>
                 <span className="activity-elapsed" aria-hidden="true">·</span>
@@ -594,12 +628,10 @@ function GroupThinking({ g }: { g: GroupSummary }) {
         const m = assistants.find((a) => a.id === id);
         if (!m) return null;
         const act = groupActivity?.[id];
-        const label = act?.label?.trim();
         const startedMs = act?.startedAt ? Date.parse(act.startedAt) : Number.NaN;
-        const elapsed = Number.isFinite(startedMs) ? fmtClockElapsed(Math.max(0, now - startedMs)) : null;
-        const text = label && label !== t("正在思考…", {}, "zh-CN") && label !== t("正在思考…")
-          ? t("{name}：{label}", { name: m.name, label })
-          : t("{name} 正在思考…", { name: sendName(m.name) });
+        const elapsedMs = Number.isFinite(startedMs) ? Math.max(0, now - startedMs) : null;
+        const elapsed = elapsedMs !== null ? fmtClockElapsed(elapsedMs) : null;
+        const text = activityRowLabel(act, elapsedMs, m.name);
         return (
           <div className="hov think" key={id}>
             <button

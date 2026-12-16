@@ -231,7 +231,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 466：Mermaid 图示卡片与查看器演示（浅色、深色）
   | "mermaid" | "mermaid-dark"
   // 468：每轮执行过程入口效果图（进行中正常、进行中无新动作、跑完对比，浅色/深色）
-  | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark";
+  | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark" | "turn-think";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -453,6 +453,7 @@ export const SCENE_UI: Record<
   "turn-stuck-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "turn-done": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "turn-done-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "turn-think": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
 /** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
@@ -2219,6 +2220,34 @@ cp now.txt "$seen"`,
         { id: "sr-5", kind: "tool", at: secsAgo(34), name: "read", title: "读 `configs/ep15.toml`", args: { path: "configs/ep15.toml" }, output: "episode = 15\ntarget_lufs = -16.0\nintro_pad_ms = 3000", durationMs: 80 },
         { id: "sr-6", kind: "tool", at: lastStep, name: "bash", title: "跑 `ffmpeg -i ep15_raw.wav -af loudnorm=I=-16:print_format=json -f null -`", args: { command: "ffmpeg -i raw/ep15/ep15_raw.wav -af loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json -f null -" }, running: true },
       ],
+    };
+  }
+
+  if (scene === "turn-think") {
+    const srv = assistants.find((a) => a.id === "server")!;
+    const started = secsAgo(28);
+    srv.busy = true;
+    srv.activity = {
+      state: "thinking",
+      label: L("正在思考…", "Thinking…"),
+      startedAt: started,
+      step: 1,
+      lastStepAt: started,
+    };
+    items.server.push({
+      kind: "user",
+      id: "i-s-think-u",
+      at: started,
+      text: "帮我对比一下这两份音频响度配置，看看哪种更适合户外采访那一期。",
+    });
+    turns["server::current"] = {
+      assistantId: "server",
+      running: true,
+      startedAt: started,
+      toolCount: 0,
+      lastStepAt: started,
+      cwd: "/srv/podcast-studio",
+      steps: [],
     };
   }
 

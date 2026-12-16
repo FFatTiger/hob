@@ -254,4 +254,40 @@ describe("GroupThinking 群成员实时活动", () => {
     expect(html).toContain("Hob is thinking…");
     expect(html).toContain("Ops: Reading: downloads");
   });
+
+  it("群聊通用思考 20 秒后换「某某 还在想…」，1 分钟后换「某某 想得比较久…」，具体活动不换", () => {
+    state.groups[0]!.busy = ["hob", "server"];
+    // Hob 28s 通用思考 -> 还在想…；server 79s 通用思考 -> 想得比较久…
+    state.groupActivity["g-home"] = {
+      hob: { state: "thinking", label: "正在思考…", startedAt: "2026-11-27T09:00:51.000Z" },
+      server: { state: "thinking", label: "", startedAt: "2026-11-27T09:00:00.000Z" },
+    };
+    let html = renderToStaticMarkup(<Chat />);
+    expect(html).toContain("Hob 还在想…");
+    expect(html).toContain("0:28");
+    expect(html).toContain("服务器 想得比较久…");
+    expect(html).toContain("1:19");
+
+    // 具体活动超过 1 分钟也不换
+    state.groupActivity["g-home"] = {
+      hob: { state: "thinking", label: "正在核对备份清单", startedAt: "2026-11-27T09:00:00.000Z" },
+      server: { state: "tool", label: "浏览器 · 点击", startedAt: "2026-11-27T09:00:00.000Z" },
+    };
+    html = renderToStaticMarkup(<Chat />);
+    expect(html).toContain("Hob：正在核对备份清单");
+    expect(html).toContain("服务器：浏览器 · 点击");
+    expect(html).not.toContain("还在想…");
+    expect(html).not.toContain("想得比较久…");
+
+    // 英文界面
+    setLocale("en");
+    state.assistants[1]!.name = "Ops";
+    state.groupActivity["g-home"] = {
+      hob: { state: "thinking", label: "Thinking…", startedAt: "2026-11-27T09:00:51.000Z" },
+      server: { state: "thinking", label: "Thinking…", startedAt: "2026-11-27T09:00:00.000Z" },
+    };
+    html = renderToStaticMarkup(<Chat />);
+    expect(html).toContain("Hob is still thinking…");
+    expect(html).toContain("Ops has been thinking for a while…");
+  });
 });

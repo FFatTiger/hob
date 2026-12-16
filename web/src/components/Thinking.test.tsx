@@ -129,7 +129,7 @@ vi.mock("react-dom", async (importOriginal) => ({
   createPortal: (node: unknown) => node,
 }));
 
-import { Chat, fmtClockElapsed } from "./Chat.tsx";
+import { Chat, activityRowLabel, fmtClockElapsed } from "./Chat.tsx";
 
 const at = "2026-11-27T09:00:00Z";
 
@@ -210,5 +210,46 @@ describe("Thinking 单聊进行中状态行", () => {
     html = renderToStaticMarkup(<Chat />);
     expect(html).toContain("Thinking…");
     expect(html).not.toContain("activity-elapsed");
+  });
+
+  it("通用「正在思考…」在 20 秒和 1 分钟后换说法，具体活动或思考摘要不换", () => {
+    // 19 秒：仍是「正在思考…」
+    state.assistants[0]!.activity = {
+      state: "thinking",
+      label: "正在思考…",
+      startedAt: "2026-11-27T09:01:00.000Z",
+    };
+    let html = renderToStaticMarkup(<Chat />);
+    expect(html).toContain("正在思考…");
+    expect(html).toContain("0:19");
+
+    // 25 秒：换成「还在想…」
+    state.assistants[0]!.activity = {
+      state: "thinking",
+      label: "正在思考…",
+      startedAt: "2026-11-27T09:00:54.000Z",
+    };
+    html = renderToStaticMarkup(<Chat />);
+    expect(html).toContain("还在想…");
+    expect(html).not.toContain("正在思考…");
+    expect(html).toContain("0:25");
+
+    // 79 秒：换成「想得比较久…」
+    state.assistants[0]!.activity = {
+      state: "thinking",
+      label: "正在思考…",
+      startedAt: "2026-11-27T09:00:00.000Z",
+    };
+    html = renderToStaticMarkup(<Chat />);
+    expect(html).toContain("想得比较久…");
+    expect(html).toContain("1:19");
+
+    // 英文文案同样按 20s / 60s 切换
+    setLocale("en");
+    expect(activityRowLabel({ state: "thinking", label: "Thinking…" }, 15_000)).toBe("Thinking…");
+    expect(activityRowLabel({ state: "thinking", label: "Thinking…" }, 20_000)).toBe("Still thinking…");
+    expect(activityRowLabel({ state: "thinking", label: "正在思考…" }, 60_000)).toBe("Thinking for a while…");
+    expect(activityRowLabel({ state: "thinking", label: "Checking logs" }, 75_000)).toBe("Checking logs");
+    expect(activityRowLabel({ state: "tool", label: "Reading: downloads" }, 75_000)).toBe("Reading: downloads");
   });
 });

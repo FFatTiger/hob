@@ -1,29 +1,12 @@
 import { t } from "../../../shared/i18n.ts";
-import { briefModelError } from "../text.ts";
+import { briefCompactionError } from "../text.ts";
 import type { CompactionFailureInfo, CompactionReason } from "./guard.ts";
+
+export { briefCompactionError };
 
 /** 状态行显示的整理中提示（不写入对话时间线，A51）。 */
 export function compactionStartActivityLabel(): string {
   return t("正在整理对话…");
-}
-
-/** 把压缩内部失败原因翻成用户能看懂的简短中文/英文说明。 */
-export function briefCompactionError(raw: string | undefined): string {
-  const text = (raw ?? "").trim();
-  if (!text) return t("未知原因");
-  if (/nothing compressible/i.test(text)) {
-    return t("当前内容无法再压缩");
-  }
-  if (/auto-compaction paused|circuit_breaker/i.test(text)) {
-    return t("自动整理已暂停");
-  }
-  if (/timed out|total timeout/i.test(text)) {
-    return t("整理超时");
-  }
-  if (/not smaller|shrink context|anti_growth/i.test(text)) {
-    return t("整理后未能缩减内容");
-  }
-  return briefModelError(text);
 }
 
 export type CompactionNoticeInput =

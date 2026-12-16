@@ -428,10 +428,29 @@ export function modelCallFailureText(raw: string | undefined, modelName?: string
   return forReply ? t("未能回复：{detail}。可重新发送。", { detail }) : detail;
 }
 
-/** 上下文已满且自动整理对话也失败时的用户提示：告知原因并给出可行的恢复办法，不误导重发。 */
+/** 把压缩内部失败原因翻成用户能看懂的简短中文/英文说明。 */
+export function briefCompactionError(raw: string | undefined): string {
+  const text = (raw ?? "").trim();
+  if (!text) return t("未知原因");
+  if (/nothing compressible/i.test(text)) {
+    return t("当前内容无法再压缩");
+  }
+  if (/auto-compaction paused|circuit_breaker/i.test(text)) {
+    return t("自动整理已暂停");
+  }
+  if (/timed out|total timeout/i.test(text)) {
+    return t("整理超时");
+  }
+  if (/not smaller|shrink context|anti_growth/i.test(text)) {
+    return t("整理后未能缩减内容");
+  }
+  return briefModelError(text);
+}
+
+/** 上下文已满且连兜底整理也无法完成时的用户提示：告知原因并给出可行的恢复办法，不误导重发。 */
 export function overflowCompactionFailureText(raw: string | undefined): string {
-  return t("未能回复：对话已达到模型上下文上限，自动整理对话也未能完成（{error}）。请更换上下文更大的模型，或创建新话题继续。", {
-    error: briefModelError(raw),
+  return t("未能回复：对话已达到模型上下文上限，且无法继续整理或生成简版摘要（{error}）。请更换上下文更大的模型，或创建新话题继续。", {
+    error: briefCompactionError(raw),
   });
 }
 

@@ -92,7 +92,8 @@ describe("上下文窗口溢出保护", () => {
       expect(lastNote?.kind).toBe("note");
       if (lastNote?.kind === "note") {
         expect(lastNote.text).toContain("对话已达到模型上下文上限");
-        expect(lastNote.text).toContain("自动整理对话也未能完成");
+        expect(lastNote.text).toContain("无法继续整理或生成简版摘要");
+        expect(lastNote.text).toContain("当前内容无法再压缩");
         expect(lastNote.text).toContain("更换上下文更大的模型");
       }
     } finally {
@@ -154,7 +155,7 @@ describe("溢出与空截断回复的用户提示", () => {
       const last = notes(hob.runtime.router.items("hob").items).at(-1);
       expect(last).toMatchObject({ kind: "note", icon: "info" });
       if (last?.kind === "note") {
-        expect(last.text).toContain("自动整理对话也未能完成");
+        expect(last.text).toContain("无法继续整理或生成简版摘要");
         expect(last.text).toContain("更换上下文更大的模型");
       }
     } finally {
@@ -212,7 +213,7 @@ describe("溢出与空截断回复的用户提示", () => {
       expect(last?.kind).toBe("note");
       if (last?.kind === "note") {
         expect(last.text).not.toContain("输出被截断");
-        expect(last.text).toContain("自动整理对话也未能完成");
+        expect(last.text).toContain("无法继续整理或生成简版摘要");
       }
     } finally {
       hob.close();

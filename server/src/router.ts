@@ -1738,7 +1738,7 @@ export class RouterManager {
       const failed = Boolean(state.turnError || state.turnTruncated || (state.overflowCompactionError && !state.turnLastText));
       if (state.turnError) state.turnFailure = state.turnError;
       else if (state.turnTruncated) state.turnFailure = t("模型输出被截断，回复内容为空或过短。");
-      else if (state.overflowCompactionError && !state.turnLastText) state.turnFailure = t("对话已达到模型上下文上限，自动整理对话也未能完成。");
+      else if (state.overflowCompactionError && !state.turnLastText) state.turnFailure = t("对话已达到模型上下文上限，且无法继续整理或生成简版摘要。");
       void this.reportTurnFailure(state).catch((error) => console.error("写失败说明失败：", error));
       if (!failed) releaseIdleTodos(this.runtime, assistantId, state.place);
     }

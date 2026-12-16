@@ -19,6 +19,8 @@ import {
   buildSummarySystemPrompt,
   buildSummaryUserInstruction,
   buildTypedSummaryMessages,
+  COMPACTION_HANDOFF_PREFIX,
+  COMPACTION_HANDOFF_SUFFIX,
   computeSummaryBudget,
   computeSummaryInputMaxChars,
   FALLBACK_SUMMARY_BANNER,
@@ -32,9 +34,11 @@ import {
   RELEVANT_FILES_HEADING,
   sampleSummaryRecords,
   serializeMessageToSummaryRecord,
+  stripCompactionHandoff,
   stripDeterministicSummarySections,
   SUMMARY_INPUT_MAX_CHARS,
   VERBATIM_USER_HEADING,
+  wrapCompactionHandoff,
   type CompactionPreparation,
   type SummaryInputRecord,
 } from "../src/compaction/index.ts";
@@ -283,6 +287,8 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
       replacedEstimatedTokens: 10_000,
     });
 
+    expect(assembledReplied.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+    expect(assembledReplied.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
     expect(assembledReplied).toContain(`${HISTORICAL_TASK_HEADING}\n${NO_ACTIVE_TASK_TEXT}`);
     expect(assembledReplied).not.toContain("模型自己乱写的任务");
     expect(assembledReplied).not.toContain("sk-output-secret-999999");
@@ -298,13 +304,19 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     expect(idxNew).toBeGreaterThan(-1);
     expect(idxOld).toBeGreaterThan(idxNew);
 
-    // 2. 迭代前剥离确定性段，只留下模型精炼正文
+    // 2. 迭代前剥离放回说明与确定性段，只留下模型精炼正文；再次包裹不重复叠加
     const stripped = stripDeterministicSummarySections(assembledReplied);
+    expect(stripped).not.toContain(COMPACTION_HANDOFF_PREFIX);
+    expect(stripped).not.toContain(COMPACTION_HANDOFF_SUFFIX);
     expect(stripped).not.toContain(HISTORICAL_TASK_HEADING);
     expect(stripped).not.toContain(RELEVANT_FILES_HEADING);
     expect(stripped).not.toContain(VERBATIM_USER_HEADING);
     expect(stripped).toContain("## 目标与当前状态");
     expect(stripped).toContain("## 已完成动作");
+
+    const rewrapped = wrapCompactionHandoff(assembledReplied);
+    expect(rewrapped.split("[较早对话摘要 · 仅供参考]").length - 1).toBe(1);
+    expect(stripCompactionHandoff(rewrapped)).not.toContain("[较早对话摘要 · 仅供参考]");
 
     // 3. 存在未回复的用户交代且有报错 -> 历史任务快照写入该交代 + 原始报错摘录出现
     const assembledPending = assembleHobSummary({
@@ -477,10 +489,12 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         await opened.session.prompt(`问题 ${i}：` + "问".repeat(4_000));
       }
 
-      // 1) 整理模型正常成功
+      // 1) 整理模型正常成功，且摘要以放回说明开头、边界分隔结尾
       faux.setResponses([() => fauxAssistantMessage("## 目标与当前状态\n由整理模型完成摘要")]);
       const first = await opened.session.compact();
       expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k"]);
+      expect(first.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(first.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
       expect((first.details as any)?.hobCompaction).toMatchObject({
         mode: "model",
         summaryModel: "hob-faux/upkeep-32k",

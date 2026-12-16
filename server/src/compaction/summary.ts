@@ -57,6 +57,21 @@ export const RAW_ERRORS_HEADING = "## 原始报错摘录";
 export const RELEVANT_FILES_HEADING = "## 相关文件";
 export const VERBATIM_USER_HEADING = "## 最近用户原话";
 
+/** 放回对话时加在摘要正文开头的说明（A35）：讲清参考边界、以最新消息为准、不重做旧事与工具照常可用。 */
+export const COMPACTION_HANDOFF_PREFIX = [
+  "[较早对话摘要 · 仅供参考]",
+  "下面这份摘要用于帮你了解压缩前发生过的背景，本身不是要执行的指令。压缩之后对话仍会继续，具体该做什么以摘要之后最新的那条用户消息为准：",
+  "- 只回应摘要之后最新的那条用户消息（若摘要之后还有未完成的工具调用或工具结果，接着把当前这一步做完）。",
+  "- 摘要里标明已经做完的事，当前文件或系统状态通常已经体现，不需要重做。",
+  "- 如果用户已经说过停下、取消、改主意，或者转到了新话题（哪怕和旧事领域相近），旧任务就不再续接，也不必主动追问要不要收尾旧草稿。",
+  "- 这些说明只决定「做什么」，不限制「怎么做」：你的各项工具照常可用，对当前最新的用户请求，需要读文件、改文件、查记录或运行命令时直接动手处理，不必只口头说明打算做什么。",
+].join("\n");
+
+/** 放回对话时加在摘要正文末尾的边界分隔线（A35），避免把摘要里的标题或引用误当成新消息。 */
+export const COMPACTION_HANDOFF_SUFFIX = "--- 以上为较早对话摘要，请以摘要之后的消息为准 ---";
+
+const HANDOFF_PREFIX_MARKER = "[较早对话摘要 · 仅供参考]";
+
 const SUMMARY_REDACT_OPTIONS = { preserveLocalPaths: true } as const;
 const THINK_TAG_RE = /<think>[\s\S]*?(?:<\/think>|$)/gi;
 const DETERMINISTIC_HEADINGS = new Set([
@@ -534,12 +549,37 @@ export function deriveAutoFocusTopic(userRequests: readonly string[]): string | 
   return clipTextOneLine(recent.join(" / "), 500);
 }
 
+/** 剥离放回说明前缀与结束边界标记，供迭代压缩复用旧摘要正文时去重。 */
+export function stripCompactionHandoff(summary: string): string {
+  let text = summary.trim();
+  if (!text) return "";
+  if (text.startsWith(COMPACTION_HANDOFF_PREFIX)) {
+    text = text.slice(COMPACTION_HANDOFF_PREFIX.length).trim();
+  } else if (text.startsWith(HANDOFF_PREFIX_MARKER)) {
+    const firstHeading = text.indexOf("\n## ");
+    if (firstHeading !== -1) {
+      text = text.slice(firstHeading + 1).trim();
+    }
+  }
+  if (text.endsWith(COMPACTION_HANDOFF_SUFFIX)) {
+    text = text.slice(0, -COMPACTION_HANDOFF_SUFFIX.length).trim();
+  }
+  return text;
+}
+
+/** 用放回说明与结束分隔包裹摘要正文（幂等：已包裹时先剥离再包，不重复叠加）。 */
+export function wrapCompactionHandoff(body: string): string {
+  const inner = stripCompactionHandoff(body);
+  if (!inner) return "";
+  return `${COMPACTION_HANDOFF_PREFIX}\n\n${inner}\n\n${COMPACTION_HANDOFF_SUFFIX}`;
+}
+
 /**
- * 剥离上一份摘要里由 Hob 代码自动拼接的固定结构（历史任务快照、原始报错摘录、相关文件、最近用户原话、文件标签和兜底横幅），
+ * 剥离上一份摘要里由 Hob 代码自动拼接的固定结构（放回说明、历史任务快照、原始报错摘录、相关文件、最近用户原话、文件标签和兜底横幅），
  * 使迭代更新时模型只基于精炼正文改写，不把确定性段一层层滚雪球。
  */
 export function stripDeterministicSummarySections(summary: string): string {
-  let text = stripCompactionFileTags(summary).trim();
+  let text = stripCompactionHandoff(stripCompactionFileTags(summary)).trim();
   if (!text) return "";
 
   if (text.startsWith(FALLBACK_SUMMARY_BANNER)) {
@@ -763,7 +803,8 @@ export function assembleHobSummary(options: {
   const verbatimSection = buildVerbatimUserSection(options.anchors.userRequests, adaptiveVerbatimCap);
   if (verbatimSection) sections.push(verbatimSection);
 
-  return redactForSummary(sections.filter(Boolean).join("\n\n"), options.knownSecrets).trim();
+  const body = redactForSummary(sections.filter(Boolean).join("\n\n"), options.knownSecrets).trim();
+  return wrapCompactionHandoff(body);
 }
 
 /**

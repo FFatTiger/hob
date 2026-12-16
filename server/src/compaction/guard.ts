@@ -32,7 +32,9 @@ import { ContextPruneController, planContextPrune } from "./prune.ts";
 import {
   buildFallbackCompactionResult,
   classifyCompactOutcome,
+  COMPACTION_HANDOFF_OVERHEAD_CHARS,
   tagModelCompactionResult,
+  wrapCompactionHandoff,
   type CompactionDirectAbortReason,
 } from "./fallback.ts";
 import {
@@ -1030,6 +1032,53 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         }
       }
 
+      // 先解析整理模型，再扣减总预算（resolveSummaryModel 的耗时同样计入总时限，不超出 totalTimeoutMs）
+      let summaryModel = model;
+      if (resolveSummaryModel) {
+        const remainingForResolve = guard.totalTimeoutMs - (Date.now() - attemptStartedAt);
+        if (remainingForResolve > 0) {
+          let resolveTimer: ReturnType<typeof setTimeout> | undefined;
+          let resolveAbortHandler: (() => void) | undefined;
+          try {
+            const picked = await Promise.race<Model<any> | undefined>([
+              Promise.resolve()
+                .then(() => resolveSummaryModel(model))
+                .catch(() => undefined),
+              new Promise<undefined>((resolve) => {
+                resolveTimer = setTimeout(() => resolve(undefined), remainingForResolve);
+                resolveTimer.unref?.();
+              }),
+              new Promise<undefined>((resolve) => {
+                if (event.signal.aborted) {
+                  resolve(undefined);
+                  return;
+                }
+                resolveAbortHandler = () => resolve(undefined);
+                event.signal.addEventListener("abort", resolveAbortHandler, { once: true });
+              }),
+            ]);
+            if (picked) summaryModel = picked;
+          } catch {
+            summaryModel = model;
+          } finally {
+            if (resolveTimer) clearTimeout(resolveTimer);
+            if (resolveAbortHandler) event.signal.removeEventListener("abort", resolveAbortHandler);
+          }
+        }
+        if (isSessionClosed?.() || event.signal.aborted) {
+          writeRecord({
+            model: key || undefined,
+            tokensBefore: hobPrep.preparation.tokensBefore,
+            replacedTokens: hobPrep.replacedEstimatedTokens,
+            summaryKind: "none",
+            outcome: "aborted",
+            failureKind: isSessionClosed?.() ? "session_closed" : "user_aborted",
+            effective: "not_applicable",
+          });
+          return { cancel: true };
+        }
+      }
+
       const remainingTotalTimeoutMs = guard.totalTimeoutMs - (Date.now() - attemptStartedAt);
       if (remainingTotalTimeoutMs <= 0) {
         guard.recordFailure(
@@ -1049,16 +1098,6 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           effective: "not_applicable",
         });
         return { cancel: true };
-      }
-
-      let summaryModel = model;
-      if (resolveSummaryModel) {
-        try {
-          const picked = await resolveSummaryModel(model);
-          if (picked) summaryModel = picked;
-        } catch {
-          summaryModel = model;
-        }
       }
 
       const secretSet = new Set<string>(knownSecrets ?? []);
@@ -1150,9 +1189,11 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           reason: decision.reason,
           errorMessage: decision.message,
           replacedEstimatedTokens: hobPrep.replacedEstimatedTokens,
+          reservedChars: COMPACTION_HANDOFF_OVERHEAD_CHARS,
           ...(allKnownSecrets ? { knownSecrets: allKnownSecrets } : {}),
         });
-        if (!fallback || guard.isAntiGrowthViolation(fallback.summary, hobPrep.replacedEstimatedTokens)) {
+        const wrappedFallback = fallback ? wrapCompactionHandoff(fallback.summary) : "";
+        if (!fallback || !wrappedFallback || guard.isAntiGrowthViolation(wrappedFallback, hobPrep.replacedEstimatedTokens)) {
           guard.recordFailure(
             event.reason,
             key,
@@ -1171,11 +1212,12 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           });
           return { cancel: true };
         }
-        finalResult = fallback;
+        finalResult = { ...fallback, summary: wrappedFallback };
         summaryKind = "fallback";
         fallbackReason = decision.reason;
       } else {
-        if (guard.isAntiGrowthViolation(decision.result.summary, hobPrep.replacedEstimatedTokens)) {
+        const wrappedModelSummary = wrapCompactionHandoff(decision.result.summary);
+        if (!wrappedModelSummary || guard.isAntiGrowthViolation(wrappedModelSummary, hobPrep.replacedEstimatedTokens)) {
           guard.recordIneffective(key, sessionManager);
           guard.setPendingFailure(
             event.reason,
@@ -1186,7 +1228,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             model: usedModelKey || undefined,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
-            summaryTokens: estimateSummaryTokens(decision.result.summary),
+            summaryTokens: estimateSummaryTokens(wrappedModelSummary || decision.result.summary),
             summaryKind: "model",
             outcome: "failed",
             failureKind: "anti_growth",
@@ -1194,10 +1236,13 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           });
           return { cancel: true };
         }
-        finalResult = tagModelCompactionResult(decision.result, {
-          ...(usedModelKey ? { summaryModel: usedModelKey } : {}),
-          ...(fallbackFromUpkeep ? { fallbackFromUpkeep: true } : {}),
-        });
+        finalResult = tagModelCompactionResult(
+          { ...decision.result, summary: wrappedModelSummary },
+          {
+            ...(usedModelKey ? { summaryModel: usedModelKey } : {}),
+            ...(fallbackFromUpkeep ? { fallbackFromUpkeep: true } : {}),
+          },
+        );
         summaryKind = "model";
       }
 

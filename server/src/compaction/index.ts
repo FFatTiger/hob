@@ -121,7 +121,7 @@ export {
   computeSummaryInputMaxChars,
   deriveAutoFocusTopic,
   elideMiddle,
-  formatLocalDate,
+  formatRecordTimestamp,
   generateHobCompactionResult,
   HISTORICAL_TASK_HEADING,
   MAX_SUMMARY_BUDGET_TOKENS,

@@ -13,12 +13,23 @@ import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { CompactionResult } from "@earendil-works/pi-coding-agent";
 import { redactSensitiveText } from "../text.ts";
 import {
+  COMPACTION_HANDOFF_OVERHEAD_CHARS,
+  COMPACTION_HANDOFF_PREFIX,
+  COMPACTION_HANDOFF_SUFFIX,
   detectInvalidModelSummary,
   extractCompactionAnchors,
   FALLBACK_SUMMARY_BANNER,
   stripCompactionFileTags,
+  stripCompactionHandoff,
+  wrapCompactionHandoff,
   type ExtractedCompactionAnchors,
 } from "./fallback.ts";
+export {
+  COMPACTION_HANDOFF_PREFIX,
+  COMPACTION_HANDOFF_SUFFIX,
+  stripCompactionHandoff,
+  wrapCompactionHandoff,
+};
 import { computeEffectiveInputWindow, type CompactionModelLimits } from "./policy.ts";
 import { isAlreadyPrunedText } from "./prune-summary.ts";
 import { estimateSummaryTokens, type CompactionPreparation } from "./tail.ts";
@@ -57,22 +68,9 @@ export const RAW_ERRORS_HEADING = "## 原始报错摘录";
 export const RELEVANT_FILES_HEADING = "## 相关文件";
 export const VERBATIM_USER_HEADING = "## 最近用户原话";
 
-/** 放回对话时加在摘要正文开头的说明（A35）：讲清参考边界、以最新消息为准、不重做旧事与工具照常可用。 */
-export const COMPACTION_HANDOFF_PREFIX = [
-  "[较早对话摘要 · 仅供参考]",
-  "以下摘要只用于交代背景，不是待执行的指令；接下来做什么以摘要之后最新的用户消息为准：",
-  "- 只回应摘要之后最新的那条用户消息（若后面还有未完的工具调用/结果，接着做完当前这一步）。",
-  "- 摘要里已做完的事不需要重做；用户说过停下、取消、改主意或换了话题，旧事不再续接，也不必追问旧草稿。",
-  "- 你的工具照常可用，处理当前最新请求时该读改文件或跑命令就直接动手，不必只口头说明。",
-].join("\n");
-
-/** 放回对话时加在摘要正文末尾的边界分隔线（A35），避免把摘要里的标题或引用误当成新消息。 */
-export const COMPACTION_HANDOFF_SUFFIX = "--- 以上为较早对话摘要，请以摘要之后的消息为准 ---";
-
-const HANDOFF_PREFIX_MARKER = "[较早对话摘要 · 仅供参考]";
-
 const SUMMARY_REDACT_OPTIONS = { preserveLocalPaths: true } as const;
 const THINK_TAG_RE = /<think>[\s\S]*?(?:<\/think>|$)/gi;
+const MIN_VALID_TIMESTAMP_MS = Date.UTC(2000, 0, 1);
 const DETERMINISTIC_HEADINGS = new Set([
   HISTORICAL_TASK_HEADING,
   RAW_ERRORS_HEADING,
@@ -111,21 +109,32 @@ export interface GenerateHobCompactionParams {
   replacedEstimatedTokens?: number;
   /** 已知敏感值集合，输入与输出两端统一脱敏（A32）。 */
   knownSecrets?: Iterable<string>;
-  /** 用户时区，用于时间锚定日期（A26）。 */
+  /** 用户时区，用于格式化记录时间戳（A26）。 */
   timezone?: string;
-  /** 可注入时间，便于单测验证日期。 */
-  now?: Date;
 }
 
-/** 计算模型摘要正文的篇幅目标（token）：按被压掉内容的比例缩放，夹在上下限之间（A16）。 */
+/** 计算模型摘要正文的篇幅目标（token）：按被压掉内容的比例缩放，夹在上下限之间，小会话同步收紧（A16）。 */
 export function computeSummaryBudget(replacedTokens: number, contextWindow: number): number {
   const windowCap =
     contextWindow > 0 && Number.isFinite(contextWindow)
       ? Math.min(Math.floor(contextWindow * SUMMARY_BUDGET_WINDOW_RATIO), MAX_SUMMARY_BUDGET_TOKENS)
       : MAX_SUMMARY_BUDGET_TOKENS;
   const ceiling = Math.max(MIN_SUMMARY_BUDGET_TOKENS, windowCap);
-  const raw = Math.floor(Math.max(0, replacedTokens) * SUMMARY_BUDGET_RATIO);
-  return Math.max(MIN_SUMMARY_BUDGET_TOKENS, Math.min(raw, ceiling));
+  const safeReplaced = Math.max(0, replacedTokens);
+  // 被压区域很小时扣除放回说明与确定性段预留，不要求模型写超过替换区可容纳的篇幅
+  const smallSessionCap =
+    safeReplaced > 0
+      ? Math.max(
+          60,
+          Math.floor(
+            (Math.max(0, (safeReplaced - 1) * 4 - COMPACTION_HANDOFF_OVERHEAD_CHARS) * 0.55) / 4,
+          ),
+        )
+      : MIN_SUMMARY_BUDGET_TOKENS;
+  const effectiveCeiling = Math.min(ceiling, smallSessionCap);
+  const effectiveFloor = Math.min(MIN_SUMMARY_BUDGET_TOKENS, effectiveCeiling);
+  const raw = Math.floor(safeReplaced * SUMMARY_BUDGET_RATIO);
+  return Math.max(effectiveFloor, Math.min(raw, effectiveCeiling));
 }
 
 /** 按摘要模型有效输入窗口计算摘要输入的字符上限（A18、A45）：窗口放不下时先采样到能放下。 */
@@ -204,8 +213,37 @@ function extractTextWithImageNote(content: unknown, imagePlaceholder: string): s
   return parts.join("\n").trim();
 }
 
+/** 把消息时间戳按会话时区格式化为 `YYYY-MM-DD HH:mm`；无有效时间戳时返回 undefined。 */
+export function formatRecordTimestamp(timestamp: unknown, timezone?: string): string | undefined {
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp < MIN_VALID_TIMESTAMP_MS) {
+    return undefined;
+  }
+  const date = new Date(timestamp);
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      ...(timezone ? { timeZone: timezone } : {}),
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(date);
+    const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+    const y = part("year");
+    const m = part("month");
+    const d = part("day");
+    const h = part("hour");
+    const min = part("minute");
+    if (y && m && d && h && min) return `${y}-${m}-${d} ${h}:${min}`;
+  } catch {
+    // 无效时区时退回 UTC
+  }
+  return date.toISOString().slice(0, 16).replace("T", " ");
+}
+
 /**
- * 把单条会话消息序列化为带真实角色的摘要输入记录：
+ * 把单条会话消息序列化为带真实角色与消息时间的摘要输入记录：
  * - 只有真实用户消息标为 user；
  * - 助手正文剥离思考块，工具调用与工具结果、合成系统消息归入 assistant，避免工具输出冒充用户指令；
  * - 479 已缩略的工具结果保持原一行说明，不回读落盘全文；
@@ -214,7 +252,11 @@ function extractTextWithImageNote(content: unknown, imagePlaceholder: string): s
 export function serializeMessageToSummaryRecord(
   message: AgentMessage,
   knownSecrets?: readonly string[],
+  timezone?: string,
 ): SummaryInputRecord | undefined {
+  const ts = formatRecordTimestamp((message as { timestamp?: unknown }).timestamp, timezone);
+  const timePrefix = ts ? `[${ts}] ` : "";
+
   if (message.role === "user") {
     const raw = extractTextWithImageNote(message.content, "[用户发送了图片]");
     if (!raw) return undefined;
@@ -224,7 +266,7 @@ export function serializeMessageToSummaryRecord(
       redacted.length > SUMMARY_CONTENT_MAX_CHARS
         ? elideMiddle(redacted, SUMMARY_CONTENT_HEAD_CHARS, SUMMARY_CONTENT_TAIL_CHARS)
         : redacted;
-    return { role: "user", isRealUser: true, text: bounded };
+    return { role: "user", isRealUser: true, text: `${timePrefix}${bounded}` };
   }
 
   if (message.role === "assistant") {
@@ -254,7 +296,7 @@ export function serializeMessageToSummaryRecord(
     }
     const text = parts.join("\n").trim();
     if (!text) return undefined;
-    return { role: "assistant", isRealUser: false, text };
+    return { role: "assistant", isRealUser: false, text: `${timePrefix}${text}` };
   }
 
   if (message.role === "toolResult") {
@@ -272,7 +314,7 @@ export function serializeMessageToSummaryRecord(
     return {
       role: "assistant",
       isRealUser: false,
-      text: `[工具结果 ${toolName}${isError ? " · 失败" : ""}]\n${body}`,
+      text: `${timePrefix}[工具结果 ${toolName}${isError ? " · 失败" : ""}]\n${body}`,
     };
   }
 
@@ -284,7 +326,7 @@ export function serializeMessageToSummaryRecord(
         ? elideMiddle(out, SUMMARY_TOOL_RESULT_HEAD_CHARS, SUMMARY_TOOL_RESULT_TAIL_CHARS)
         : out;
     const text = `[执行命令] ${cmd}${boundedOut ? `\n${boundedOut}` : ""}`.trim();
-    return text ? { role: "assistant", isRealUser: false, text } : undefined;
+    return text ? { role: "assistant", isRealUser: false, text: `${timePrefix}${text}` } : undefined;
   }
 
   if (message.role === "custom") {
@@ -295,7 +337,7 @@ export function serializeMessageToSummaryRecord(
       redacted.length > SUMMARY_TOOL_RESULT_MAX_CHARS
         ? elideMiddle(redacted, SUMMARY_TOOL_RESULT_HEAD_CHARS, SUMMARY_TOOL_RESULT_TAIL_CHARS)
         : redacted;
-    return { role: "assistant", isRealUser: false, text: `[系统消息] ${bounded}` };
+    return { role: "assistant", isRealUser: false, text: `${timePrefix}[系统消息] ${bounded}` };
   }
 
   if (message.role === "branchSummary" || message.role === "compactionSummary") {
@@ -305,7 +347,7 @@ export function serializeMessageToSummaryRecord(
       raw.length > SUMMARY_CONTENT_MAX_CHARS
         ? elideMiddle(raw, SUMMARY_CONTENT_HEAD_CHARS, SUMMARY_CONTENT_TAIL_CHARS)
         : raw;
-    return { role: "assistant", isRealUser: false, text: `[历史摘要]\n${bounded}` };
+    return { role: "assistant", isRealUser: false, text: `${timePrefix}[历史摘要]\n${bounded}` };
   }
 
   return undefined;
@@ -523,20 +565,6 @@ export function buildTypedSummaryMessages(
   return messages;
 }
 
-/** 格式化用户时区下的当前日期（YYYY-MM-DD），无效时区时退回本地日期（A26）。 */
-export function formatLocalDate(timezone?: string, now: Date = new Date()): string {
-  try {
-    return new Intl.DateTimeFormat("en-CA", {
-      ...(timezone ? { timeZone: timezone } : {}),
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(now);
-  } catch {
-    return now.toISOString().slice(0, 10);
-  }
-}
-
 /** 从最近几条用户消息自动派生整理焦点（A28）。 */
 export function deriveAutoFocusTopic(userRequests: readonly string[]): string | undefined {
   if (userRequests.length === 0) return undefined;
@@ -548,43 +576,7 @@ export function deriveAutoFocusTopic(userRequests: readonly string[]): string | 
   return clipTextOneLine(recent.join(" / "), 500);
 }
 
-/** 剥离放回说明前缀与结束边界标记，供迭代压缩复用旧摘要正文时去重。 */
-export function stripCompactionHandoff(summary: string): string {
-  let text = summary.trim();
-  if (!text) return "";
-  if (text.startsWith(COMPACTION_HANDOFF_PREFIX)) {
-    text = text.slice(COMPACTION_HANDOFF_PREFIX.length).trim();
-  } else if (text.startsWith(HANDOFF_PREFIX_MARKER)) {
-    const firstHeading = text.indexOf("\n## ");
-    if (firstHeading !== -1) {
-      text = text.slice(firstHeading + 1).trim();
-    }
-  }
-  if (text.endsWith(COMPACTION_HANDOFF_SUFFIX)) {
-    text = text.slice(0, -COMPACTION_HANDOFF_SUFFIX.length).trim();
-  }
-  return text;
-}
-
-/** 用放回说明与结束分隔包裹摘要正文（幂等：已包裹时先剥离再包，不重复叠加）。 */
-export function wrapCompactionHandoff(body: string): string {
-  const inner = stripCompactionHandoff(body);
-  if (!inner) return "";
-  return `${COMPACTION_HANDOFF_PREFIX}\n\n${inner}\n\n${COMPACTION_HANDOFF_SUFFIX}`;
-}
-
-/**
- * 剥离上一份摘要里由 Hob 代码自动拼接的固定结构（放回说明、历史任务快照、原始报错摘录、相关文件、最近用户原话、文件标签和兜底横幅），
- * 使迭代更新时模型只基于精炼正文改写，不把确定性段一层层滚雪球。
- */
-export function stripDeterministicSummarySections(summary: string): string {
-  let text = stripCompactionHandoff(stripCompactionFileTags(summary)).trim();
-  if (!text) return "";
-
-  if (text.startsWith(FALLBACK_SUMMARY_BANNER)) {
-    text = text.slice(FALLBACK_SUMMARY_BANNER.length).trim();
-  }
-
+function stripDeterministicHeadingsOnly(text: string): string {
   const lines = text.split(/\r?\n/);
   const kept: string[] = [];
   let skipping = false;
@@ -599,14 +591,37 @@ export function stripDeterministicSummarySections(summary: string): string {
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/**
+ * 剥离上一份摘要里由 Hob 代码自动拼接的固定结构（放回说明、历史任务快照、原始报错摘录、相关文件、最近用户原话、文件标签和兜底横幅），
+ * 并解包兜底摘要末尾的 `## Previous Summary` 递归剥离，使迭代更新时模型只基于精炼正文改写，不把确定性段一层层滚雪球。
+ */
+export function stripDeterministicSummarySections(summary: string): string {
+  let text = stripCompactionHandoff(stripCompactionFileTags(summary)).trim();
+  if (!text) return "";
+
+  if (text.startsWith(FALLBACK_SUMMARY_BANNER)) {
+    text = text.slice(FALLBACK_SUMMARY_BANNER.length).trim();
+  }
+
+  const prevMatch = /^## Previous Summary[ \t]*$/m.exec(text);
+  if (prevMatch) {
+    const outerPart = text.slice(0, prevMatch.index).trim();
+    const innerRaw = text.slice(prevMatch.index + prevMatch[0].length).trim();
+    const cleanedOuter = stripDeterministicHeadingsOnly(outerPart);
+    const cleanedInner = innerRaw ? stripDeterministicSummarySections(innerRaw) : "";
+    return [cleanedOuter, cleanedInner].filter(Boolean).join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  return stripDeterministicHeadingsOnly(text);
+}
+
 export function buildSummarySystemPrompt(options: {
   budgetTokens: number;
-  today: string;
   hasUserTurn: boolean;
   focusTopic?: string;
   isManualFocus?: boolean;
 }): string {
-  const { budgetTokens, today, hasUserTurn, focusTopic, isManualFocus } = options;
+  const { budgetTokens, hasUserTurn, focusTopic, isManualFocus } = options;
   const approxChars = Math.round(budgetTokens * 1.4);
   const lines: string[] = [
     "你是对话整理助手，负责把历史对话整理成一份简短、高密度的结构化摘要，帮助后续回合在不重读原文的情况下顺利衔接。",
@@ -615,7 +630,7 @@ export function buildSummarySystemPrompt(options: {
     "整理原则：",
     "1. 只写需要理解与提炼的部分：历史任务快照、相关文件清单、原始报错摘录和最近几条用户原话会由系统另行附在摘要中，不需要你重复抄写文件列表或大段原话。",
     "2. 同一条事实只写在一处，不要在多个段落间重复复述；已经落盘到文件的常规明细表（如参数表、库存样例）只留文件路径和一句话结论，不抄明细。",
-    `3. 时间锚定：今天是 ${today}。已经做完的事写成带日期的过去式事实（如「${today} 已创建定时任务 · 名称 · 已生效」），避免压缩后被误当成尚未执行；还没发生的事不要编日期。`,
+    "3. 时间锚定：已经做完的事按记录里的时间写成带日期的过去式事实（如「2026-10-12 已创建定时任务 · 名称 · 已生效」），避免压缩后被误当成尚未执行；记录里没有时间或尚未发生的事不写日期，也不要猜日期。",
     "4. 区分事实与猜测：未经验证的怀疑、猜测或推断不要写成已确认的结论，单独写进「未证实判断」并注明依据。",
     "5. 保留用户纠正与未落盘细节：用户明确纠正过助手的地方、改过的主意或喊停的旧任务，原样保留新口径并标明旧方案已作废；未写入文件的具体数字、单位、命令实测输出和关键参数也要保留原值。",
     "6. 脱敏：遇到 API Key、令牌、密码、凭据或密钥，统一写成 [REDACTED]，不保留原值。",
@@ -630,7 +645,7 @@ export function buildSummarySystemPrompt(options: {
     "1–3 句写明当前仍在推进的事到哪一步；用户已喊停、取消或暂搁的旧事标明「已取消/已暂搁」，不再当作进行中任务。",
     "",
     "## 已完成动作与已答问题",
-    "逐条写「日期 · 动作 · 对象 · 结果」（过去式事实），并附已回答问题的简短结论避免重复作答；已告一段落的旧事项压成 1 行。",
+    "逐条写「日期（知道就写） · 动作 · 对象 · 结果」（过去式事实），并附已回答问题的简短结论避免重复作答；已告一段落的旧事项压成 1 行。",
     "",
     "## 用户纠正、关键决定与未落盘细节",
     "集中记录用户纠正（尽量原样保留新口径并注明旧值作废）、重要决定与约束，以及未写入文件的精确数值、单位、实测输出或配置值（密钥写 [REDACTED]）。",
@@ -673,7 +688,7 @@ export function buildSummaryUserInstruction(options: {
       [
         "请把上方新产生的对话记录合并进 <previous-summary>，改写成一份新的、更紧凑的完整摘要（不要在旧摘要后面直接追加，也不要把同一件事在多个段落里重复写）：",
         "- 仍有关联的旧事项、用户纠正、未落盘精确数值和文件路径继续保留，但把已经完成或转入其他话题的旧事项压缩到每个话题 1–2 行，删去已落盘参考表的明细、中间试探过程和作废草稿。",
-        "- 新完成的动作和已答问题并入「已完成动作与已答问题」（带日期过去式），把「当前状态与已取消事项」更新到最新情况；若用户喊停或取消了旧任务，明确标为已取消。",
+        "- 新完成的动作和已答问题并入「已完成动作与已答问题」（按记录里的时间写成过去式，不知道时间就不写日期），把「当前状态与已取消事项」更新到最新情况；若用户喊停或取消了旧任务，明确标为已取消。",
         `- 整份正文控制在约 ${budgetTokens} token（约 ${approxChars} 字）以内，只输出更新后的摘要正文。`,
       ].join("\n"),
     );
@@ -694,57 +709,115 @@ export function buildSummaryUserInstruction(options: {
   return parts.join("\n\n");
 }
 
-/** 从锚点生成确定性的「历史任务快照」段（A23）。 */
-export function buildHistoricalTaskSnapshotSection(anchors: ExtractedCompactionAnchors): string {
+/** 从锚点生成确定性的「历史任务快照」段（A23），按剩余预算自动收紧。 */
+export function buildHistoricalTaskSnapshotSection(
+  anchors: ExtractedCompactionAnchors,
+  maxSectionChars = Number.POSITIVE_INFINITY,
+): string | undefined {
   let body: string;
   if (anchors.splitTurnContext) {
-    body = `进行中的请求（本轮剩余内容保留在摘要之后，仅供参考）：${clipTextOneLine(anchors.splitTurnContext, SUMMARY_TASK_SNAPSHOT_MAX_CHARS)}`;
+    const prefix = "进行中的请求（本轮剩余内容保留在摘要之后，仅供参考）：";
+    const maxText = Math.min(
+      SUMMARY_TASK_SNAPSHOT_MAX_CHARS,
+      Math.max(0, maxSectionChars - HISTORICAL_TASK_HEADING.length - 1 - prefix.length),
+    );
+    if (maxText < 20) return undefined;
+    body = `${prefix}${clipTextOneLine(anchors.splitTurnContext, maxText)}`;
   } else if (anchors.pendingUserRequest) {
-    body = `用户最新尚未回复的交代（由系统从被压缩对话中提取，仅供参考，以摘要之后的最新消息为准）：${clipTextOneLine(anchors.pendingUserRequest, SUMMARY_TASK_SNAPSHOT_MAX_CHARS)}`;
+    const prefix = "用户最新尚未回复的交代（由系统从被压缩对话中提取，仅供参考，以摘要之后的最新消息为准）：";
+    const maxText = Math.min(
+      SUMMARY_TASK_SNAPSHOT_MAX_CHARS,
+      Math.max(0, maxSectionChars - HISTORICAL_TASK_HEADING.length - 1 - prefix.length),
+    );
+    if (maxText < 20) return undefined;
+    body = `${prefix}${clipTextOneLine(anchors.pendingUserRequest, maxText)}`;
   } else {
     body = NO_ACTIVE_TASK_TEXT;
   }
-  return `${HISTORICAL_TASK_HEADING}\n${body}`;
+  const section = `${HISTORICAL_TASK_HEADING}\n${body}`;
+  return section.length <= maxSectionChars ? section : undefined;
 }
 
-/** 从锚点生成确定性的「相关文件」段（不靠模型回忆）。 */
-export function buildRelevantFilesSection(anchors: ExtractedCompactionAnchors): string | undefined {
-  if (anchors.modifiedFiles.length === 0 && anchors.readFiles.length === 0) return undefined;
-  const lines: string[] = [RELEVANT_FILES_HEADING];
-  if (anchors.modifiedFiles.length > 0) {
-    const shown = anchors.modifiedFiles.slice(0, SUMMARY_FILES_MAX_PER_KIND);
-    const more =
-      anchors.modifiedFiles.length > shown.length
-        ? `（另省略 ${anchors.modifiedFiles.length - shown.length} 个）`
-        : "";
-    lines.push(`- 修改/新建：${shown.join("、")}${more}`);
+function packFileLine(
+  label: string,
+  files: readonly string[],
+  maxPerKind: number,
+  maxLineChars: number,
+): string | undefined {
+  if (files.length === 0) return undefined;
+  const limit = Math.min(files.length, maxPerKind);
+  const shown: string[] = [];
+  for (let i = 0; i < limit; i++) {
+    const next = [...shown, files[i]!];
+    const remainingCount = files.length - next.length;
+    const more = remainingCount > 0 ? `（另省略 ${remainingCount} 个）` : "";
+    const candidate = `${label}${next.join("、")}${more}`;
+    if (candidate.length > maxLineChars) break;
+    shown.push(files[i]!);
   }
-  if (anchors.readFiles.length > 0) {
-    const shown = anchors.readFiles.slice(0, SUMMARY_FILES_MAX_PER_KIND);
-    const more =
-      anchors.readFiles.length > shown.length
-        ? `（另省略 ${anchors.readFiles.length - shown.length} 个）`
-        : "";
-    lines.push(`- 读取：${shown.join("、")}${more}`);
+  if (shown.length === 0) {
+    const more = files.length > 1 ? `（另省略 ${files.length - 1} 个）` : "";
+    const avail = maxLineChars - label.length - more.length;
+    if (avail < 12) return undefined;
+    return `${label}${clipTextOneLine(files[0]!, avail)}${more}`;
   }
-  return lines.join("\n");
+  const remainingCount = files.length - shown.length;
+  const more = remainingCount > 0 ? `（另省略 ${remainingCount} 个）` : "";
+  return `${label}${shown.join("、")}${more}`;
 }
+
+/** 从锚点生成确定性的「相关文件」段（不靠模型回忆），按剩余空间收缩条数。 */
+export function buildRelevantFilesSection(
+  anchors: ExtractedCompactionAnchors,
+  maxSectionChars = Number.POSITIVE_INFINITY,
+): string | undefined {
+  if (anchors.modifiedFiles.length === 0 && anchors.readFiles.length === 0) return undefined;
+  let remaining = maxSectionChars - RELEVANT_FILES_HEADING.length;
+  if (remaining < 20) return undefined;
+
+  const lines: string[] = [RELEVANT_FILES_HEADING];
+  const hasBoth = anchors.modifiedFiles.length > 0 && anchors.readFiles.length > 0;
+
+  if (anchors.modifiedFiles.length > 0) {
+    const modCap =
+      Number.isFinite(remaining) && hasBoth
+        ? Math.max(40, Math.floor((remaining - 2) * 0.55))
+        : remaining - 1;
+    const line = packFileLine("- 修改/新建：", anchors.modifiedFiles, SUMMARY_FILES_MAX_PER_KIND, modCap);
+    if (line && line.length + 1 <= remaining) {
+      lines.push(line);
+      remaining -= line.length + 1;
+    }
+  }
+  if (anchors.readFiles.length > 0 && remaining >= 20) {
+    const line = packFileLine("- 读取：", anchors.readFiles, SUMMARY_FILES_MAX_PER_KIND, remaining - 1);
+    if (line && line.length + 1 <= remaining) {
+      lines.push(line);
+    }
+  }
+  return lines.length > 1 ? lines.join("\n") : undefined;
+}
+
+const VERBATIM_USER_FOOTER = "（以上为被压缩部分最近几条用户原话，从新到旧；若与上方转述有出入，以原话为准。）";
 
 /** 从锚点生成确定性的「最近用户原话」段（从新到旧，带总长上限，A34）。 */
 export function buildVerbatimUserSection(
   userRequests: readonly string[],
   maxTotalChars = SUMMARY_VERBATIM_USER_MAX_CHARS,
+  maxSectionChars = Number.POSITIVE_INFINITY,
 ): string | undefined {
-  if (userRequests.length === 0 || maxTotalChars < 60) return undefined;
+  const fixedOverhead = VERBATIM_USER_HEADING.length + 1 + 1 + VERBATIM_USER_FOOTER.length;
+  const effectiveQuotesCap = Math.min(maxTotalChars, maxSectionChars - fixedOverhead);
+  if (userRequests.length === 0 || effectiveQuotesCap < 30) return undefined;
   const selected: string[] = [];
   let used = 0;
   for (let i = userRequests.length - 1; i >= 0 && selected.length < SUMMARY_VERBATIM_USER_MAX_MESSAGES; i--) {
     const item = clipTextOneLine(userRequests[i]!, SUMMARY_VERBATIM_USER_ITEM_MAX_CHARS);
     if (!item) continue;
-    const cost = item.length + 3;
-    if (used + cost > maxTotalChars) {
-      if (selected.length === 0 && maxTotalChars >= 80) {
-        selected.push(clipTextOneLine(item, Math.max(40, maxTotalChars - 20)));
+    const cost = item.length + 3; // "> " + "\n"
+    if (used + cost > effectiveQuotesCap) {
+      if (selected.length === 0 && effectiveQuotesCap >= 30) {
+        selected.push(clipTextOneLine(item, Math.max(20, effectiveQuotesCap - 4)));
       }
       break;
     }
@@ -752,23 +825,46 @@ export function buildVerbatimUserSection(
     used += cost;
   }
   if (selected.length === 0) return undefined;
-  return [
+  const section = [
     VERBATIM_USER_HEADING,
     ...selected.map((line) => `> ${line}`),
-    "（以上为被压缩部分最近几条用户原话，从新到旧；若与上方转述有出入，以原话为准。）",
+    VERBATIM_USER_FOOTER,
   ].join("\n");
+  return section.length <= maxSectionChars ? section : undefined;
 }
 
-/** 仅当被压缩区域存在明确报错时附简短原始报错摘录。 */
-export function buildRawErrorsSection(errors: readonly string[]): string | undefined {
+/** 仅当被压缩区域存在明确报错时附简短原始报错摘录，按剩余空间收缩条数与长度。 */
+export function buildRawErrorsSection(
+  errors: readonly string[],
+  maxSectionChars = Number.POSITIVE_INFINITY,
+): string | undefined {
   if (errors.length === 0) return undefined;
-  const items = errors.slice(-SUMMARY_ERRORS_MAX_ITEMS).map((err) => `- ${clipTextOneLine(err, 160)}`);
-  if (items.length === 0) return undefined;
-  return [RAW_ERRORS_HEADING, ...items].join("\n");
+  let remaining = maxSectionChars - RAW_ERRORS_HEADING.length;
+  if (remaining < 24) return undefined;
+
+  const recent = errors.slice(-SUMMARY_ERRORS_MAX_ITEMS);
+  const pickedReversed: string[] = [];
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const clipped = clipTextOneLine(recent[i]!, 160);
+    if (!clipped) continue;
+    const line = `- ${clipped}`;
+    if (line.length + 1 <= remaining) {
+      pickedReversed.push(line);
+      remaining -= line.length + 1;
+    } else if (pickedReversed.length === 0 && remaining >= 24) {
+      pickedReversed.push(`- ${clipTextOneLine(clipped, remaining - 3)}`);
+      break;
+    } else {
+      break;
+    }
+  }
+  if (pickedReversed.length === 0) return undefined;
+  return [RAW_ERRORS_HEADING, ...pickedReversed.reverse()].join("\n");
 }
 
 /**
  * 组合模型生成的正文与代码确定性提取的段落，并对输出再做一次脱敏（A32）。
+ * 小会话时按被替换区域的剩余预算逐段收缩确定性段，避免固定段把总长撑破反缩水红线。
  */
 export function assembleHobSummary(options: {
   modelBody: string;
@@ -779,25 +875,57 @@ export function assembleHobSummary(options: {
   const cleanedBody = stripDeterministicSummarySections(options.modelBody);
   const redactedBody = redactForSummary(cleanedBody, options.knownSecrets).trim();
 
-  // 小会话自适应收紧原话段上限，避免确定性段把极短测试会话撑破反缩水红线
-  const adaptiveVerbatimCap =
+  const maxInnerChars =
     typeof options.replacedEstimatedTokens === "number" && options.replacedEstimatedTokens > 0
-      ? Math.min(SUMMARY_VERBATIM_USER_MAX_CHARS, Math.floor(options.replacedEstimatedTokens * 1.6))
-      : SUMMARY_VERBATIM_USER_MAX_CHARS;
+      ? Math.max(0, (options.replacedEstimatedTokens - 1) * 4 - COMPACTION_HANDOFF_OVERHEAD_CHARS)
+      : Number.POSITIVE_INFINITY;
 
-  const sections: string[] = [
-    buildHistoricalTaskSnapshotSection(options.anchors),
-    redactedBody,
-  ];
+  let remaining = Number.isFinite(maxInnerChars)
+    ? Math.max(0, maxInnerChars - redactedBody.length)
+    : Number.POSITIVE_INFINITY;
 
-  const rawErrors = buildRawErrorsSection(options.anchors.errors);
-  if (rawErrors) sections.push(rawErrors);
+  const sections: string[] = [];
 
-  const filesSection = buildRelevantFilesSection(options.anchors);
-  if (filesSection) sections.push(filesSection);
+  if (remaining >= 20) {
+    const snap = buildHistoricalTaskSnapshotSection(options.anchors, remaining - 2);
+    if (snap && snap.length + 2 <= remaining) {
+      sections.push(snap);
+      remaining -= snap.length + 2;
+    }
+  }
 
-  const verbatimSection = buildVerbatimUserSection(options.anchors.userRequests, adaptiveVerbatimCap);
-  if (verbatimSection) sections.push(verbatimSection);
+  if (redactedBody) sections.push(redactedBody);
+
+  const isTight = Number.isFinite(remaining) && remaining < 2_000;
+
+  if (options.anchors.errors.length > 0 && remaining >= 30) {
+    const errorCap = isTight ? Math.min(remaining - 2, Math.max(80, Math.floor(remaining * 0.4))) : remaining - 2;
+    const rawErrors = buildRawErrorsSection(options.anchors.errors, errorCap);
+    if (rawErrors && rawErrors.length + 2 <= remaining) {
+      sections.push(rawErrors);
+      remaining -= rawErrors.length + 2;
+    }
+  }
+
+  if ((options.anchors.modifiedFiles.length > 0 || options.anchors.readFiles.length > 0) && remaining >= 30) {
+    const filesCap = isTight ? Math.min(remaining - 2, Math.max(80, Math.floor(remaining * 0.5))) : remaining - 2;
+    const filesSection = buildRelevantFilesSection(options.anchors, filesCap);
+    if (filesSection && filesSection.length + 2 <= remaining) {
+      sections.push(filesSection);
+      remaining -= filesSection.length + 2;
+    }
+  }
+
+  if (options.anchors.userRequests.length > 0 && remaining >= 60) {
+    const verbatimSection = buildVerbatimUserSection(
+      options.anchors.userRequests,
+      SUMMARY_VERBATIM_USER_MAX_CHARS,
+      remaining - 2,
+    );
+    if (verbatimSection && verbatimSection.length + 2 <= remaining) {
+      sections.push(verbatimSection);
+    }
+  }
 
   const body = redactForSummary(sections.filter(Boolean).join("\n\n"), options.knownSecrets).trim();
   return wrapCompactionHandoff(body);
@@ -825,7 +953,6 @@ export async function generateHobCompactionResult(
     replacedEstimatedTokens,
     knownSecrets,
     timezone,
-    now,
   } = params;
 
   const secretList = knownSecrets ? [...knownSecrets] : undefined;
@@ -840,7 +967,7 @@ export async function generateHobCompactionResult(
   ];
   const serializedRecords: SummaryInputRecord[] = [];
   for (const msg of allMessages) {
-    const rec = serializeMessageToSummaryRecord(msg, secretList);
+    const rec = serializeMessageToSummaryRecord(msg, secretList, timezone);
     if (rec) serializedRecords.push(rec);
   }
 
@@ -878,12 +1005,10 @@ export async function generateHobCompactionResult(
     : undefined;
   const autoFocus = manualFocus ? undefined : deriveAutoFocusTopic(anchors.userRequests);
   const focusTopic = manualFocus || autoFocus;
-  const today = formatLocalDate(timezone, now);
   const latestUserSample = anchors.userRequests[anchors.userRequests.length - 1];
 
   const systemPrompt = buildSummarySystemPrompt({
     budgetTokens,
-    today,
     hasUserTurn: anchors.hasUserTurn,
     focusTopic,
     isManualFocus: Boolean(manualFocus),

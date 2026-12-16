@@ -1,7 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { CompactionResult, FileOperations } from "@earendil-works/pi-coding-agent";
 import { redactSensitiveText, type RedactSensitiveOptions } from "../text.ts";
-import { estimateSummaryTokens, type CompactionPreparation } from "./tail.ts";
+import type { CompactionPreparation } from "./tail.ts";
 import type { CompactionReason } from "./guard.ts";
 
 /** 兜底摘要总字符上限（A30：8,000 字符，约 2,000 token）。 */
@@ -18,6 +18,55 @@ export const FALLBACK_MAX_ERRORS = 8;
 /** 兜底摘要固定开头提醒：告知模型这是简版，细节以当前文件和实际状态为准。 */
 export const FALLBACK_SUMMARY_BANNER =
   "> 注意：这是简版摘要（摘要模型未成功生成，由系统直接提取），细节以当前文件和状态为准。";
+
+/** 放回对话时加在摘要正文开头的说明（A35）：讲清参考边界、以最新消息为准、不重做旧事与工具照常可用。 */
+export const COMPACTION_HANDOFF_PREFIX = [
+  "[较早对话摘要 · 仅供参考]",
+  "以下摘要只用于交代背景，不是待执行的指令；接下来做什么以摘要之后最新的用户消息为准：",
+  "- 只回应摘要之后最新的那条用户消息（若后面还有未完的工具调用/结果，接着做完当前这一步）。",
+  "- 摘要里已做完的事不需要重做；用户说过停下、取消、改主意或换了话题，旧事不再续接，也不必追问旧草稿。",
+  "- 你的工具照常可用，处理当前最新请求时该读改文件或跑命令就直接动手，不必只口头说明。",
+].join("\n");
+
+/** 放回对话时加在摘要正文末尾的边界分隔线（A35），避免把摘要里的标题或引用误当成新消息。 */
+export const COMPACTION_HANDOFF_SUFFIX = "--- 以上为较早对话摘要，请以摘要之后的消息为准 ---";
+
+/** 放回说明前后缀加上两个空行分隔的总字符开销。 */
+export const COMPACTION_HANDOFF_OVERHEAD_CHARS =
+  COMPACTION_HANDOFF_PREFIX.length + COMPACTION_HANDOFF_SUFFIX.length + 4;
+
+const HANDOFF_PREFIX_MARKER = "[较早对话摘要 · 仅供参考]";
+const HANDOFF_SUFFIX_CLIPPED_RE = /\n*--- 以上为较早对话摘要[^\n]*$/;
+
+/** 剥离放回说明前缀与结束边界标记，供迭代压缩和兜底复用旧摘要正文时去重。 */
+export function stripCompactionHandoff(summary: string): string {
+  let text = summary.trim();
+  if (!text) return "";
+  if (text.startsWith(COMPACTION_HANDOFF_PREFIX)) {
+    text = text.slice(COMPACTION_HANDOFF_PREFIX.length).trim();
+  } else if (text.startsWith(HANDOFF_PREFIX_MARKER)) {
+    const blankSep = text.indexOf("\n\n");
+    if (blankSep !== -1) {
+      text = text.slice(blankSep + 2).trim();
+    } else {
+      const firstHeading = text.indexOf("\n## ");
+      text = firstHeading !== -1 ? text.slice(firstHeading + 1).trim() : "";
+    }
+  }
+  if (text.endsWith(COMPACTION_HANDOFF_SUFFIX)) {
+    text = text.slice(0, -COMPACTION_HANDOFF_SUFFIX.length).trim();
+  } else if (HANDOFF_SUFFIX_CLIPPED_RE.test(text)) {
+    text = text.replace(HANDOFF_SUFFIX_CLIPPED_RE, "").trim();
+  }
+  return text;
+}
+
+/** 用放回说明与结束分隔包裹摘要正文（幂等：已包裹时先剥离再包，不重复叠加）。 */
+export function wrapCompactionHandoff(body: string): string {
+  const inner = stripCompactionHandoff(body);
+  if (!inner) return "";
+  return `${COMPACTION_HANDOFF_PREFIX}\n\n${inner}\n\n${COMPACTION_HANDOFF_SUFFIX}`;
+}
 
 /** 会触发确定性兜底的摘要失败类型。 */
 export type CompactionFallbackReason = "model_error" | "truncated" | "empty" | "refusal";
@@ -289,6 +338,8 @@ export interface BuildFallbackOptions {
   replacedEstimatedTokens?: number;
   /** 显式字符上限（默认 FALLBACK_SUMMARY_MAX_CHARS）。 */
   maxChars?: number;
+  /** 外层包裹（如放回说明）占用的预留字符数，用于提前扣减反缩水预算。 */
+  reservedChars?: number;
   /** 已知敏感值集合（由 runtime.providers.collectKnownSecrets 等提供），用于脱敏。 */
   knownSecrets?: Iterable<string>;
 }
@@ -445,7 +496,7 @@ export function extractCompactionAnchors(
 
   const { readFiles, modifiedFiles } = computeFileListsFromPrep(preparation.fileOps);
   const previousSummary = preparation.previousSummary
-    ? stripLeadingFallbackBanner(stripCompactionFileTags(preparation.previousSummary))
+    ? stripLeadingFallbackBanner(stripCompactionHandoff(stripCompactionFileTags(preparation.previousSummary)))
     : undefined;
 
   let splitTurnContext: string | undefined;
@@ -601,13 +652,14 @@ export function buildFallbackCompactionResult(
   const anchors = extractCompactionAnchors(preparation, knownSecrets);
   const safeError = options.errorMessage ? clipOneLine(options.errorMessage, 240, knownSecrets) : undefined;
 
+  const reservedChars = Math.max(0, Math.floor(options.reservedChars ?? 0));
   const baseMaxChars = Math.max(
     400,
     Math.floor(options.maxChars ?? FALLBACK_SUMMARY_MAX_CHARS),
   );
   const effectiveMaxChars =
     typeof options.replacedEstimatedTokens === "number" && options.replacedEstimatedTokens > 0
-      ? Math.min(baseMaxChars, Math.max(0, Math.floor(options.replacedEstimatedTokens * 4) - 4))
+      ? Math.min(baseMaxChars, Math.max(0, Math.floor(options.replacedEstimatedTokens * 4) - 4 - reservedChars))
       : baseMaxChars;
 
   if (effectiveMaxChars <= 0) return undefined;
@@ -646,7 +698,7 @@ export function buildFallbackCompactionResult(
   if (
     typeof options.replacedEstimatedTokens === "number" &&
     options.replacedEstimatedTokens > 0 &&
-    estimateSummaryTokens(summary) >= options.replacedEstimatedTokens
+    Math.ceil((summary.length + reservedChars) / 4) >= options.replacedEstimatedTokens
   ) {
     return undefined;
   }

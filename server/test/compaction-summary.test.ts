@@ -19,11 +19,14 @@ import {
   buildSummarySystemPrompt,
   buildSummaryUserInstruction,
   buildTypedSummaryMessages,
+  buildFallbackCompactionResult,
   COMPACTION_HANDOFF_PREFIX,
   COMPACTION_HANDOFF_SUFFIX,
   computeSummaryBudget,
   computeSummaryInputMaxChars,
+  estimateSummaryTokens,
   FALLBACK_SUMMARY_BANNER,
+  formatRecordTimestamp,
   generateHobCompactionResult,
   HISTORICAL_TASK_HEADING,
   MAX_SUMMARY_BUDGET_TOKENS,
@@ -141,10 +144,9 @@ function makePreparation(overrides: Partial<CompactionPreparation> = {}): Compac
 }
 
 describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", () => {
-  it("模板系统提示词包含所有必需段落、时间锚定、认知立场、脱敏与焦点，迭代提示词要求改写而非追加", () => {
+  it("模板系统提示词包含所有必需段落、按记录时间锚定、认知立场与焦点，迭代提示词要求改写而非追加", () => {
     const sys = buildSummarySystemPrompt({
       budgetTokens: 1_200,
-      today: "2026-12-17",
       hasUserTurn: true,
       focusTopic: "发布脚本预算口径",
       isManualFocus: true,
@@ -158,9 +160,9 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     ]) {
       expect(sys).toContain(heading);
     }
-    expect(sys).toContain("2026-12-17");
+    expect(sys).toContain("按记录里的时间");
+    expect(sys).toContain("不写日期");
     expect(sys).toContain("未证实：");
-    expect(sys).toContain("[REDACTED]");
     expect(sys).toContain("1200");
     expect(sys).toContain("发布脚本预算口径");
 
@@ -176,8 +178,10 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     expect(iterUser).toContain("按新口径整理发布脚本");
   });
 
-  it("摘要预算按被压内容比例计算并受上下文窗口与上下限约束（A16、A45）", () => {
+  it("摘要预算按被压内容比例计算并受上下文窗口与上下限约束，小会话同步收紧（A16、A45）", () => {
     expect(computeSummaryBudget(1_000, 128_000)).toBe(MIN_SUMMARY_BUDGET_TOKENS);
+    expect(computeSummaryBudget(400, 128_000)).toBeLessThan(MIN_SUMMARY_BUDGET_TOKENS);
+    expect(computeSummaryBudget(250, 128_000)).toBeLessThan(150);
     expect(computeSummaryBudget(10_000, 128_000)).toBe(800);
     expect(computeSummaryBudget(100_000, 1_000_000)).toBe(MAX_SUMMARY_BUDGET_TOKENS);
     // 小窗口（32K）上限按 2% 约 640 token，不超过窗口比例
@@ -337,16 +341,123 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     expect(prepReplied.firstKeptEntryId).toBe("entry-kept-1");
   });
 
-  it("generateHobCompactionResult 不传 maxTokens，输入输出两端脱敏，length 截断报错交上游兜底", async () => {
+  it("每条带有效 timestamp 的记录按会话时区带上时间，无有效时间戳时不编造日期", () => {
+    const pastTs = Date.UTC(2026, 11, 10, 6, 30); // 2026-12-10 14:30 Asia/Shanghai
+    expect(formatRecordTimestamp(pastTs, "Asia/Shanghai")).toBe("2026-12-10 14:30");
+    expect(formatRecordTimestamp(pastTs, "UTC")).toBe("2026-12-10 06:30");
+    expect(formatRecordTimestamp(1_000, "Asia/Shanghai")).toBeUndefined();
+    expect(formatRecordTimestamp(undefined, "Asia/Shanghai")).toBeUndefined();
+
+    const userRec = serializeMessageToSummaryRecord(
+      {
+        role: "user",
+        content: [{ type: "text", text: "三天前我已经把通知发出去了。" }],
+        timestamp: pastTs,
+      },
+      undefined,
+      "Asia/Shanghai",
+    );
+    expect(userRec?.text).toBe("[2026-12-10 14:30] 三天前我已经把通知发出去了。");
+
+    const noTsRec = serializeMessageToSummaryRecord(
+      {
+        role: "user",
+        content: [{ type: "text", text: "没有时间戳的消息" }],
+        timestamp: 0,
+      },
+      undefined,
+      "Asia/Shanghai",
+    );
+    expect(noTsRec?.text).toBe("没有时间戳的消息");
+  });
+
+  it("兜底摘要里嵌套的 ## Previous Summary 在迭代剥离时被解包，剥去旧放回说明与旧确定性段且保留旧正文", () => {
+    const round1ModelSummary = assembleHobSummary({
+      modelBody: "## 当前状态与已取消事项\n第一轮正在迁移部署脚本\n\n## 已完成动作与已答问题\n- 2026-12-10 · 核对配置 · config.yaml · 已通过",
+      anchors: {
+        userRequests: ["第一轮用户原话"],
+        hasUserTurn: true,
+        actions: [],
+        errors: ["bash: round1 error"],
+        readFiles: ["round1-old.md"],
+        modifiedFiles: ["round1-mod.ts"],
+      },
+      replacedEstimatedTokens: 10_000,
+    });
+    const round2Prep = makePreparation({
+      previousSummary: round1ModelSummary,
+      fileOps: {
+        read: new Set(["round2-read.md"]),
+        written: new Set(["round2-write.ts"]),
+        edited: new Set(),
+      },
+    });
+    const round2Fallback = buildFallbackCompactionResult(round2Prep, {
+      reason: "truncated",
+      replacedEstimatedTokens: 12_000,
+    });
+    expect(round2Fallback).toBeDefined();
+    const wrappedFallback = wrapCompactionHandoff(round2Fallback!.summary);
+
+    const stripped = stripDeterministicSummarySections(wrappedFallback);
+    // 外层和内层放回说明、兜底横幅、## Previous Summary、旧确定性段全部剥离
+    expect(stripped).not.toContain(COMPACTION_HANDOFF_PREFIX);
+    expect(stripped).not.toContain(COMPACTION_HANDOFF_SUFFIX);
+    expect(stripped).not.toContain(FALLBACK_SUMMARY_BANNER);
+    expect(stripped).not.toContain("## Previous Summary");
+    expect(stripped).not.toContain(HISTORICAL_TASK_HEADING);
+    expect(stripped).not.toContain(RELEVANT_FILES_HEADING);
+    expect(stripped).not.toContain(RAW_ERRORS_HEADING);
+    expect(stripped).not.toContain(VERBATIM_USER_HEADING);
+    expect(stripped).not.toContain("round1-old.md");
+    expect(stripped).not.toContain("第一轮用户原话");
+    // 第一轮模型正文与第二轮兜底活动记录都保留
+    expect(stripped).toContain("第一轮正在迁移部署脚本");
+    expect(stripped).toContain("2026-12-10 · 核对配置 · config.yaml · 已通过");
+    expect(stripped).toContain("## Progress");
+  });
+
+  it("小会话下确定性段随剩余预算自适应收缩，整份摘要严格小于被替换区域", () => {
+    const smallReplacedTokens = 320;
+    const summary = assembleHobSummary({
+      modelBody: "## 当前状态与已取消事项\n已核对接口参数。",
+      anchors: {
+        userRequests: [
+          "第一条很长的用户交代：" + "说".repeat(200),
+          "第二条很长的用户交代：" + "讲".repeat(200),
+          "第三条很长的用户交代：" + "问".repeat(200),
+        ],
+        hasUserTurn: true,
+        pendingUserRequest: "还在等待处理的很长请求：" + "等".repeat(300),
+        actions: [],
+        errors: Array.from({ length: 5 }, (_, i) => `bash: error ${i} ` + "e".repeat(140)),
+        readFiles: Array.from({ length: 20 }, (_, i) => `server/src/module-${i}/index.ts`),
+        modifiedFiles: Array.from({ length: 15 }, (_, i) => `server/src/edited-${i}/handler.ts`),
+      },
+      replacedEstimatedTokens: smallReplacedTokens,
+    });
+
+    expect(summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+    expect(summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
+    expect(summary).toContain("已核对接口参数");
+    expect(estimateSummaryTokens(summary)).toBeLessThan(smallReplacedTokens);
+  });
+
+  it("generateHobCompactionResult 不传 maxTokens，输入输出两端脱敏，带消息时间，length 截断报错交上游兜底", async () => {
     const model = makeModel();
+    const pastTs = Date.UTC(2026, 11, 10, 6, 30);
     const prep = makePreparation({
+      messagesToSummarize: makePreparation().messagesToSummarize.map((m, i) => ({
+        ...m,
+        timestamp: pastTs + i * 60_000,
+      })),
       previousSummary: `${HISTORICAL_TASK_HEADING}\n${NO_ACTIVE_TASK_TEXT}\n\n## 目标与当前状态\n旧阶段已完成（含旧口令 DB_PASSWORD=prev-secret-111）\n\n${RELEVANT_FILES_HEADING}\n- 读取：old.md`,
     });
 
     let capturedContext: Context | undefined;
     let capturedOptions: Record<string, unknown> | undefined;
     let nextReply: AssistantMessage = fauxAssistantMessage(
-      "## 目标与当前状态\n更新后状态（模型回显了 sk-out-leak-888888 与 known-tok-xyz）\n\n## 已完成动作\n- 2026-12-17 已更新 · server/src/app.ts · 完成",
+      "## 目标与当前状态\n更新后状态（模型回显了 sk-out-leak-888888 与 known-tok-xyz）\n\n## 已完成动作\n- 2026-12-10 已更新 · server/src/app.ts · 完成",
     );
     const fakeStreamFn = (_m: Model<any>, ctx: Context, opts?: Record<string, unknown>) => {
       capturedContext = ctx;
@@ -368,7 +479,6 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
       streamFn: fakeStreamFn,
       knownSecrets: ["known-tok-xyz"],
       timezone: "Asia/Shanghai",
-      now: new Date("2026-12-17T08:00:00Z"),
     });
 
     // 不设 maxTokens，关闭 cacheRetention
@@ -376,7 +486,7 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     expect(capturedOptions?.cacheRetention).toBe("none");
     expect(capturedOptions?.reasoning).toBeUndefined();
 
-    // 输入已脱敏且旧确定性段已被剥离
+    // 输入已脱敏、带会话时区时间戳，且旧确定性段已被剥离
     const sentAll =
       (capturedContext?.systemPrompt ?? "") +
       "\n" +
@@ -388,7 +498,7 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     expect(sentAll).not.toContain("内部思考草稿");
     expect(sentAll).not.toContain("old.md");
     expect(sentAll).toContain("旧阶段已完成");
-    expect(sentAll).toContain("2026-12-17");
+    expect(sentAll).toContain("[2026-12-10 14:30]");
 
     // 输出已脱敏且包含确定性段
     expect(res.summary).not.toContain("sk-out-leak-888888");
@@ -525,7 +635,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         await opened.session.prompt(`问题 ${i}：` + "问".repeat(4_000));
       }
 
-      // 3) 整理模型和会话模型都截断 -> 走确定性兜底摘要
+      // 3) 整理模型和会话模型都截断 -> 走确定性兜底摘要，同样带放回说明（只包一次）
       seenCompactModels.length = 0;
       faux.setResponses([
         () => fauxAssistantMessage("半截1", { stopReason: "length" }),
@@ -533,11 +643,328 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       ]);
       const third = await opened.session.compact();
       expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k", "hob-faux/session-128k"]);
-      expect(third.summary.startsWith(FALLBACK_SUMMARY_BANNER)).toBe(true);
+      expect(third.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(third.summary).toContain(FALLBACK_SUMMARY_BANNER);
+      expect(third.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
+      expect(third.summary.split(COMPACTION_HANDOFF_PREFIX).length - 1).toBe(1);
       expect((third.details as any)?.hobCompaction).toMatchObject({
         mode: "fallback",
         fallbackReason: "truncated",
       });
+
+      opened.session.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("端到端：整理模型与会话模型相同时失败不重试；resolveSummaryModel 耗时计入总超时预算", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-compact-same-"));
+    try {
+      const faux = fauxProvider({
+        provider: "hob-faux",
+        models: [{ id: "session-64k", contextWindow: 64_000, maxTokens: 8_192 }],
+        tokensPerSecond: -1,
+      });
+      const host = new PiHost({
+        home: dir,
+        engineDir: join(dir, "engine"),
+        nativeProviders: [faux.provider],
+        retry: { maxRetries: 0, baseDelayMs: 1 },
+        compaction: { idleTimeoutMs: 120, totalTimeoutMs: 120 },
+      });
+
+      let resolveDelayMs = 0;
+      const opened = await host.open({
+        file: join(dir, "session.jsonl"),
+        cwd: dir,
+        model: "hob-faux/session-64k",
+        thinking: "off",
+        systemPrompt: () => "你是测试助手。",
+        tools: [],
+        customTools: [],
+        resolveSummaryModel: async (sessionModel) => {
+          if (resolveDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, resolveDelayMs));
+          }
+          return sessionModel;
+        },
+      });
+
+      let compactCallCount = 0;
+      const origStream = opened.session.agent.streamFunction;
+      opened.session.agent.streamFunction = (reqModel, ctx, req) => {
+        if (opened.session.isCompacting) compactCallCount++;
+        return origStream(reqModel, ctx, req);
+      };
+
+      for (let i = 0; i < 4; i++) {
+        faux.setResponses([() => fauxAssistantMessage(`答复 ${i}：` + "答".repeat(16_000))]);
+        await opened.session.prompt(`问题 ${i}：` + "问".repeat(4_000));
+      }
+
+      // 1) 同模型遇到临时错误（502）：只调用一次，不重试，直接中止且不改会话
+      compactCallCount = 0;
+      faux.setResponses([
+        () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "API error (502): bad gateway" }),
+      ]);
+      await expect(opened.session.compact()).rejects.toThrow(/cancelled/i);
+      expect(compactCallCount).toBe(1);
+      expect(opened.manager.getEntries().filter((e) => e.type === "compaction")).toHaveLength(0);
+
+      // 2) resolveSummaryModel 耗时超过 totalTimeoutMs：直接判超时中止，不再调摘要模型
+      compactCallCount = 0;
+      resolveDelayMs = 200;
+      await expect(opened.session.compact()).rejects.toThrow(/cancelled/i);
+      expect(compactCallCount).toBe(0);
+      expect(opened.compactionGuard.snapshot().circuitKind).toBe("failure");
+
+      opened.session.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("端到端：自动压缩路径（threshold）走 Hob 摘要与整理模型，且超时/临时错误/反缩水行为正确", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-compact-auto-"));
+    try {
+      const faux = fauxProvider({
+        provider: "hob-faux",
+        models: [
+          { id: "session-64k", contextWindow: 64_000, maxTokens: 8_192 },
+          { id: "upkeep-32k", contextWindow: 32_000, maxTokens: 4_096 },
+        ],
+        tokensPerSecond: -1,
+      });
+      const host = new PiHost({
+        home: dir,
+        engineDir: join(dir, "engine"),
+        nativeProviders: [faux.provider],
+        retry: { maxRetries: 0, baseDelayMs: 1 },
+        compaction: { idleTimeoutMs: 120, totalTimeoutMs: 250 },
+      });
+      const upkeepModel = await host.model("hob-faux/upkeep-32k");
+      const opened = await host.open({
+        file: join(dir, "session.jsonl"),
+        cwd: dir,
+        model: "hob-faux/session-64k",
+        thinking: "off",
+        systemPrompt: () => "你是测试助手。",
+        tools: [],
+        customTools: [],
+        resolveSummaryModel: () => upkeepModel,
+      });
+
+      let reportedInputTokens = 10_000;
+      let hangCompaction = false;
+      const seenCompactModels: string[] = [];
+      const origStream = opened.session.agent.streamFunction;
+      opened.session.agent.streamFunction = (reqModel, ctx, req) => {
+        if (opened.session.isCompacting) {
+          seenCompactModels.push(`${reqModel.provider}/${reqModel.id}`);
+          if (hangCompaction) return createAssistantMessageEventStream();
+          return origStream(reqModel, ctx, req);
+        }
+        const wrapped = createAssistantMessageEventStream();
+        void (async () => {
+          const inner = await origStream(reqModel, ctx, req);
+          const patch = (msg: any) => ({
+            ...msg,
+            usage: {
+              input: reportedInputTokens,
+              output: 50,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: reportedInputTokens + 50,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+          });
+          for await (const ev of inner) {
+            if (ev.type === "done") {
+              const patched = patch(ev.message);
+              wrapped.push({ ...ev, message: patched });
+              wrapped.end(patched);
+              return;
+            }
+            wrapped.push(ev);
+          }
+        })();
+        return wrapped;
+      };
+
+      // 写入历史对话，使尾部切点可压缩
+      for (let i = 0; i < 4; i++) {
+        faux.setResponses([() => fauxAssistantMessage(`历史答复 ${i}：` + "答".repeat(16_000))]);
+        await opened.session.prompt(`历史问题 ${i}：` + "问".repeat(4_000));
+      }
+
+      // 1) 真实输入 token 超过 64K 触发线（47_436）-> 自动触发 threshold 压缩（非手动 compact）
+      reportedInputTokens = 50_000;
+      faux.setResponses([
+        () => fauxAssistantMessage("这一轮先回答，随后触发自动压缩。"),
+        () => fauxAssistantMessage("## 当前状态与已取消事项\n自动压缩由整理模型完成。"),
+      ]);
+      await opened.session.prompt("继续处理任务");
+
+      const compactions = opened.manager.getEntries().filter((e) => e.type === "compaction");
+      expect(compactions).toHaveLength(1);
+      expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k"]);
+      const autoSummary = (compactions[0] as any).summary as string;
+      expect(autoSummary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(autoSummary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
+      expect(autoSummary).toContain("自动压缩由整理模型完成");
+
+      // 2) 空闲超时：挂起流触发超时中止，不走兜底、不新增 compaction 条目
+      reportedInputTokens = 10_000;
+      for (let i = 4; i < 8; i++) {
+        faux.setResponses([() => fauxAssistantMessage(`历史答复 ${i}：` + "答".repeat(16_000))]);
+        await opened.session.prompt(`历史问题 ${i}：` + "问".repeat(4_000));
+      }
+      hangCompaction = true;
+      await expect(opened.session.compact()).rejects.toThrow(/cancelled/i);
+      expect(opened.manager.getEntries().filter((e) => e.type === "compaction")).toHaveLength(1);
+      hangCompaction = false;
+
+      opened.session.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("端到端：小会话压缩不触发反缩水，模型输出明显膨胀时仍触发反缩水拒绝", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-compact-small-"));
+    try {
+      const faux = fauxProvider({
+        provider: "hob-faux",
+        models: [{ id: "m-8k", contextWindow: 8_192, maxTokens: 2_048 }],
+        tokensPerSecond: -1,
+      });
+      const host = new PiHost({
+        home: dir,
+        engineDir: join(dir, "engine"),
+        nativeProviders: [faux.provider],
+        retry: { maxRetries: 0, baseDelayMs: 1 },
+      });
+      const opened = await host.open({
+        file: join(dir, "session.jsonl"),
+        cwd: dir,
+        model: "hob-faux/m-8k",
+        thinking: "off",
+        systemPrompt: () => "你是测试助手。",
+        tools: [],
+        customTools: [],
+      });
+
+      // 构造极小可压缩历史（仅略超 8K 尾部预算 1638 token，被压区约 300-600 token）
+      for (let i = 0; i < 4; i++) {
+        faux.setResponses([() => fauxAssistantMessage(`简短答复 ${i}：` + "答".repeat(1_200))]);
+        await opened.session.prompt(`简短问题 ${i}：` + "问".repeat(800));
+      }
+
+      // 1) 模型正常写出紧凑摘要：确定性段自动收缩，整体小于被替换区，成功落盘且 ineffectiveCount=0
+      faux.setResponses([() => fauxAssistantMessage("## 当前状态与已取消事项\n小会话整理完成。")]);
+      const ok = await opened.session.compact();
+      expect(ok.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(ok.summary).toContain("小会话整理完成");
+      expect(opened.compactionGuard.snapshot().ineffectiveCount).toBe(0);
+
+      // 2) 再补几轮后模型吐出超大摘要 -> 反缩水依然拦截并记 1 次无效
+      for (let i = 4; i < 8; i++) {
+        faux.setResponses([() => fauxAssistantMessage(`简短答复 ${i}：` + "答".repeat(1_200))]);
+        await opened.session.prompt(`简短问题 ${i}：` + "问".repeat(800));
+      }
+      faux.setResponses([() => fauxAssistantMessage("## 当前状态与已取消事项\n" + "冗".repeat(20_000))]);
+      await expect(opened.session.compact()).rejects.toThrow(/cancelled/i);
+      expect(opened.compactionGuard.snapshot().ineffectiveCount).toBe(1);
+
+      opened.session.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("端到端：模型摘要 → 兜底 → 模型摘要三次迭代，不重复放回说明/确定性段、不膨胀", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-compact-iter-fb-"));
+    try {
+      const faux = fauxProvider({
+        provider: "hob-faux",
+        models: [{ id: "m-64k", contextWindow: 64_000, maxTokens: 8_192 }],
+        tokensPerSecond: -1,
+      });
+      const host = new PiHost({
+        home: dir,
+        engineDir: join(dir, "engine"),
+        nativeProviders: [faux.provider],
+        retry: { maxRetries: 0, baseDelayMs: 1 },
+      });
+      const opened = await host.open({
+        file: join(dir, "session.jsonl"),
+        cwd: dir,
+        model: "hob-faux/m-64k",
+        thinking: "off",
+        systemPrompt: () => "你是测试助手。",
+        tools: [],
+        customTools: [],
+      });
+
+      const capturedCompactInputs: string[] = [];
+      const origStream = opened.session.agent.streamFunction;
+      opened.session.agent.streamFunction = (reqModel, ctx, req) => {
+        if (opened.session.isCompacting) {
+          capturedCompactInputs.push(JSON.stringify(ctx.messages));
+        }
+        return origStream(reqModel, ctx, req);
+      };
+
+      const addTurns = async (from: number, to: number) => {
+        for (let i = from; i < to; i++) {
+          faux.setResponses([() => fauxAssistantMessage(`第 ${i} 轮回复：` + "答".repeat(16_000))]);
+          await opened.session.prompt(`第 ${i} 轮用户要求：` + "问".repeat(4_000));
+        }
+      };
+
+      // 第 1 次：正常模型摘要
+      await addTurns(0, 4);
+      faux.setResponses([
+        () => fauxAssistantMessage("## 当前状态与已取消事项\n阶段一已完成初始化\n\n## 已完成动作与已答问题\n- 已完成配置核对"),
+      ]);
+      const pass1 = await opened.session.compact();
+      expect((pass1.details as any)?.hobCompaction?.mode).toBe("model");
+      expect(pass1.summary.split(COMPACTION_HANDOFF_PREFIX).length - 1).toBe(1);
+
+      // 第 2 次：模型截断触发兜底摘要（兜底里会带 ## Previous Summary 与放回说明）
+      await addTurns(4, 8);
+      faux.setResponses([() => fauxAssistantMessage("半截输出", { stopReason: "length" })]);
+      const pass2 = await opened.session.compact();
+      expect((pass2.details as any)?.hobCompaction?.mode).toBe("fallback");
+      expect(pass2.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(pass2.summary).toContain(FALLBACK_SUMMARY_BANNER);
+      expect(pass2.summary).toContain("## Previous Summary");
+      expect(pass2.summary.split(COMPACTION_HANDOFF_PREFIX).length - 1).toBe(1);
+
+      // 第 3 次：再次模型摘要（应解包第 2 次兜底里的 ## Previous Summary，剥离所有旧放回说明和旧确定性段）
+      await addTurns(8, 12);
+      faux.setResponses([
+        () => fauxAssistantMessage("## 当前状态与已取消事项\n阶段三收尾中（已合并前两阶段）\n\n## 已完成动作与已答问题\n- 阶段一与阶段二均已收口"),
+      ]);
+      const pass3 = await opened.session.compact();
+      expect((pass3.details as any)?.hobCompaction?.mode).toBe("model");
+
+      // 检查喂给第 3 次模型的 <previous-summary> 输入：没有残留放回说明、兜底横幅、## Previous Summary、旧快照或旧原话段
+      const pass3Input = capturedCompactInputs[capturedCompactInputs.length - 1] ?? "";
+      expect(pass3Input).toContain("阶段一已完成初始化");
+      expect(pass3Input).not.toContain("[较早对话摘要 · 仅供参考]");
+      expect(pass3Input).not.toContain(FALLBACK_SUMMARY_BANNER);
+      expect(pass3Input).not.toContain("## Previous Summary");
+      expect(pass3Input).not.toContain(HISTORICAL_TASK_HEADING);
+      expect(pass3Input).not.toContain(VERBATIM_USER_HEADING);
+
+      // 检查第 3 次最终摘要：放回说明、任务快照、最近用户原话各只出现一次，且字数收敛不膨胀
+      expect(pass3.summary.split(COMPACTION_HANDOFF_PREFIX).length - 1).toBe(1);
+      expect(pass3.summary.split(COMPACTION_HANDOFF_SUFFIX).length - 1).toBe(1);
+      expect(pass3.summary.split(HISTORICAL_TASK_HEADING).length - 1).toBe(1);
+      expect(pass3.summary.split(VERBATIM_USER_HEADING).length - 1).toBe(1);
+      expect(pass3.summary.length).toBeLessThan(pass1.summary.length + 600);
 
       opened.session.dispose();
     } finally {

@@ -276,4 +276,26 @@ describe("回复正文里的卡片", () => {
     );
     state.cards = {};
   });
+
+  it("459：按卡片来源摘要对齐记录，即使卡片位置错位也能准确匹配渲染和复制文本", () => {
+    const segs = parseReply(reply).segments.filter((s): s is Extract<typeof s, { type: "card" }> => s.type === "card");
+    const formSeg = segs[1]!;
+    state.cards = {
+      "c-form": {
+        id: "c-form",
+        owner: { type: "assistant", assistantId: "hob" },
+        status: "done",
+        card: formSeg.card,
+        source: { itemId: "a-digest", cardIndex: 0, digest: formSeg.digest },
+        result: { action: { tag: "button" }, buttonText: "定下来", values: { vent: "明天" } },
+        createdAt: at,
+      },
+    };
+    // cards 数组把记录放在位置 0，但正文里这张卡位于索引 1：按来源摘要对齐仍然只匹配第二张卡
+    const html = render({ kind: "assistant", id: "a-digest", at, text: reply, cards: ["c-form"] });
+    expect(html).toContain("已提交");
+    expect(html).toContain("明天");
+    expect(itemCopyText({ kind: "assistant", id: "a-digest", at, text: reply, cards: ["c-form"] })).toContain("通风安排 [已提交]");
+    state.cards = {};
+  });
 });

@@ -1,5 +1,5 @@
 /** Hob-specific card record types extending the generic card schema from simple-intelligent-ui. */
-import type { CardState } from "simple-intelligent-ui";
+import { cardNeedsRecord, inlineCardRecordMatches, type Card, type CardState } from "simple-intelligent-ui";
 import type { AppConfigFieldView, AppConfigValue } from "./types.ts";
 
 export type {
@@ -223,4 +223,52 @@ export interface CardRecord extends CardState {
   /** 答案已保存但尚未确认进入目标会话的待投递事件（确认送达后由服务端清掉）。 */
   pendingDelivery?: CardPendingDelivery;
   createdAt: string;
+}
+
+/** 按卡片来源摘要优先对齐记录（兼顾同回复重复卡片与无 source 的旧记录）。 */
+export function resolveInlineCardRecord(
+  lookup: (id: string) => CardRecord | undefined,
+  cardIds: readonly (string | null)[] | undefined,
+  card: Card,
+  expected: { itemId: string; cardIndex: number; digest: string },
+): CardRecord | undefined {
+  if (!cardIds?.length) return undefined;
+  const records: CardRecord[] = [];
+  for (const id of cardIds) {
+    if (!id) continue;
+    const rec = lookup(id);
+    if (rec) records.push(rec);
+  }
+  const exact = records.find((rec) => inlineCardRecordMatches(rec, expected));
+  if (exact) return exact;
+  const byDigest = records.find((rec) => rec.source && rec.source.itemId === expected.itemId && rec.source.digest === expected.digest);
+  if (byDigest) return byDigest;
+  const positionalId = cardIds[expected.cardIndex];
+  const positional = positionalId ? lookup(positionalId) : undefined;
+  if (positional && !positional.source && cardNeedsRecord(card)) return positional;
+  return undefined;
+}
+
+/** 为 `replyPlainText(text, records)` 构造按卡片来源摘要对齐的记录表（旧无 source 或同回复有重复摘要时退回按位置数组）。 */
+export function inlineCardRecordsForPlainText(
+  itemId: string,
+  cardIds: readonly (string | null)[] | undefined,
+  lookup: (id: string) => CardRecord | undefined,
+): Record<string, CardRecord> | Array<CardRecord | undefined> | undefined {
+  if (!cardIds?.length) return undefined;
+  const byDigest: Record<string, CardRecord> = {};
+  let canUseDigestMap = true;
+  const positional: Array<CardRecord | undefined> = [];
+  for (const id of cardIds) {
+    const rec = id ? lookup(id) : undefined;
+    positional.push(rec);
+    if (!rec) continue;
+    const digest = rec.source?.itemId === itemId ? rec.source.digest : undefined;
+    if (!digest || Object.prototype.hasOwnProperty.call(byDigest, digest)) {
+      canUseDigestMap = false;
+    } else {
+      byDigest[digest] = rec;
+    }
+  }
+  return canUseDigestMap && Object.keys(byDigest).length > 0 ? byDigest : positional;
 }

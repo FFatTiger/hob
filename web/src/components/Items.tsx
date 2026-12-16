@@ -71,7 +71,8 @@ import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
 import type { CardRecord } from "../../../shared/types.ts";
-import { cardNeedsRecord, cardRecordPlainText, inlineCardRecordMatches, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "simple-intelligent-ui";
+import { cardRecordPlainText, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "simple-intelligent-ui";
+import { inlineCardRecordsForPlainText, resolveInlineCardRecord } from "../../../shared/cards.ts";
 
 /* ---------------- markdown ---------------- */
 
@@ -1179,31 +1180,28 @@ const CardItem = memo(function CardItem({ cardId, fresh, itemId }: { cardId: str
  */
 const InlineCard = memo(function InlineCard({
   card,
-  recordId,
+  cardIds,
   itemId,
   cardIndex,
   digest,
   closed,
   interactionBroken,
+  held,
   streaming,
 }: {
   card: CardRecord["card"];
-  recordId: string | null;
+  cardIds: readonly (string | null)[] | undefined;
   itemId: string;
   cardIndex: number;
   digest: string;
   closed: boolean;
   interactionBroken: boolean;
+  held: boolean;
   streaming: boolean;
 }) {
   const record = useAppSelect((s) => {
-    if (!recordId || !closed || interactionBroken) return undefined;
-    const candidate = s.cards[recordId];
-    if (!candidate) return undefined;
-    if (candidate.source) {
-      return inlineCardRecordMatches(candidate, { itemId, cardIndex, digest }) ? candidate : undefined;
-    }
-    return cardNeedsRecord(card) ? candidate : undefined;
+    if (held || !closed || interactionBroken) return undefined;
+    return resolveInlineCardRecord((id) => s.cards[id], cardIds, card, { itemId, cardIndex, digest });
   });
   if (record) return <CardView record={record} fresh={false} bare className="inline-card" />;
   const live: CardRecord = { id: "inline", owner: { type: "assistant", assistantId: "" }, card, status: "open", createdAt: "" };
@@ -1356,12 +1354,13 @@ const ItemView = memo(function ItemView({
             <InlineCard
               key={`c${i}`}
               card={card.card}
-              recordId={item.holdCards?.includes(cardIndex) ? null : item.cards?.[cardIndex] ?? null}
+              cardIds={item.cards}
               itemId={item.id}
               cardIndex={cardIndex}
               digest={card.digest}
               closed={card.closed}
               interactionBroken={card.interactionBroken}
+              held={Boolean(item.holdCards?.includes(cardIndex))}
               streaming={card.streaming || Boolean(item.holdCards?.includes(cardIndex))}
             />
           ) : part.table ? (
@@ -1475,7 +1474,7 @@ export function itemCopyText(item: Item | GroupItem): string {
   if (item.kind === "file") return item.name;
   if (item.kind === "assistant") {
     if (!item.cards?.length && !/<card\b/i.test(item.text)) return item.text;
-    const records = item.cards?.map((id) => (id ? st?.cards[id] : undefined));
+    const records = inlineCardRecordsForPlainText(item.id, item.cards, (id) => st?.cards[id]);
     return replyPlainText(item.text, records);
   }
   return "text" in item ? item.text : "";

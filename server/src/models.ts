@@ -3,6 +3,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import type {
   Assistant,
   AssistantTopic,
+  BackgroundModelFeature,
   Group,
   GroupDefaultModel,
   GroupMemberModel,
@@ -18,6 +19,12 @@ import type {
   TopicConfigView,
   TopicOverrides,
 } from "../../shared/types.ts";
+import {
+  BACKGROUND_MODEL_FEATURES,
+  BACKGROUND_MODEL_LABELS,
+  isBackgroundModelFeature,
+  savedBackgroundModel,
+} from "../../shared/background.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { contextText, guessModelScores, scoreSummary } from "../../shared/model-note.ts";
 import {
@@ -409,16 +416,61 @@ export function conversationPick(settings: ModelSettings, assistant: Assistant):
   return pick;
 }
 
-/** 推荐提问这一轮使用的模型：缺省跟随这个助手的对话模型，思考固定关闭；开关不在这里（见 general.background）。 */
-export function followUpPick(settings: ModelSettings, assistant: Assistant, catalog: ModelCatalog): ModelPick | undefined {
-  let pick: ModelPick;
+const GLOBAL_ASSISTANT_STUB = {} as Assistant;
+
+export interface BackgroundModelOptions {
+  /** 对应助手（已叠加群/话题覆盖时传 effective）；省略时退回全局默认对话模型 */
+  assistant?: Assistant;
+  /** 指定思考档偏好（如单次 completeSimple 传 "off"，动态判断传 "low"）；省略则沿用选中项的 thinking */
+  thinking?: ThinkingLevel;
+  /** 可覆盖退回警告日志（默认 console.warn，便于单测验证） */
+  warn?: (message: string) => void;
+}
+
+/**
+ * 后台功能统一模型解析：
+ * 1. 该功能单独选了模型且当前可用 -> 使用它；
+ * 2. 单独选了但不可用（服务商已删或未配置 Key）-> 记一条告警日志，退回对话模型；
+ * 3. 未单独选 -> 跟随对话模型（助手对话模型优先，没有则全局对话模型）。
+ * 对话模型同样未配置或不可用时返回 undefined。
+ */
+export function backgroundModelPick(
+  feature: BackgroundModelFeature,
+  settings: ModelSettings,
+  catalog: ModelCatalog,
+  options: BackgroundModelOptions = {},
+): ModelPick | undefined {
+  const warn = options.warn ?? console.warn;
+  const explicit = savedBackgroundModel(settings, feature);
+  if (explicit) {
+    const info = catalog.find(explicit.ref);
+    if (info) {
+      return {
+        ref: explicit.ref,
+        thinking: fitThinking(thinkingLevelsOf(info), options.thinking ?? explicit.thinking),
+      };
+    }
+    warn(`[hob] 后台功能「${BACKGROUND_MODEL_LABELS[feature]}」配置的模型 ${explicit.ref} 当前不可用，已退回对话模型。`);
+  }
+
+  let fallback: ModelPick;
   try {
-    pick = settings.suggest ?? conversationPick(settings, assistant);
+    fallback = conversationPick(settings, options.assistant ?? GLOBAL_ASSISTANT_STUB);
   } catch (error) {
     if (error instanceof NoModelError) return undefined;
     throw error;
   }
-  return pick.ref && catalog.find(pick.ref) ? { ref: pick.ref, thinking: "off" } : undefined;
+  const info = catalog.find(fallback.ref);
+  if (!info) return undefined;
+  return {
+    ref: fallback.ref,
+    thinking: fitThinking(thinkingLevelsOf(info), options.thinking ?? fallback.thinking),
+  };
+}
+
+/** 推荐提问这一轮使用的模型：缺省跟随这个助手的对话模型，思考固定关闭；开关不在这里（见 general.background）。 */
+export function followUpPick(settings: ModelSettings, assistant: Assistant, catalog: ModelCatalog): ModelPick | undefined {
+  return backgroundModelPick("followUp", settings, catalog, { assistant, thinking: "off" });
 }
 
 export interface JobModelInput {
@@ -556,12 +608,32 @@ export async function checkModelsPatch(
     if (!rosterRefs.has(pick.ref)) throw new Error(`${label}模型 ${pick.ref} 不在模型列表中。`);
     checkThinking(pick.thinking);
   }
-  if (next.suggest !== undefined && next.suggest !== null) {
-    if (next.suggest.ref.trim()) {
-      if (!rosterRefs.has(next.suggest.ref)) throw new Error(`推荐提问模型 ${next.suggest.ref} 不在模型列表中。`);
-      if (!catalog.find(next.suggest.ref)) throw new Error(`推荐提问模型 ${next.suggest.ref} 当前不可用（该模型的服务商已删除或未配置 Key）。`);
+  const checkBackgroundPick = (feature: BackgroundModelFeature, pick: unknown) => {
+    if (pick === undefined || pick === null) return;
+    if (typeof pick !== "object" || Array.isArray(pick)) {
+      throw new Error(`${BACKGROUND_MODEL_LABELS[feature]}模型配置格式无效。`);
     }
-    checkThinking(next.suggest.thinking);
+    const raw = pick as Partial<ModelPick>;
+    const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
+    if (ref) {
+      if (!rosterRefs.has(ref)) throw new Error(`${BACKGROUND_MODEL_LABELS[feature]}模型 ${ref} 不在模型列表中。`);
+      if (!catalog.find(ref)) throw new Error(`${BACKGROUND_MODEL_LABELS[feature]}模型 ${ref} 当前不可用（该模型的服务商已删除或未配置 Key）。`);
+    }
+    checkThinking(raw.thinking);
+  };
+  if (next.suggest !== undefined && next.suggest !== null) {
+    checkBackgroundPick("followUp", next.suggest);
+  }
+  if (next.background !== undefined) {
+    if (!next.background || typeof next.background !== "object" || Array.isArray(next.background)) {
+      throw new Error("后台功能模型配置格式无效。");
+    }
+    for (const [key, pick] of Object.entries(next.background)) {
+      if (!isBackgroundModelFeature(key)) {
+        throw new Error(`后台功能模型不支持字段 ${key}。可选：${BACKGROUND_MODEL_FEATURES.join("、")}。`);
+      }
+      checkBackgroundPick(key, pick);
+    }
   }
 }
 

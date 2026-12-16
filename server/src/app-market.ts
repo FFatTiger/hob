@@ -340,10 +340,6 @@ export async function installMarketApp(
   const codeDir = join(codeRoot, manifest.version);
   const dataDir = assistantAppDataDir(runtime.home, assistant.id, recId);
 
-  copyCodeDir(entry.path, codeDir);
-  mkdirSync(dataDir, { recursive: true });
-  applySecretChanges(runtime.home, secretChanges);
-
   const now = new Date().toISOString();
   const source: AppSourceRef = {
     sourceId: entry.source,
@@ -371,7 +367,19 @@ export async function installMarketApp(
     ...(Object.keys(config).length ? { config } : {}),
     createdAt: now,
   };
-  runtime.apps.save(rec);
+
+  copyCodeDir(entry.path, codeDir);
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    applySecretChanges(runtime.home, secretChanges);
+    runtime.apps.save(rec);
+  } catch (error) {
+    for (const change of secretChanges) {
+      try { writeSecret(runtime.home, change.key, change.before ?? ""); } catch { /* 清理失败不覆盖原错误 */ }
+    }
+    rmSync(codeDir, { recursive: true, force: true });
+    throw error;
+  }
 
   if (manifest.setup) {
     const setupResult = await runSetupCommand(

@@ -1081,4 +1081,53 @@ describe("market updates missingConfig, custom env preservation, obsolete secret
     expect(handedOff[0]).not.toContain(customSecret);
     expect(handedOff[0]).toContain("[已隐藏]");
   });
+
+  it("cleans up written secrets if installMarketApp fails while saving the app record", async () => {
+    const repo = makeSourceRepo({
+      "orphan-app": {
+        manifest: {
+          id: "orphan-app",
+          version: "1.0.0",
+          name: "Orphan App",
+          description: "v1",
+          run: "node server.mjs",
+          web: false,
+          autostart: false,
+          license: "MIT",
+          config: {
+            SECRET_TOKEN: { type: "string", sensitive: true, required: true },
+          },
+        },
+        files: { "server.mjs": "console.log('ok');" },
+      },
+    });
+    const hob = makeHob({}, { memory: "off" });
+    hobs.push(hob);
+    const { runtime } = hob;
+    (runtime.plugins.store.sources as unknown as { officialUrl: string }).officialUrl = pathToFileURL(repo).href;
+    await runtime.plugins.store.sources.open();
+    await runtime.plugins.store.sources.refresh("official");
+
+    const origSave = runtime.apps.save.bind(runtime.apps);
+    runtime.apps.save = () => {
+      throw new Error("simulated disk full");
+    };
+
+    try {
+      await expect(
+        installMarketApp(runtime, {
+          appId: "orphan-app",
+          assistantId: "hob",
+          values: { SECRET_TOKEN: "sk-orphan-secret-1234" },
+          start: false,
+        }),
+      ).rejects.toThrow("simulated disk full");
+    } finally {
+      runtime.apps.save = origSave;
+    }
+
+    const secrets = readSecrets(runtime.home);
+    expect(Object.keys(secrets).filter((k) => k.startsWith("app:orphan-app:"))).toEqual([]);
+    expect(runtime.apps.get("orphan-app")).toBeUndefined();
+  });
 });

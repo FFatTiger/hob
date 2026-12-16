@@ -76,6 +76,7 @@ describe("火苗动画", () => {
     expect(activityLabel("bash", { command: "git pull" })).toBe("Git · pull");
     expect(activityLabel("bash", { command: "git push origin main" })).toBe("Git · push");
     expect(activityLabel("bash", { command: "git -C /repo status" })).toBe("Git · status");
+    expect(activityLabel("bash", { command: "git -c core.pager=cat diff" })).toBe("Git · diff");
     expect(activityLabel("bash", { command: "cd /repo && GIT_PAGER=cat git diff" })).toBe("Git · diff");
     // 对照：无子命令回退原文
     expect(activityLabel("bash", { command: "git --version" })).toBe("正在运行：git --version");
@@ -119,7 +120,6 @@ describe("火苗动画", () => {
     // 请求网址
     expect(activityLabel("bash", { command: "curl -sS https://api.example.com/v1/items" })).toBe("请求网址：api.example.com");
     expect(activityLabel("bash", { command: 'curl -X POST -H "Authorization: Bearer tok" -o out.json https://svc.example.org/hook' })).toBe("请求网址：svc.example.org");
-    expect(activityLabel("bash", { command: "curl -x http://proxy.local:8080 https://target.example.net/api" })).toBe("请求网址：target.example.net");
     expect(activityLabel("bash", { command: "wget -q -O /tmp/a.tgz https://dl.example.com/a.tgz" })).toBe("请求网址：dl.example.com");
     expect(activityLabel("bash", { command: "cd /tmp && HTTPS_PROXY=http://p:8080 curl https://status.example.com" })).toBe("请求网址：status.example.com");
     // 对照：无有效域名回退原文

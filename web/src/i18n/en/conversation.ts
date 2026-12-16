@@ -104,7 +104,6 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "无法加载群消息": "Couldn't load group messages",
   "{name}在综合创建了话题": "{name} created this topic from General",
   "你创建了这个话题": "You created this topic",
-  "综合 · {n} 位成员": "General · {n} members",
   "展开右栏": "Expand right panel",
   "取消引用": "Remove quote",
   "查看": "View",

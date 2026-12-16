@@ -506,8 +506,8 @@ function TopicTitle({ topic }: { topic: AssistantTopicSummary }) {
 }
 
 /**
- * 顶上正中：一个大头像浮着，名字和副标题在它下面垫一层磨砂胶囊，消息从下面滚过去。
- * 群是叠放头像和「综合 · 几位成员」；话题是群主的头像和话题名；多话题助手主对话在名字下标「主对话」。
+ * 顶上正中：一个大头像浮着，名字在它下面垫一层磨砂胶囊，消息从下面滚过去。
+ * 位置有限只放一行名字：话题显示话题名（新话题显示「新话题」），主对话显示群名或助手名。
  */
 const ChatHead = memo(function ChatHead({
   g,
@@ -528,20 +528,12 @@ const ChatHead = memo(function ChatHead({
   const size = mobile ? 56 : 48;
   const owner = g && parent ? assistants.find((x) => x.id === g.ownerId) : undefined;
   const face = owner ? <Avatar assistantId={owner.id} sprite={owner.sprite} size={size} /> : g ? <GroupCluster g={g} assistants={assistants} size={size} /> : a ? <Avatar assistantId={a.id} sprite={a.sprite} size={size} /> : null;
-  const sub = g && !parent
-    ? <span className="ccap-sub">{t("综合 · {n} 位成员", { n: g.members.length })}</span>
-    : isNewTopic
-      ? <span className="ccap-sub">{t("新话题")}</span>
-      : a && a.topics && !topic
-        ? <span className="ccap-sub">{t("主对话")}</span>
-        : null;
-  const name = g?.name ?? topic?.name ?? a?.name ?? "";
+  const name = isNewTopic ? t("新话题") : g?.name ?? topic?.name ?? a?.name ?? "";
   return (
-    <div className={`ccap${sub ? "" : " solo"}${g && !owner ? " cluster" : ""}`} title={name}>
+    <div className={`ccap${g && !owner ? " cluster" : ""}`} title={name}>
       <span className="ccap-face">{face}</span>
       <div className="ccap-pill">
         {topic ? <TopicTitle topic={topic} /> : <span className="ccap-nm">{name}</span>}
-        {sub}
       </div>
     </div>
   );

@@ -234,7 +234,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "定时任务「{name}」检查恢复正常": "The check for schedule “{name}” is working again.",
   "助手不存在：{id}": "Assistant not found: {id}.",
   "群不存在：{id}": "Group not found: {id}.",
-  "已存在名称为「{name}」的助手": "An assistant named “{name}” already exists.",
+  "已经有叫「{name}」的助手了": "An assistant named “{name}” already exists.",
   "助手不存在或已归档：{id}": "Assistant not found or already archived: {id}.",
   "这个话题已关闭，重新打开后才能发消息": "This topic is closed. Reopen it before sending messages.",
   "创建群不接受 parentId：话题在群里创建（POST /api/groups/:gid/topics）。": "Creating a group does not accept parentId. Create a topic from its group (POST /api/groups/:gid/topics).",

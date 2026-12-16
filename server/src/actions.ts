@@ -8,7 +8,7 @@ import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval, LoginFlowState } from "../../shared/types.ts";
 import { applyCardAction, applyCardValues, cardAnswerText, cardElementChildren, cardPlainText, cardTitle, checkNumericFieldValue, CUSTOM_OPTION_VALUE, freezeCard, isCardField, validateCard } from "simple-intelligent-ui";
-import { newId, slugify } from "./ids.ts";
+import { newId } from "./ids.ts";
 import { placeOf, sessionKey } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -2071,36 +2071,98 @@ export async function enableAssistantTopics(runtime: HobRuntime, id: string): Pr
   return { status: 200, body: summary };
 }
 
+export interface AssistantDraftValidationInput {
+  name: string;
+  routines: Draft["routines"];
+  cwd?: unknown;
+}
+
+export type AssistantDraftValidationResult =
+  | { ok: true; name: string; cwd?: string }
+  | { ok: false; status: 400 | 409; error: string; toolError: string };
+
+function sameAssistantName(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+function nextAssistantId(store: HobRuntime["store"]): string {
+  const used = new Set([
+    ...store.assistants().map((assistant) => assistant.id),
+    ...store.archivedAssistants().map((assistant) => assistant.id),
+  ]);
+  for (let i = 0; i < 64; i += 1) {
+    const id = newId("a-", 4);
+    if (!used.has(id)) return id;
+  }
+  return newId("a-", 8);
+}
+
+/** 创建助手前的共享校验：名字、同名（含已归档）、定时表达式、工作目录。 */
+export function validateAssistantDraft(runtime: HobRuntime, input: AssistantDraftValidationInput): AssistantDraftValidationResult {
+  const name = input.name.trim();
+  if (!name) {
+    return {
+      ok: false,
+      status: 400,
+      error: t("名称不能为空"),
+      toolError: "助手名字不能为空：请填一个名字。",
+    };
+  }
+  const activeDup = runtime.store.assistants().some((item) => sameAssistantName(item.name, name));
+  const archivedDup = !activeDup && runtime.store.archivedAssistants().some((item) => sameAssistantName(item.name, name));
+  if (activeDup || archivedDup) {
+    return {
+      ok: false,
+      status: 409,
+      error: t("已经有叫「{name}」的助手了", { name }),
+      toolError: archivedDup
+        ? `已经有叫「${name}」的助手了（已归档），换个名字再试。`
+        : `已经有叫「${name}」的助手了，换个名字再试。`,
+    };
+  }
+
+  // 先把全部定时校验一遍：有一条不合法就整个不建，说清是哪条
+  for (const [index, item] of input.routines.entries()) {
+    try { validate([item.schedule], runtime.settings.settings.general.timezone); }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const message = `第 ${index + 1} 条定时「${item.name}」：${detail}`;
+      return { ok: false, status: 400, error: message, toolError: `${message}；请改好定时表达式再试。` };
+    }
+  }
+
+  let cwd: string | undefined;
+  try {
+    const normalized = normalizeWorkspaceCwdInput(input.cwd);
+    if (normalized) cwd = validateWorkspaceCwd(normalized, runtime.home);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, status: 400, error: message, toolError: message };
+  }
+
+  return { ok: true, name, ...(cwd ? { cwd } : {}) };
+}
+
 /** 草稿 → 真正创建助手：带规则、定时任务，两边对话各写一行说明。 */
 export async function createFromDraft(runtime: HobRuntime, draftId: string, options?: { topics?: boolean }): Promise<ActionResult> {
   const { store, bus, router, routines } = runtime;
   const draft = store.draft(draftId);
   if (!draft) return { status: 404, body: { error: "草稿不存在" } };
   if (draft.status !== "pending") return { status: 409, body: { error: "这个草稿已处理" } };
-  const id = slugify(draft.name);
-  if (store.assistant(id)) {
-    return { status: 409, body: { error: `已存在名称为「${draft.name}」的助手` } };
-  }
-
-  // 先把全部定时校验一遍：有一条不合法就整个不建，说清是哪条
-  for (const [index, item] of draft.routines.entries()) {
-    try { validate([item.schedule], runtime.settings.settings.general.timezone); }
-    catch (error) { return { status: 400, body: { error: `第 ${index + 1} 条定时「${item.name}」：${error instanceof Error ? error.message : String(error)}` } }; }
-  }
-
-  let cwd: string | undefined;
-  try {
-    const normalized = normalizeWorkspaceCwdInput(draft.cwd);
-    if (normalized) cwd = validateWorkspaceCwd(normalized, runtime.home);
-  } catch (error) {
-    return { status: 400, body: { error: error instanceof Error ? error.message : String(error) } };
-  }
+  const checked = validateAssistantDraft(runtime, {
+    name: draft.name,
+    routines: draft.routines,
+    cwd: draft.cwd,
+  });
+  if (!checked.ok) return { status: checked.status, body: { error: checked.error } };
+  const id = nextAssistantId(store);
+  const { name, cwd } = checked;
 
   const now = new Date().toISOString();
   const topicsEnabled = options?.topics ?? draft.topics === true;
   const assistant: Assistant = {
     id,
-    name: draft.name,
+    name,
     duty: draft.duty,
     dutyLong: draft.dutyLong,
     ...(typeof draft.instructions === "string" && draft.instructions.trim() ? { instructions: draft.instructions.trim() } : {}),

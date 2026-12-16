@@ -506,7 +506,7 @@ function TopicTitle({ topic }: { topic: AssistantTopicSummary }) {
 }
 
 /**
- * 顶上正中：一个大头像浮着，名字在它下面，没有底框，消息从下面滚过去。
+ * 顶上正中：一个大头像浮着，名字和副标题在它下面垫一层磨砂胶囊，消息从下面滚过去。
  * 群是叠放头像和「综合 · 几位成员」；话题是群主的头像和话题名；多话题助手主对话在名字下标「主对话」。
  */
 const ChatHead = memo(function ChatHead({
@@ -539,8 +539,10 @@ const ChatHead = memo(function ChatHead({
   return (
     <div className={`ccap${sub ? "" : " solo"}${g && !owner ? " cluster" : ""}`} title={name}>
       <span className="ccap-face">{face}</span>
-      {topic ? <TopicTitle topic={topic} /> : <span className="ccap-nm">{name}</span>}
-      {sub}
+      <div className="ccap-pill">
+        {topic ? <TopicTitle topic={topic} /> : <span className="ccap-nm">{name}</span>}
+        {sub}
+      </div>
     </div>
   );
 });

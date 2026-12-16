@@ -109,6 +109,7 @@ import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage 
 import { isImagePath } from "../../shared/media.ts";
 import { collectImages, fileImage, isPreviewImage, type ImageGroup } from "./image-group.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
+import { preloadMermaid } from "simple-intelligent-ui";
 import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
 import { mergeStep, mergeSteps } from "./steps.ts";
@@ -1747,6 +1748,24 @@ async function loadGroups() {
 }
 
 let initialWebVersion: string | null = null;
+let mermaidPreloadScheduled = false;
+
+/** 已登录并进入主界面后，在浏览器空闲时预热图示引擎（mock 演示与截图模式不预加载，避免影响稳定性）。 */
+function scheduleMermaidPreload() {
+  if (MOCK || mermaidPreloadScheduled) return;
+  mermaidPreloadScheduled = true;
+  const run = () => {
+    if (state.phase === "ready") void preloadMermaid();
+  };
+  if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(run, { timeout: 5000 });
+  } else {
+    const timer = setTimeout(run, 3000);
+    if (typeof timer === "object" && timer !== null && "unref" in timer) {
+      (timer as { unref?: () => void }).unref?.();
+    }
+  }
+}
 
 async function loadBootstrap(reconnect = false) {
   try {
@@ -1849,6 +1868,7 @@ async function loadBootstrap(reconnect = false) {
     if (top?.kind === "job") void loadTranscript(top.id);
     if (top?.kind === "jobs" && !state.worklog) void loadWorklog();
     if (top?.kind === "watch") void loadFeedWatch();
+    scheduleMermaidPreload();
   } catch (e) {
     set({ phase: "error", error: errText(e) });
   }

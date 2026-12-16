@@ -165,6 +165,11 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     expect(sys).toContain("未证实：");
     expect(sys).toContain("1200");
     expect(sys).toContain("发布脚本预算口径");
+    expect(sys).not.toContain("严格控制篇幅");
+    expect(sys).not.toContain("库存样例");
+    expect(sys).not.toContain("脱敏：");
+    expect(COMPACTION_HANDOFF_PREFIX).toContain("read_tool_output");
+    expect(COMPACTION_HANDOFF_PREFIX).toContain("重复消息");
 
     const iterUser = buildSummaryUserInstruction({
       budgetTokens: 1_200,

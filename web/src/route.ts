@@ -15,8 +15,30 @@ function decode(arg: string | undefined): string | null {
 }
 
 /** 右栏的页：#/chat/<助手>/skills、/job/<id>、/file/<路径> 这样接在助手后面。 */
-function parsePanel(kind: string | undefined, arg: string | null, assistantId?: string, topicId?: string): PanelPage | undefined {
+function parsePanel(
+  kind: string | undefined,
+  arg: string | null,
+  assistantId?: string,
+  topicId?: string,
+  groupId?: string,
+  extraArg?: string | null,
+): PanelPage | undefined {
   if (kind === "job" || kind === "routine" || kind === "groupSettings" || kind === "member") return arg ? { kind, id: arg } : undefined;
+  if (kind === "turn" && groupId) {
+    if (extraArg) {
+      if (!arg) return undefined;
+      return {
+        kind: "turn",
+        assistantId: arg,
+        groupId,
+        ...(extraArg !== "current" ? { itemId: extraArg } : {}),
+      };
+    }
+    if (arg && arg !== "current") {
+      return { kind: "turn", assistantId: "", groupId, itemId: arg };
+    }
+    return undefined;
+  }
   if (kind === "turn" && assistantId) {
     return {
       kind: "turn",
@@ -35,7 +57,14 @@ function parsePanel(kind: string | undefined, arg: string | null, assistantId?: 
 
 function panelHash(page: PanelPage): string {
   if (page.kind === "job" || page.kind === "routine" || page.kind === "groupSettings" || page.kind === "member") return `/${page.kind}/${encodeURIComponent(page.id)}`;
-  if (page.kind === "turn") return `/turn/${encodeURIComponent(page.itemId ?? "current")}`;
+  if (page.kind === "turn") {
+    if (page.groupId) {
+      return page.assistantId
+        ? `/turn/${encodeURIComponent(page.assistantId)}/${encodeURIComponent(page.itemId ?? "current")}`
+        : `/turn/${encodeURIComponent(page.itemId ?? "current")}`;
+    }
+    return `/turn/${encodeURIComponent(page.itemId ?? "current")}`;
+  }
   if (page.kind === "assistantField" || page.kind === "assistantPick") return `/${page.kind}/${page.field}`;
   if (page.kind === "file") return page.liveId || !page.path ? "" : `/file/${encodeURIComponent(page.path)}`;
   return `/${page.kind}`;
@@ -59,7 +88,7 @@ export function parseRoute(hash: string): { sel: string | null; topic?: string; 
     const rootPanel = parsePanel(kind, value);
     return rootPanel ? { sel: null, settings: false, section: null, panel: rootPanel } : { sel: null, settings: false, section: null };
   }
-  if (kind === "group" && value) return { sel: null, group: value, settings: false, section: null, panel: parsePanel(panel, decode(panelArg)) };
+  if (kind === "group" && value) return { sel: null, group: value, settings: false, section: null, panel: parsePanel(panel, decode(panelArg), undefined, undefined, value, decode(subPanel)) };
   if (kind === "chat" && value) {
     if (panel === "topic") {
       const topic = decode(panelArg);

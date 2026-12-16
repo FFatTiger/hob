@@ -51,8 +51,9 @@ export const TurnOverlay = memo(function TurnOverlay({
     <div className={`${embedded ? "jd-embedded" : "jd-overlay"}${presence.leaving ? " leaving" : ""}`} onClick={embedded ? undefined : closePanelPages}>
       <div className="jd" onClick={(event) => event.stopPropagation()}>
         <TurnDetail
-          key={`${shown.assistantId}:${shown.topicId ?? ""}:${shown.itemId ?? "current"}`}
+          key={`${shown.groupId ?? ""}:${shown.assistantId}:${shown.topicId ?? ""}:${shown.itemId ?? "current"}`}
           assistantId={shown.assistantId}
+          groupId={shown.groupId}
           topicId={shown.topicId}
           itemId={shown.itemId}
           full={page ? Boolean(shown.full) : undefined}
@@ -68,25 +69,29 @@ export const TurnOverlay = memo(function TurnOverlay({
 
 const TurnDetail = memo(function TurnDetail({
   assistantId,
+  groupId,
   topicId,
   itemId,
   full: fullProp,
 }: {
   assistantId: string;
+  groupId?: string;
   topicId?: string;
   itemId?: string;
   full?: boolean;
   frozen?: boolean;
 }) {
-  const key = turnKey(assistantId, itemId, topicId);
+  const key = turnKey(assistantId, itemId, { topicId, groupId });
   const pick = useCallback(
     (s: State) => {
       const top = s.panelStack.at(-1);
+      const turn = s.turns[key];
+      const ownerId = assistantId || turn?.assistantId || "";
       return {
-        turn: s.turns[key],
+        turn,
         loading: Boolean(s.turnLoading[key]),
         error: s.turnErrors[key] ?? null,
-        owner: s.assistants.find((a) => a.id === assistantId),
+        owner: ownerId ? s.assistants.find((a) => a.id === ownerId) : undefined,
         full: fullProp !== undefined ? fullProp : Boolean(top?.kind === "turn" && top.full),
       };
     },
@@ -130,7 +135,7 @@ const TurnDetail = memo(function TurnDetail({
             size="compact"
             title={t("无法加载执行过程")}
             error={error}
-            onRetry={() => void loadTurnTranscript(assistantId, itemId, topicId)}
+            onRetry={() => void loadTurnTranscript(assistantId, itemId, { topicId, groupId })}
           />
         ) : !turn ? (
           <EmptyState size="compact" icon="tasks" title={t("还没有执行步骤")} />
@@ -172,5 +177,12 @@ const TurnDetail = memo(function TurnDetail({
   );
 }, (prev, next) => {
   if (next.frozen) return true;
-  return prev.assistantId === next.assistantId && prev.topicId === next.topicId && prev.itemId === next.itemId && prev.full === next.full && prev.frozen === next.frozen;
+  return (
+    prev.assistantId === next.assistantId &&
+    prev.groupId === next.groupId &&
+    prev.topicId === next.topicId &&
+    prev.itemId === next.itemId &&
+    prev.full === next.full &&
+    prev.frozen === next.frozen
+  );
 });

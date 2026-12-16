@@ -26,7 +26,7 @@ export type PanelPage =
   | { kind: "routines" | "skills" | "knowledge" | "rules" | "topicRules" | "topicModels" | "watch"; groupId?: string; topicId?: string }
   | { kind: "jobs" }
   | { kind: "job"; id: string; round?: number; full?: boolean; instant?: boolean; jumpApprovalId?: string }
-  | { kind: "turn"; assistantId: string; topicId?: string; itemId?: string; full?: boolean }
+  | { kind: "turn"; assistantId: string; groupId?: string; topicId?: string; itemId?: string; full?: boolean }
   | ({ kind: "file" } & FilePreviewState);
 
 function samePage(a: PanelPage, b: PanelPage): boolean {
@@ -34,7 +34,12 @@ function samePage(a: PanelPage, b: PanelPage): boolean {
   if (a.kind === "routine" && b.kind === "routine") return a.id === b.id;
   if (a.kind === "job" && b.kind === "job") return a.id === b.id;
   if (a.kind === "turn" && b.kind === "turn") {
-    return a.assistantId === b.assistantId && (a.topicId ?? "") === (b.topicId ?? "") && (a.itemId ?? "current") === (b.itemId ?? "current");
+    return (
+      a.assistantId === b.assistantId &&
+      (a.groupId ?? "") === (b.groupId ?? "") &&
+      (a.topicId ?? "") === (b.topicId ?? "") &&
+      (a.itemId ?? "current") === (b.itemId ?? "current")
+    );
   }
   if (a.kind === "member" && b.kind === "member") return a.id === b.id;
   if (a.kind === "assistantField" && b.kind === "assistantField") return a.field === b.field;

@@ -92,6 +92,7 @@ vi.mock("../store.ts", () => ({
   openLivePreview: vi.fn(),
   openNoteGroup: vi.fn(),
   openJob: vi.fn(),
+  openTurn: vi.fn(),
   openLoginDesktop: vi.fn(),
   replyJob: vi.fn(),
   stopJob: vi.fn(),
@@ -137,6 +138,8 @@ const at = "2026-11-27T09:00:00Z";
 
 function resetState() {
   setLocale("zh-CN");
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-11-27T09:01:19.000Z"));
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined });
   vi.stubGlobal("location", { search: "", hash: "" });
   vi.stubGlobal("document", { visibilityState: "visible" });
@@ -145,6 +148,8 @@ function resetState() {
     innerWidth: 1440,
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
+    setInterval: globalThis.setInterval,
+    clearInterval: globalThis.clearInterval,
   });
   state.assistants = [
     { id: "hob", name: "Hob", duty: "主助手", sprite: "hob", primary: true, pinned: true, hidden: false, notify: true, createdAt: at, unread: 0, busy: false },
@@ -166,6 +171,7 @@ describe("GroupThinking 群成员实时活动", () => {
   beforeEach(resetState);
   afterEach(() => {
     setLocale("zh-CN");
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -215,6 +221,25 @@ describe("GroupThinking 群成员实时活动", () => {
     };
     expect(renderToStaticMarkup(<Chat />)).toContain("服务器：正在读取：downloads");
     expect(renderToStaticMarkup(<ChatPage />)).toContain("服务器：正在读取：downloads");
+  });
+
+  it("成员行整行可点并附带实时耗时，无 startedAt 时不显示耗时", () => {
+    state.groups[0]!.busy = ["hob", "server"];
+    state.groupActivity["g-home"] = {
+      hob: { state: "thinking", label: "先等服务器排查完再汇总", startedAt: "2026-11-27T09:00:50.000Z" },
+      server: { state: "tool", label: "浏览器 · 点击", startedAt: "2026-11-27T09:00:00.000Z" },
+    };
+    const html = renderToStaticMarkup(<Chat />);
+    expect(html).toContain("activity-btn");
+    expect(html).toContain("Hob：先等服务器排查完再汇总");
+    expect(html).toContain("0:29");
+    expect(html).toContain("服务器：浏览器 · 点击");
+    expect(html).toContain("1:19");
+    expect(html).toContain('aria-label="查看过程"');
+
+    state.groups[0]!.busy = ["server"];
+    state.groupActivity["g-home"] = { server: { state: "tool", label: "浏览器 · 点击" } };
+    expect(renderToStaticMarkup(<Chat />)).not.toContain("activity-elapsed");
   });
 
   it("英文界面按英文格式显示活动与默认思考", () => {

@@ -1852,7 +1852,7 @@ async function loadBootstrap(reconnect = false) {
     // 刷新前开着的任务页：内容要自己拉
     const top = state.panelStack.at(-1);
     if (top?.kind === "job") void loadTranscript(top.id);
-    if (top?.kind === "turn") void loadTurnTranscript(top.assistantId, top.itemId, top.topicId);
+    if (top?.kind === "turn") void loadTurnTranscript(top.assistantId, top.itemId, { topicId: top.topicId, groupId: top.groupId });
     if (top?.kind === "jobs" && !state.worklog) void loadWorklog();
     if (top?.kind === "watch") void loadFeedWatch();
   } catch (e) {
@@ -1951,9 +1951,9 @@ function applyEventState(ev: HobEvent) {
         set((s) => ({ assistants: s.assistants.map((a) => a.id === ev.assistantId ? { ...a, activity: ev.activity } : a) }));
       }
       const openRunning = state.panelStack.some(
-        (page) => page.kind === "turn" && page.assistantId === ev.assistantId && (page.topicId ?? undefined) === ev.topicId && !page.itemId,
+        (page) => page.kind === "turn" && !page.groupId && page.assistantId === ev.assistantId && (page.topicId ?? undefined) === ev.topicId && !page.itemId,
       );
-      if (openRunning) void loadTurnTranscript(ev.assistantId, undefined, ev.topicId);
+      if (openRunning) void loadTurnTranscript(ev.assistantId, undefined, { topicId: ev.topicId });
       break;
     }
     case "assistant_removed":
@@ -2136,14 +2136,19 @@ function applyEventState(ev: HobEvent) {
       }
       break;
     }
-    case "group-activity":
+    case "group-activity": {
       set((s) => {
         const current = { ...(s.groupActivity[ev.groupId] ?? {}) };
         if (ev.activity) current[ev.speaker] = ev.activity;
         else delete current[ev.speaker];
         return { groupActivity: { ...s.groupActivity, [ev.groupId]: current } };
       });
+      const openRunning = state.panelStack.some(
+        (page) => page.kind === "turn" && page.groupId === ev.groupId && page.assistantId === ev.speaker && !page.itemId,
+      );
+      if (openRunning) void loadTurnTranscript(ev.speaker, undefined, { groupId: ev.groupId });
       break;
+    }
     case "knowledge":
       collectionsVersion++;
       set((s) => ({ knowledge: { ...s.knowledge, collectionsLoaded: false } }));
@@ -2684,7 +2689,7 @@ export function goHome() {
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
   if (!panel) return;
   if (panel.kind === "job") void loadTranscript(panel.id);
-  else if (panel.kind === "turn") void loadTurnTranscript(panel.assistantId, panel.itemId, panel.topicId);
+  else if (panel.kind === "turn") void loadTurnTranscript(panel.assistantId, panel.itemId, { topicId: panel.topicId, groupId: panel.groupId });
   else if (panel.kind === "jobs" && (!state.worklog || state.worklog.assistantId !== assistantId)) void loadWorklog({ assistantId, status: null });
   else if (panel.kind === "member") void loadProfile(panel.id);
   else if (panel.kind === "watch") void loadFeedWatch();
@@ -4485,19 +4490,20 @@ export async function resetAssistantTopicRule(assistantId: string, topicId: stri
 /* ---------------- 任务详情 / 任务记录 ---------------- */
 
 /** 详情页要全文时拉 transcript（从任务会话推导，长输出已落盘）。minWaitMs 用于避开抽屉滑入动画帧，防止回包恰好撞在动画中段。 */
-export function turnKey(assistantId: string, itemId?: string, topicId?: string): string {
-  return `${assistantId}:${topicId ?? ""}:${itemId ?? "current"}`;
+export function turnKey(assistantId: string, itemId?: string, place?: { topicId?: string; groupId?: string }): string {
+  if (place?.groupId) return `group:${place.groupId}:${assistantId}:${itemId ?? "current"}`;
+  return `${assistantId}:${place?.topicId ?? ""}:${itemId ?? "current"}`;
 }
 
-export async function loadTurnTranscript(assistantId: string, itemId?: string, topicId?: string, minWaitMs = 0) {
-  const key = turnKey(assistantId, itemId, topicId);
+export async function loadTurnTranscript(assistantId: string, itemId?: string, place?: { topicId?: string; groupId?: string }, minWaitMs = 0) {
+  const key = turnKey(assistantId, itemId, place);
   const started = minWaitMs > 0 ? performance.now() : 0;
   set((s) => ({
     turnLoading: { ...s.turnLoading, [key]: true },
     turnErrors: { ...s.turnErrors, [key]: null },
   }));
   try {
-    const turn = await api.turnTranscript(assistantId, itemId ?? "current", topicId);
+    const turn = await api.turnTranscript(assistantId, itemId ?? "current", place);
     if (minWaitMs > 0) {
       const remain = minWaitMs - (performance.now() - started);
       if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
@@ -4515,17 +4521,18 @@ export async function loadTurnTranscript(assistantId: string, itemId?: string, t
   }
 }
 
-export function openTurn(assistantId: string, itemId?: string, topicId?: string) {
+export function openTurn(assistantId: string, itemId?: string, place?: { topicId?: string; groupId?: string }) {
   set((s) => ({
     panelStack: pushPage(s.panelStack, {
       kind: "turn",
       assistantId,
-      ...(topicId ? { topicId } : {}),
+      ...(place?.groupId ? { groupId: place.groupId } : {}),
+      ...(place?.topicId ? { topicId: place.topicId } : {}),
       ...(itemId ? { itemId } : {}),
     }),
   }));
   const animate = typeof window !== "undefined" && typeof window.matchMedia === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  void loadTurnTranscript(assistantId, itemId, topicId, animate ? 250 : 0);
+  void loadTurnTranscript(assistantId, itemId, place, animate ? 250 : 0);
 }
 
 export async function loadTranscript(jobId: string, minWaitMs = 0) {

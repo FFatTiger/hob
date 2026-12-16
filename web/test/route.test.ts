@@ -109,5 +109,34 @@ describe("地址 hash", () => {
     const settingsJobs = routeHash({ page: "settings", section: "work", sel: null, mobile: "list", panelStack: [{ kind: "jobs" }] }, false);
     expect(settingsJobs).toBe("#/settings/work/jobs");
     expect(parseRoute(settingsJobs)).toEqual({ sel: null, settings: true, section: "work", panel: { kind: "jobs" } });
+
+    const groupTurnRunning = routeHash(
+      { page: "main", section: null, sel: null, gsel: "g-1", mobile: "chat", panelStack: [{ kind: "turn", groupId: "g-1", assistantId: "server" }] },
+      false,
+    );
+    expect(groupTurnRunning).toBe("#/group/g-1/turn/server/current");
+    expect(parseRoute(groupTurnRunning)).toEqual({
+      sel: null,
+      group: "g-1",
+      settings: false,
+      section: null,
+      panel: { kind: "turn", groupId: "g-1", assistantId: "server" },
+    });
+
+    const groupTurnDone = routeHash(
+      { page: "main", section: null, sel: null, gsel: "g-1", mobile: "chat", panelStack: [{ kind: "turn", groupId: "g-1", assistantId: "house", itemId: "gh-16" }] },
+      false,
+    );
+    expect(groupTurnDone).toBe("#/group/g-1/turn/house/gh-16");
+    expect(parseRoute(groupTurnDone)).toEqual({
+      sel: null,
+      group: "g-1",
+      settings: false,
+      section: null,
+      panel: { kind: "turn", groupId: "g-1", assistantId: "house", itemId: "gh-16" },
+    });
+
+    expect(parseRoute("#/group/g-1/turn/gh-16").panel).toEqual({ kind: "turn", groupId: "g-1", assistantId: "", itemId: "gh-16" });
+    expect(parseRoute("#/group/g-1/turn/current").panel).toBeUndefined();
   });
 });

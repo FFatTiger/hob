@@ -132,7 +132,7 @@ function Thinking({ leaving, gap, a, activity, topicId }: { leaving: boolean; ga
           role="status"
           title={t("查看过程")}
           aria-label={t("查看过程")}
-          onClick={() => openTurn(a.id, undefined, topicId)}
+          onClick={() => openTurn(a.id, undefined, topicId ? { topicId } : undefined)}
         >
           <Avatar assistantId={a.id} sprite={a.sprite} size={46} free motion={act?.state === "tool" ? "work" : "think"} />
           <span className="activity-text">
@@ -564,7 +564,7 @@ function EmptyChat({ a }: { a: AssistantSummary }) {
   );
 }
 
-/** 群里正在说话的成员：底部一行一个人，头像 + 当前活动（没有具体活动时是「名字 正在思考…」）。 */
+/** 群里正在说话的成员：底部一行一个人，头像 + 当前活动与实时耗时（没有具体活动时是「名字 正在思考…」），整行可点查看该成员本轮过程。 */
 function GroupThinking({ g }: { g: GroupSummary }) {
   const { speaking, assistants, groupActivity } = useAppSelect(
     (s) => ({
@@ -574,6 +574,18 @@ function GroupThinking({ g }: { g: GroupSummary }) {
     }),
     shallow,
   );
+  const hasTimer = speaking.some((id) => {
+    const startedAt = groupActivity?.[id]?.startedAt;
+    return Boolean(startedAt && Number.isFinite(Date.parse(startedAt)));
+  });
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasTimer) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasTimer]);
+
   if (!speaking.length) return null;
   return (
     <>
@@ -583,15 +595,32 @@ function GroupThinking({ g }: { g: GroupSummary }) {
         if (!m) return null;
         const act = groupActivity?.[id];
         const label = act?.label?.trim();
+        const startedMs = act?.startedAt ? Date.parse(act.startedAt) : Number.NaN;
+        const elapsed = Number.isFinite(startedMs) ? fmtClockElapsed(Math.max(0, now - startedMs)) : null;
         const text = label && label !== t("正在思考…", {}, "zh-CN") && label !== t("正在思考…")
           ? t("{name}：{label}", { name: m.name, label })
           : t("{name} 正在思考…", { name: sendName(m.name) });
         return (
           <div className="hov think" key={id}>
-            <div className="activity-line" role="status">
+            <button
+              type="button"
+              className="activity-line activity-btn"
+              role="status"
+              title={t("查看过程")}
+              aria-label={t("查看过程")}
+              onClick={() => openTurn(m.id, undefined, { groupId: g.id })}
+            >
               <Avatar assistantId={m.id} sprite={m.sprite} size={40} free motion={act?.state === "tool" ? "work" : "think"} />
-              <span className="activity-shimmer">{text}</span>
-            </div>
+              <span className="activity-text">
+                <span className="activity-shimmer">{text}</span>
+                {elapsed ? (
+                  <>
+                    <span className="activity-elapsed" aria-hidden="true">·</span>
+                    <span className="activity-elapsed">{elapsed}</span>
+                  </>
+                ) : null}
+              </span>
+            </button>
           </div>
         );
       })}

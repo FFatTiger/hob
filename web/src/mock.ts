@@ -2837,7 +2837,69 @@ cp now.txt "$seen"`,
     { kind: "assistant", id: "gh-12", at: at(0, 9, 19), text: "补上了：新增 312 张，共 4.6 GB。", speaker: "house" },
     { kind: "assistant", id: "gh-13", at: at(0, 9, 26), text: "相册这件办完了：服务器的备份盘满了，删掉 11 个旧快照后，相册已经补上。", quote: { itemId: "gh-2", text: "昨晚相册好像没备份上，看看怎么回事" }, speaker: "hob" },
     { kind: "job", id: "gh-14", at: at(0, 9, 27), jobId: "t-g-dl", speaker: "server" },
+    { kind: "user", id: "gh-15", at: minsAgo(4), text: "顺便查下两块数据盘的 SMART 健康度和温度，另外把下载目录的大文件列一下。", speaker: "user" },
+    {
+      kind: "assistant",
+      id: "gh-16",
+      at: minsAgo(3),
+      text: "NAS 这边查完了：两块 8TB 盘 SMART 都是 PASSED，温度 34°C / 36°C，重映射扇区 0，最近一次 scrub 没有校验错误。下载目录在服务器那边，@服务器 正在核对明细。",
+      speaker: "house",
+      turn: { tools: 4, durationMs: 38_000, sessionItemId: "a-5" },
+    },
   ];
+
+  const groupServerStart = secsAgo(54);
+  const groupServerLastStep = secsAgo(8);
+  const groupHouseStart = secsAgo(28);
+  turns["group:g-home:house:gh-16"] = {
+    assistantId: "house",
+    groupId: "g-home",
+    itemId: "gh-16",
+    running: false,
+    startedAt: minsAgo(4),
+    endedAt: minsAgo(3),
+    durationMs: 38_000,
+    toolCount: 4,
+    lastStepAt: minsAgo(3),
+    cwd: "/volume1/ops",
+    steps: [
+      { id: "gh-h-k1", kind: "thinking", at: minsAgo(4), text: "依次查看两块数据盘的 SMART 健康度、温度、池状态以及最近一次 scrub 校验记录。" },
+      { id: "gh-h-1", kind: "tool", at: minsAgo(4), name: "bash", title: "跑 `smartctl -H -A /dev/sda`", args: { command: "smartctl -H -A /dev/sda" }, output: "SMART overall-health self-assessment test result: PASSED\nTemperature_Celsius: 34\nReallocated_Sector_Ct: 0", durationMs: 620 },
+      { id: "gh-h-2", kind: "tool", at: minsAgo(4), name: "bash", title: "跑 `smartctl -H -A /dev/sdb`", args: { command: "smartctl -H -A /dev/sdb" }, output: "SMART overall-health self-assessment test result: PASSED\nTemperature_Celsius: 36\nReallocated_Sector_Ct: 0", durationMs: 590 },
+      { id: "gh-h-3", kind: "tool", at: minsAgo(4), name: "bash", title: "跑 `zpool status tank`", args: { command: "zpool status tank" }, output: "  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 04:12:18 with 0 errors on Sun", durationMs: 340 },
+      { id: "gh-h-4", kind: "tool", at: minsAgo(3), name: "read", title: "读 `/var/log/nas-scrub.log`", args: { path: "/var/log/nas-scrub.log", offset: 1, limit: 40 }, output: "2026-11-26 04:12:18 scrub finished: 0 checksum errors, 2 disks healthy", durationMs: 95 },
+      { id: "gh-h-5", kind: "text", at: minsAgo(3), from: "assistant", text: "NAS 这边查完了：两块 8TB 盘 SMART 都是 PASSED，温度 34°C / 36°C，重映射扇区 0，最近一次 scrub 没有校验错误。下载目录在服务器那边，@服务器 正在核对明细。" },
+    ],
+  };
+  turns["group:g-home:server:current"] = {
+    assistantId: "server",
+    groupId: "g-home",
+    running: true,
+    startedAt: groupServerStart,
+    toolCount: 4,
+    lastStepAt: groupServerLastStep,
+    cwd: "/data/downloads",
+    steps: [
+      { id: "gh-s-k1", kind: "thinking", at: secsAgo(52), text: "先统计下载目录总占用和前 15 个大文件，再检查有没有正在做种的镜像避免误删。" },
+      { id: "gh-s-1", kind: "tool", at: secsAgo(50), name: "ls", title: "看目录 `/data/downloads`", args: { path: "/data/downloads" }, output: "iso/\narchives/\nscratch/\ntemp/", durationMs: 110 },
+      { id: "gh-s-2", kind: "tool", at: secsAgo(39), name: "bash", title: "跑 `du -sh /data/downloads/* | sort -hr`", args: { command: "du -sh /data/downloads/* | sort -hr" }, output: "64G\t/data/downloads/iso\n29G\t/data/downloads/archives\n14G\t/data/downloads/temp\n2.1G\t/data/downloads/scratch", durationMs: 1420 },
+      { id: "gh-s-3", kind: "tool", at: secsAgo(21), name: "read", title: "读 `/etc/seed-keep.list`", args: { path: "/etc/seed-keep.list" }, output: "debian-12.8.0-amd64-netinst.iso\nubuntu-24.04.1-live-server-amd64.iso", durationMs: 85 },
+      { id: "gh-s-4", kind: "tool", at: groupServerLastStep, name: "bash", title: "跑 `find /data/downloads -type f -size +1G -printf '%s %p\\n' | sort -nr | head -n 15`", args: { command: "find /data/downloads -type f -size +1G -printf '%s %p\\n' | sort -nr | head -n 15" }, running: true },
+    ],
+  };
+  turns["group:g-home:house:current"] = {
+    assistantId: "house",
+    groupId: "g-home",
+    running: true,
+    startedAt: groupHouseStart,
+    toolCount: 1,
+    lastStepAt: groupHouseStart,
+    cwd: "/volume1/ops",
+    steps: [
+      { id: "gh-hc-1", kind: "tool", at: secsAgo(26), name: "read", title: "读 `/volume1/ops/retention.yaml`", args: { path: "/volume1/ops/retention.yaml" }, output: "keep_days: 30\nmin_free_gb: 50", durationMs: 90 },
+      { id: "gh-hc-k1", kind: "thinking", at: secsAgo(24), text: "对照保留策略整理一份可归档清单，等服务器列完下载目录后一起确认。" },
+    ],
+  };
 
   jobs["t-g-dev"] = { ...groupJob({ id: "t-g-dev", assistantId: "server", title: L("实现「记住我」", "Build \"Remember me\""), startedAt: minsAgo(6) }), groupId: "g-dev", status: "running", endedAt: undefined };
   approvals["ap-g-dev"] = {
@@ -2887,8 +2949,11 @@ cp now.txt "$seen"`,
       createdAt: at(2, 15, 0),
       last: { at: at(0, 9, 27), speaker: "server", text: L("开始检查下载目录", "Started checking the downloads folder") },
       unread: 0,
-      busy: ["server"],
-      activity: { server: { state: "tool", label: L("正在读取：downloads", "Reading: downloads") } },
+      busy: ["house", "server"],
+      activity: {
+        house: { state: "thinking", label: L("正在思考…", "Thinking…"), startedAt: groupHouseStart, step: 1, lastStepAt: groupHouseStart },
+        server: { state: "tool", label: L("正在读取：downloads", "Reading: downloads"), startedAt: groupServerStart, step: 4, lastStepAt: groupServerLastStep },
+      },
       ...(scene === "g-chat" || scene === "g-mobile" || scene === "g-dark" ? { suggestions: [L("先把下载目录的清理清单发我", "Send me the cleanup list for the downloads folder first"), L("让服务器继续检查剩下的旧快照", "Have Ops check the remaining old snapshots")] } : {}),
     },
     {
@@ -10283,9 +10348,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!job) throw new Error(`没有这个任务：${jobId}`);
       return { job: clone(job), steps: stepsOf(job) };
     },
-    turnTranscript: async (assistantId, itemId, topicId) => {
-      const key = `${assistantId}:${topicId ?? ""}:${itemId}`;
-      const found = db.turns[key];
+    turnTranscript: async (assistantId, itemId, place) => {
+      const key = place?.groupId
+        ? `group:${place.groupId}:${assistantId}:${itemId}`
+        : `${assistantId}:${place?.topicId ?? ""}:${itemId}`;
+      const found = db.turns[key] ?? (place?.groupId && !assistantId
+        ? Object.entries(db.turns).find(([k]) => k.startsWith(`group:${place.groupId}:`) && k.endsWith(`:${itemId}`))?.[1]
+        : undefined);
       if (!found) throw new Error("找不到这一轮的记录");
       return clone(found);
     },

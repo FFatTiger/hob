@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AssistantMessage, ImageContent, Model, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -16,6 +19,7 @@ import {
   ContextPruneController,
   planContextPrune,
 } from "../src/compaction/prune.ts";
+import { createReadToolOutputTool } from "../src/compaction/tool-output.ts";
 
 const FAKE_PNG_B64 = Buffer.alloc(12 * 1024, 0x42).toString("base64");
 
@@ -637,5 +641,90 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     });
     expect(emergency.shouldCommit).toBe(true);
     expect(emergency.mode).toBe("emergency");
+  });
+});
+
+describe("read_tool_output: recovering original pruned tool results", () => {
+  it("recovers full original text, query matches, spill file, and retired images after context_edit", async () => {
+    const manager = SessionManager.inMemory("/tmp");
+    const img: ImageContent = { type: "image", data: FAKE_PNG_B64, mimeType: "image/png" };
+    const originalReport = [
+      "Header: Clinic Follow-up Summary",
+      ...Array.from({ length: 40 }, (_, i) => `Row ${i + 1}: routine checkup note`),
+      "Row 41: Fasting Glucose = 5.42 mmol/L, Vitamin D = 31.8 ng/mL",
+      "Footer: End of report",
+    ].join("\n");
+
+    manager.appendMessage(makeUser("查看化验单"));
+    manager.appendMessage(
+      makeAssistantToolCall([{ id: "c-lab", name: "read", arguments: { path: "lab.txt" } }]),
+    );
+    const resultEntryId = manager.appendMessage(
+      makeToolResult("c-lab", "read", originalReport, { images: [img] }),
+    );
+    // Simulate pruning both text and image via appendContextEdit.
+    manager.appendContextEdit(resultEntryId, {
+      content: [{ type: "text", text: "[已缩略工具输出 | read lab.txt | ...]" }],
+    });
+
+    // Verify model-visible projection only sees the pruned stub.
+    const projected = buildSessionProjection(manager.getBranch()).messages;
+    const projectedResult = projected.find((m) => m.role === "toolResult") as ToolResultMessage;
+    expect(projectedResult.content).toHaveLength(1);
+    expect((projectedResult.content[0] as { text: string }).text).toContain(PRUNED_TOOL_PREFIX);
+
+    const tool = createReadToolOutputTool(manager);
+
+    // 1. Keyword search finds exact detail from original entry.
+    const queried = await tool.execute("t1", { callId: "c-lab", query: "Vitamin D" }, undefined, undefined, {} as any);
+    const queryText = (queried.content[0] as { text: string }).text;
+    expect(queryText).toContain("31.8 ng/mL");
+    expect(queryText).toContain("5.42 mmol/L");
+    expect(queryText).toContain("另含 1 张原图");
+
+    // 2. Offset/limit paging works cleanly.
+    const page1 = await tool.execute("t2", { callId: "c-lab", offset: 0, limit: 250 }, undefined, undefined, {} as any);
+    const page1Text = (page1.content[0] as { text: string }).text;
+    expect(page1Text).toContain("字符 0–250");
+    expect(page1Text).toContain("继续读取请传 offset=250");
+
+    // 3. includeImages=true recovers the original ImageContent block.
+    const withImg = await tool.execute(
+      "t3",
+      { callId: "c-lab", includeImages: true, limit: 200 },
+      undefined,
+      undefined,
+      {} as any,
+    );
+    expect(withImg.content.some((b) => b.type === "image")).toBe(true);
+
+    // 4. Spill file on disk is transparently read for full recovery.
+    const tmp = mkdtempSync(join(tmpdir(), "hob-prune-spill-"));
+    try {
+      const spillPath = join(tmp, "c-spill.txt");
+      const fullSpill = `${"A".repeat(4200)}\nSECRET_CODE=774921\n${"B".repeat(500)}`;
+      writeFileSync(spillPath, fullSpill, "utf8");
+      const spillPreview = `${fullSpill.slice(0, 4000)}\n\n（共 ${fullSpill.length} 字，这里是前 4,000 字；全文：${spillPath}）`;
+      const spillEntryId = manager.appendMessage(makeToolResult("c-spill", "bash", spillPreview));
+      manager.appendContextEdit(spillEntryId, {
+        content: [{ type: "text", text: "[已缩略工具输出 | bash ...]" }],
+      });
+
+      const spillHit = await tool.execute(
+        "t4",
+        { callId: "c-spill", query: "SECRET_CODE" },
+        undefined,
+        undefined,
+        {} as any,
+      );
+      expect((spillHit.content[0] as { text: string }).text).toContain("SECRET_CODE=774921");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // 5. Missing callId reports an honest error with recent available callIds.
+    const missing = await tool.execute("t5", { callId: "non-existent" }, undefined, undefined, {} as any);
+    expect((missing.content[0] as { text: string }).text).toContain('找不到 callId="non-existent"');
+    expect((missing.content[0] as { text: string }).text).toContain("c-lab");
   });
 });

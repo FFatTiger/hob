@@ -65,8 +65,6 @@ const TRUNCATED_ERROR_RE =
 const ERROR_TEXT_RE =
   /(?:"executed"\s*:\s*false|"isError"\s*:\s*true|\berror\b[:\s]|\bfailed\b|\bexception\b|\btraceback\b|\bENOENT\b|\bEACCES\b|\bECONNREFUSED\b|\bETIMEDOUT\b|\bexit code\s*[1-9]\d*|退出码\s*[1-9]\d*|报错|执行失败)/i;
 
-const PATH_ARG_KEYS = ["path", "file_path", "filePath", "file", "target", "targetPath", "destination", "src", "dest"];
-
 const TRANSIENT_PROVIDER_ERROR_RE =
   /(?:\b429\b|rate.?limit|too many requests|请求过于频繁|\b5(?:00|02|03|04|20|22|24|25|29)\b|bad gateway|service unavailable|gateway timeout|internal server error|overloaded|上游服务暂时不可用|服务暂时不可用|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|EPIPE|fetch failed|network|socket hang up|connection reset|connection refused|无法连接到模型服务|网络故障|\b(?:401|403)\b|unauthorized|forbidden|authentication|invalid[_ ]api[_ ]key|invalid[_ ]grant|refresh_token|oauth|认证失败|登录凭据|quota|insufficient_quota|billing|available balance|out of budget|usage limit|GoUsageLimitError|FreeUsageLimitError|额度|账单)/i;
 
@@ -159,28 +157,6 @@ export function classifyCompactOutcome(
   return { action: "ok", result: outcome.result };
 }
 
-/** 从 CompactionResult.details 中读取 Hob 压缩元数据（model / fallback）。 */
-export function extractHobCompactionMeta(details: unknown): HobCompactionMeta | undefined {
-  if (!details || typeof details !== "object") return undefined;
-  const meta = (details as { hobCompaction?: unknown }).hobCompaction;
-  if (!meta || typeof meta !== "object") return undefined;
-  const record = meta as Record<string, unknown>;
-  if (record.mode !== "model" && record.mode !== "fallback") return undefined;
-  const fallbackReason =
-    record.fallbackReason === "model_error" ||
-    record.fallbackReason === "truncated" ||
-    record.fallbackReason === "empty" ||
-    record.fallbackReason === "refusal"
-      ? record.fallbackReason
-      : undefined;
-  const errorMessage = typeof record.errorMessage === "string" ? record.errorMessage : undefined;
-  return {
-    mode: record.mode,
-    ...(fallbackReason ? { fallbackReason } : {}),
-    ...(errorMessage ? { errorMessage } : {}),
-  };
-}
-
 /** 给模型产出的 CompactionResult 标记 mode="model"（保留原 details 里的 readFiles/modifiedFiles）。 */
 export function tagModelCompactionResult(result: CompactionResult): CompactionResult {
   const baseDetails =
@@ -239,42 +215,11 @@ function summarizeToolArgs(
   return "";
 }
 
-function extractPathsFromArgs(args: Record<string, unknown> | undefined): string[] {
-  if (!args) return [];
-  const paths: string[] = [];
-  for (const key of PATH_ARG_KEYS) {
-    const val = args[key];
-    if (typeof val === "string" && val.trim() && val.length <= 260) {
-      paths.push(val.trim());
-    }
-  }
-  return paths;
-}
-
 function computeFileListsFromPrep(
   fileOps: FileOperations,
-  messages: readonly AgentMessage[],
 ): { readFiles: string[]; modifiedFiles: string[] } {
-  const readSet = new Set<string>(fileOps.read);
   const modifiedSet = new Set<string>([...fileOps.written, ...fileOps.edited]);
-
-  for (const message of messages) {
-    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
-    for (const block of message.content) {
-      if (!block || typeof block !== "object" || block.type !== "toolCall") continue;
-      const args = block.arguments as Record<string, unknown> | undefined;
-      const paths = extractPathsFromArgs(args);
-      const name = typeof block.name === "string" ? block.name.toLowerCase() : "";
-      for (const path of paths) {
-        if (name.includes("write") || name.includes("edit") || name.includes("patch") || name.includes("save")) {
-          modifiedSet.add(path);
-        } else {
-          readSet.add(path);
-        }
-      }
-    }
-  }
-
+  const readSet = new Set<string>(fileOps.read);
   for (const file of modifiedSet) readSet.delete(file);
   return {
     readFiles: [...readSet].sort(),
@@ -296,17 +241,6 @@ function stripLeadingFallbackBanner(previousSummary: string): string {
     return lines.slice(1).join("\n").trim();
   }
   return trimmed;
-}
-
-function formatFileTags(readFiles: readonly string[], modifiedFiles: readonly string[]): string {
-  const parts: string[] = [];
-  if (readFiles.length > 0) {
-    parts.push(`<read-files>\n${readFiles.join("\n")}\n</read-files>`);
-  }
-  if (modifiedFiles.length > 0) {
-    parts.push(`<modified-files>\n${modifiedFiles.join("\n")}\n</modified-files>`);
-  }
-  return parts.length > 0 ? `\n\n${parts.join("\n\n")}` : "";
 }
 
 function fallbackReasonLabel(reason: CompactionFallbackReason): string {
@@ -457,7 +391,7 @@ function extractFallbackAnchors(
     }
   }
 
-  const { readFiles, modifiedFiles } = computeFileListsFromPrep(preparation.fileOps, allMessages);
+  const { readFiles, modifiedFiles } = computeFileListsFromPrep(preparation.fileOps);
   const previousSummary = preparation.previousSummary
     ? stripLeadingFallbackBanner(stripCompactionFileTags(preparation.previousSummary))
     : undefined;
@@ -587,16 +521,19 @@ function renderFallbackSummary(
 
   let text = sections.join("\n\n");
   if (limits.includeFileTags) {
+    const tagParts: string[] = [];
     const cappedRead = anchors.readFiles.slice(0, limits.fileCount);
     const cappedMod = anchors.modifiedFiles.slice(0, limits.fileCount);
-    text += formatFileTags(cappedRead, cappedMod);
+    if (cappedRead.length > 0) tagParts.push(`<read-files>\n${cappedRead.join("\n")}\n</read-files>`);
+    if (cappedMod.length > 0) tagParts.push(`<modified-files>\n${cappedMod.join("\n")}\n</modified-files>`);
+    if (tagParts.length > 0) text += `\n\n${tagParts.join("\n\n")}`;
   }
   return text;
 }
 
 /**
  * 构建确定性兜底摘要（不调用任何模型，A30）。
- * 如果给定了 replacedEstimatedTokens 且连最紧凑版本也无法小于被替换区域，返回 undefined（拒绝让上下文变大）。
+ * 提供完整 / 最小两档；若连最小档都无法小于被替换区域，返回 undefined（拒绝让上下文变大）。
  */
 export function buildFallbackCompactionResult(
   preparation: CompactionPreparation,
@@ -630,24 +567,6 @@ export function buildFallbackCompactionResult(
       includeFileTags: true,
     },
     {
-      userCount: 3,
-      userChars: 240,
-      actionCount: 8,
-      errorCount: 5,
-      fileCount: 15,
-      previousSummaryChars: 1_000,
-      includeFileTags: true,
-    },
-    {
-      userCount: 2,
-      userChars: 140,
-      actionCount: 4,
-      errorCount: 3,
-      fileCount: 8,
-      previousSummaryChars: 300,
-      includeFileTags: false,
-    },
-    {
       userCount: 1,
       userChars: 80,
       actionCount: 2,
@@ -666,21 +585,7 @@ export function buildFallbackCompactionResult(
       break;
     }
   }
-
-  if (!summary) {
-    const minimal = renderFallbackSummary(
-      anchors,
-      options.reason,
-      safeError,
-      tiers[tiers.length - 1]!,
-      knownSecrets,
-    );
-    if (effectiveMaxChars >= FALLBACK_SUMMARY_BANNER.length + 40) {
-      summary = `${minimal.slice(0, Math.max(1, effectiveMaxChars - 1))}…`;
-    } else {
-      return undefined;
-    }
-  }
+  if (!summary) return undefined;
 
   if (
     typeof options.replacedEstimatedTokens === "number" &&

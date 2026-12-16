@@ -64,7 +64,6 @@ export {
   buildFallbackCompactionResult,
   classifyCompactOutcome,
   detectInvalidModelSummary,
-  extractHobCompactionMeta,
   FALLBACK_MAX_ACTIONS,
   FALLBACK_MAX_ERRORS,
   FALLBACK_MAX_USER_REQUESTS,

@@ -96,7 +96,6 @@ import {
   compactionStartActivityLabel,
   computeCompactionThreshold,
   decideCompactionNotice,
-  extractHobCompactionMeta,
   shouldTriggerCompaction,
   type CompactionFailureInfo,
   type CompactionGuard,
@@ -1832,8 +1831,8 @@ export class RouterManager {
       } else if (!event.aborted) {
         state.overflowCompactionError = undefined;
         state.overflowCompactionKind = undefined;
-        const meta = extractHobCompactionMeta(event.result?.details);
-        const mode = meta?.mode ?? "model";
+        const details = event.result?.details as { hobCompaction?: { mode?: unknown } } | undefined;
+        const mode = details?.hobCompaction?.mode === "fallback" ? "fallback" : "model";
         const notice = decideCompactionNotice({
           outcome: "success",
           mode,

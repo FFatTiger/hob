@@ -13,7 +13,6 @@ import {
   buildFallbackCompactionResult,
   classifyCompactOutcome,
   detectInvalidModelSummary,
-  extractHobCompactionMeta,
   FALLBACK_SUMMARY_BANNER,
   isTransientProviderError,
   type CompactionPreparation,
@@ -176,10 +175,14 @@ describe("确定性兜底摘要（A30）", () => {
     expect(summary).toContain("旧目标：排查部署脚本");
 
     // details 标记 mode=fallback 且保留文件列表
-    const details = result!.details as { readFiles: string[]; modifiedFiles: string[] };
+    const details = result!.details as {
+      readFiles: string[];
+      modifiedFiles: string[];
+      hobCompaction?: { mode?: string; fallbackReason?: string };
+    };
     expect(details.readFiles).toEqual(["server/src/config.ts"]);
     expect(details.modifiedFiles).toEqual(["server/src/app.ts", "server/src/new-module.ts"]);
-    expect(extractHobCompactionMeta(result!.details)).toMatchObject({
+    expect(details.hobCompaction).toMatchObject({
       mode: "fallback",
       fallbackReason: "truncated",
     });
@@ -546,7 +549,7 @@ describe("确定性兜底摘要（A30）", () => {
       const compacted = await opened.session.compact();
       expect(compacted.summary.startsWith(FALLBACK_SUMMARY_BANNER)).toBe(true);
       expect(compacted.summary).toContain("用户交代 0：检查模块 0");
-      expect(extractHobCompactionMeta(compacted.details)).toMatchObject({
+      expect((compacted.details as { hobCompaction?: unknown } | undefined)?.hobCompaction).toMatchObject({
         mode: "fallback",
         fallbackReason: expectedReason,
       });

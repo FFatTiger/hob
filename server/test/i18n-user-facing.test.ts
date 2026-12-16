@@ -51,6 +51,13 @@ describe("server user-facing translations", () => {
     const hob = makeHob({}, { settings: { general: { locale: "en" } } });
     try {
       expect(activityLabel("start_job", { title: "Check" })).toBe("Assigning job: Check");
+      expect(activityLabel("grep", { pattern: "TODO" })).toBe("Searching: TODO");
+      expect(activityLabel("find", { pattern: "*.ts" })).toBe("Finding files: *.ts");
+      expect(activityLabel("ls", { path: "src/app" })).toBe("Listing: app");
+      expect(activityLabel("bash", { command: "npm test" })).toBe("Running tests");
+      expect(activityLabel("bash", { command: "npm install" })).toBe("Installing dependencies");
+      expect(activityLabel("bash", { command: "python3 a.py" })).toBe("Running script: a.py");
+      expect(activityLabel("bash", { command: "curl https://example.com" })).toBe("Fetching: example.com");
     } finally {
       hob.close();
     }

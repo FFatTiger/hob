@@ -1134,7 +1134,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       seriesId: "animals-pixel",
       face: faceOf("house"),
       assistantId: "house",
-      assistantName: "家里 NAS",
+      assistantName: "存储",
       status: "running",
       step: "check",
       role: roleOf(faceOf("house"), "灰雀", "A small gray songbird wearing tiny headphones, pixel animal avatar"),
@@ -1486,7 +1486,7 @@ function buildDb(scene: SceneId): Db {
     },
     {
       id: "house",
-      name: L("家里 NAS", "Photos"),
+      name: L("存储", "Storage"),
       duty: L("相册和备份", "Photos and backups"),
       // 手上的小照片是自己做的头像（相册和备份），还没写标志物
       sprite: "f-photo1:orange",
@@ -2920,15 +2920,15 @@ cp now.txt "$seen"`,
   };
 
   const homeItems: GroupItem[] = [
-    { kind: "note", id: "gh-1", at: at(2, 15, 0), icon: "split", text: "已创建群「家里机器」：家里 NAS、服务器", speaker: "user" },
+    { kind: "note", id: "gh-1", at: at(2, 15, 0), icon: "split", text: "已创建群「运维」：存储、服务器", speaker: "user" },
     { kind: "user", id: "gh-2", at: at(0, 9, 12), text: "昨晚相册好像没备份上，看看怎么回事", speaker: "user" },
-    { kind: "assistant", id: "gh-3", at: at(0, 9, 12), text: "@家里 NAS 先看下昨晚的备份日志，找到出错的地方。", speaker: "hob" },
+    { kind: "assistant", id: "gh-3", at: at(0, 9, 12), text: "@存储 先看下昨晚的备份日志，找到出错的地方。", speaker: "hob" },
     { kind: "job", id: "gh-4", at: at(0, 9, 13), jobId: "t-g-log", speaker: "house" },
     { kind: "assistant", id: "gh-5", at: at(0, 9, 14), text: "备份在 02:14 中断：服务器上的 /backup 只剩 1.2 GB，这次要传 4.6 GB。\n@服务器 能腾点空间出来吗？", speaker: "house" },
     { kind: "user", id: "gh-6", at: at(0, 9, 15), text: "顺便看下下载目录，好像也快满了", speaker: "user" },
     { kind: "job", id: "gh-7", at: at(0, 9, 15), jobId: "t-g-clean", speaker: "server" },
     { kind: "question", id: "gh-8", at: at(0, 9, 15), approvalId: "ap-g-snap", speaker: "server" },
-    { kind: "assistant", id: "gh-9", at: at(0, 9, 16), text: "删好了，/backup 现在空出 87 GB。@家里 NAS 可以重新备份了。", quote: { itemId: "gh-5", text: "能腾点空间出来吗？" }, speaker: "server" },
+    { kind: "assistant", id: "gh-9", at: at(0, 9, 16), text: "删好了，/backup 现在空出 87 GB。@存储 可以重新备份了。", quote: { itemId: "gh-5", text: "能腾点空间出来吗？" }, speaker: "server" },
     { kind: "assistant", id: "gh-10", at: at(0, 9, 18), text: "@服务器 这件也交给你：看看下载目录里有什么能清，清之前列给我们看。", quote: { itemId: "gh-6", text: "顺便看下下载目录，好像也快满了" }, speaker: "hob" },
     { kind: "job", id: "gh-11", at: at(0, 9, 19), jobId: "t-g-backup", speaker: "house" },
     { kind: "assistant", id: "gh-12", at: at(0, 9, 19), text: "补上了：新增 312 张，共 4.6 GB。", speaker: "house" },
@@ -3039,8 +3039,8 @@ cp now.txt "$seen"`,
   const groups: GroupSummary[] = [
     {
       id: "g-home",
-      name: L("家里机器", "Home servers"),
-      purpose: L("家里 NAS 和服务器上的存储、备份和服务", "Storage, backups and services on the home machines"),
+      name: L("运维", "Ops"),
+      purpose: L("NAS 和服务器上的存储、备份和服务", "Storage, backups and services on the NAS and servers"),
       ownerId: "hob",
       members: ["hob", "house", "server"],
       createdAt: at(2, 15, 0),
@@ -3709,7 +3709,7 @@ cp now.txt "$seen"`,
       list: "看看 notes-app 里还开着的合并请求",
       draft: "给王经理回一下，周四下午可以开评审会，顺便把上周的纪要附上",
       table: "example.com 现在有哪些解析记录？",
-      validate: "帮我在家里的 NAS 上新建一个给爸妈用的账号",
+      validate: "帮我在 NAS 上新建一个给新同事用的账号",
     };
     const assistantTexts: Record<string, string> = {
       plugin: "好，密码在下面的卡片里填，会直接存进 Bitwarden，我看不到。",
@@ -5877,7 +5877,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "vault-books", name: "二手书市", username: "lin@example.com", uris: ["https://books.example.com"], folder: "论坛账号", hasPassword: true, hasTotp: false },
     { id: "vault-shop", name: "Example 商城", username: "lin@example.com", uris: ["https://shop.example.com"], folder: "购物", hasPassword: true, hasTotp: false },
     { id: "vault-water", name: "水电缴费", username: "13800000000", uris: ["https://pay.example.cn"], folder: "生活", hasPassword: true, hasTotp: false },
-    { id: "vault-router", name: "家里路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "家里", hasPassword: true, hasTotp: false },
+    { id: "vault-router", name: "办公室路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "网络", hasPassword: true, hasTotp: false },
   ];
   const mockVaultTotps = new Map<string, string>(scene === "vault-empty" ? [] : [["vault-forum", "JBSWY3DPEHPK3PXP"]]);
   // 399：一个外部凭据插件（Bitwarden），和自带密码库一样有「代填两步验证码」开关（这里演示打开的样子）；400：两个都声明了能存取通行密钥，有「使用通行密钥」开关

@@ -157,7 +157,7 @@ describe("头像组件按系列画", () => {
     const ops = avatar({ id: "ops", name: "服务器", sprite: "server", duty: "线上和机器" });
     const group = {
       id: "g-1",
-      name: "家里机器",
+      name: "运维",
       purpose: "备份",
       ownerId: "hob",
       members: ["hob", "writer", "ops"],

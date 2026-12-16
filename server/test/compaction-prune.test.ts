@@ -1,0 +1,641 @@
+import { describe, expect, it } from "vitest";
+import type { AssistantMessage, ImageContent, Model, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+  buildDedupedToolStub,
+  buildPrunedToolStub,
+  buildRetiredImagePlaceholder,
+  buildUnreadExcerptStub,
+  DEDUPED_TOOL_PREFIX,
+  isAlreadyPrunedText,
+  PRUNED_TOOL_PREFIX,
+  RETIRED_IMAGE_PREFIX,
+  UNREAD_EXCERPT_PREFIX,
+} from "../src/compaction/prune-summary.ts";
+import {
+  ContextPruneController,
+  planContextPrune,
+} from "../src/compaction/prune.ts";
+
+const FAKE_PNG_B64 = Buffer.alloc(12 * 1024, 0x42).toString("base64");
+
+function makeModel(overrides: Partial<Model<any>> = {}): Model<any> {
+  return {
+    id: "test-model",
+    name: "Test Model",
+    api: "anthropic-messages",
+    provider: "anthropic",
+    baseUrl: "https://example.invalid",
+    reasoning: false,
+    input: ["text", "image"],
+    cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 },
+    contextWindow: 128_000,
+    maxTokens: 16_000,
+    ...overrides,
+  };
+}
+
+function makeUser(text: string, images: ImageContent[] = [], ts = 1000): UserMessage {
+  return {
+    role: "user",
+    content: images.length > 0 ? [{ type: "text", text }, ...images] : text,
+    timestamp: ts,
+  };
+}
+
+function makeAssistantText(text: string, ts = 1000): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "test-model",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: ts,
+  };
+}
+
+function makeAssistantToolCall(
+  calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>,
+  ts = 1000,
+): AssistantMessage {
+  return {
+    role: "assistant",
+    content: calls.map((c) => ({ type: "toolCall" as const, id: c.id, name: c.name, arguments: c.arguments })),
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "test-model",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "toolUse",
+    timestamp: ts,
+  };
+}
+
+function makeToolResult(
+  callId: string,
+  toolName: string,
+  text: string,
+  options: { isError?: boolean; images?: ImageContent[]; ts?: number } = {},
+): ToolResultMessage {
+  return {
+    role: "toolResult",
+    toolCallId: callId,
+    toolName,
+    content: [
+      ...(text ? [{ type: "text" as const, text }] : []),
+      ...(options.images ?? []),
+    ],
+    isError: options.isError ?? false,
+    timestamp: options.ts ?? 1000,
+  };
+}
+
+function bigText(label: string, chars: number): string {
+  const line = `${label} — ${"abcdefghij0123456789".repeat(4)}\n`;
+  return line.repeat(Math.ceil(chars / line.length)).slice(0, chars);
+}
+
+describe("prune-summary: per-tool one-line summaries and stubs", () => {
+  it("formats distinct summaries per tool type (bash, read, web_fetch, grep, generic)", () => {
+    const bashStub = buildPrunedToolStub({
+      callId: "c-bash",
+      toolName: "bash",
+      args: { command: "npm test -- --run" },
+      text: "line 1\nPASS tests/a.test.ts\nCommand exited with code 0",
+      isError: false,
+    });
+    expect(bashStub).toContain(PRUNED_TOOL_PREFIX);
+    expect(bashStub).toContain("bash `npm test -- --run`");
+    expect(bashStub).toContain("退出码 0");
+    expect(bashStub).toContain("PASS tests/a.test.ts");
+    expect(bashStub).toContain('read_tool_output(callId="c-bash")');
+
+    const deniedBash = buildPrunedToolStub({
+      callId: "c-deny",
+      toolName: "bash",
+      args: { command: "rm -rf /tmp/x" },
+      text: JSON.stringify({ executed: false, reason: "blocked by policy" }),
+      isError: true,
+    });
+    expect(deniedBash).toContain("未执行");
+    expect(deniedBash).not.toContain("执行成功");
+
+    const readStub = buildPrunedToolStub({
+      callId: "c-read",
+      toolName: "read",
+      args: { path: "docs/budget-2026.md", offset: 10, limit: 50 },
+      text: "a\nb\nc\nd\ne",
+      isError: false,
+    });
+    expect(readStub).toContain("read docs/budget-2026.md（第 10–59 行）");
+    expect(readStub).toContain("5 行");
+    expect(readStub).toContain("也可用 read 重读 docs/budget-2026.md");
+
+    const webStub = buildPrunedToolStub({
+      callId: "c-web",
+      toolName: "web_fetch",
+      args: { url: "https://example.test/guide" },
+      text: "# Spring Travel Schedule\nLots of details here...",
+      isError: false,
+    });
+    expect(webStub).toContain("web_fetch https://example.test/guide");
+    expect(webStub).toContain("标题「Spring Travel Schedule」");
+
+    const grepStub = buildPrunedToolStub({
+      callId: "c-grep",
+      toolName: "grep",
+      args: { pattern: "taxRate", path: "src/" },
+      text: "src/calc.ts:12: const taxRate = 0.08;\nsrc/calc.ts:44: return total * taxRate;",
+      isError: false,
+    });
+    expect(grepStub).toContain("grep 「taxRate」 @ src/");
+    expect(grepStub).toContain("约 2 条");
+
+    const spillStub = buildPrunedToolStub({
+      callId: "c-spill",
+      toolName: "bash",
+      args: { command: "cat big.log" },
+      text: `${"x".repeat(4000)}\n\n（共 25000 字，这里是前 4,000 字；全文：/tmp/hob-spill/c-spill.txt）`,
+      isError: false,
+    });
+    expect(spillStub).toContain("25000 字");
+    expect(spillStub).toContain("落盘全文：/tmp/hob-spill/c-spill.txt");
+
+    expect(isAlreadyPrunedText(bashStub)).toBe(true);
+    expect(isAlreadyPrunedText(buildDedupedToolStub(3, "c-3", "read", 5000))).toBe(true);
+  });
+
+  it("builds head+tail excerpt stub for pressure-demoted unread tool results", () => {
+    const body = `HEAD_MARKER_${"a".repeat(2000)}_TAIL_MARKER`;
+    const stub = buildUnreadExcerptStub({
+      callId: "c-unread",
+      toolName: "read",
+      args: { path: "report.txt" },
+      text: body,
+      isError: false,
+    });
+    expect(stub).toContain(UNREAD_EXCERPT_PREFIX);
+    expect(stub).toContain("HEAD_MARKER_");
+    expect(stub).toContain("_TAIL_MARKER");
+    expect(stub).toContain("此提示非原始内容");
+    expect(stub).toContain('read_tool_output(callId="c-unread", offset=600, limit=8000)');
+    expect(isAlreadyPrunedText(stub)).toBe(true);
+  });
+
+  it("builds informative image retirement placeholders for tool and user images", () => {
+    const img: ImageContent = { type: "image", data: FAKE_PNG_B64, mimeType: "image/png" };
+    const toolPh = buildRetiredImagePlaceholder({
+      source: "tool",
+      image: img,
+      toolName: "desktop_screenshot",
+      callId: "c-img",
+      args: { screen_id: "primary" },
+    });
+    expect(toolPh.text).toContain(RETIRED_IMAGE_PREFIX);
+    expect(toolPh.text).toContain("desktop_screenshot（primary）");
+    expect(toolPh.text).toContain("image/png");
+    expect(toolPh.text).toContain('read_tool_output(callId="c-img", includeImages=true)');
+
+    const userPh = buildRetiredImagePlaceholder({
+      source: "user",
+      image: img,
+      hintText: "这是客厅平面图",
+    });
+    expect(userPh.text).toContain("用户发送的 image/png");
+    expect(userPh.text).toContain("这是客厅平面图");
+  });
+});
+
+describe("planContextPrune: four-pass context pruning", () => {
+  it("Pass 1 (A10): deduplicates identical tool results, keeping the newest and referencing call index", () => {
+    const manager = SessionManager.inMemory("/tmp");
+    const dupContent = bigText("DUPLICATE_CONFIG", 1200);
+    manager.appendMessage(makeUser("查一下配置"));
+    manager.appendMessage(makeAssistantToolCall([{ id: "c1", name: "read", arguments: { path: "cfg.json" } }]));
+    const firstResultId = manager.appendMessage(makeToolResult("c1", "read", dupContent));
+    manager.appendMessage(makeAssistantText("看过了"));
+    manager.appendMessage(makeUser("再核对一下"));
+    manager.appendMessage(makeAssistantToolCall([{ id: "c2", name: "read", arguments: { path: "cfg.json" } }]));
+    const secondResultId = manager.appendMessage(makeToolResult("c2", "read", dupContent));
+    manager.appendMessage(makeAssistantText("确认一致"));
+
+    const projection = buildSessionProjection(manager.getBranch());
+    const plan = planContextPrune(projection.entries, { contextWindow: 128_000, maxTokens: 16_000 });
+
+    expect(plan.stats.deduped).toBe(1);
+    expect(plan.edits).toHaveLength(1);
+    expect(plan.edits[0]!.targetId).toBe(firstResultId);
+    const replacement = plan.edits[0]!.replacement as { content: Array<{ type: string; text?: string }> };
+    expect(replacement.content[0]!.text).toContain(DEDUPED_TOOL_PREFIX);
+    expect(replacement.content[0]!.text).toContain("第 2 次调用");
+    expect(replacement.content[0]!.text).toContain('callId="c2"');
+    // Newest copy stays untouched.
+    expect(plan.edits.some((e) => e.targetId === secondResultId)).toBe(false);
+  });
+
+  it("Pass 2 (A11): summarizes old tool results outside protected tail while leaving recent tail intact", () => {
+    const manager = SessionManager.inMemory("/tmp");
+    // 64K window -> tailBudget ~10K, softCeiling ~12.8K
+    manager.appendMessage(makeUser("先看旧报表"));
+    manager.appendMessage(makeAssistantToolCall([{ id: "c-old", name: "read", arguments: { path: "old.csv" } }]));
+    const oldResultId = manager.appendMessage(makeToolResult("c-old", "read", bigText("OLD_REPORT", 24_000)));
+    manager.appendMessage(makeAssistantText("旧报表已看完"));
+
+    // Recent turns fill ~11K tokens so old turn is clearly outside protected tail.
+    for (let i = 1; i <= 3; i++) {
+      manager.appendMessage(makeUser(`近期问题 ${i}: ${"字".repeat(400)}`));
+      manager.appendMessage(
+        makeAssistantToolCall([{ id: `c-recent-${i}`, name: "bash", arguments: { command: `echo step ${i}` } }]),
+      );
+      manager.appendMessage(
+        makeToolResult(`c-recent-${i}`, "bash", bigText(`RECENT_${i}`, 12_000)),
+      );
+      manager.appendMessage(makeAssistantText(`近期回复 ${i}: ${"答".repeat(300)}`));
+    }
+
+    const projection = buildSessionProjection(manager.getBranch());
+    const plan = planContextPrune(projection.entries, { contextWindow: 64_000, maxTokens: 8_000 });
+
+    expect(plan.stats.summarized).toBeGreaterThanOrEqual(1);
+    const oldEdit = plan.edits.find((e) => e.targetId === oldResultId);
+    expect(oldEdit).toBeDefined();
+    const text = ((oldEdit!.replacement as { content: Array<{ text: string }> }).content[0]!).text;
+    expect(text).toContain("read old.csv");
+    expect(text).toContain('read_tool_output(callId="c-old")');
+    // The newest tool result (c-recent-3) must remain untouched in the protected tail.
+    const newestEntry = manager
+      .getBranch()
+      .find((e) => e.type === "message" && e.message.role === "toolResult" && e.message.toolCallId === "c-recent-3")!;
+    expect(plan.edits.some((e) => e.targetId === newestEntry.id)).toBe(false);
+  });
+
+  it("Pass 3 (A12): keeps latest 3 tool images + pending round images and retires older ones", () => {
+    const manager = SessionManager.inMemory("/tmp");
+    const img: ImageContent = { type: "image", data: FAKE_PNG_B64, mimeType: "image/png" };
+    const resultIds: string[] = [];
+
+    for (let i = 1; i <= 5; i++) {
+      manager.appendMessage(makeUser(`第 ${i} 次截图`));
+      manager.appendMessage(
+        makeAssistantToolCall([{ id: `shot-${i}`, name: "desktop_screenshot", arguments: { screen_id: `s${i}` } }]),
+      );
+      resultIds.push(
+        manager.appendMessage(makeToolResult(`shot-${i}`, "desktop_screenshot", `截图 ${i} 说明`, { images: [img] })),
+      );
+      manager.appendMessage(makeAssistantText(`收到截图 ${i}`));
+    }
+    // Add an unread pending tool round with another image (should not count against or be retired).
+    manager.appendMessage(makeUser("再截一张"));
+    manager.appendMessage(
+      makeAssistantToolCall([{ id: "shot-pending", name: "desktop_screenshot", arguments: { screen_id: "pending" } }]),
+    );
+    const pendingId = manager.appendMessage(
+      makeToolResult("shot-pending", "desktop_screenshot", "最新未读截图", { images: [img] }),
+    );
+
+    const projection = buildSessionProjection(manager.getBranch());
+    const plan = planContextPrune(
+      projection.entries,
+      { contextWindow: 128_000, maxTokens: 16_000 },
+      { maxKeepToolImages: 3 },
+    );
+
+    // 5 completed tool images -> oldest 2 retired, newest 3 + 1 pending kept!
+    expect(plan.stats.imagesRetired).toBe(2);
+    expect(plan.edits.map((e) => e.targetId)).toEqual([resultIds[0], resultIds[1]]);
+    expect(plan.edits.some((e) => e.targetId === pendingId)).toBe(false);
+
+    // Check accompanying text block is preserved alongside the retired image placeholder.
+    const edited0 = (plan.edits[0]!.replacement as { content: Array<{ type: string; text?: string }> }).content;
+    expect(edited0[0]).toEqual({ type: "text", text: "截图 1 说明" });
+    expect(edited0[1]!.type).toBe("text");
+    expect(edited0[1]!.text).toContain(RETIRED_IMAGE_PREFIX);
+    expect(edited0[1]!.text).toContain('read_tool_output(callId="shot-1", includeImages=true)');
+  });
+
+  it("Pass 3 (A12): retires old user-uploaded images outside protected tail while keeping user text and recent user image", () => {
+    const manager = SessionManager.inMemory("/tmp");
+    const img: ImageContent = { type: "image", data: FAKE_PNG_B64, mimeType: "image/png" };
+
+    const oldUserId = manager.appendMessage(makeUser("这是最早发的一张客厅旧图", [img]));
+    manager.appendMessage(makeAssistantText("收到最早的图"));
+    const midUserId = manager.appendMessage(makeUser("这是第二张图", [img]));
+    manager.appendMessage(makeAssistantText("收到第二张"));
+
+    // Push the first two user messages outside the protected tail (64K window -> tail ~10K–12.8K).
+    for (let i = 1; i <= 4; i++) {
+      manager.appendMessage(makeUser(`近期消息 ${i}: ${"文".repeat(300)}`));
+      manager.appendMessage(
+        makeAssistantToolCall([{ id: `u-t-${i}`, name: "read", arguments: { path: `p-${i}.txt` } }]),
+      );
+      manager.appendMessage(makeToolResult(`u-t-${i}`, "read", bigText(`BODY_${i}`, 14_000)));
+      manager.appendMessage(makeAssistantText(`回复 ${i}`));
+    }
+    const recentUserId = manager.appendMessage(makeUser("这是最新的参考图", [img]));
+    manager.appendMessage(makeAssistantText("看到了最新参考图"));
+
+    const projection = buildSessionProjection(manager.getBranch());
+    const plan = planContextPrune(
+      projection.entries,
+      { contextWindow: 64_000, maxTokens: 8_000 },
+      { maxKeepUserImages: 1 },
+    );
+
+    const oldEdit = plan.edits.find((e) => e.targetId === oldUserId);
+    const midEdit = plan.edits.find((e) => e.targetId === midUserId);
+    expect(oldEdit).toBeDefined();
+    expect(midEdit).toBeDefined();
+    // Recent user image in tail is preserved untouched.
+    expect(plan.edits.some((e) => e.targetId === recentUserId)).toBe(false);
+
+    const blocks = (oldEdit!.replacement as { content: Array<{ type: string; text?: string }> }).content;
+    expect(blocks[0]).toEqual({ type: "text", text: "这是最早发的一张客厅旧图" });
+    expect(blocks[1]!.type).toBe("text");
+    expect(blocks[1]!.text).toContain(RETIRED_IMAGE_PREFIX);
+    expect(blocks[1]!.text).toContain("用户发送的 image/png");
+  });
+
+  it("Pass 4 (A09 + A13): pressure-demotes oversized tail oldest-first and uses head+tail excerpt for unread giant result", () => {
+    const manager = SessionManager.inMemory("/tmp");
+    // 64K window -> effectiveWindow 56K, tailBudget 10K, softCeiling 12.8K, pending cap 11.2K
+    manager.appendMessage(makeUser("分析大日志"));
+    manager.appendMessage(
+      makeAssistantToolCall([{ id: "c-huge-unread", name: "read", arguments: { path: "giant.log" } }]),
+    );
+    const giantBody = `BEGIN_GIGANTIC_${"Z".repeat(80_000)}_END_GIGANTIC`;
+    const hugeId = manager.appendMessage(makeToolResult("c-huge-unread", "read", giantBody));
+
+    const projection = buildSessionProjection(manager.getBranch());
+    const plan = planContextPrune(projection.entries, { contextWindow: 64_000, maxTokens: 8_000 });
+
+    expect(plan.stats.pressureDemoted).toBe(1);
+    const edit = plan.edits.find((e) => e.targetId === hugeId);
+    expect(edit).toBeDefined();
+    const text = ((edit!.replacement as { content: Array<{ text: string }> }).content[0]!).text;
+    expect(text).toContain(UNREAD_EXCERPT_PREFIX);
+    expect(text).toContain("BEGIN_GIGANTIC_");
+    expect(text).toContain("_END_GIGANTIC");
+    expect(plan.afterTokens).toBeLessThan(plan.beforeTokens);
+  });
+
+  it("Pass 4b (A14): demotes stale tail tool results older than recent N tool rounds when demoteStaleTailRounds=true", () => {
+    const manager = SessionManager.inMemory("/tmp");
+    manager.appendMessage(makeUser("连续排查"));
+    const callResultIds: string[] = [];
+    for (let i = 1; i <= 8; i++) {
+      manager.appendMessage(
+        makeAssistantToolCall([{ id: `step-${i}`, name: "bash", arguments: { command: `check ${i}` } }]),
+      );
+      callResultIds.push(
+        manager.appendMessage(makeToolResult(`step-${i}`, "bash", bigText(`STEP_${i}`, 2_200))),
+      );
+    }
+    manager.appendMessage(makeAssistantText("全部检查完"));
+
+    const projection = buildSessionProjection(manager.getBranch());
+    // Large 512K window so everything sits inside the protected tail.
+    const plan = planContextPrune(
+      projection.entries,
+      { contextWindow: 512_000, maxTokens: 32_000 },
+      { demoteStaleTailRounds: true, tailKeepToolRounds: 6, staleTailMinChars: 1_500 },
+    );
+
+    expect(plan.stats.staleTailDemoted).toBe(2);
+    expect(plan.edits.map((e) => e.targetId)).toEqual([callResultIds[0], callResultIds[1]]);
+  });
+});
+
+describe("ContextPruneController: prompt-cache gating (A08)", () => {
+  function buildHeavySession(toolCount: number, charsPerTool: number, startTs = 10_000): SessionManager {
+    const manager = SessionManager.inMemory("/tmp");
+    for (let i = 1; i <= toolCount; i++) {
+      manager.appendMessage(makeUser(`问题 ${i}`, [], startTs + i * 100));
+      manager.appendMessage(
+        makeAssistantToolCall(
+          [{ id: `call-${i}`, name: "read", arguments: { path: `doc-${i}.md` } }],
+          startTs + i * 100 + 10,
+        ),
+      );
+      manager.appendMessage(
+        makeToolResult(`call-${i}`, "read", bigText(`DOC_${i}`, charsPerTool), { ts: startTs + i * 100 + 20 }),
+      );
+      manager.appendMessage(makeAssistantText(`回答 ${i}`, startTs + i * 100 + 30));
+    }
+    return manager;
+  }
+
+  it("no-ops when below trigger or below min_reclaim, then enforces rearm runway after warm commit", () => {
+    let now = 100_000;
+    const model = makeModel({
+      contextWindow: 128_000,
+      maxTokens: 16_000,
+      promptCache: { short: 300, long: 3600 },
+    });
+    const controller = new ContextPruneController({
+      proactivePruneTokens: 20_000,
+      warmMinReclaimTokens: 4_096,
+      now: () => now,
+    });
+
+    // Small session (< 20K tokens) -> skip below_trigger.
+    const smallMgr = buildHeavySession(2, 4_000, now - 10_000);
+    controller.observeAssistantMessage(makeAssistantText("ok", now - 5_000));
+    const smallDecision = controller.evaluate({
+      projectedEntries: buildSessionProjection(smallMgr.getBranch()).entries,
+      branchEntries: smallMgr.getBranch(),
+      model,
+    });
+    expect(smallDecision.shouldCommit).toBe(false);
+    expect(smallDecision.skipReason).toBe("below_trigger");
+
+    // Heavy session (~32K tokens) with warm cache (elapsed 10s < 300s) -> commits!
+    const mgr = buildHeavySession(8, 16_000, now - 10_000);
+    controller.observeAssistantMessage(makeAssistantText("ok", now - 10_000));
+    const first = controller.evaluate({
+      projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
+      branchEntries: mgr.getBranch(),
+      model,
+    });
+    expect(first.shouldCommit).toBe(true);
+    expect(first.mode).toBe("warm");
+    expect(first.plan.reclaimedTokens).toBeGreaterThanOrEqual(4_096);
+
+    // Commit those edits into the session manager & advance controller rearm.
+    for (const edit of first.plan.edits) {
+      mgr.appendContextEdit(edit.targetId, edit.replacement);
+    }
+    controller.recordCommitted(first);
+    const snap = controller.snapshot();
+    expect(snap.rearmTokens).toBeGreaterThan(first.plan.afterTokens);
+
+    // Add enough new content to cross warmTrigger (20K) while remaining below rearmTokens (~32K) -> rearm_waiting!
+    now += 20_000;
+    for (let j = 1; j <= 3; j++) {
+      mgr.appendMessage(makeUser(`继续 ${j}`, [], now + j * 10));
+      mgr.appendMessage(
+        makeAssistantToolCall([{ id: `call-extra-${j}`, name: "read", arguments: { path: `extra-${j}.md` } }], now + j * 10 + 1),
+      );
+      mgr.appendMessage(makeToolResult(`call-extra-${j}`, "read", bigText(`EXTRA_${j}`, 14_000), { ts: now + j * 10 + 2 }));
+      const aMsg = makeAssistantText(`好的 ${j}`, now + j * 10 + 3);
+      mgr.appendMessage(aMsg);
+      controller.observeAssistantMessage(aMsg);
+    }
+
+    const second = controller.evaluate({
+      projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
+      branchEntries: mgr.getBranch(),
+      model,
+    });
+    expect(second.shouldCommit).toBe(false);
+    expect(second.skipReason).toBe("rearm_waiting");
+
+    // Grow past rearmTokens -> commits again!
+    for (let j = 4; j <= 8; j++) {
+      mgr.appendMessage(makeUser(`继续 ${j}`, [], now + j * 10));
+      mgr.appendMessage(
+        makeAssistantToolCall([{ id: `call-extra-${j}`, name: "read", arguments: { path: `extra-${j}.md` } }], now + j * 10 + 1),
+      );
+      mgr.appendMessage(makeToolResult(`call-extra-${j}`, "read", bigText(`EXTRA_${j}`, 14_000), { ts: now + j * 10 + 2 }));
+      const aMsg = makeAssistantText(`好的 ${j}`, now + j * 10 + 3);
+      mgr.appendMessage(aMsg);
+      controller.observeAssistantMessage(aMsg);
+    }
+    const third = controller.evaluate({
+      projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
+      branchEntries: mgr.getBranch(),
+      model,
+    });
+    expect(third.shouldCommit).toBe(true);
+    expect(third.mode).toBe("warm");
+  });
+
+  it("no-ops when above warm trigger but reclaimable savings are below min_reclaim", () => {
+    const now = 200_000;
+    const model = makeModel({ contextWindow: 128_000, maxTokens: 16_000 });
+    const controller = new ContextPruneController({
+      proactivePruneTokens: 10_000,
+      warmMinReclaimTokens: 8_000,
+      now: () => now,
+    });
+
+    // Mostly normal conversation text with only one small old tool output (~1K tokens reclaimable < 8K min).
+    const mgr = SessionManager.inMemory("/tmp");
+    mgr.appendMessage(makeUser("查一个小文件", [], now - 5000));
+    mgr.appendMessage(makeAssistantToolCall([{ id: "c-small", name: "read", arguments: { path: "small.txt" } }], now - 4000));
+    mgr.appendMessage(makeToolResult("c-small", "read", bigText("SMALL", 4_000), { ts: now - 3000 }));
+    mgr.appendMessage(makeAssistantText(bigText("CHAT_A", 20_000), now - 2000));
+    mgr.appendMessage(makeUser(bigText("USER_B", 20_000), [], now - 1500));
+    const lastA = makeAssistantText(bigText("CHAT_B", 20_000), now - 1000);
+    mgr.appendMessage(lastA);
+    controller.observeAssistantMessage(lastA);
+
+    const decision = controller.evaluate({
+      projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
+      branchEntries: mgr.getBranch(),
+      model,
+    });
+    expect(decision.shouldCommit).toBe(false);
+    expect(decision.skipReason).toBe("below_min_reclaim");
+    expect(decision.plan.reclaimedTokens).toBeGreaterThan(0);
+    expect(decision.plan.reclaimedTokens).toBeLessThan(8_000);
+  });
+
+  it("allows cold-cache prune once TTL expires without waiting for warm trigger or rearm", () => {
+    let now = 1_000_000;
+    const model = makeModel({
+      contextWindow: 512_000,
+      maxTokens: 32_000,
+      promptCache: { short: 300, long: 3600 },
+    });
+    const controller = new ContextPruneController({
+      // Warm trigger is very high (200K), cold min reclaim 8K for test clarity.
+      proactivePruneTokens: 200_000,
+      coldMinReclaimTokens: 8_000,
+      warmMinReclaimTokens: 4_096,
+      now: () => now,
+    });
+
+    // Build ~50K token session (well below 200K warm trigger).
+    const mgr = buildHeavySession(12, 16_000, now - 60_000);
+    controller.restoreFromEntries(mgr.getEntries(), "anthropic/test-model");
+
+    // Elapsed ~60s < 300s -> warm -> skipped!
+    expect(controller.isPromptCacheCold(model)).toBe(false);
+    const warmAttempt = controller.evaluate({
+      projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
+      branchEntries: mgr.getBranch(),
+      model,
+      coldOnly: true,
+    });
+    expect(warmAttempt.shouldCommit).toBe(false);
+
+    // Advance 6 minutes (> 300s short cache TTL) -> cold!
+    now += 360_000;
+    expect(controller.isPromptCacheCold(model)).toBe(true);
+    const coldAttempt = controller.evaluate({
+      projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
+      branchEntries: mgr.getBranch(),
+      model,
+      coldOnly: true,
+    });
+    expect(coldAttempt.shouldCommit).toBe(true);
+    expect(coldAttempt.mode).toBe("cold");
+    expect(coldAttempt.plan.reclaimedTokens).toBeGreaterThanOrEqual(8_000);
+
+    // After committing cold prune, cache is no longer treated as cold until next assistant turn + TTL.
+    controller.recordCommitted(coldAttempt);
+    expect(controller.isPromptCacheCold(model)).toBe(false);
+    expect(controller.snapshot().coldReclaimCredit).toBe(coldAttempt.plan.reclaimedTokens);
+  });
+
+  it("bypasses rearm in pre-compaction emergency mode when context exceeds compaction threshold", () => {
+    let now = 500_000;
+    const model = makeModel({ contextWindow: 64_000, maxTokens: 8_000 });
+    // effectiveWindow = 56K, threshold = 47.6K (85% cap)
+    const controller = new ContextPruneController({
+      proactivePruneTokens: 30_000,
+      warmMinReclaimTokens: 4_096,
+      now: () => now,
+    });
+
+    const mgr = buildHeavySession(14, 16_000, now - 10_000); // ~56K tokens > threshold
+    controller.observeAssistantMessage(makeAssistantText("ok", now - 5_000));
+    // Simulate a very high rearmTokens that would block normal warm prune.
+    controller.recordCommitted({
+      shouldCommit: true,
+      mode: "warm",
+      currentTokens: 90_000,
+      plan: {
+        edits: [],
+        beforeTokens: 90_000,
+        afterTokens: 80_000,
+        reclaimedTokens: 10_000,
+        stats: { deduped: 0, summarized: 0, imagesRetired: 0, pressureDemoted: 0, staleTailDemoted: 0 },
+      },
+    });
+    expect(controller.snapshot().rearmTokens).toBe(90_000);
+
+    const emergency = controller.evaluate({
+      projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
+      branchEntries: mgr.getBranch(),
+      model,
+    });
+    expect(emergency.shouldCommit).toBe(true);
+    expect(emergency.mode).toBe("emergency");
+  });
+});

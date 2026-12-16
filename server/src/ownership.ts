@@ -8,7 +8,7 @@
 //
 // 属性分类（详见 docs/architecture.md「归属树」）：
 // 1. 继承，可覆盖：自己设了用自己的，没设往上找，直到全局/默认（模型、群话题的回应方式）
-// 2. 继承，上级定了就锁住：上级设了，下级只能跟随；上级没设，下级可自己设（工作目录；渠道将在 442 加入）
+// 2. 继承，上级定了就锁住：上级设了，下级只能跟随；上级没设，下级可自己设（工作目录）
 // 3. 合并：上级的加本级的，本级可改写、停用上级某条（规则有 own/changed/hidden 语义，由 topic-config.ts 负责，不硬塞进这里）
 // 4. 在哪建归哪 / 固定在一层：用 Place 记出处（定时、任务、应用、卡片、提问）或固定归某层（技能、记忆、补充提示词等）
 import type { Assistant, AssistantTopic, Group, GroupReplyMode, Place } from "../../shared/types.ts";
@@ -34,7 +34,7 @@ export interface GroupTopicNode {
   topicId: string;
 }
 
-/** 归属树上的四种对话节点引用（纯对象、可直接序列化存入渠道绑定等持久化数据）。 */
+/** 归属树上的四种对话节点引用（纯对象、可直接序列化存入持久化数据）。 */
 export type OwnerNode = AssistantNode | AssistantTopicNode | GroupNode | GroupTopicNode;
 
 /** 归属链上的节点：四种对话节点加上树根 `"global"`。 */
@@ -50,7 +50,7 @@ export interface ResolvedValue<T, S = ValueSource> {
   inherited?: { value: T; source: S };
 }
 
-/** 「继承，上级定了就锁住」类属性（渠道在 442 加入）。 */
+/** 「继承，上级定了就锁住」类属性。 */
 export type LockableProp = "cwd";
 
 /** 归属树查询所需的最小只读 Store 接口。 */

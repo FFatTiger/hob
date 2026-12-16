@@ -38,6 +38,11 @@ export interface AssistantCardsUpdate {
   text?: string;
 }
 
+export type ItemUpdatePatch = Partial<Omit<ImageUpdateData, "id">> &
+  Partial<Omit<AssistantCardsUpdate, "id">>;
+
+export type ItemUpdateData = ImageUpdateData | AssistantCardsUpdate;
+
 export interface SessionHeadInfo {
   fileSize: number;
   mtimeMs: number;
@@ -60,7 +65,7 @@ export interface WalkInitialState {
   inEvent: boolean;
   routine?: RoutineTag;
   lead: boolean;
-  updatesAfter?: ReadonlyMap<string, Omit<ImageUpdateData, "id"> | Omit<AssistantCardsUpdate, "id">>;
+  updatesAfter?: ReadonlyMap<string, ItemUpdatePatch>;
 }
 
 /**
@@ -77,13 +82,27 @@ function previewLast(item: Item & { text: string }): { text: string; at: Iso } {
   return { text: item.kind === "assistant" ? replyPlainText(item.text) : item.text, at: item.at };
 }
 
-/** 条目更新（图片画完、失败；回复里的卡片记录建好了）：同一个 id 再写一行，读的时候后者覆盖前者。 */
-function applyItemUpdate(items: Item[], update: ImageUpdateData | AssistantCardsUpdate): void {
+/** 条目更新（图片画完、失败；回复里的卡片记录建好了）：同一个 id 再写一行，读的时候合并覆盖。 */
+function applyItemUpdate(items: Item[], update: { id: string } & ItemUpdatePatch): void {
   const index = items.findIndex((item) => item.id === update.id);
   if (index === -1) return;
-  const item = items[index]!;
-  if (item.kind === "image" && "status" in update) items[index] = { ...item, ...(update as ImageUpdateData) } as Item;
-  else if (item.kind === "assistant" && "cards" in update) items[index] = { ...item, ...(update as AssistantCardsUpdate) } as Item;
+  let next: Item = items[index]!;
+  if (next.kind === "image" && update.status !== undefined) {
+    next = {
+      ...next,
+      status: update.status,
+      ...(update.path !== undefined ? { path: update.path } : {}),
+      ...(update.error !== undefined ? { error: update.error } : {}),
+    };
+  }
+  if (next.kind === "assistant" && update.cards !== undefined) {
+    next = {
+      ...next,
+      cards: update.cards,
+      ...(update.text !== undefined ? { text: update.text } : {}),
+    };
+  }
+  items[index] = next;
 }
 
 function messageText(content: unknown): string {
@@ -296,7 +315,7 @@ export function walkSessionEntries(
       continue;
     }
     if (entry.type === "custom" && entry.customType === ITEM_UPDATE_TYPE) {
-      applyItemUpdate(items, entry.data as ImageUpdateData | AssistantCardsUpdate);
+      applyItemUpdate(items, entry.data as { id: string } & ItemUpdatePatch);
       continue;
     }
     if (isEventEntry(entry)) {
@@ -329,9 +348,8 @@ export function walkSessionEntries(
   if (initial?.updatesAfter?.size) {
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]!;
-      if (item.kind !== "image" && item.kind !== "assistant") continue;
       const update = initial.updatesAfter.get(item.id);
-      if (update) applyItemUpdate(items, { id: item.id, ...update } as ImageUpdateData | AssistantCardsUpdate);
+      if (update) applyItemUpdate(items, { id: item.id, ...update });
     }
   }
 
@@ -737,14 +755,16 @@ function countDefinitelyVisibleInEntries(entries: readonly SessionEntry[]): numb
   return count;
 }
 
-function collectImageUpdates(entries: readonly SessionEntry[], into: Map<string, Omit<ImageUpdateData, "id"> | Omit<AssistantCardsUpdate, "id">>): void {
+function collectImageUpdates(entries: readonly SessionEntry[], into: Map<string, ItemUpdatePatch>): void {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
     if (!isHobItemUpdateEntry(entry)) continue;
-    const data = entry.data as ImageUpdateData | AssistantCardsUpdate;
-    if (typeof data?.id === "string" && !into.has(data.id)) {
+    const data = entry.data as { id?: unknown } & ItemUpdatePatch;
+    if (typeof data?.id === "string") {
       const { id: _id, ...rest } = data;
-      into.set(data.id, rest);
+      const existing = into.get(data.id);
+      // 倒序遍历：后写（更新）的字段优先，但保留更早更新里的不同字段
+      into.set(data.id, existing ? { ...rest, ...existing } : rest);
     }
   }
 }
@@ -773,7 +793,7 @@ export function readSessionWindowFromFile(
     return { items: [], hasMore: false, hasMoreAfter: false, foundTarget: false };
   }
 
-  const updatesAfter = new Map<string, Omit<ImageUpdateData, "id">>();
+  const updatesAfter = new Map<string, ItemUpdatePatch>();
   const chunksOldToNew: { entries: SessionEntry[]; visibleCount: number; assistantCount: number }[] = [];
   let assistantCursor = totalAssistantCount;
   let foundTarget = targetMode === "latest";
@@ -1021,7 +1041,7 @@ export function readSessionWindowFromEntries(
 
   let sliceEnd = entries.length;
   let hasAfterDropped = false;
-  const updatesAfter = new Map<string, Omit<ImageUpdateData, "id">>();
+  const updatesAfter = new Map<string, ItemUpdatePatch>();
   if (targetMode === "before") {
     sliceEnd = targetIdx + 1;
     collectImageUpdates(entries.slice(sliceEnd), updatesAfter);

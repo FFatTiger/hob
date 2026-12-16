@@ -1,8 +1,9 @@
 // /api/files 的取文件规则：路径先解开符号链接，再判断能不能给页面看。
-import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileKind, isTextKind, mimeOf } from "../../shared/files.ts";
 import type { FileKind, JobFileEntry, JobFilesView } from "../../shared/types.ts";
+import { newId } from "./ids.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { tryUserToolsHomeExcludeDir } from "./user-tools.ts";
 
@@ -240,4 +241,13 @@ export function listJobFiles(workDir: string, subdir = ""): JobFilesView {
   all.sort((a, b) => a.type !== b.type ? (a.type === "directory" ? -1 : 1) : a.type === "file" && b.type === "file" ? b.modifiedAt.localeCompare(a.modifiedAt) || a.name.localeCompare(b.name) : a.name.localeCompare(b.name));
   const directoryCount = all.filter((entry) => entry.type === "directory").length;
   return { files: all.slice(0, MAX_JOB_FILES), total: all.length, directoryCount, fileCount: all.length - directoryCount };
+}
+
+/** 将上传附件写入目标助手或群的 files/uploads/ 目录。 */
+export function saveUploadBuffer(uploadsDir: string, rawName: string, data: Uint8Array): { path: string; name: string } {
+  mkdirSync(uploadsDir, { recursive: true });
+  const safeName = rawName.replace(/[/\\]/g, "_") || "file";
+  const path = join(uploadsDir, `${newId("u-")}-${safeName}`);
+  writeFileSync(path, data);
+  return { path, name: safeName };
 }

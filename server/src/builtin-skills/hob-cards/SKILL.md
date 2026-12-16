@@ -13,6 +13,7 @@ metadata:
   # 2026-12-16 核过：cards.ts / actions.ts 新增应用安装确认卡（appInstall）与环境变量安全卡（appEnv）分派，不影响回复正文内联卡片写法。
   # 462 核过：actions.ts 仅改动新建助手随机 id 与按名字判重，不影响卡片写法或交互语义。
   # 2026-12-16 核过：459 升级 simple-intelligent-ui 0.4.0，actions.ts 改用 SIU 生命周期函数，正文同步包内 CARD_GUIDE_ZH（新增「图示」一节及 references/mermaid*.md）。
+  # 463 核过：actions.ts 移除归档助手时的渠道解绑调用，不影响卡片写法或交互语义。
   checked: 2026-12-16
   sources: server/src/cards.ts server/src/actions.ts
 ---

@@ -72,7 +72,7 @@ import {
   type DesktopFileConflictMode,
   type DesktopFileUploadResult,
 } from "./desktop-files.ts";
-import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
+import { listJobFiles, lookupFile, MAX_TEXT_BYTES, saveUploadBuffer } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
@@ -2912,7 +2912,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   app.post("/api/groups/:id/messages", async (c) => {
     const id = c.req.param("id");
-    if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
+    const group = store.group(id);
+    if (!group) return c.json({ error: "群不存在" }, 404);
     const body = (await c.req.json().catch(() => ({}))) as { text?: unknown; quote?: unknown; files?: unknown };
     const text = typeof body.text === "string" ? body.text.trim() : "";
     const files = Array.isArray(body.files) ? body.files.filter((path): path is string => typeof path === "string" && !!path) : [];
@@ -3422,15 +3423,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       uploads = assistantFilesDir(options.home, assistantId, "uploads");
     }
     const body = await c.req.parseBody({ all: true });
-    mkdirSync(uploads, { recursive: true });
     const saved: { path: string; name: string }[] = [];
     const values = Object.values(body).flatMap((value) => (Array.isArray(value) ? value : [value]));
     for (const value of values) {
       if (!(value instanceof File)) continue;
-      const safeName = value.name.replace(/[/\\]/g, "_") || "file";
-      const path = join(uploads, `${newId("u-")}-${safeName}`);
-      writeFileSync(path, Buffer.from(await value.arrayBuffer()));
-      saved.push({ path, name: safeName });
+      saved.push(saveUploadBuffer(uploads, value.name, Buffer.from(await value.arrayBuffer())));
     }
     if (!saved.length) return c.json({ error: "没有收到文件" }, 400);
     return c.json({ files: saved.map((item) => item.path), file: saved[0] });

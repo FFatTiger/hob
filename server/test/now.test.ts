@@ -328,4 +328,34 @@ describe("现在", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("网页对话的 nowBlock 输出不带渠道行，单聊、话题、群综合与群话题保持原样", () => {
+    vi.useFakeTimers().setSystemTime(new Date("2026-11-04T09:07:00Z"));
+    const home = mkdtempSync(join(tmpdir(), "hob-now-web-"));
+    try {
+      const groups: Record<string, { id: string; name: string; parentId?: string }> = {
+        "g-team": { id: "g-team", name: "产品组" },
+        "g-t1": { id: "g-t1", name: "发布评审", parentId: "g-team" },
+      };
+      const store = {
+        jobs: () => [],
+        group: (id: string) => groups[id],
+        groups: () => Object.values(groups),
+        groupMatches: (filter: string, id?: string) => !!id && (groups[id]?.parentId ?? id) === (groups[filter]?.parentId ?? filter),
+        assistantTopics: () => [{ id: "tp-1", assistantId: "hob", name: "需求梳理", createdAt: "2026-11-04T01:00:00Z" }],
+        delegations: () => [],
+        approvals: () => [],
+        assistant: (id: string) => ({ id, name: id === "hob" ? "Hob" : id, topics: { enabledAt: "2026-11-01T00:00:00Z" } }),
+      };
+      const runtime = { store, home, settings: { settings: { general: { timezone: "Asia/Shanghai" } } } } as unknown as HobRuntime;
+      for (const place of [undefined, { topicId: "tp-1" }, { groupId: "g-team" }, { groupId: "g-t1" }]) {
+        const block = nowBlock(runtime, "hob", place);
+        expect(block).toBe("【现在】2026-11-04 17:07 周三");
+        expect(block).not.toContain("渠道：");
+      }
+    } finally {
+      vi.useRealTimers();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

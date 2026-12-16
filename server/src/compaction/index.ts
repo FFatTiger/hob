@@ -57,3 +57,25 @@ export {
   type RunCompactWithTimeoutOutcome,
   type RunCompactWithTimeoutParams,
 } from "./guard.ts";
+
+export {
+  buildFallbackCompactionResult,
+  classifyCompactOutcome,
+  detectInvalidModelSummary,
+  extractHobCompactionMeta,
+  FALLBACK_MAX_ACTIONS,
+  FALLBACK_MAX_ERRORS,
+  FALLBACK_MAX_USER_REQUESTS,
+  FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS,
+  FALLBACK_SUMMARY_BANNER,
+  FALLBACK_SUMMARY_MAX_CHARS,
+  redactFallbackText,
+  stripCompactionFileTags,
+  tagModelCompactionResult,
+  type BuildFallbackOptions,
+  type CompactionDirectAbortReason,
+  type CompactionFailureDecision,
+  type CompactionFallbackReason,
+  type CompactOutcomeLike,
+  type HobCompactionMeta,
+} from "./fallback.ts";

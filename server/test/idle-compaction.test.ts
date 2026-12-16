@@ -1,6 +1,6 @@
 import { readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai";
 import type { Approval, Job } from "../../shared/types.ts";
 import { IDLE_COMPACTION_IDLE_MS, RouterManager } from "../src/router.ts";
 import { computeCompactionThreshold } from "../src/compaction/index.ts";
@@ -408,8 +408,11 @@ describe("Router 闲置会话整理", () => {
     }
   });
 
-  it("摘要碰到输出上限失败后记下原因，不再每 10 分钟重复尝试，也不阻断后续发消息", async () => {
-    const hob = makeHob({}, { memory: "off", tokensPerSecond: -1 });
+  it("闲置整理摘要超时失败后记下原因，不再每 10 分钟重复尝试，也不阻断后续发消息", async () => {
+    const hob = makeHob(
+      {},
+      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40, totalTimeoutMs: 120 } },
+    );
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const largeReply = "内".repeat(32_000);
@@ -421,25 +424,35 @@ describe("Router 闲置会话整理", () => {
       const state = await hob.runtime.router.ensure("hob");
       vi.spyOn(state.session!, "getContextUsage").mockReturnValue(overThresholdContext(hob));
 
-      const callsBefore = hob.faux.state.callCount;
-      hob.faux.setResponses([() => fauxAssistantMessage("半截摘要", { stopReason: "length" })]);
+      // 让压缩流挂起以触发超时（超时不兜底、不修改会话）
+      const origStream = state.session!.agent.streamFunction;
+      let compactCalls = 0;
+      state.session!.agent.streamFunction = (reqModel, context, request) => {
+        if (state.session!.isCompacting) {
+          compactCalls += 1;
+          return createAssistantMessageEventStream();
+        }
+        return origStream(reqModel, context, request);
+      };
+
       const baseTime = Date.now() + IDLE_COMPACTION_IDLE_MS;
       await hob.runtime.router.compactIdleSessions(baseTime);
 
-      expect(hob.faux.state.callCount).toBe(callsBefore + 1);
+      expect(compactCalls).toBe(1);
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("闲置会话整理失败：hob"), expect.any(Error));
       expect(state.manager!.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
 
       // 之后每 10 分钟扫一次不会重复白花钱试同一轮
       await hob.runtime.router.compactIdleSessions(baseTime + 10 * 60_000);
       await hob.runtime.router.compactIdleSessions(baseTime + 20 * 60_000);
-      expect(hob.faux.state.callCount).toBe(callsBefore + 1);
+      expect(compactCalls).toBe(1);
 
       // 即使会话释放后重新打开，同一轮也不会再试
       ageSession(hob.runtime.store.routerFile("hob"));
       hob.runtime.router.disposeAll();
+      const callsBeforeReopen = hob.faux.state.callCount;
       await hob.runtime.router.ensure("hob");
-      expect(hob.faux.state.callCount).toBe(callsBefore + 1);
+      expect(hob.faux.state.callCount).toBe(callsBeforeReopen);
 
       // 用户再发消息正常回复，不受之前压缩失败影响
       hob.faux.setResponses([text("正常收到")]);
@@ -454,8 +467,11 @@ describe("Router 闲置会话整理", () => {
     }
   });
 
-  it("自动压缩失败时不虚增 compactEpoch，且同模型下一轮不重复白试阈值压缩", async () => {
-    const hob = makeHob({}, { memory: "off", tokensPerSecond: -1 });
+  it("自动压缩超时失败时不虚增 compactEpoch，且同模型下一轮不重复白试阈值压缩", async () => {
+    const hob = makeHob(
+      {},
+      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40, totalTimeoutMs: 120 } },
+    );
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const largeReply = "长".repeat(32_000);
@@ -475,19 +491,31 @@ describe("Router 闲置会话整理", () => {
       };
       const epochBefore = routerAny.routers.get("hob")!.compactEpoch;
 
-      // 第一轮触发阈值自动压缩并失败，随后仍完成本轮用户回复
+      // 让压缩流挂起以触发超时失败（不走兜底）
+      const origStream = state.session!.agent.streamFunction;
+      let compactCalls = 0;
+      state.session!.agent.streamFunction = (reqModel, context, request) => {
+        if (state.session!.isCompacting) {
+          compactCalls += 1;
+          return createAssistantMessageEventStream();
+        }
+        return origStream(reqModel, context, request);
+      };
+
+      // 第一轮触发阈值自动压缩并超时失败，随后仍完成本轮用户回复
       hob.faux.setResponses([
-        () => fauxAssistantMessage("截断", { stopReason: "length" }),
         text("第一轮回复"),
         text("第二轮回复"),
       ]);
       await hob.runtime.router.send("hob", { text: "第一轮" });
       await hob.runtime.router.waitIdle("hob");
+      expect(compactCalls).toBe(1);
       expect(routerAny.routers.get("hob")!.compactEpoch).toBe(epochBefore);
 
       // 下一轮虽然上下文仍高，但同模型不再重复触发阈值自动压缩，直接用剩下的 1 个响应回复用户
       await hob.runtime.router.send("hob", { text: "第二轮" });
       await hob.runtime.router.waitIdle("hob");
+      expect(compactCalls).toBe(1);
       expect(hob.faux.getPendingResponseCount()).toBe(0);
       expect(hob.runtime.router.items("hob").items).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: "assistant", text: "第二轮回复" }),

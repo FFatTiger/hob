@@ -28,6 +28,12 @@ import {
   type CompactionPreparation,
   type HobCompactionPreparation,
 } from "./tail.ts";
+import {
+  buildFallbackCompactionResult,
+  classifyCompactOutcome,
+  tagModelCompactionResult,
+  type CompactionDirectAbortReason,
+} from "./fallback.ts";
 
 /** 连续无效压缩达到此次数后，断路器跳闸暂停自动压缩（A38）。 */
 export const MAX_INEFFECTIVE_COMPACTIONS = 2;
@@ -74,6 +80,8 @@ export interface CompactionGateDecision {
 export interface CompactionFailureInfo {
   reason: CompactionReason;
   message: string;
+  kind?: CompactionDirectAbortReason | "fallback_failed";
+  blockReason?: CompactionGateDecision["blockReason"];
 }
 
 export interface CompactionGuardSnapshot {
@@ -228,8 +236,18 @@ export class CompactionGuard {
     this.pendingFailure = undefined;
   }
 
-  setPendingFailure(reason: CompactionReason, message: string): void {
-    this.pendingFailure = { reason, message };
+  setPendingFailure(
+    reason: CompactionReason,
+    message: string,
+    kind?: CompactionFailureInfo["kind"],
+    blockReason?: CompactionGateDecision["blockReason"],
+  ): void {
+    this.pendingFailure = {
+      reason,
+      message,
+      ...(kind ? { kind } : {}),
+      ...(blockReason ? { blockReason } : {}),
+    };
   }
 
   /** 读取并消费最近一次因扩展侧取消（超时、报错、溢出被断路器阻断）记录的真实失败原因。 */
@@ -354,8 +372,9 @@ export class CompactionGuard {
     modelKey: string,
     message: string,
     sessionManager?: SessionManager,
+    kind?: CompactionFailureInfo["kind"],
   ): void {
-    this.setPendingFailure(reason, message);
+    this.setPendingFailure(reason, message, kind);
     if (reason === "threshold") {
       if (modelKey) this.modelKey = modelKey;
       this.circuitOpenUntil = this.now() + this.circuitCooldownMs;
@@ -689,15 +708,17 @@ export interface CompactionExtensionDeps {
   getRetrySettings?: () => RetryPolicy | undefined;
   sessionManager?: SessionManager;
   compactFn?: typeof compact;
+  /** 返回 true 表示会话已关闭/销毁：压缩直接中止，不走兜底。 */
+  isSessionClosed?: () => boolean;
 }
 
 /**
  * Hob 统一的压缩扩展钩子：
  * 取代旧的 compactionThresholdGuardExtension，集中处理门禁/断路器、尾部切点与未读工具轮、
- * 带空闲与总上限的超时摘要、反缩水拒绝以及下一次真实输入 token 核验。
+ * 带空闲与总上限的超时摘要、摘要失败确定性兜底、反缩水拒绝以及下一次真实输入 token 核验。
  */
 export function createCompactionExtension(deps: CompactionExtensionDeps): ExtensionFactory {
-  const { guard, getStreamFn, getRetrySettings, sessionManager, compactFn } = deps;
+  const { guard, getStreamFn, getRetrySettings, sessionManager, compactFn, isSessionClosed } = deps;
 
   return (pi) => {
     pi.on("model_select", async (event) => {
@@ -715,6 +736,9 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
 
     pi.on("session_before_compact", async (event, ctx) => {
       guard.clearPendingFailure();
+      if (isSessionClosed?.() || event.signal.aborted) {
+        return { cancel: true };
+      }
       const model = ctx.model;
       if (!model) return { cancel: true };
 
@@ -726,8 +750,13 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         event.preparation.tokensBefore,
       );
       if (!gate.allowed) {
-        if (event.reason === "overflow") {
-          guard.setPendingFailure("overflow", `Auto-compaction paused (${gate.blockReason})`);
+        if (event.reason === "overflow" || gate.blockReason === "circuit_breaker") {
+          guard.setPendingFailure(
+            event.reason,
+            `Auto-compaction paused (${gate.blockReason})`,
+            "gate_blocked",
+            gate.blockReason,
+          );
         }
         return { cancel: true };
       }
@@ -743,7 +772,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           guard.recordStructuralNoOp(event.branchEntries.length);
         }
         if (event.reason === "overflow") {
-          guard.setPendingFailure("overflow", "Nothing compressible in current context");
+          guard.setPendingFailure("overflow", "Nothing compressible in current context", "structural_no_op");
         }
         return { cancel: true };
       }
@@ -767,26 +796,52 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         compactFn,
       });
 
-      if (outcome.abortedByCaller) {
-        return { cancel: true };
-      }
-
-      if (outcome.timedOut || outcome.error || !outcome.result) {
-        const message = outcome.error?.message || "Compaction failed";
-        guard.recordFailure(event.reason, key, message, sessionManager);
-        return { cancel: true };
-      }
-
-      const result = outcome.result;
-      if (guard.isAntiGrowthViolation(result.summary, hobPrep.replacedEstimatedTokens)) {
-        guard.recordIneffective(key, sessionManager);
-        if (event.reason === "overflow") {
-          guard.setPendingFailure("overflow", "Compaction summary was not smaller than replaced context");
+      const decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed);
+      if (decision.action === "abort") {
+        if (decision.reason === "timeout") {
+          guard.recordFailure(
+            event.reason,
+            key,
+            decision.message || "Compaction timed out",
+            sessionManager,
+            "timeout",
+          );
         }
         return { cancel: true };
       }
 
-      const postSummaryTokens = estimateSummaryTokens(result.summary);
+      let finalResult: CompactionResult;
+      if (decision.action === "fallback") {
+        const fallback = buildFallbackCompactionResult(hobPrep.preparation, {
+          reason: decision.reason,
+          errorMessage: decision.message,
+          replacedEstimatedTokens: hobPrep.replacedEstimatedTokens,
+        });
+        if (!fallback || guard.isAntiGrowthViolation(fallback.summary, hobPrep.replacedEstimatedTokens)) {
+          guard.recordFailure(
+            event.reason,
+            key,
+            "Fallback summary could not shrink context",
+            sessionManager,
+            "fallback_failed",
+          );
+          return { cancel: true };
+        }
+        finalResult = fallback;
+      } else {
+        if (guard.isAntiGrowthViolation(decision.result.summary, hobPrep.replacedEstimatedTokens)) {
+          guard.recordIneffective(key, sessionManager);
+          guard.setPendingFailure(
+            event.reason,
+            "Compaction summary was not smaller than replaced context",
+            "anti_growth",
+          );
+          return { cancel: true };
+        }
+        finalResult = tagModelCompactionResult(decision.result);
+      }
+
+      const postSummaryTokens = estimateSummaryTokens(finalResult.summary);
       const keptEstimatedTokens = Math.max(
         0,
         hobPrep.preparation.tokensBefore - hobPrep.replacedEstimatedTokens,
@@ -798,7 +853,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         keptEstimatedTokens + postSummaryTokens,
       );
 
-      return { compaction: result };
+      return { compaction: finalResult };
     });
 
     // 若外部扩展或其他路径发出了失败事件，同样并入同一套断路器

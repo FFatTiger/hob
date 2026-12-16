@@ -1422,6 +1422,7 @@ export class RouterManager {
       ...(existingManager ? { sessionManager: existingManager } : {}),
       spillDir: groupId ? join(dirname(file), `${assistant.id}-spill`) : join(dirname(file), "spill"),
       turnProgressFact: {},
+      isSessionClosed: () => state.disposed || this.disposed,
       cwd: sessionCwd,
       agentsFiles,
       writeGuard: {

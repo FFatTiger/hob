@@ -134,6 +134,8 @@ export interface OpenSessionOptions {
   stall?: { milliseconds: () => number; onRetry: () => void };
   /** 本会话的压缩策略与断路器/超时覆盖（与 PiHostOptions.compaction 合并）。 */
   compaction?: CompactionGuardOptions;
+  /** 返回 true 表示宿主侧会话已关闭/销毁，压缩直接中止不兜底。 */
+  isSessionClosed?: () => boolean;
 }
 
 export interface OpenedSession {
@@ -1540,6 +1542,7 @@ export class PiHost {
       getStreamFn: () => activeSession?.agent.streamFunction,
       getRetrySettings: () => settingsManager.getRetrySettings(),
       sessionManager: manager,
+      ...(options.isSessionClosed ? { isSessionClosed: options.isSessionClosed } : {}),
     });
     const resourceLoader = await this.resourceLoader(options, settingsManager, compactionExtension);
     const provider = options.memory ?? "off";

@@ -10,6 +10,7 @@ import { applyEngineEnv } from "../src/boot.ts";
 import type { HobConfig } from "../src/config.ts";
 import type { PushDefer, PushSender } from "../src/push.ts";
 import { PiHost } from "../src/pi.ts";
+import type { CompactionGuardOptions } from "../src/compaction/index.ts";
 import { hashPassword } from "../src/password.ts";
 import { createRuntime, type HobRuntime } from "../src/runtime.ts";
 import { stopLoginCaptures } from "../src/login-capture.ts";
@@ -112,6 +113,8 @@ export interface MakeHobOptions {
   retry?: { maxRetries?: number; baseDelayMs?: number };
   /** 测试注入允许的订阅 OAuth 白名单（默认空集） */
   allowedSubscriptionOAuth?: ReadonlySet<string>;
+  /** 压缩策略与超时覆盖（供单测控制超时等边界条件） */
+  compaction?: CompactionGuardOptions;
 }
 
 /**
@@ -186,6 +189,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     nativeProviders: [faux.provider],
     retry: options.retry ?? { maxRetries: 1, baseDelayMs: 5 },
     ...(options.allowedSubscriptionOAuth ? { allowedSubscriptionOAuth: options.allowedSubscriptionOAuth } : {}),
+    ...(options.compaction ? { compaction: options.compaction } : {}),
   });
   const runtime = createRuntime({
     home,

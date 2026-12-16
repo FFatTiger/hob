@@ -1,7 +1,8 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { CompactionResult, FileOperations } from "@earendil-works/pi-coding-agent";
-import { redactWebhookSecrets } from "../../../shared/redact.ts";
+import { redactSensitiveText } from "../text.ts";
 import { estimateSummaryTokens, type CompactionPreparation } from "./tail.ts";
+import type { CompactionReason } from "./guard.ts";
 
 /** 兜底摘要总字符上限（A30：8,000 字符，约 2,000 token）。 */
 export const FALLBACK_SUMMARY_MAX_CHARS = 8_000;
@@ -26,6 +27,7 @@ export type CompactionDirectAbortReason =
   | "user_aborted"
   | "session_closed"
   | "timeout"
+  | "provider_error"
   | "gate_blocked"
   | "structural_no_op"
   | "anti_growth";
@@ -45,7 +47,7 @@ export interface CompactOutcomeLike {
 
 export type CompactionFailureDecision =
   | { action: "ok"; result: CompactionResult }
-  | { action: "abort"; reason: "user_aborted" | "session_closed" | "timeout"; message?: string }
+  | { action: "abort"; reason: "user_aborted" | "session_closed" | "timeout" | "provider_error"; message?: string }
   | { action: "fallback"; reason: CompactionFallbackReason; message: string };
 
 const FILE_TAGS_RE = /\n*<(?:read|modified)-files>[\s\S]*?<\/(?:read|modified)-files>\s*/gi;
@@ -65,21 +67,12 @@ const ERROR_TEXT_RE =
 
 const PATH_ARG_KEYS = ["path", "file_path", "filePath", "file", "target", "targetPath", "destination", "src", "dest"];
 
-const GITHUB_TOKEN_RE = /(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9])/g;
-const OPENAI_KEY_RE =
-  /(?<![A-Za-z0-9])sk-(?:(?:proj|ant|live|test|svcacct|org|admin)[-_])?[A-Za-z0-9_-]{16,}(?![A-Za-z0-9])/gi;
-const BEARER_TOKEN_RE = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{20,}/gi;
-const URL_CRED_RE = /(https?:\/\/[^:\s/]+:)([^@\s/]+)(@)/gi;
+const TRANSIENT_PROVIDER_ERROR_RE =
+  /(?:\b429\b|rate.?limit|too many requests|请求过于频繁|\b5(?:00|02|03|04|20|22|24|25|29)\b|bad gateway|service unavailable|gateway timeout|internal server error|overloaded|上游服务暂时不可用|服务暂时不可用|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|EPIPE|fetch failed|network|socket hang up|connection reset|connection refused|无法连接到模型服务|网络故障|\b(?:401|403)\b|unauthorized|forbidden|authentication|invalid[_ ]api[_ ]key|invalid[_ ]grant|refresh_token|oauth|认证失败|登录凭据|quota|insufficient_quota|billing|available balance|out of budget|usage limit|GoUsageLimitError|FreeUsageLimitError|额度|账单)/i;
 
-/** 兜底摘要脱敏：清理 Webhook 密钥与常见明文令牌，防止凭证落进持久化摘要。 */
-export function redactFallbackText(text: string): string {
-  if (!text) return text;
-  let out = redactWebhookSecrets(text);
-  out = out.replace(GITHUB_TOKEN_RE, "[REDACTED]");
-  out = out.replace(OPENAI_KEY_RE, "[REDACTED]");
-  out = out.replace(BEARER_TOKEN_RE, "$1[REDACTED]");
-  out = out.replace(URL_CRED_RE, "$1[REDACTED]$3");
-  return out;
+/** 判断压缩报错是否属于临时/服务商故障（429、5xx、网络错误、401/403、额度用尽）。 */
+export function isTransientProviderError(message: string): boolean {
+  return Boolean(message.trim() && TRANSIENT_PROVIDER_ERROR_RE.test(message));
 }
 
 /** 剥离 pi compact() 末尾自动附带的文件列表标签，只看模型实际产出的正文。 */
@@ -118,17 +111,20 @@ export function detectInvalidModelSummary(
  * 1. 用户/调用方主动取消（abortedByCaller 或 signal.aborted）
  * 2. 会话已关闭/销毁（isSessionClosed()）
  * 3. 空闲超时或总时长超时（478 A41：超时不改会话）
+ * 4. 常规触发（threshold / manual）遇到临时/服务商故障（429、5xx、网络错误、401/403、额度用尽）：
+ *    本次不压缩、不改会话，留待下次再试并计入熔断。
  *
  * 走确定性兜底的规则：
  * 1. 输出被截断（length / token cap）
- * 2. 模型/服务商报错（网络错误、4xx/5xx、误调工具等）
- * 3. 输出为空
- * 4. 模型拒答
+ * 2. 输出为空
+ * 3. 模型拒答
+ * 4. 上下文已超限必须压（overflow）时遇到的模型/服务商报错，或非临时性模型报错
  */
 export function classifyCompactOutcome(
   outcome: CompactOutcomeLike,
   signal: AbortSignal,
   isSessionClosed?: () => boolean,
+  reason?: CompactionReason,
 ): CompactionFailureDecision {
   if (isSessionClosed?.()) {
     return { action: "abort", reason: "session_closed", message: "Session is closed" };
@@ -147,6 +143,9 @@ export function classifyCompactOutcome(
     const message = outcome.error.message || "Compaction failed";
     if (TRUNCATED_ERROR_RE.test(message)) {
       return { action: "fallback", reason: "truncated", message };
+    }
+    if (reason !== "overflow" && isTransientProviderError(message)) {
+      return { action: "abort", reason: "provider_error", message };
     }
     return { action: "fallback", reason: "model_error", message };
   }
@@ -197,15 +196,15 @@ export function tagModelCompactionResult(result: CompactionResult): CompactionRe
   };
 }
 
-function clipOneLine(text: string, maxChars: number): string {
-  const normalized = redactFallbackText(text).replace(/\s+/g, " ").trim();
+function clipOneLine(text: string, maxChars: number, knownSecrets?: Iterable<string>): string {
+  const normalized = redactSensitiveText(text, knownSecrets).replace(/\s+/g, " ").trim();
   if (!normalized) return "";
   if (normalized.length <= maxChars) return normalized;
   return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
-function clipMultiline(text: string, maxChars: number): string {
-  const cleaned = redactFallbackText(text).trim();
+function clipMultiline(text: string, maxChars: number, knownSecrets?: Iterable<string>): string {
+  const cleaned = redactSensitiveText(text, knownSecrets).trim();
   if (!cleaned) return "";
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, Math.max(1, maxChars - 1))}…`;
@@ -226,17 +225,15 @@ function extractMessageText(message: AgentMessage): string {
   return parts.join("\n");
 }
 
-function summarizeToolArgs(args: Record<string, unknown> | undefined): string {
+function summarizeToolArgs(
+  args: Record<string, unknown> | undefined,
+  knownSecrets?: Iterable<string>,
+): string {
   if (!args) return "";
   for (const key of ["path", "file_path", "filePath", "file", "command", "query", "pattern", "title", "url", "name"]) {
     const val = args[key];
     if (typeof val === "string" && val.trim()) {
-      return clipOneLine(val, 90);
-    }
-  }
-  for (const [key, val] of Object.entries(args)) {
-    if (typeof val === "string" && val.trim()) {
-      return clipOneLine(`${key}=${val}`, 90);
+      return clipOneLine(val, 90, knownSecrets);
     }
   }
   return "";
@@ -332,10 +329,14 @@ export interface BuildFallbackOptions {
   replacedEstimatedTokens?: number;
   /** 显式字符上限（默认 FALLBACK_SUMMARY_MAX_CHARS）。 */
   maxChars?: number;
+  /** 已知敏感值集合（由 runtime.providers.collectKnownSecrets 等提供），用于脱敏。 */
+  knownSecrets?: Iterable<string>;
 }
 
 interface ExtractedFallbackAnchors {
   userRequests: string[];
+  /** 仅当被压区域最后一条用户消息之后既无助手回复也无工具结果时保留。 */
+  pendingUserRequest?: string;
   actions: string[];
   errors: string[];
   readFiles: string[];
@@ -344,8 +345,8 @@ interface ExtractedFallbackAnchors {
   splitTurnContext?: string;
 }
 
-function extractErrorExcerpt(raw: string, maxChars: number): string {
-  const redacted = redactFallbackText(raw).trim();
+function extractErrorExcerpt(raw: string, maxChars: number, knownSecrets?: Iterable<string>): string {
+  const redacted = redactSensitiveText(raw, knownSecrets).trim();
   if (!redacted) return "";
   const singleLine = redacted.replace(/\s+/g, " ");
   if (singleLine.length <= maxChars) return singleLine;
@@ -368,6 +369,7 @@ function extractErrorExcerpt(raw: string, maxChars: number): string {
 
 function extractFallbackAnchors(
   preparation: CompactionPreparation,
+  knownSecrets?: Iterable<string>,
 ): ExtractedFallbackAnchors {
   const allMessages: AgentMessage[] = [
     ...preparation.messagesToSummarize,
@@ -388,12 +390,13 @@ function extractFallbackAnchors(
   }
 
   const userRequests: string[] = [];
+  let pendingUserRequest: string | undefined;
   const actions: string[] = [];
   const errors: string[] = [];
   const seenErrors = new Set<string>();
 
   const pushError = (raw: string, prefix?: string) => {
-    const clipped = extractErrorExcerpt(raw, 320);
+    const clipped = extractErrorExcerpt(raw, 320, knownSecrets);
     if (!clipped) return;
     const line = prefix ? `${prefix}: ${clipped}` : clipped;
     if (seenErrors.has(line)) return;
@@ -403,12 +406,16 @@ function extractFallbackAnchors(
 
   for (const message of allMessages) {
     if (message.role === "user") {
-      const text = clipOneLine(extractMessageText(message), 480);
-      if (text) userRequests.push(text);
+      const text = clipOneLine(extractMessageText(message), 480, knownSecrets);
+      if (text) {
+        userRequests.push(text);
+        pendingUserRequest = text;
+      }
       continue;
     }
 
     if (message.role === "assistant") {
+      pendingUserRequest = undefined;
       const stopReason = (message as { stopReason?: unknown }).stopReason;
       const errMsg = (message as { errorMessage?: unknown }).errorMessage;
       if (stopReason === "error" && typeof errMsg === "string" && errMsg.trim()) {
@@ -421,7 +428,10 @@ function extractFallbackAnchors(
         if (!block || typeof block !== "object" || block.type !== "toolCall") continue;
         hadToolCall = true;
         const toolName = typeof block.name === "string" ? block.name : "tool";
-        const argHint = summarizeToolArgs(block.arguments as Record<string, unknown> | undefined);
+        const argHint = summarizeToolArgs(
+          block.arguments as Record<string, unknown> | undefined,
+          knownSecrets,
+        );
         const callId = typeof block.id === "string" ? block.id : "";
         const result = callId ? toolResultsById.get(callId) : undefined;
         const failed = result ? isToolResultFailure(result.fullText, result.isError) : false;
@@ -430,13 +440,14 @@ function extractFallbackAnchors(
       }
 
       if (!hadToolCall) {
-        const reply = clipOneLine(extractMessageText(message), 200);
+        const reply = clipOneLine(extractMessageText(message), 200, knownSecrets);
         if (reply) actions.push(`回复：${reply}`);
       }
       continue;
     }
 
     if (message.role === "toolResult") {
+      pendingUserRequest = undefined;
       const fullText = extractMessageText(message);
       const isError = Boolean((message as { isError?: unknown }).isError);
       const toolName = typeof message.toolName === "string" ? message.toolName : "tool";
@@ -454,12 +465,13 @@ function extractFallbackAnchors(
   let splitTurnContext: string | undefined;
   if (preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0) {
     const firstTurnUser = preparation.turnPrefixMessages.find((m) => m.role === "user");
-    const text = firstTurnUser ? clipOneLine(extractMessageText(firstTurnUser), 240) : "";
+    const text = firstTurnUser ? clipOneLine(extractMessageText(firstTurnUser), 240, knownSecrets) : "";
     splitTurnContext = text || `本轮拆分前缀共 ${preparation.turnPrefixMessages.length} 条消息，后续部分保留在对话尾部。`;
   }
 
   return {
     userRequests: userRequests.slice(-FALLBACK_MAX_USER_REQUESTS),
+    ...(pendingUserRequest ? { pendingUserRequest } : {}),
     actions: actions.slice(-FALLBACK_MAX_ACTIONS),
     errors: errors.slice(-FALLBACK_MAX_ERRORS),
     readFiles,
@@ -482,11 +494,14 @@ function renderFallbackSummary(
     previousSummaryChars: number;
     includeFileTags: boolean;
   },
+  knownSecrets?: Iterable<string>,
 ): string {
   const sections: string[] = [FALLBACK_SUMMARY_BANNER];
 
   // ## Goal（用户交代过的事）
-  const users = anchors.userRequests.slice(-limits.userCount).map((u) => clipOneLine(u, limits.userChars));
+  const users = anchors.userRequests
+    .slice(-limits.userCount)
+    .map((u) => clipOneLine(u, limits.userChars, knownSecrets));
   sections.push(
     [
       "## Goal",
@@ -506,9 +521,9 @@ function renderFallbackSummary(
   const doneLines = anchors.actions.slice(-limits.actionCount).map((item) => `- [x] ${item}`);
   const inProgressLines = anchors.splitTurnContext
     ? [`- [ ] ${anchors.splitTurnContext}`]
-    : users.length > 0
-      ? [`- [ ] 继续跟进最新要求：${clipOneLine(users[users.length - 1]!, 160)}`]
-      : ["- [ ] 见保留在尾部的最新对话"];
+    : anchors.pendingUserRequest
+      ? [`- [ ] 继续跟进最新要求：${clipOneLine(anchors.pendingUserRequest, 160, knownSecrets)}`]
+      : ["- 无（最新进展见保留在尾部的近期对话）"];
   const blockedLines =
     anchors.errors.length > 0
       ? anchors.errors.slice(-limits.errorCount).map((err) => `- ${err}`)
@@ -546,7 +561,7 @@ function renderFallbackSummary(
 
   // ## Critical Context
   const criticalLines: string[] = [
-    `- 降级原因：${fallbackReasonLabel(reason)}${errorMessage ? `（${clipOneLine(errorMessage, 180)}）` : ""}`,
+    `- 降级原因：${fallbackReasonLabel(reason)}${errorMessage ? `（${clipOneLine(errorMessage, 180, knownSecrets)}）` : ""}`,
   ];
   if (anchors.modifiedFiles.length > 0) {
     const shown = anchors.modifiedFiles.slice(0, limits.fileCount);
@@ -565,7 +580,7 @@ function renderFallbackSummary(
     sections.push(
       [
         "## Previous Summary",
-        clipMultiline(anchors.previousSummary, limits.previousSummaryChars),
+        clipMultiline(anchors.previousSummary, limits.previousSummaryChars, knownSecrets),
       ].join("\n"),
     );
   }
@@ -589,8 +604,9 @@ export function buildFallbackCompactionResult(
 ): CompactionResult | undefined {
   if (!preparation.firstKeptEntryId) return undefined;
 
-  const anchors = extractFallbackAnchors(preparation);
-  const safeError = options.errorMessage ? clipOneLine(options.errorMessage, 240) : undefined;
+  const knownSecrets = options.knownSecrets ? [...options.knownSecrets] : undefined;
+  const anchors = extractFallbackAnchors(preparation, knownSecrets);
+  const safeError = options.errorMessage ? clipOneLine(options.errorMessage, 240, knownSecrets) : undefined;
 
   const baseMaxChars = Math.max(
     400,
@@ -644,7 +660,7 @@ export function buildFallbackCompactionResult(
 
   let summary: string | undefined;
   for (const tier of tiers) {
-    const candidate = renderFallbackSummary(anchors, options.reason, safeError, tier);
+    const candidate = renderFallbackSummary(anchors, options.reason, safeError, tier, knownSecrets);
     if (candidate.length <= effectiveMaxChars) {
       summary = candidate;
       break;
@@ -652,7 +668,13 @@ export function buildFallbackCompactionResult(
   }
 
   if (!summary) {
-    const minimal = renderFallbackSummary(anchors, options.reason, safeError, tiers[tiers.length - 1]!);
+    const minimal = renderFallbackSummary(
+      anchors,
+      options.reason,
+      safeError,
+      tiers[tiers.length - 1]!,
+      knownSecrets,
+    );
     if (effectiveMaxChars >= FALLBACK_SUMMARY_BANNER.length + 40) {
       summary = `${minimal.slice(0, Math.max(1, effectiveMaxChars - 1))}…`;
     } else {

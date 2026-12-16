@@ -45,6 +45,8 @@ export interface MemoryPreCompactionPayload {
   tokensBefore: number;
   /** 取消信号（用户取消或超时时中止，不阻塞压缩）。 */
   signal?: AbortSignal;
+  /** 已知敏感值集合（用于脱敏）。 */
+  knownSecrets?: readonly string[];
 }
 
 export interface MemoryExtensionSpec {

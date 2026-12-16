@@ -262,7 +262,7 @@ export class KiokuMemoryAdapter implements MemoryProviderAdapter {
     if (ctx.role === "worker" || ctx.chatType === "subagent" || ctx.chatType === "cron") {
       return Promise.resolve();
     }
-    const transcript = formatPreCompactTranscript(payload.messagesToCompact);
+    const transcript = formatPreCompactTranscript(payload.messagesToCompact, undefined, payload.knownSecrets);
     if (!transcript) return Promise.resolve();
     return this.service.reportPreCompact({
       sessionId: ctx.sessionId,

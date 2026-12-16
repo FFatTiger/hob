@@ -231,8 +231,8 @@ describe("压缩结构化记录（A52）", () => {
         realInputTokensAfter: 20_000,
       });
 
-      // 2. 摘要报错走确定性兜底 -> 记录 summaryKind="fallback", outcome="fallback", failureKind="model_error"
-      faux.setResponses([() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "API 503" })]);
+      // 2. 摘要输出被截断走确定性兜底 -> 记录 summaryKind="fallback", outcome="fallback", failureKind="truncated"
+      faux.setResponses([() => fauxAssistantMessage("## Goal\n半截", { stopReason: "length" })]);
       await opened.session.compact();
       records = readCompactionRecords(sessionFile);
       expect(records).toHaveLength(2);
@@ -240,7 +240,7 @@ describe("压缩结构化记录（A52）", () => {
         reason: "manual",
         summaryKind: "fallback",
         outcome: "fallback",
-        failureKind: "model_error",
+        failureKind: "truncated",
         effective: "pending",
       });
 

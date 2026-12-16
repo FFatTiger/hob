@@ -453,7 +453,7 @@ export class LoreMemoryAdapter implements MemoryProviderAdapter {
 
     const cfg = readLoreConfig(this.home);
     if (!cfg.baseUrl || !cfg.apiToken) return;
-    const transcript = formatPreCompactTranscript(payload.messagesToCompact);
+    const transcript = formatPreCompactTranscript(payload.messagesToCompact, undefined, payload.knownSecrets);
     if (!transcript) return;
 
     const timeoutSignal = AbortSignal.timeout(3_500);

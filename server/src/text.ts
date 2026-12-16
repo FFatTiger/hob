@@ -1,5 +1,6 @@
 import { isAbsolute, relative } from "node:path";
 import { t } from "../../shared/i18n.ts";
+import { redactWebhookSecrets } from "../../shared/redact.ts";
 import type { ProviderOAuthErrorCode } from "../../shared/types.ts";
 
 /** 左栏头像下的小字：去掉多余空白，超过 max 个字符按 Unicode 码点截断（不劈开代理对，不补省略号）。 */
@@ -118,9 +119,11 @@ const HEADER_SECRET_RE =
   /["']?\b(authorization|proxy-authorization|x-api-key|x-goog-api-key|api-key|x-auth-token|cookie|set-cookie)\b["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?[^\s"',;}\]]+["']?/gi;
 const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const KV_SECRET_RE =
-  /["']?\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|secret|password|passwd|token|signature|x-amz-signature|sessionid)\b["']?\s*[:=]\s*["']?[^\s"',;}\]]+["']?/gi;
+  /["']?\b((?:[A-Za-z0-9_-]+_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|secret|password|passwd|token|signature|x-amz-signature|sessionid))\b["']?\s*[:=]\s*["']?[^\s"',;}\]]+["']?/gi;
 const KNOWN_TOKEN_RE =
-  /\b(?:sk-[A-Za-z0-9._-]{6,}|ya29\.[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?|gh[pousr]_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{16}|rt-[A-Za-z0-9._-]{8,})\b/g;
+  /\b(?:sk-[A-Za-z0-9._-]{6,}|ya29\.[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|rt-[A-Za-z0-9._-]{8,})\b/g;
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const URL_WITH_SENSITIVE_PARTS_RE = /https?:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/gi;
 const LOCAL_PATH_RE =
   /(?:(?:\/(?:home|Users|root|tmp|var|private|etc|opt|mnt|Volumes)\/[^\s"'<>)\]}]+)|(?:[A-Za-z]:\\[^\s"'<>)\]}]+)|(?:~\/\.[^\s"'<>)\]}]+))/g;
@@ -130,6 +133,7 @@ const SENSITIVE_TEST_PATTERNS = [
   BEARER_TOKEN_RE,
   KV_SECRET_RE,
   KNOWN_TOKEN_RE,
+  PEM_PRIVATE_KEY_RE,
   LOCAL_PATH_RE,
 ].map((re) => new RegExp(re.source, re.flags.replace("g", "")));
 
@@ -145,7 +149,7 @@ export function containsSensitiveFragment(text: string, knownSecrets?: Iterable<
   return SENSITIVE_TEST_PATTERNS.some((re) => re.test(text));
 }
 
-/** 对字符串脱敏：清除显式已知秘密值、鉴权头、常见令牌格式、URL 凭据/查询参数与本机路径。 */
+/** 对字符串脱敏：清除显式已知秘密值、Webhook 密钥、鉴权头、常见令牌格式、私钥、URL 凭据/查询参数与本机路径。 */
 export function redactSensitiveText(raw: string, knownSecrets?: Iterable<string>): string {
   let out = raw;
   if (knownSecrets) {
@@ -157,6 +161,8 @@ export function redactSensitiveText(raw: string, knownSecrets?: Iterable<string>
       if (out.includes(secret)) out = out.replaceAll(secret, "[REDACTED]");
     }
   }
+  out = redactWebhookSecrets(out);
+  out = out.replace(PEM_PRIVATE_KEY_RE, "[REDACTED]");
   out = out.replace(URL_WITH_SENSITIVE_PARTS_RE, (match) => {
     const trailing = match.match(/[.,;!?]+$/)?.[0] ?? "";
     const candidate = trailing ? match.slice(0, -trailing.length) : match;

@@ -1629,7 +1629,7 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
     if (ctx.role === "worker" || ctx.chatType === "subagent" || ctx.chatType === "cron") return;
     if (payload.signal?.aborted || payload.messagesToCompact.length === 0) return;
 
-    const notes = extractLocalPreCompactNotes(payload.messagesToCompact);
+    const notes = extractLocalPreCompactNotes(payload.messagesToCompact, undefined, payload.knownSecrets);
     if (notes.length === 0) return;
 
     try {

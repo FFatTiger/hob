@@ -12,6 +12,7 @@ export type CompactionRecordOutcome = "committed" | "fallback" | "aborted" | "fa
 /** 失败/跳过原因闭集 + other（A52）。 */
 export type CompactionRecordFailureKind =
   | "model_error"
+  | "provider_error"
   | "truncated"
   | "empty"
   | "refusal"

@@ -1544,6 +1544,7 @@ export class PiHost {
       guard: compactionGuard,
       getStreamFn: () => activeSession?.agent.streamFunction,
       getRetrySettings: () => settingsManager.getRetrySettings(),
+      getKnownSecrets: (providerId) => this.collectSecretsForRequest(providerId),
       sessionManager: manager,
       ...(options.isSessionClosed ? { isSessionClosed: options.isSessionClosed } : {}),
       ...(options.onBeforeCompact ? { onBeforeCompact: options.onBeforeCompact } : {}),

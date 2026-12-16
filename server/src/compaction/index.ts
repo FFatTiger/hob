@@ -70,7 +70,7 @@ export {
   FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS,
   FALLBACK_SUMMARY_BANNER,
   FALLBACK_SUMMARY_MAX_CHARS,
-  redactFallbackText,
+  isTransientProviderError,
   stripCompactionFileTags,
   tagModelCompactionResult,
   type BuildFallbackOptions,

@@ -400,11 +400,13 @@ export class CompactionGuard {
     kind?: CompactionFailureInfo["kind"],
   ): void {
     this.setPendingFailure(reason, message, kind);
-    if (reason === "threshold") {
+    if (reason === "threshold" || reason === "manual") {
       if (modelKey) this.modelKey = modelKey;
       this.circuitOpenUntil = this.now() + this.circuitCooldownMs;
       this.circuitKind = this.ineffectiveCount >= MAX_INEFFECTIVE_COMPACTIONS ? "ineffective" : "failure";
-      this.persistBreaker(sessionManager);
+      if (reason === "threshold") {
+        this.persistBreaker(sessionManager);
+      }
     }
   }
 
@@ -753,12 +755,15 @@ export interface CompactionPreHookPayload {
   previousSummary?: string;
   tokensBefore: number;
   signal: AbortSignal;
+  knownSecrets?: readonly string[];
 }
 
 export interface CompactionExtensionDeps {
   guard: CompactionGuard;
   getStreamFn: () => StreamFn | undefined;
   getRetrySettings?: () => RetryPolicy | undefined;
+  /** 收集当前服务商的已知敏感值，供兜底摘要与压缩前记忆脱敏使用。 */
+  getKnownSecrets?: (providerId: string) => Iterable<string>;
   sessionManager?: SessionManager;
   compactFn?: typeof compact;
   /** 返回 true 表示会话已关闭/销毁：压缩直接中止，不走兜底。 */
@@ -773,7 +778,16 @@ export interface CompactionExtensionDeps {
  * 带空闲与总上限的超时摘要、摘要失败确定性兜底、反缩水拒绝以及下一次真实输入 token 核验。
  */
 export function createCompactionExtension(deps: CompactionExtensionDeps): ExtensionFactory {
-  const { guard, getStreamFn, getRetrySettings, sessionManager, compactFn, isSessionClosed, onBeforeCompact } = deps;
+  const {
+    guard,
+    getStreamFn,
+    getRetrySettings,
+    getKnownSecrets,
+    sessionManager,
+    compactFn,
+    isSessionClosed,
+    onBeforeCompact,
+  } = deps;
 
   return (pi) => {
     pi.on("model_select", async (event) => {
@@ -879,6 +893,8 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         hobPrep.preparation.tokensBefore,
       );
 
+      const knownSecrets = getKnownSecrets ? [...getKnownSecrets(model.provider)] : undefined;
+
       // 压缩前通知记忆插件（容错隔离，插件不支持或抛错都不阻塞压缩）
       if (onBeforeCompact) {
         const messagesToCompact: AgentMessage[] = [
@@ -892,6 +908,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             ...(hobPrep.preparation.previousSummary ? { previousSummary: hobPrep.preparation.previousSummary } : {}),
             tokensBefore: hobPrep.preparation.tokensBefore,
             signal: event.signal,
+            ...(knownSecrets?.length ? { knownSecrets } : {}),
           });
         } catch {
           // 忽略插件错误，继续执行压缩
@@ -923,15 +940,15 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         compactFn,
       });
 
-      const decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed);
+      const decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed, event.reason);
       if (decision.action === "abort") {
-        if (decision.reason === "timeout") {
+        if (decision.reason === "timeout" || decision.reason === "provider_error") {
           guard.recordFailure(
             event.reason,
             key,
-            decision.message || "Compaction timed out",
+            decision.message || (decision.reason === "timeout" ? "Compaction timed out" : "Compaction failed"),
             sessionManager,
-            "timeout",
+            decision.reason,
           );
           writeRecord({
             model: key || undefined,
@@ -939,7 +956,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryKind: "none",
             outcome: "failed",
-            failureKind: "timeout",
+            failureKind: decision.reason,
             effective: "not_applicable",
           });
         } else {
@@ -964,6 +981,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           reason: decision.reason,
           errorMessage: decision.message,
           replacedEstimatedTokens: hobPrep.replacedEstimatedTokens,
+          ...(knownSecrets?.length ? { knownSecrets } : {}),
         });
         if (!fallback || guard.isAntiGrowthViolation(fallback.summary, hobPrep.replacedEstimatedTokens)) {
           guard.recordFailure(

@@ -1313,8 +1313,8 @@ const ItemView = memo(function ItemView({
   const [albumOpen, setAlbumOpen] = useState(false);
   // 带附件的不收：照片是定宽的，按文字收会把照片裁掉
   const bubble = useFit<HTMLDivElement>(item.kind === "user" && !item.files?.length ? item.text : undefined);
-  // 手机上长按不弹系统菜单；浮起来或在选字的那条放行，系统才能选文字
-  const preventMenu = touch ? (event: React.MouseEvent) => { if (!(event.target as Element).closest(".message-lifted, .message-selecting")) event.preventDefault(); } : undefined;
+  // 手机上长按不弹系统菜单；浮起来的那条放行，系统才能选文字
+  const preventMenu = touch ? (event: React.MouseEvent) => { if (!(event.target as Element).closest(".message-lifted")) event.preventDefault(); } : undefined;
   const startTouch = onTouchStartItem ? (event: React.PointerEvent) => onTouchStartItem(item, event) : undefined;
   // 左滑回复：64px 之前 1:1 跟手，过了用橡皮筋越拖越沉；减弱动效时气泡不动，只看得到右边的回复图标
   const swipeStyle = swipeDistance && !prefersReducedMotion() ? { transform: `translateX(-${swipeOffset(swipeDistance, document.documentElement.clientWidth)}px)`, transition: "none" } : undefined;
@@ -1552,7 +1552,6 @@ function useItemGestures(mentions?: string[]) {
   popupRef.current = popup;
   const [closing, setClosing] = useState(false);
   const closeTimer = useRef(0);
-  const [selected, setSelected] = useState<HTMLElement | null>(null);
   const press = useRef<{ timer: number; pointerId: number; item: Item; text: string; anchor: HTMLElement; part: number; top?: number; swipe: SwipeState; ready: boolean } | null>(null);
   const suppressClick = useRef(false);
   const [swipe, setSwipe] = useState<{ id: string; part: number; top?: number; distance: number; ready: boolean } | null>(null);
@@ -1574,7 +1573,6 @@ function useItemGestures(mentions?: string[]) {
         window.setTimeout(() => { suppressClick.current = false; }, 1000);
         close();
       }
-      if (selected && event.target instanceof Node && !selected.contains(event.target)) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); }
     };
     const move = (event: PointerEvent) => {
       const p = press.current;
@@ -1604,7 +1602,6 @@ function useItemGestures(mentions?: string[]) {
         if (event.target instanceof Node && popupRef.current.anchor.contains(event.target)) return;
         close();
       }
-      if (selected) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); }
     };
     const click = (event: MouseEvent) => { if (suppressClick.current && event.target instanceof Element && !event.target.closest(".message-popup-menu")) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false; } };
     document.addEventListener("pointerdown", down, true);
@@ -1622,7 +1619,7 @@ function useItemGestures(mentions?: string[]) {
       document.removeEventListener("scroll", scroll, true);
       document.removeEventListener("click", click, true);
     };
-  }, [close, selected]);
+  }, [close]);
   const startTouch = useCallback((item: Item | GroupItem, event: React.PointerEvent) => {
     if (event.pointerType !== "touch" || !actionsFor(item.kind).length) return;
     const target = event.target as Element;
@@ -1634,7 +1631,7 @@ function useItemGestures(mentions?: string[]) {
     const row = event.currentTarget as HTMLElement;
     const anchor = target.closest<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video") ?? row.querySelector<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video");
     // 已经浮起来的那条再长按：交给系统选文字，不再弹我们的菜单
-    if (!anchor || selected === anchor || popupRef.current?.anchor === anchor) return;
+    if (!anchor || popupRef.current?.anchor === anchor) return;
     if (press.current) { window.clearTimeout(press.current.timer); press.current.anchor.classList.remove("message-press"); }
     anchor.classList.add("message-press");
     const text = itemCopyText(item);
@@ -1651,7 +1648,7 @@ function useItemGestures(mentions?: string[]) {
     const part = Number(anchor.dataset.part ?? 0);
     const top = part ? anchor.getBoundingClientRect().top - row.getBoundingClientRect().top : undefined;
     press.current = { timer, pointerId, item, text, anchor, part, top, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
-  }, [selected]);
+  }, []);
   const selectText = () => {
     if (!popup) return;
     const target = popup.item;

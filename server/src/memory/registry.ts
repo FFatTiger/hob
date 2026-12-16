@@ -11,6 +11,7 @@ import { createLoreMemoryAdapter, LORE_PLUGIN_VERSION } from "./providers/lore.t
 import { createOffMemoryAdapter } from "./providers/off.ts";
 import type {
   MemoryBootPayload,
+  MemoryPreCompactionPayload,
   MemoryProviderAdapter,
   MemoryRouteContext,
   MemorySkillsCapability,
@@ -309,7 +310,10 @@ export function createDefaultMemoryAdapters(
 ): MemoryProviderAdapter[] {
   return [
     createOffMemoryAdapter(),
-    createLocalMemoryAdapter(),
+    createLocalMemoryAdapter({
+      ...(options.home ? { home: options.home } : {}),
+      ...(options.now ? { now: options.now } : {}),
+    }),
     createKiokuMemoryAdapter(
       options.home
         ? {
@@ -324,6 +328,7 @@ export function createDefaultMemoryAdapters(
           : undefined,
     ),
     createLoreMemoryAdapter({
+      ...(options.home ? { home: options.home } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       ...(options.env ? { env: options.env } : {}),
     }),
@@ -372,6 +377,52 @@ export class MemoryManager extends MemoryRegistry {
 
   async onTurnEnd(ctx: MemoryTurnContext, turn: { user: string; reply: string }): Promise<void> {
     await this.activeAdapter()?.onTurnEnd?.(ctx, turn);
+  }
+
+  /**
+   * 压缩前通知活跃记忆插件（有界超时 + 容错隔离）。
+   * 插件不支持、抛错或超时都跳过，绝不阻塞或中断压缩。
+   */
+  async onBeforeCompact(
+    ctx: MemoryTurnContext,
+    payload: MemoryPreCompactionPayload,
+    timeoutMs = 5_000,
+  ): Promise<void> {
+    const adapter = this.activeAdapter();
+    if (!adapter?.onBeforeCompact) return;
+    if (payload.signal?.aborted) return;
+
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    payload.signal?.addEventListener("abort", onParentAbort, { once: true });
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.resolve()
+          .then(() => adapter.onBeforeCompact!(ctx, { ...payload, signal: controller.signal }))
+          .catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve();
+          }, Math.max(1, timeoutMs));
+          timer.unref?.();
+        }),
+        ...(payload.signal
+          ? [
+              new Promise<void>((resolve) => {
+                payload.signal!.addEventListener("abort", () => resolve(), { once: true });
+              }),
+            ]
+          : []),
+      ]);
+    } catch {
+      // 插件报错不影响压缩主流程
+    } finally {
+      if (timer) clearTimeout(timer);
+      payload.signal?.removeEventListener("abort", onParentAbort);
+    }
   }
 
   async onSessionCompacted(ctx: MemoryTurnContext): Promise<void> {

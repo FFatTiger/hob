@@ -6,7 +6,7 @@ import {
   type RetryPolicy,
   type Usage,
 } from "@earendil-works/pi-ai";
-import type { StreamFn } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import {
   compact,
   type CompactionResult,
@@ -702,6 +702,14 @@ export async function runCompactWithTimeout(
   }
 }
 
+export interface CompactionPreHookPayload {
+  reason: CompactionReason;
+  messagesToCompact: readonly AgentMessage[];
+  previousSummary?: string;
+  tokensBefore: number;
+  signal: AbortSignal;
+}
+
 export interface CompactionExtensionDeps {
   guard: CompactionGuard;
   getStreamFn: () => StreamFn | undefined;
@@ -710,6 +718,8 @@ export interface CompactionExtensionDeps {
   compactFn?: typeof compact;
   /** 返回 true 表示会话已关闭/销毁：压缩直接中止，不走兜底。 */
   isSessionClosed?: () => boolean;
+  /** 压缩前回调（通知记忆插件把将被压掉的内容里值得记住的东西存下来）；报错不阻塞压缩。 */
+  onBeforeCompact?: (payload: CompactionPreHookPayload) => void | Promise<void>;
 }
 
 /**
@@ -718,7 +728,7 @@ export interface CompactionExtensionDeps {
  * 带空闲与总上限的超时摘要、摘要失败确定性兜底、反缩水拒绝以及下一次真实输入 token 核验。
  */
 export function createCompactionExtension(deps: CompactionExtensionDeps): ExtensionFactory {
-  const { guard, getStreamFn, getRetrySettings, sessionManager, compactFn, isSessionClosed } = deps;
+  const { guard, getStreamFn, getRetrySettings, sessionManager, compactFn, isSessionClosed, onBeforeCompact } = deps;
 
   return (pi) => {
     pi.on("model_select", async (event) => {
@@ -782,6 +792,28 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         hobPrep.totalProjectedEntries,
         hobPrep.preparation.tokensBefore,
       );
+
+      // 压缩前通知记忆插件（容错隔离，插件不支持或抛错都不阻塞压缩）
+      if (onBeforeCompact) {
+        const messagesToCompact: AgentMessage[] = [
+          ...hobPrep.preparation.messagesToSummarize,
+          ...hobPrep.preparation.turnPrefixMessages,
+        ];
+        try {
+          await onBeforeCompact({
+            reason: event.reason,
+            messagesToCompact,
+            ...(hobPrep.preparation.previousSummary ? { previousSummary: hobPrep.preparation.previousSummary } : {}),
+            tokensBefore: hobPrep.preparation.tokensBefore,
+            signal: event.signal,
+          });
+        } catch {
+          // 忽略插件错误，继续执行压缩
+        }
+        if (isSessionClosed?.() || event.signal.aborted) {
+          return { cancel: true };
+        }
+      }
 
       const streamFn = getStreamFn();
       const outcome = await runCompactWithTimeout({

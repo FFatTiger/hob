@@ -641,6 +641,17 @@ export interface KiokuTurnEndInput {
   chatType?: "dm" | "topic" | "group";
 }
 
+export interface KiokuPreCompactInput {
+  sessionId: string;
+  reason: "manual" | "threshold" | "overflow";
+  tokensBefore: number;
+  transcript: string;
+  cwd?: string;
+  boundExternalCwd?: boolean;
+  chatType?: "dm" | "topic" | "group";
+  signal?: AbortSignal;
+}
+
 export interface KiokuRecallInput {
   sessionId: string;
   prompt: string;
@@ -2017,6 +2028,77 @@ export class KiokuService {
     }
     if (isRedirect(res.status) || !res.ok) {
       this.reportQuietUntil = this.now() + KIOKU_BACKOFF_MS;
+    }
+  }
+
+  /**
+   * 压缩前通知 Kioku：先短暂等待本会话在途 turn.end 落盘，再发送 session.pre_compact 生命周期事件。
+   * 服务端尚未支持该事件（如 400/404/405/501）或网络异常时静默跳过，不触发写退避、不阻塞压缩。
+   */
+  async reportPreCompact(input: KiokuPreCompactInput): Promise<void> {
+    const sessionId = clip(input.sessionId.trim(), KIOKU_MAX_SESSION_ID);
+    const transcript = input.transcript.trim();
+    if (!sessionId || !transcript || input.signal?.aborted) return;
+
+    const resolved = resolveKiokuConfig(this.home, this.env);
+    if (!resolved.configured || !resolved.baseUrl || !resolved.apiKey) return;
+    if (resolved.profile && !resolved.profile.canWrite) return;
+
+    // 先等待同会话正在发往 Kioku 的 turn.end（受 signal 约束）
+    const inflight = this.reportChains.get(sessionId);
+    if (inflight) {
+      await Promise.race([
+        inflight.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          if (input.signal?.aborted) {
+            resolve();
+            return;
+          }
+          const timer = setTimeout(resolve, 1_500);
+          timer.unref?.();
+          input.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        }),
+      ]);
+      if (input.signal?.aborted) return;
+    }
+
+    const project = input.boundExternalCwd && input.cwd ? await projectOfAsync(input.cwd) : undefined;
+    const hasProject = Boolean(project?.dirName || project?.repoName);
+    const devKey = deviceKeyOf(this.env);
+    const body = {
+      event: "session.pre_compact" as const,
+      sessionId,
+      ...(devKey ? { deviceKey: devKey } : {}),
+      ...(hasProject ? { project } : {}),
+      ...(input.chatType ? { context: { chatType: input.chatType } } : {}),
+      reason: input.reason,
+      tokensBefore: input.tokensBefore,
+      transcript: clip(transcript, 12_000),
+    };
+
+    const timeoutSignal = AbortSignal.timeout(Math.min(KIOKU_REPORT_TIMEOUT_MS, 3_500));
+    const signal = input.signal ? AbortSignal.any([timeoutSignal, input.signal]) : timeoutSignal;
+    try {
+      await this.fetchImpl(`${resolved.baseUrl}/v1/lifecycle/event`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${resolved.apiKey}`,
+          "accept-language": acceptLanguage(this.getLocale()),
+        },
+        body: JSON.stringify(body),
+        redirect: "manual",
+        signal,
+      });
+    } catch {
+      // 压缩前通知属于尽力而为，失败或不支持时静默跳过，不污染正常 turn.end 退避
     }
   }
 

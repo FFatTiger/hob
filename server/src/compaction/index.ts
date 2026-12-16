@@ -53,6 +53,7 @@ export {
   type CompactionGateDecision,
   type CompactionGuardOptions,
   type CompactionGuardSnapshot,
+  type CompactionPreHookPayload,
   type CompactionReason,
   type RunCompactWithTimeoutOutcome,
   type RunCompactWithTimeoutParams,

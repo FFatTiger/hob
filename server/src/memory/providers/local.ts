@@ -3,7 +3,7 @@
 // 插件开关（PI_MEMORY_RECALL_INJECT=user、PI_MEMORY_WATCH=0、PI_MEMORY_AUTO_CAPTURE=0、PI_MEMORY_AUTO_DREAM=0、PI_MEMORY_IMPORT_LEGACY=1）、
 // 工具分类以及 MEMORY.md（含新格式 <!-- m:... --> 与 status=superseded 过滤）纯解析。
 import { createHash } from "node:crypto";
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "../../../../shared/i18n.ts";
@@ -11,7 +11,8 @@ import { LOCAL_MEMORY_STREAM_MAX_BYTES, localMemoryIssueText, type LocalMemoryIs
 import { memoryDir } from "../../config.ts";
 import { clip, inlineText, isSymlinkPath } from "../http-utils.ts";
 import { bundledPluginEntry } from "../plugin-entry.ts";
-import type { MemoryExtensionSpec, MemoryProviderAdapter, MemoryToolInfo } from "../types.ts";
+import { extractLocalPreCompactNotes } from "../pre-compact.ts";
+import type { MemoryExtensionSpec, MemoryPreCompactionPayload, MemoryProviderAdapter, MemoryToolInfo, MemoryTurnContext } from "../types.ts";
 
 export const LOCAL_MEMORY_MAX_BYTES = 2 * 1024 * 1024;
 export const LOCAL_MEMORY_STREAM_CHUNK_BYTES = 64 * 1024;
@@ -1471,12 +1472,34 @@ const LOCAL_PROMPT_LINES = [
   "你和用户是长期合作。用户过去的偏好、决定和约定，先用 memory_search / memory_list 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 memory_write 记下来。记忆写短一些，过时的及时改掉或删掉。",
 ];
 
+export interface LocalMemoryAdapterOptions {
+  home?: string;
+  now?: () => number;
+}
+
+function formatLocalDateStamp(ms: number): { date: string; time: string } {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+    time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+  };
+}
+
 export class LocalMemoryAdapter implements MemoryProviderAdapter {
   readonly id = "local" as const;
   readonly meta = {
     scrubEnvVars: LOCAL_SCRUB_ENV_VARS,
     defaultPriority: 0,
   };
+
+  private readonly home?: string;
+  private readonly now: () => number;
+
+  constructor(options: LocalMemoryAdapterOptions = {}) {
+    this.home = options.home;
+    this.now = options.now ?? (() => Date.now());
+  }
 
   applyBootEnv(home: string, env: NodeJS.ProcessEnv): void {
     scrubLocalMemoryEnv(env);
@@ -1600,8 +1623,43 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
         };
     }
   }
+
+  onBeforeCompact(ctx: MemoryTurnContext, payload: MemoryPreCompactionPayload): void {
+    if (!this.home) return;
+    if (ctx.role === "worker" || ctx.chatType === "subagent" || ctx.chatType === "cron") return;
+    if (payload.signal?.aborted || payload.messagesToCompact.length === 0) return;
+
+    const notes = extractLocalPreCompactNotes(payload.messagesToCompact);
+    if (notes.length === 0) return;
+
+    try {
+      const resolvedHome = realpathSync(resolve(this.home));
+      const dir = resolve(memoryDir(resolvedHome));
+      // 拒绝符号链接，沿用本地记忆目录的安全边界
+      if (isSymlinkPath(dir)) return;
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const realDir = realpathSync(dir);
+      const relDir = relative(resolvedHome, realDir);
+      if (!relDir || relDir.startsWith("..") || isAbsolute(relDir)) return;
+
+      const { date, time } = formatLocalDateStamp(this.now());
+      const file = join(realDir, `${date}.md`);
+      const existingStat = lstatSync(file, { throwIfNoEntry: false });
+      if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) return;
+
+      const existing = existingStat ? readUtf8BoundedLines(file, 256 * 1024) ?? "" : "";
+      const fresh = notes.filter((note) => !existing.includes(note));
+      if (fresh.length === 0) return;
+
+      const header = existing.trim().length > 0 ? `\n\n## Pre-compaction Notes (${time})\n` : `# ${date}\n\n## Pre-compaction Notes (${time})\n`;
+      const block = `${header}${fresh.map((note) => `- ${note}`).join("\n")}\n`;
+      appendFileSync(file, block, { encoding: "utf8", mode: 0o600 });
+    } catch {
+      // 落盘失败静默跳过，绝不阻塞压缩
+    }
+  }
 }
 
-export function createLocalMemoryAdapter(): LocalMemoryAdapter {
-  return new LocalMemoryAdapter();
+export function createLocalMemoryAdapter(options?: LocalMemoryAdapterOptions): LocalMemoryAdapter {
+  return new LocalMemoryAdapter(options);
 }

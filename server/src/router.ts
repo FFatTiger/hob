@@ -1423,6 +1423,9 @@ export class RouterManager {
       spillDir: groupId ? join(dirname(file), `${assistant.id}-spill`) : join(dirname(file), "spill"),
       turnProgressFact: {},
       isSessionClosed: () => state.disposed || this.disposed,
+      onBeforeCompact: async (payload) => {
+        await this.runtime.memory.onBeforeCompact(this.memoryContext(state), payload);
+      },
       cwd: sessionCwd,
       agentsFiles,
       writeGuard: {

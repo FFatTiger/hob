@@ -21,12 +21,15 @@ import {
   writeSecureJsonAtomic,
 } from "../http-utils.ts";
 import { bundledPluginEntry } from "../plugin-entry.ts";
+import { formatPreCompactTranscript } from "../pre-compact.ts";
 import type {
   MemoryExtensionSpec,
+  MemoryPreCompactionPayload,
   MemoryProviderAdapter,
   MemoryRouteContext,
   MemorySkillsCapability,
   MemoryToolInfo,
+  MemoryTurnContext,
 } from "../types.ts";
 
 const LORE_CONFIG_MAX_BYTES = 64 * 1024;
@@ -259,6 +262,7 @@ const LORE_ALLOWED_TOOL_PATTERNS = [
 ];
 
 export interface LoreMemoryAdapterOptions {
+  home?: string;
   fetchImpl?: FetchLike;
   env?: NodeJS.ProcessEnv;
 }
@@ -280,10 +284,12 @@ export class LoreMemoryAdapter implements MemoryProviderAdapter {
     sourceTag: "lore",
   };
 
+  private readonly home?: string;
   private readonly fetchImpl?: FetchLike;
   private readonly env: NodeJS.ProcessEnv;
 
   constructor(options: LoreMemoryAdapterOptions = {}) {
+    this.home = options.home;
     this.fetchImpl = options.fetchImpl;
     this.env = options.env ?? process.env;
   }
@@ -437,6 +443,44 @@ export class LoreMemoryAdapter implements MemoryProviderAdapter {
           activityLabel: () => t("搜索记忆"),
           transcriptLabel: () => t("搜索记忆"),
         };
+    }
+  }
+
+  async onBeforeCompact(ctx: MemoryTurnContext, payload: MemoryPreCompactionPayload): Promise<void> {
+    if (!this.home) return;
+    if (ctx.role === "worker" || ctx.chatType === "subagent" || ctx.chatType === "cron") return;
+    if (payload.signal?.aborted) return;
+
+    const cfg = readLoreConfig(this.home);
+    if (!cfg.baseUrl || !cfg.apiToken) return;
+    const transcript = formatPreCompactTranscript(payload.messagesToCompact);
+    if (!transcript) return;
+
+    const timeoutSignal = AbortSignal.timeout(3_500);
+    const signal = payload.signal ? AbortSignal.any([timeoutSignal, payload.signal]) : timeoutSignal;
+    try {
+      await (this.fetchImpl ?? fetch)(`${cfg.baseUrl}/api/lifecycle/event`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${cfg.apiToken}`,
+        },
+        body: JSON.stringify({
+          protocol_version: "lore.lifecycle.v1",
+          runtime: { runtime_id: "pi", runtime_family: "pi", plugin_version: LORE_PLUGIN_VERSION },
+          event: { name: "session.pre_compact", native_name: "session_before_compact" },
+          normalized: {
+            session_id: ctx.sessionId,
+            reason: payload.reason,
+            tokens_before: payload.tokensBefore,
+            transcript,
+          },
+        }),
+        redirect: "manual",
+        signal,
+      });
+    } catch {
+      // Lore 不支持或网络异常时静默跳过，绝不阻塞压缩
     }
   }
 

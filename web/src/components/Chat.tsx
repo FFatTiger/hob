@@ -97,9 +97,31 @@ export function conversationState(s: State) {
   return { g, a, topic, isNewTopic, items, loaded, loading, error, busy, empty: Boolean((g || a) && loaded && items.length === 0 && !busy && !error), thinking: busy && !isStreamingTail(items) };
 }
 
-/** 忙、但字还没出来时显示当前活动，点击打开本轮执行过程。 */
+/** 把毫秒格式化为 m:ss（满 1 小时为 h:mm:ss），用于进行中状态行的实时用时。 */
+export function fmtClockElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+/** 忙、但字还没出来时显示当前活动与实时耗时，点击打开本轮执行过程。 */
 function Thinking({ leaving, gap, a, activity, topicId }: { leaving: boolean; gap: boolean; a: AssistantSummary; activity?: RouterActivity | null; topicId?: string }) {
   const act = activity === undefined ? a.activity : activity;
+  const startedMs = act?.startedAt ? Date.parse(act.startedAt) : Number.NaN;
+  const hasStartedAt = Number.isFinite(startedMs);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasStartedAt || leaving) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasStartedAt, startedMs, leaving]);
+
+  const elapsed = hasStartedAt ? fmtClockElapsed(Math.max(0, now - startedMs)) : null;
+
   return (
     <>
       {gap ? <div className="g" /> : null}
@@ -113,7 +135,15 @@ function Thinking({ leaving, gap, a, activity, topicId }: { leaving: boolean; ga
           onClick={() => openTurn(a.id, undefined, topicId)}
         >
           <Avatar assistantId={a.id} sprite={a.sprite} size={46} free motion={act?.state === "tool" ? "work" : "think"} />
-          <span className="activity-shimmer">{act?.label ?? t("正在思考…")}</span>
+          <span className="activity-text">
+            <span className="activity-shimmer">{act?.label ?? t("正在思考…")}</span>
+            {elapsed ? (
+              <>
+                <span className="activity-elapsed" aria-hidden="true">·</span>
+                <span className="activity-elapsed">{elapsed}</span>
+              </>
+            ) : null}
+          </span>
         </button>
       </div>
     </>

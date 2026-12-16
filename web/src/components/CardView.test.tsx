@@ -890,4 +890,43 @@ describe("CardView", () => {
     expect(html).toContain('<span class="hc-badge hc-badge-neutral" data-siu-part="badge">甲</span> 和 <span class="hc-badge hc-badge-neutral" data-siu-part="badge">乙</span>');
     expect(html).toContain('<span class="hc-badge hc-badge-success" data-siu-part="badge">丙</span> 和 <span class="hc-badge hc-badge-danger" data-siu-part="badge">丁</span>');
   });
+
+  it("473：SIU 0.4.3 图标覆盖（spark/search 走 Hob、tag 走 SIU）、别名归一与未知图标圆点占位", () => {
+    const reply = [
+      '<card title="图标核对">',
+      '<stats>',
+      '<stat label="响应" value="18ms" icon="mystery-metric" />',
+      '<stat label="标签" value="12" icon="tag" />',
+      '</stats>',
+      '<item icon="spark" title="亮点" />',
+      '<item icon="search" title="检索" />',
+      '<item icon="tag" title="分类" />',
+      '<item icon="apps" title="应用层" />',
+      '<item icon="fa-info-circle" title="说明" />',
+      '<item icon="madeup-glyph" title="未知图标" />',
+      "</card>",
+    ].join("\n");
+    const parsed = parseReply(reply);
+    const seg = parsed.segments.find((s) => s.type === "card");
+    expect(seg?.type).toBe("card");
+    if (!seg || seg.type !== "card") return;
+    const html = renderToStaticMarkup(
+      <CardView
+        record={{ id: "c-icons-473", owner: { type: "assistant", assistantId: "hob" }, card: seg.card, status: "open", createdAt: "2026-01-01T00:00:00Z" }}
+        fresh={false}
+        bare
+        readOnly
+      />,
+    );
+    // Hob 自带 spark / search 覆盖同名图标
+    expect(html).toContain('M11 3.5l1.8 4.9 4.9 1.8');
+    expect(html).toContain('m20 20-3.5-3.5');
+    // Hob 没有 tag，回退到 SIU 自带 tag 图标
+    expect(html).toContain('M12 3.5H5.5a2 2 0 0 0-2 2V12');
+    // 别名 apps -> layers、fa-info-circle -> info
+    expect(html).toContain('M12 3 20.5 7.5 12 12 3.5 7.5Z');
+    expect(html).toContain('M12 11v5M12 7.9h.01');
+    // 未知图标在 stat 和 item 上都画中性小圆点占位，不丢整张卡
+    expect(html.match(/hc-icon-fallback/g)).toHaveLength(2);
+  });
 });

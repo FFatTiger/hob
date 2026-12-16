@@ -14,6 +14,7 @@ metadata:
   # 462 核过：actions.ts 仅改动新建助手随机 id 与按名字判重，不影响卡片写法或交互语义。
   # 2026-12-16 核过：459 升级 simple-intelligent-ui 0.4.0，actions.ts 改用 SIU 生命周期函数，正文同步包内 CARD_GUIDE_ZH（新增「图示」一节及 references/mermaid*.md）。
   # 463 核过：actions.ts 移除归档助手时的渠道解绑调用，不影响卡片写法或交互语义。
+  # 2026-12-16 核过：473 升级 simple-intelligent-ui 0.4.3，正文同步包内 CARD_GUIDE_ZH（新增 spark/search/tag 图标，未知图标改画圆点占位）。
   checked: 2026-12-16
   sources: server/src/cards.ts server/src/actions.ts
 ---
@@ -108,7 +109,7 @@ metadata:
 
 **右侧只能放一样：`badge`、`value`、子 `<button>`、`rating` 四选一。** 两样都写时只显示第一样。
 
-可用 `icon`：速查里的 8 个最常用：`check`、`alert`、`clock`、`user`、`doc`、`file`、`star`、`info`；其余：`folder`、`table`、`code`、`globe`、`mail`、`cal`、`bell`、`lock`、`key`、`server`、`chart`、`tasks`、`image`、`dl`、`retry`、`book`、`term`、`bulb`、`layers`、`archive`、`storage`、`backup`。不在表里的名字会被忽略。
+可用 `icon`：速查里的 8 个最常用：`check`、`alert`、`clock`、`user`、`doc`、`file`、`star`、`info`；其余：`folder`、`table`、`code`、`globe`、`mail`、`cal`、`bell`、`lock`、`key`、`server`、`chart`、`tasks`、`image`、`dl`、`retry`、`book`、`term`、`bulb`、`layers`、`archive`、`storage`、`backup`、`spark`、`search`、`tag`。不在表里的名字会显示为圆点占位。
 
 ### 阶段进度 `<progress>`
 

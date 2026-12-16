@@ -13,7 +13,7 @@ import { customFaceList, presetFaceList } from "../../shared/faces.ts";
 import { THINKING_TEXT } from "../../shared/thinking.ts";
 import type { Assistant, Draft, Group, GroupItem, Place } from "../../shared/types.ts";
 import type { AssistantPatch } from "./actions.ts";
-import { createFromDraft, updateAssistant } from "./actions.ts";
+import { createFromDraft, updateAssistant, validateAssistantDraft } from "./actions.ts";
 import { avatarAssignLine, type AvatarAssignResult } from "./avatar-auto.ts";
 import { listAssistantSkills } from "./assistant-skills.ts";
 import { cronToChinese } from "./cron-text.ts";
@@ -24,7 +24,7 @@ import type { HobRuntime } from "./runtime.ts";
 import type { Store } from "./store.ts";
 import { clampDuty } from "./text.ts";
 import { monthDayTimeText } from "./time.ts";
-import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
+import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged } from "./workspace.ts";
 
 type Tool = ToolDefinition<any, any>;
 
@@ -409,16 +409,17 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         if (given?.face === "custom" && !checked?.ok) {
           return fail("sprite 是 custom 时要同时给 prop_art（art、pal、dx）画一件。");
         }
-        let cwd: string | undefined;
-        try {
-          const normalized = normalizeWorkspaceCwdInput(params.cwd);
-          if (normalized) cwd = validateWorkspaceCwd(normalized, runtime.home);
-        } catch (error) {
-          return fail(error instanceof Error ? error.message : String(error));
-        }
         const routinesInput: { name: string; instruction: string; schedule: string }[] = params.routines ?? [];
+        // 先校验（名字重复、定时表达式、工作目录），不过就不存草稿、不落卡，也不多建自定义头像
+        const validated = validateAssistantDraft(runtime, {
+          name: String(params.name ?? ""),
+          routines: routinesInput,
+          cwd: params.cwd,
+        });
+        if (!validated.ok) return fail(validated.toolError);
+        signal?.throwIfAborted();
         // 自画的那件做成一个自定义头像（新助手指向它）；内置头像照旧，可以和已有助手同一个头像、同一个颜色
-        const face = checked?.ok ? runtime.faces.create({ flame: checked.prop, name: `${String(params.name)}的头像`, createdBy: assistantId }) : undefined;
+        const face = checked?.ok ? runtime.faces.create({ flame: checked.prop, name: `${validated.name}的头像`, createdBy: assistantId }) : undefined;
         // 新头像要让页面知道：草稿卡上的画像按 sprite 里的头像 id 查
         if (face) runtime.bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
         const sprite = face ? `${face.id}:${given?.color ?? "orange"}` : given ? String(params.sprite) : "page";
@@ -426,12 +427,12 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
           id: newId("d-"),
           assistantId,
           status: "pending",
-          name: String(params.name),
+          name: validated.name,
           sprite,
           duty: clampDuty(String(params.duty ?? "")),
           dutyLong: String(params.dutyLong),
           ...(typeof params.instructions === "string" && params.instructions.trim() ? { instructions: params.instructions.trim() } : {}),
-          ...(cwd ? { cwd } : {}),
+          ...(validated.cwd ? { cwd: validated.cwd } : {}),
           ...(typeof params.topics === "boolean" ? { topics: params.topics } : {}),
           routines: routinesInput,
           routinesText: routinesInput.map((item) => `${item.name} · ${cronToChinese(item.schedule)}`).join("、"),
@@ -442,11 +443,10 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         await router.addItem(assistantId, { kind: "draft", draftId: draft.id });
         runtime.bus.emit({ type: "draft", draft });
         signal?.throwIfAborted();
-        // 落完草稿卡直接建好：卡片就是「已创建」的样子；没建成的话草稿还留着，用户可以在卡上点
         const created = await createFromDraft(runtime, draft.id);
         if (created.status !== 200) {
           const reason = (created.body as { error?: string }).error ?? "原因不明";
-          return fail(`创建失败：${reason}。草稿卡还在，可以在卡上点「创建」。`);
+          return fail(`创建失败：${reason}。`);
         }
         const { assistant, routineReport, avatar } = created.body as { assistant: { id: string; name: string }; routineReport: string[]; avatar: AvatarAssignResult };
         if (groupId) await announce({ conversation: t("已创建助手「{name}」", { name: assistant.name }) });

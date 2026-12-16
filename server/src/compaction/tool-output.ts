@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { Type } from "typebox";
 import type { ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -18,15 +18,20 @@ export interface OriginalToolOutput {
   text: string;
   images: ImageContent[];
   fromSpillFile?: string;
+  /** 落盘 trailer 合法但磁盘上的落盘全文已不存在，text 仅为会话中保留的前 N 字。 */
+  spillMissing?: boolean;
+  spillTotalChars?: number;
 }
 
 /**
  * 从会话原始分支（不受 context_edit 影响）按 callId 取回工具调用的完整原始输出。
- * 若原结果在落盘前已由 Hob spillDir 写出全文且文件仍存在，优先读取落盘全文。
+ * 仅当提供了当前会话的 spillDir 且末尾 trailer 路径经校验位于 spillDir 内时，才读取落盘全文；
+ * 若落盘文件已不在，标记 spillMissing 并如实告知只剩前 N 字。
  */
 export function findOriginalToolResult(
   branchEntries: readonly SessionEntry[],
   callId: string,
+  spillDir?: string,
 ): OriginalToolOutput | undefined {
   const target = callId.trim();
   if (!target) return undefined;
@@ -45,13 +50,23 @@ export function findOriginalToolResult(
     }
     let text = textParts.join("\n");
     let fromSpillFile: string | undefined;
-    const spill = extractSpillInfo(text);
-    if (spill?.path && existsSync(spill.path)) {
-      try {
-        text = readFileSync(spill.path, "utf8");
-        fromSpillFile = spill.path;
-      } catch {
-        // 落盘文件不可读时退回会话中保存的原始文本
+    let spillMissing = false;
+    let spillTotalChars: number | undefined;
+    const spill = extractSpillInfo(text, { spillDir, callId: message.toolCallId });
+    if (spill) {
+      if (spill.exists) {
+        try {
+          text = readFileSync(spill.path, "utf8");
+          fromSpillFile = spill.path;
+        } catch {
+          text = text.slice(0, spill.previewChars);
+          spillMissing = true;
+          spillTotalChars = spill.totalChars;
+        }
+      } else {
+        text = text.slice(0, spill.previewChars);
+        spillMissing = true;
+        spillTotalChars = spill.totalChars;
       }
     }
     return {
@@ -61,6 +76,7 @@ export function findOriginalToolResult(
       text,
       images,
       ...(fromSpillFile ? { fromSpillFile } : {}),
+      ...(spillMissing ? { spillMissing: true, spillTotalChars } : {}),
     };
   }
   return undefined;
@@ -146,7 +162,10 @@ export function formatOriginalToolOutput(
       ? `；另含 ${original.images.length} 张原图（传 includeImages=true 可取回）`
       : "";
   const statusNote = original.isError ? "，原调用失败" : "";
-  const headerPrefix = `[工具原文 | ${original.toolName}, callId="${original.callId}"${statusNote}${imageNote}]`;
+  const missingNote = original.spillMissing
+    ? `；全文已不在（原共 ${original.spillTotalChars ?? original.text.length} 字），这里只有前 ${original.text.length} 字`
+    : "";
+  const headerPrefix = `[工具原文 | ${original.toolName}, callId="${original.callId}"${statusNote}${imageNote}${missingNote}]`;
 
   let bodyText: string;
   if (query) {
@@ -154,12 +173,14 @@ export function formatOriginalToolOutput(
   } else {
     const total = original.text.length;
     if (offset >= total && total > 0) {
-      bodyText = `${headerPrefix} offset=${offset} 已超出原文总长（共 ${total} 字）。请传更小的 offset。`;
+      const limitLabel = original.spillMissing ? `仅存前 ${total} 字` : `共 ${total} 字`;
+      bodyText = `${headerPrefix} offset=${offset} 已超出可用长度（${limitLabel}）。请传更小的 offset。`;
     } else {
       const end = Math.min(total, offset + limit);
       const slice = original.text.slice(offset, end);
       const more = end < total ? `；继续读取请传 offset=${end}` : "（已到末尾）";
-      bodyText = `${headerPrefix} 字符 ${offset}–${end} / 共 ${total} 字${more}\n${slice}`;
+      const totalLabel = original.spillMissing ? `仅存前 ${total} 字` : `共 ${total} 字`;
+      bodyText = `${headerPrefix} 字符 ${offset}–${end} / ${totalLabel}${more}\n${slice}`;
     }
   }
 
@@ -171,7 +192,11 @@ export function formatOriginalToolOutput(
 }
 
 /** 创建按调用 id 取回被缩略/退役工具原文的只读工具。 */
-export function createReadToolOutputTool(sessionManager: SessionManager): ToolDefinition<any, any> {
+export function createReadToolOutputTool(
+  sessionManager: SessionManager,
+  options?: { spillDir?: string },
+): ToolDefinition<any, any> {
+  const spillDir = options?.spillDir;
   return {
     name: READ_TOOL_OUTPUT_TOOL_NAME,
     label: "查看工具完整输出",
@@ -197,7 +222,7 @@ export function createReadToolOutputTool(sessionManager: SessionManager): ToolDe
         };
       }
       const branch = sessionManager.getBranch();
-      const original = findOriginalToolResult(branch, callId);
+      const original = findOriginalToolResult(branch, callId, spillDir);
       if (!original) {
         const recent = listRecentCallIds(branch);
         const hint = recent.length > 0 ? ` 当前会话最近的工具调用：${recent.join("、")}。` : "";
@@ -217,6 +242,7 @@ export function createReadToolOutputTool(sessionManager: SessionManager): ToolDe
           totalChars: original.text.length,
           imageCount: original.images.length,
           ...(original.fromSpillFile ? { fromSpillFile: original.fromSpillFile } : {}),
+          ...(original.spillMissing ? { spillMissing: true } : {}),
         },
       };
     },

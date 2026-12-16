@@ -62,6 +62,8 @@ export const DEFAULT_COLD_CACHE_FALLBACK_MS = 3_600_000;
 export interface ContextPruneOptions extends CompactionPolicyOptions {
   /** 是否启用无 LLM 瘦身（默认 true）。 */
   enabled?: boolean;
+  /** 当前会话的落盘目录（用于校验落盘全文路径与存在性）。 */
+  spillDir?: string;
   /** 暖缓存主动瘦身的显式 token 触发线；未设时按压缩阈值的 60% 推导。 */
   proactivePruneTokens?: number;
   /** 旧工具结果进入缩略的最小字符数（默认 1,500，下限 200）。 */
@@ -456,6 +458,7 @@ export function planContextPrune(
       args: meta.args,
       text,
       isError: item.message.isError,
+      spillDir: options.spillDir,
     });
     if (applyToolTextReplacement(item, stub, "old")) {
       stats.summarized += 1;
@@ -568,6 +571,7 @@ export function planContextPrune(
         args: meta.args,
         text,
         isError: item.message.isError,
+        spillDir: options.spillDir,
       };
       // A13：未读工具结果被迫降级时必须保留头尾摘录，避免模型盲答或重跑副作用工具。
       const isUnread = pendingStart !== undefined && item.index >= pendingStart;
@@ -645,6 +649,7 @@ export function planContextPrune(
           args: meta.args,
           text,
           isError: item.message.isError,
+          spillDir: options.spillDir,
         });
         if (applyToolTextReplacement(item, stub, "stale_tail")) {
           stats.staleTailDemoted += 1;

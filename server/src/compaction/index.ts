@@ -66,14 +66,18 @@ export {
   DEDUPED_TOOL_PREFIX,
   estimateImageKb,
   extractSpillInfo,
+  formatSpillTrailer,
   isAlreadyPrunedText,
   isRetiredImageText,
   PRUNED_TOOL_PREFIX,
   RETIRED_IMAGE_PREFIX,
+  SPILL_PREVIEW_CHARS,
+  spillFilePath,
   summarizeToolResultOneLine,
   UNREAD_EXCERPT_PREFIX,
   UNREAD_STUB_EXCERPT_CHARS,
   type PruneStubInput,
+  type SpillInfo,
   type ToolCallMeta,
 } from "./prune-summary.ts";
 

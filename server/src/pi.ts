@@ -46,8 +46,11 @@ import {
   ContextPruneController,
   createCompactionExtension,
   createReadToolOutputTool,
+  formatSpillTrailer,
   modelKeyOf,
   READ_TOOL_OUTPUT_TOOL_NAME,
+  SPILL_PREVIEW_CHARS,
+  spillFilePath,
   type CompactionGuardOptions,
   type ContextPruneOptions,
 } from "./compaction/index.ts";
@@ -1478,11 +1481,10 @@ export class PiHost {
           pi.on("tool_result", async (event) => {
             if (SPILL_EXEMPT_TOOLS.has(event.toolName)) return;
             const full = event.content.filter((block) => block.type === "text").map((block) => block.text).join("");
-            if (full.length <= 4000) return;
-            const dir = resolve(options.spillDir!);
-            const file = join(dir, `${event.toolCallId.replace(/[^a-zA-Z0-9_-]/g, "") || "tool"}.txt`);
+            if (full.length <= SPILL_PREVIEW_CHARS) return;
+            const file = spillFilePath(options.spillDir!, event.toolCallId);
             try {
-              mkdirSync(dir, { recursive: true });
+              mkdirSync(dirname(file), { recursive: true });
               writeFileSync(file, full);
             } catch (error) {
               console.error(`工具结果落盘失败：${file}`, error);
@@ -1493,7 +1495,7 @@ export class PiHost {
               if (block.type !== "text") return [block];
               if (!first) return [];
               first = false;
-              return [{ type: "text" as const, text: `${full.slice(0, 4000)}\n\n（共 ${full.length} 字，这里是前 4,000 字；全文：${file}）` }];
+              return [{ type: "text" as const, text: `${full.slice(0, SPILL_PREVIEW_CHARS)}${formatSpillTrailer(full.length, file)}` }];
             });
             return { content };
           });
@@ -1543,6 +1545,7 @@ export class PiHost {
       ...compactionOptions,
       ...(this.options.prune ?? {}),
       ...(options.prune ?? {}),
+      ...(options.spillDir ? { spillDir: options.spillDir } : {}),
     };
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
     applyCompactionPolicyToSettings(settingsManager, compactionOptions);
@@ -1574,7 +1577,7 @@ export class PiHost {
     const customTools = [
       ...(options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
       ...(options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
-      ...(includeReadToolOutput ? [createReadToolOutputTool(manager)] : []),
+      ...(includeReadToolOutput ? [createReadToolOutputTool(manager, { spillDir: options.spillDir })] : []),
       ...strictTools(options.customTools ?? []),
     ];
     // 本轮里每个失败调用的记录（工具名 + 清理后的参数）；新的一轮从零计

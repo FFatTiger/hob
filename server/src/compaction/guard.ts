@@ -722,8 +722,6 @@ export async function runCompactWithTimeout(
           customInstructions,
           signal: controller.signal,
           streamFn: monitoredStreamFn,
-          apiKey,
-          headers,
           retry,
           replacedEstimatedTokens,
           knownSecrets,
@@ -1034,6 +1032,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
 
       // 先解析整理模型，再扣减总预算（resolveSummaryModel 的耗时同样计入总时限，不超出 totalTimeoutMs）
       let summaryModel = model;
+      let resolveTimedOut = false;
       if (resolveSummaryModel) {
         const remainingForResolve = guard.totalTimeoutMs - (Date.now() - attemptStartedAt);
         if (remainingForResolve > 0) {
@@ -1045,7 +1044,10 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
                 .then(() => resolveSummaryModel(model))
                 .catch(() => undefined),
               new Promise<undefined>((resolve) => {
-                resolveTimer = setTimeout(() => resolve(undefined), remainingForResolve);
+                resolveTimer = setTimeout(() => {
+                  resolveTimedOut = true;
+                  resolve(undefined);
+                }, remainingForResolve);
                 resolveTimer.unref?.();
               }),
               new Promise<undefined>((resolve) => {
@@ -1064,6 +1066,8 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
             if (resolveTimer) clearTimeout(resolveTimer);
             if (resolveAbortHandler) event.signal.removeEventListener("abort", resolveAbortHandler);
           }
+        } else {
+          resolveTimedOut = true;
         }
         if (isSessionClosed?.() || event.signal.aborted) {
           writeRecord({
@@ -1080,7 +1084,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
       }
 
       const remainingTotalTimeoutMs = guard.totalTimeoutMs - (Date.now() - attemptStartedAt);
-      if (remainingTotalTimeoutMs <= 0) {
+      if (resolveTimedOut || remainingTotalTimeoutMs <= 0) {
         guard.recordFailure(
           event.reason,
           key,

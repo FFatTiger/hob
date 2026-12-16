@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { CompactionResult, FileOperations } from "@earendil-works/pi-coding-agent";
-import { redactSensitiveText, type RedactSensitiveOptions } from "../text.ts";
+import { redactSensitiveText } from "../text.ts";
 import type { CompactionPreparation } from "./tail.ts";
 import type { CompactionReason } from "./guard.ts";
 
@@ -237,32 +237,33 @@ export function tagModelCompactionResult(
   };
 }
 
-function clipOneLine(
+/** 折叠空白、脱敏并按单行字符上限截断（fallback 与 summary 共用）。 */
+export function clipOneLine(
   text: string,
   maxChars: number,
   knownSecrets?: Iterable<string>,
-  redactOptions?: RedactSensitiveOptions,
+  preserveLocalPaths = false,
 ): string {
-  const normalized = redactSensitiveText(text, knownSecrets, redactOptions).replace(/\s+/g, " ").trim();
+  const normalized = redactSensitiveText(text, knownSecrets, preserveLocalPaths).replace(/\s+/g, " ").trim();
   if (!normalized) return "";
   if (normalized.length <= maxChars) return normalized;
   return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
-function clipMultiline(
-  text: string,
-  maxChars: number,
-  knownSecrets?: Iterable<string>,
-  redactOptions?: RedactSensitiveOptions,
-): string {
-  const cleaned = redactSensitiveText(text, knownSecrets, redactOptions).trim();
-  if (!cleaned) return "";
-  if (cleaned.length <= maxChars) return cleaned;
-  return `${cleaned.slice(0, Math.max(1, maxChars - 1))}…`;
+/** 中间省略截断，使用非散文分隔标记，避免模型把省略提示学进后续输出（A54）。 */
+export function elideMiddle(text: string, headChars: number, tailChars: number): string {
+  const minKeep = Math.max(1, headChars) + Math.max(0, tailChars);
+  if (text.length <= minKeep + 48) return text;
+  const omitted = text.length - headChars - tailChars;
+  const marker = `\n[--- 中间省略 ${omitted} 字，非原文，请勿原样照抄 ---]\n`;
+  if (tailChars <= 0) {
+    return `${text.slice(0, headChars)}${marker.trimEnd()}`;
+  }
+  return `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
 }
 
-function extractMessageText(message: AgentMessage): string {
-  const content = (message as { content?: unknown }).content;
+/** 从消息内容块提取纯文本，提供 imagePlaceholder 时为图片块保留文字占位。 */
+export function extractContentText(content: unknown, imagePlaceholder?: string): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   const parts: string[] = [];
@@ -270,10 +271,16 @@ function extractMessageText(message: AgentMessage): string {
     if (!block || typeof block !== "object") continue;
     const item = block as { type?: unknown; text?: unknown };
     if (item.type === "text" && typeof item.text === "string") {
-      parts.push(item.text);
+      if (!imagePlaceholder || item.text.trim()) parts.push(item.text);
+    } else if (imagePlaceholder && item.type === "image") {
+      parts.push(imagePlaceholder);
     }
   }
-  return parts.join("\n");
+  return imagePlaceholder ? parts.join("\n").trim() : parts.join("\n");
+}
+
+export function extractMessageText(message: AgentMessage, imagePlaceholder?: string): string {
+  return extractContentText((message as { content?: unknown }).content, imagePlaceholder);
 }
 
 function summarizeToolArgs(
@@ -370,9 +377,9 @@ function extractErrorExcerpt(
   raw: string,
   maxChars: number,
   knownSecrets?: Iterable<string>,
-  redactOptions?: RedactSensitiveOptions,
+  preserveLocalPaths = false,
 ): string {
-  const redacted = redactSensitiveText(raw, knownSecrets, redactOptions).trim();
+  const redacted = redactSensitiveText(raw, knownSecrets, preserveLocalPaths).trim();
   if (!redacted) return "";
   const singleLine = redacted.replace(/\s+/g, " ");
   if (singleLine.length <= maxChars) return singleLine;
@@ -403,9 +410,7 @@ export function extractCompactionAnchors(
   options?: ExtractCompactionAnchorsOptions,
 ): ExtractedCompactionAnchors {
   const maxUserChars = options?.maxUserChars ?? 480;
-  const redactOptions: RedactSensitiveOptions | undefined = options?.preserveLocalPaths
-    ? { preserveLocalPaths: true }
-    : undefined;
+  const preserveLocalPaths = Boolean(options?.preserveLocalPaths);
   const allMessages: AgentMessage[] = [
     ...preparation.messagesToSummarize,
     ...preparation.turnPrefixMessages,
@@ -432,7 +437,7 @@ export function extractCompactionAnchors(
   const seenErrors = new Set<string>();
 
   const pushError = (raw: string, prefix?: string) => {
-    const clipped = extractErrorExcerpt(raw, 320, knownSecrets, redactOptions);
+    const clipped = extractErrorExcerpt(raw, 320, knownSecrets, preserveLocalPaths);
     if (!clipped) return;
     const line = prefix ? `${prefix}: ${clipped}` : clipped;
     if (seenErrors.has(line)) return;
@@ -442,7 +447,7 @@ export function extractCompactionAnchors(
 
   for (const message of allMessages) {
     if (message.role === "user") {
-      const text = clipOneLine(extractMessageText(message), maxUserChars, knownSecrets, redactOptions);
+      const text = clipOneLine(extractMessageText(message), maxUserChars, knownSecrets, preserveLocalPaths);
       if (text) {
         hasUserTurn = true;
         userRequests.push(text);
@@ -477,7 +482,7 @@ export function extractCompactionAnchors(
       }
 
       if (!hadToolCall) {
-        const reply = clipOneLine(extractMessageText(message), 200, knownSecrets, redactOptions);
+        const reply = clipOneLine(extractMessageText(message), 200, knownSecrets, preserveLocalPaths);
         if (reply) actions.push(`回复：${reply}`);
       }
       continue;
@@ -503,7 +508,7 @@ export function extractCompactionAnchors(
   if (preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0) {
     const firstTurnUser = preparation.turnPrefixMessages.find((m) => m.role === "user");
     const text = firstTurnUser
-      ? clipOneLine(extractMessageText(firstTurnUser), 240, knownSecrets, redactOptions)
+      ? clipOneLine(extractMessageText(firstTurnUser), 240, knownSecrets, preserveLocalPaths)
       : "";
     splitTurnContext =
       text || `本轮拆分前缀共 ${preparation.turnPrefixMessages.length} 条消息，后续部分保留在对话尾部。`;
@@ -520,6 +525,197 @@ export function extractCompactionAnchors(
     previousSummary,
     splitTurnContext,
   };
+}
+
+/** 渲染历史任务快照正文（正常摘要与兜底摘要共用同一套锚点判断）。 */
+export function formatTaskSnapshot(
+  anchors: ExtractedCompactionAnchors,
+  options: {
+    maxChars: number;
+    maxOutputChars?: number;
+    splitPrefix: string;
+    pendingPrefix: string;
+    emptyText: string;
+    knownSecrets?: Iterable<string>;
+    preserveLocalPaths?: boolean;
+  },
+): string | undefined {
+  const maxOut = options.maxOutputChars ?? Number.POSITIVE_INFINITY;
+  let line: string;
+  if (anchors.splitTurnContext) {
+    const maxText = Math.min(options.maxChars, Math.max(0, maxOut - options.splitPrefix.length));
+    if (maxText < 20) return undefined;
+    const text = clipOneLine(anchors.splitTurnContext, maxText, options.knownSecrets, options.preserveLocalPaths);
+    line = `${options.splitPrefix}${text}`;
+  } else if (anchors.pendingUserRequest) {
+    const maxText = Math.min(options.maxChars, Math.max(0, maxOut - options.pendingPrefix.length));
+    if (maxText < 20) return undefined;
+    const text = clipOneLine(anchors.pendingUserRequest, maxText, options.knownSecrets, options.preserveLocalPaths);
+    line = `${options.pendingPrefix}${text}`;
+  } else {
+    line = options.emptyText;
+  }
+  return line.length <= maxOut ? line : undefined;
+}
+
+function packFileListLine(
+  label: string,
+  files: readonly string[],
+  maxPerKind: number,
+  separator: string,
+  moreSuffix: (omitted: number, total: number) => string,
+  maxLineChars: number,
+): string | undefined {
+  if (files.length === 0) return undefined;
+  const limit = Math.min(files.length, maxPerKind);
+  const shown: string[] = [];
+  for (let i = 0; i < limit; i++) {
+    const next = [...shown, files[i]!];
+    const omitted = files.length - next.length;
+    const candidate = `${label}${next.join(separator)}${omitted > 0 ? moreSuffix(omitted, files.length) : ""}`;
+    if (candidate.length > maxLineChars) break;
+    shown.push(files[i]!);
+  }
+  if (shown.length === 0) {
+    const more = files.length > 1 ? moreSuffix(files.length - 1, files.length) : "";
+    const avail = maxLineChars - label.length - more.length;
+    if (avail < 12) return undefined;
+    return `${label}${clipOneLine(files[0]!, avail, undefined, true)}${more}`;
+  }
+  const omitted = files.length - shown.length;
+  return `${label}${shown.join(separator)}${omitted > 0 ? moreSuffix(omitted, files.length) : ""}`;
+}
+
+/** 渲染相关文件行列表（正常摘要与兜底摘要共用，支持按剩余字符预算收缩条数）。 */
+export function formatRelevantFileLines(
+  anchors: ExtractedCompactionAnchors,
+  options: {
+    maxPerKind: number;
+    maxTotalChars?: number;
+    modifiedLabel: string;
+    readLabel: string;
+    separator: string;
+    moreSuffix: (omitted: number, total: number) => string;
+  },
+): string[] {
+  let remaining = options.maxTotalChars ?? Number.POSITIVE_INFINITY;
+  const lines: string[] = [];
+  const hasBoth = anchors.modifiedFiles.length > 0 && anchors.readFiles.length > 0;
+
+  if (anchors.modifiedFiles.length > 0 && remaining >= 20) {
+    const modCap =
+      Number.isFinite(remaining) && hasBoth
+        ? Math.max(40, Math.floor((remaining - 2) * 0.55))
+        : remaining - 1;
+    const line = packFileListLine(
+      options.modifiedLabel,
+      anchors.modifiedFiles,
+      options.maxPerKind,
+      options.separator,
+      options.moreSuffix,
+      modCap,
+    );
+    if (line && line.length + 1 <= remaining) {
+      lines.push(line);
+      remaining -= line.length + 1;
+    }
+  }
+  if (anchors.readFiles.length > 0 && remaining >= 20) {
+    const line = packFileListLine(
+      options.readLabel,
+      anchors.readFiles,
+      options.maxPerKind,
+      options.separator,
+      options.moreSuffix,
+      remaining - 1,
+    );
+    if (line && line.length + 1 <= remaining) {
+      lines.push(line);
+    }
+  }
+  return lines;
+}
+
+/** 渲染报错摘录行列表（正常摘要与兜底摘要共用，按最新优先并支持字符预算截断）。 */
+export function formatErrorLines(
+  errors: readonly string[],
+  options: {
+    maxItems: number;
+    maxItemChars?: number;
+    maxTotalChars?: number;
+    knownSecrets?: Iterable<string>;
+    preserveLocalPaths?: boolean;
+  },
+): string[] {
+  if (errors.length === 0) return [];
+  let remaining = options.maxTotalChars ?? Number.POSITIVE_INFINITY;
+  const recent = errors.slice(-options.maxItems);
+  const pickedReversed: string[] = [];
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const raw = recent[i]!;
+    const item =
+      options.maxItemChars !== undefined
+        ? clipOneLine(raw, options.maxItemChars, options.knownSecrets, options.preserveLocalPaths)
+        : raw;
+    if (!item) continue;
+    const line = `- ${item}`;
+    if (line.length + 1 <= remaining) {
+      pickedReversed.push(line);
+      remaining -= line.length + 1;
+    } else if (pickedReversed.length === 0 && remaining >= 24) {
+      pickedReversed.push(`- ${clipOneLine(item, remaining - 3, options.knownSecrets, options.preserveLocalPaths)}`);
+      break;
+    } else {
+      break;
+    }
+  }
+  return pickedReversed.reverse();
+}
+
+/** 渲染用户原话行列表（正常摘要从新到旧、兜底摘要按原序，支持总字符上限）。 */
+export function formatUserRequestLines(
+  userRequests: readonly string[],
+  options: {
+    maxItems: number;
+    maxItemChars: number;
+    maxTotalChars?: number;
+    newestFirst?: boolean;
+    prefix: string;
+    knownSecrets?: Iterable<string>;
+    preserveLocalPaths?: boolean;
+  },
+): string[] {
+  const maxTotal = options.maxTotalChars ?? Number.POSITIVE_INFINITY;
+  if (userRequests.length === 0 || maxTotal < 30) return [];
+
+  const source = options.newestFirst
+    ? [...userRequests].reverse()
+    : userRequests.slice(-options.maxItems);
+  const selected: string[] = [];
+  let used = 0;
+
+  for (const raw of source) {
+    if (selected.length >= options.maxItems) break;
+    const item = clipOneLine(raw, options.maxItemChars, options.knownSecrets, options.preserveLocalPaths);
+    if (!item) continue;
+    const line = `${options.prefix}${item}`;
+    const cost = line.length + 1;
+    if (used + cost > maxTotal) {
+      if (selected.length === 0 && maxTotal >= 30) {
+        const clipped = clipOneLine(
+          item,
+          Math.max(20, maxTotal - options.prefix.length - 2),
+          options.knownSecrets,
+          options.preserveLocalPaths,
+        );
+        if (clipped) selected.push(`${options.prefix}${clipped}`);
+      }
+      break;
+    }
+    selected.push(line);
+    used += cost;
+  }
+  return selected;
 }
 
 function renderFallbackSummary(
@@ -540,13 +736,16 @@ function renderFallbackSummary(
   const sections: string[] = [FALLBACK_SUMMARY_BANNER];
 
   // ## Goal（用户交代过的事）
-  const users = anchors.userRequests
-    .slice(-limits.userCount)
-    .map((u) => clipOneLine(u, limits.userChars, knownSecrets));
+  const userLines = formatUserRequestLines(anchors.userRequests, {
+    maxItems: limits.userCount,
+    maxItemChars: limits.userChars,
+    prefix: "- ",
+    knownSecrets,
+  });
   sections.push(
     [
       "## Goal",
-      ...(users.length > 0 ? users.map((item) => `- ${item}`) : ["- （被压缩部分没有用户直接消息）"]),
+      ...(userLines.length > 0 ? userLines : ["- （被压缩部分没有用户直接消息）"]),
     ].join("\n"),
   );
 
@@ -560,15 +759,15 @@ function renderFallbackSummary(
 
   // ## Progress
   const doneLines = anchors.actions.slice(-limits.actionCount).map((item) => `- [x] ${item}`);
-  const inProgressLines = anchors.splitTurnContext
-    ? [`- [ ] ${anchors.splitTurnContext}`]
-    : anchors.pendingUserRequest
-      ? [`- [ ] 继续跟进最新要求：${clipOneLine(anchors.pendingUserRequest, 160, knownSecrets)}`]
-      : ["- 无（最新进展见保留在尾部的近期对话）"];
-  const blockedLines =
-    anchors.errors.length > 0
-      ? anchors.errors.slice(-limits.errorCount).map((err) => `- ${err}`)
-      : ["- 无明确报错记录"];
+  const inProgressLine =
+    formatTaskSnapshot(anchors, {
+      maxChars: 160,
+      splitPrefix: "- [ ] ",
+      pendingPrefix: "- [ ] 继续跟进最新要求：",
+      emptyText: "- 无（最新进展见保留在尾部的近期对话）",
+      knownSecrets,
+    }) ?? "- 无（最新进展见保留在尾部的近期对话）";
+  const blockedLines = formatErrorLines(anchors.errors, { maxItems: limits.errorCount });
 
   sections.push(
     [
@@ -577,10 +776,10 @@ function renderFallbackSummary(
       ...(doneLines.length > 0 ? doneLines : ["- （无工具或动作记录）"]),
       "",
       "### In Progress",
-      ...inProgressLines,
+      inProgressLine,
       "",
       "### Blocked",
-      ...blockedLines,
+      ...(blockedLines.length > 0 ? blockedLines : ["- 无明确报错记录"]),
     ].join("\n"),
   );
 
@@ -603,27 +802,30 @@ function renderFallbackSummary(
   // ## Critical Context
   const criticalLines: string[] = [
     `- 降级原因：${fallbackReasonLabel(reason)}${errorMessage ? `（${clipOneLine(errorMessage, 180, knownSecrets)}）` : ""}`,
+    ...formatRelevantFileLines(anchors, {
+      maxPerKind: limits.fileCount,
+      modifiedLabel: "- 涉及修改的文件：",
+      readLabel: "- 涉及读取的文件：",
+      separator: ", ",
+      moreSuffix: (_omitted, total) => ` 等 ${total} 个`,
+    }),
   ];
-  if (anchors.modifiedFiles.length > 0) {
-    const shown = anchors.modifiedFiles.slice(0, limits.fileCount);
-    const suffix = anchors.modifiedFiles.length > shown.length ? ` 等 ${anchors.modifiedFiles.length} 个` : "";
-    criticalLines.push(`- 涉及修改的文件：${shown.join(", ")}${suffix}`);
-  }
-  if (anchors.readFiles.length > 0) {
-    const shown = anchors.readFiles.slice(0, limits.fileCount);
-    const suffix = anchors.readFiles.length > shown.length ? ` 等 ${anchors.readFiles.length} 个` : "";
-    criticalLines.push(`- 涉及读取的文件：${shown.join(", ")}${suffix}`);
-  }
   sections.push(["## Critical Context", ...criticalLines].join("\n"));
 
   // ## Previous Summary
   if (anchors.previousSummary && limits.previousSummaryChars > 0) {
-    sections.push(
-      [
-        "## Previous Summary",
-        clipMultiline(anchors.previousSummary, limits.previousSummaryChars, knownSecrets),
-      ].join("\n"),
-    );
+    const prevRedacted = redactSensitiveText(anchors.previousSummary, knownSecrets).trim();
+    const prevClipped =
+      prevRedacted.length > limits.previousSummaryChars
+        ? elideMiddle(
+            prevRedacted,
+            Math.max(40, Math.floor((limits.previousSummaryChars - 48) * 0.6)),
+            Math.max(0, Math.floor((limits.previousSummaryChars - 48) * 0.35)),
+          )
+        : prevRedacted;
+    if (prevClipped) {
+      sections.push(["## Previous Summary", prevClipped].join("\n"));
+    }
   }
 
   let text = sections.join("\n\n");

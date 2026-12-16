@@ -505,6 +505,29 @@ export function resolveUpkeepSummaryModelRef(
   return undefined;
 }
 
+/** 构造 PiHost.open 共用的压缩摘要选项（整理模型解析与会话时区），供 Router 与 Worker 复用。 */
+export function compactionSummaryOptions<TModel>(runtime: {
+  settings: { settings: { models: ModelSettings; general: { timezone?: string } } };
+  models: ModelCatalog;
+  pi: { model: (ref: string) => Promise<TModel> };
+}): {
+  resolveSummaryModel: (sessionModel: TModel) => Promise<TModel>;
+  getTimezone: () => string | undefined;
+} {
+  return {
+    resolveSummaryModel: async (sessionModel) => {
+      const ref = resolveUpkeepSummaryModelRef(runtime.settings.settings.models, runtime.models);
+      if (!ref) return sessionModel;
+      try {
+        return await runtime.pi.model(ref);
+      } catch {
+        return sessionModel;
+      }
+    },
+    getTimezone: () => runtime.settings.settings.general.timezone,
+  };
+}
+
 export interface JobModelInput {
   settings: ModelSettings;
   assistant: Assistant;

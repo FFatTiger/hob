@@ -149,16 +149,11 @@ export function containsSensitiveFragment(text: string, knownSecrets?: Iterable<
   return SENSITIVE_TEST_PATTERNS.some((re) => re.test(text));
 }
 
-export interface RedactSensitiveOptions {
-  /** 保留本机文件路径（用于摘要等需要保留工作区路径的场景，仍脱敏所有密钥、令牌、凭据与 URL 参数）。 */
-  preserveLocalPaths?: boolean;
-}
-
-/** 对字符串脱敏：清除显式已知秘密值、Webhook 密钥、鉴权头、常见令牌格式、私钥、URL 凭据/查询参数与本机路径。 */
+/** 对字符串脱敏：清除显式已知秘密值、Webhook 密钥、鉴权头、常见令牌格式、私钥、URL 凭据/查询参数；默认也脱敏本机路径。 */
 export function redactSensitiveText(
   raw: string,
   knownSecrets?: Iterable<string>,
-  options?: RedactSensitiveOptions,
+  preserveLocalPaths = false,
 ): string {
   let out = raw;
   if (knownSecrets) {
@@ -186,7 +181,7 @@ export function redactSensitiveText(
   out = out.replace(BEARER_TOKEN_RE, "Bearer [REDACTED]");
   out = out.replace(KV_SECRET_RE, "$1=[REDACTED]");
   out = out.replace(KNOWN_TOKEN_RE, "[REDACTED]");
-  if (!options?.preserveLocalPaths) {
+  if (!preserveLocalPaths) {
     out = out.replace(LOCAL_PATH_RE, "[REDACTED_PATH]");
   }
   return out;

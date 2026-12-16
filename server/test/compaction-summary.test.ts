@@ -15,24 +15,25 @@ import {
 import { PiHost } from "../src/pi.ts";
 import { resolveUpkeepSummaryModelRef } from "../src/models.ts";
 import {
+  buildFallbackCompactionResult,
+  FALLBACK_SUMMARY_BANNER,
+} from "../src/compaction/fallback.ts";
+import { PRUNED_TOOL_PREFIX } from "../src/compaction/prune-summary.ts";
+import {
   assembleHobSummary,
   buildSummarySystemPrompt,
   buildSummaryUserInstruction,
   buildTypedSummaryMessages,
-  buildFallbackCompactionResult,
   COMPACTION_HANDOFF_PREFIX,
   COMPACTION_HANDOFF_SUFFIX,
   computeSummaryBudget,
   computeSummaryInputMaxChars,
-  estimateSummaryTokens,
-  FALLBACK_SUMMARY_BANNER,
   formatRecordTimestamp,
   generateHobCompactionResult,
   HISTORICAL_TASK_HEADING,
   MAX_SUMMARY_BUDGET_TOKENS,
   MIN_SUMMARY_BUDGET_TOKENS,
   NO_ACTIVE_TASK_TEXT,
-  PRUNED_TOOL_PREFIX,
   RAW_ERRORS_HEADING,
   RELEVANT_FILES_HEADING,
   sampleSummaryRecords,
@@ -42,9 +43,12 @@ import {
   SUMMARY_INPUT_MAX_CHARS,
   VERBATIM_USER_HEADING,
   wrapCompactionHandoff,
-  type CompactionPreparation,
   type SummaryInputRecord,
-} from "../src/compaction/index.ts";
+} from "../src/compaction/summary.ts";
+import {
+  estimateSummaryTokens,
+  type CompactionPreparation,
+} from "../src/compaction/tail.ts";
 
 function makeModel(id = "m-128k", contextWindow = 128_000, maxTokens = 16_384, provider = "hob-faux"): Model<Api> {
   return {

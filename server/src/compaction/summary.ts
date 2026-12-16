@@ -13,12 +13,19 @@ import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { CompactionResult } from "@earendil-works/pi-coding-agent";
 import { redactSensitiveText } from "../text.ts";
 import {
+  clipOneLine,
   COMPACTION_HANDOFF_OVERHEAD_CHARS,
   COMPACTION_HANDOFF_PREFIX,
   COMPACTION_HANDOFF_SUFFIX,
   detectInvalidModelSummary,
+  elideMiddle,
   extractCompactionAnchors,
+  extractContentText,
   FALLBACK_SUMMARY_BANNER,
+  formatErrorLines,
+  formatRelevantFileLines,
+  formatTaskSnapshot,
+  formatUserRequestLines,
   stripCompactionFileTags,
   stripCompactionHandoff,
   wrapCompactionHandoff,
@@ -35,31 +42,31 @@ import { isAlreadyPrunedText } from "./prune-summary.ts";
 import { estimateSummaryTokens, type CompactionPreparation } from "./tail.ts";
 
 /** 摘要正文篇幅预算比例与上下限（A16）：按被压掉内容比例缩放，有上下限避免迭代膨胀。 */
-export const SUMMARY_BUDGET_RATIO = 0.08;
+const SUMMARY_BUDGET_RATIO = 0.08;
 export const MIN_SUMMARY_BUDGET_TOKENS = 350;
 export const MAX_SUMMARY_BUDGET_TOKENS = 1_100;
-export const SUMMARY_BUDGET_WINDOW_RATIO = 0.02;
+const SUMMARY_BUDGET_WINDOW_RATIO = 0.02;
 
 /** 摘要输入总字符硬上限与采样段数（A18）。 */
 export const SUMMARY_INPUT_MAX_CHARS = 120_000;
-export const SUMMARY_SAMPLED_SLICES = 8;
-export const SUMMARY_CONTENT_MAX_CHARS = 6_000;
-export const SUMMARY_CONTENT_HEAD_CHARS = 4_000;
-export const SUMMARY_CONTENT_TAIL_CHARS = 1_500;
-export const SUMMARY_TOOL_RESULT_MAX_CHARS = 2_400;
-export const SUMMARY_TOOL_RESULT_HEAD_CHARS = 1_600;
-export const SUMMARY_TOOL_RESULT_TAIL_CHARS = 600;
-export const SUMMARY_TOOL_ARGS_MAX_CHARS = 1_500;
-export const SUMMARY_TOOL_ARGS_HEAD_CHARS = 1_200;
-export const SUMMARY_PREVIOUS_MAX_CHARS = 12_000;
+const SUMMARY_SAMPLED_SLICES = 8;
+const SUMMARY_CONTENT_MAX_CHARS = 6_000;
+const SUMMARY_CONTENT_HEAD_CHARS = 4_000;
+const SUMMARY_CONTENT_TAIL_CHARS = 1_500;
+const SUMMARY_TOOL_RESULT_MAX_CHARS = 2_400;
+const SUMMARY_TOOL_RESULT_HEAD_CHARS = 1_600;
+const SUMMARY_TOOL_RESULT_TAIL_CHARS = 600;
+const SUMMARY_TOOL_ARGS_MAX_CHARS = 1_500;
+const SUMMARY_TOOL_ARGS_HEAD_CHARS = 1_200;
+const SUMMARY_PREVIOUS_MAX_CHARS = 12_000;
 
 /** 代码确定性段上限：固定有界，不随迭代次数膨胀。 */
-export const SUMMARY_TASK_SNAPSHOT_MAX_CHARS = 500;
-export const SUMMARY_VERBATIM_USER_MAX_MESSAGES = 3;
-export const SUMMARY_VERBATIM_USER_ITEM_MAX_CHARS = 240;
-export const SUMMARY_VERBATIM_USER_MAX_CHARS = 700;
-export const SUMMARY_ERRORS_MAX_ITEMS = 5;
-export const SUMMARY_FILES_MAX_PER_KIND = 25;
+const SUMMARY_TASK_SNAPSHOT_MAX_CHARS = 500;
+const SUMMARY_VERBATIM_USER_MAX_MESSAGES = 3;
+const SUMMARY_VERBATIM_USER_ITEM_MAX_CHARS = 240;
+const SUMMARY_VERBATIM_USER_MAX_CHARS = 700;
+const SUMMARY_ERRORS_MAX_ITEMS = 5;
+const SUMMARY_FILES_MAX_PER_KIND = 25;
 
 export const NO_ACTIVE_TASK_TEXT = "没有进行中的事";
 
@@ -68,7 +75,6 @@ export const RAW_ERRORS_HEADING = "## 原始报错摘录";
 export const RELEVANT_FILES_HEADING = "## 相关文件";
 export const VERBATIM_USER_HEADING = "## 最近用户原话";
 
-const SUMMARY_REDACT_OPTIONS = { preserveLocalPaths: true } as const;
 const THINK_TAG_RE = /<think>[\s\S]*?(?:<\/think>|$)/gi;
 const MIN_VALID_TIMESTAMP_MS = Date.UTC(2000, 0, 1);
 const DETERMINISTIC_HEADINGS = new Set([
@@ -76,9 +82,6 @@ const DETERMINISTIC_HEADINGS = new Set([
   RAW_ERRORS_HEADING,
   RELEVANT_FILES_HEADING,
   VERBATIM_USER_HEADING,
-  "## Historical Task Snapshot",
-  "## Relevant Files",
-  "## User Messages (verbatim, newest first)",
 ]);
 
 export interface SummaryInputRecord {
@@ -102,8 +105,6 @@ export interface GenerateHobCompactionParams {
   customInstructions?: string;
   signal: AbortSignal;
   streamFn?: StreamFn;
-  apiKey?: string;
-  headers?: Record<string, string>;
   retry?: RetryPolicy;
   /** 被替换区域的估算 token，用于计算篇幅目标与小会话确定性段自适应上限。 */
   replacedEstimatedTokens?: number;
@@ -151,33 +152,13 @@ export function computeSummaryInputMaxChars(
   return Math.max(2_000, Math.min(SUMMARY_INPUT_MAX_CHARS, windowCharCap));
 }
 
-/** 中间省略截断，使用非散文分隔标记，避免模型把省略提示学进后续输出（A54）。 */
-export function elideMiddle(text: string, headChars: number, tailChars: number): string {
-  const minKeep = Math.max(1, headChars) + Math.max(0, tailChars);
-  if (text.length <= minKeep + 48) return text;
-  const omitted = text.length - headChars - tailChars;
-  const marker = `\n[--- 中间省略 ${omitted} 字，非原文，请勿原样照抄 ---]\n`;
-  if (tailChars <= 0) {
-    return `${text.slice(0, headChars)}${marker.trimEnd()}`;
-  }
-  return `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
-}
-
 function redactForSummary(raw: string, knownSecrets?: readonly string[]): string {
-  if (!raw) return "";
-  return redactSensitiveText(raw, knownSecrets, SUMMARY_REDACT_OPTIONS);
+  return raw ? redactSensitiveText(raw, knownSecrets, true) : "";
 }
 
 /** 剥离助手回复里的 `<think>...</think>` 思考块（A18）。 */
-export function stripThinkingTags(text: string): string {
+function stripThinkingTags(text: string): string {
   return text.replace(THINK_TAG_RE, "").trim();
-}
-
-function clipTextOneLine(text: string, maxChars: number): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  if (!normalized) return "";
-  if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
 function serializeToolArgsForSummary(
@@ -195,22 +176,6 @@ function serializeToolArgsForSummary(
   const redacted = redactForSummary(raw, knownSecrets);
   if (redacted.length <= SUMMARY_TOOL_ARGS_MAX_CHARS) return redacted;
   return `${redacted.slice(0, SUMMARY_TOOL_ARGS_HEAD_CHARS)}…[已截断 ${redacted.length - SUMMARY_TOOL_ARGS_HEAD_CHARS} 字]`;
-}
-
-function extractTextWithImageNote(content: unknown, imagePlaceholder: string): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    const item = block as { type?: unknown; text?: unknown };
-    if (item.type === "text" && typeof item.text === "string" && item.text.trim()) {
-      parts.push(item.text);
-    } else if (item.type === "image") {
-      parts.push(imagePlaceholder);
-    }
-  }
-  return parts.join("\n").trim();
 }
 
 /** 把消息时间戳按会话时区格式化为 `YYYY-MM-DD HH:mm`；无有效时间戳时返回 undefined。 */
@@ -258,7 +223,7 @@ export function serializeMessageToSummaryRecord(
   const timePrefix = ts ? `[${ts}] ` : "";
 
   if (message.role === "user") {
-    const raw = extractTextWithImageNote(message.content, "[用户发送了图片]");
+    const raw = extractContentText(message.content, "[用户发送了图片]");
     if (!raw) return undefined;
     const redacted = redactForSummary(raw, knownSecrets).trim();
     if (!redacted) return undefined;
@@ -302,7 +267,7 @@ export function serializeMessageToSummaryRecord(
   if (message.role === "toolResult") {
     const toolName = typeof message.toolName === "string" ? message.toolName : "tool";
     const isError = Boolean((message as { isError?: unknown }).isError);
-    const raw = extractTextWithImageNote(message.content, "[工具返回了图片]");
+    const raw = extractContentText(message.content, "[工具返回了图片]");
     if (!raw) return undefined;
     const redacted = redactForSummary(raw, knownSecrets).trim();
     if (!redacted) return undefined;
@@ -330,7 +295,7 @@ export function serializeMessageToSummaryRecord(
   }
 
   if (message.role === "custom") {
-    const raw = extractTextWithImageNote(message.content, "[附件]");
+    const raw = extractContentText(message.content, "[附件]");
     const redacted = redactForSummary(raw, knownSecrets).trim();
     if (!redacted) return undefined;
     const bounded =
@@ -366,7 +331,7 @@ function boundRecordToBudget(record: SummaryInputRecord, maxChars: number): Summ
 
 /**
  * 对超过总长上限的摘要输入按段采样（A18）：
- * 保留开头段、均匀分布的中间段和锚定在最新消息的结尾段，段间插入非散文省略标记。
+ * 保留头、尾和均匀分布的中间几段，段间插入省略标记。
  */
 export function sampleSummaryRecords(
   records: readonly SummaryInputRecord[],
@@ -375,108 +340,66 @@ export function sampleSummaryRecords(
 ): SampledSummaryInput {
   const inputChars = records.reduce((sum, r) => sum + r.text.length, 0);
   if (records.length === 0 || inputChars <= maxChars) {
-    return {
-      records: [...records],
-      inputChars,
-      sampledChars: inputChars,
-      omittedChars: 0,
-      omittedCount: 0,
-      sampled: false,
-    };
+    return { records: [...records], inputChars, sampledChars: inputChars, omittedChars: 0, omittedCount: 0, sampled: false };
   }
 
   const n = records.length;
   const sliceCount = Math.max(2, Math.min(slices, n));
-  const markerReserve = (sliceCount - 1) * 72;
-  const contentBudget = Math.max(400, maxChars - markerReserve);
+  const contentBudget = Math.max(400, maxChars - (sliceCount - 1) * 72);
   const perSliceBudget = Math.max(160, Math.floor(contentBudget / sliceCount));
-
-  // 计算每段锚点：第 0 段从开头，最后一段锚定到最后一条，中间段均匀分布
-  const anchors: number[] = [];
-  for (let s = 0; s < sliceCount; s++) {
-    const pos = s === sliceCount - 1 ? n - 1 : Math.floor((s * (n - 1)) / (sliceCount - 1));
-    if (anchors.length === 0 || anchors[anchors.length - 1] !== pos) {
-      anchors.push(pos);
-    }
-  }
-
   const picked = new Map<number, SummaryInputRecord>();
   let usedChars = 0;
 
-  // 先放最后一段（从末尾向前填，保证最新回合优先保留）
-  const lastSliceStart = anchors.length >= 2 ? anchors[anchors.length - 2]! + 1 : 0;
-  let lastBudget = perSliceBudget;
-  for (let idx = n - 1; idx >= lastSliceStart && lastBudget > 0; idx--) {
-    const rec = records[idx]!;
-    if (idx === n - 1) {
-      const bounded = boundRecordToBudget(rec, lastBudget);
-      picked.set(idx, bounded);
-      usedChars += bounded.text.length;
-      lastBudget -= bounded.text.length;
-    } else if (rec.text.length <= lastBudget && usedChars + rec.text.length <= contentBudget) {
-      picked.set(idx, rec);
-      usedChars += rec.text.length;
-      lastBudget -= rec.text.length;
-    } else {
-      break;
-    }
-  }
-
-  // 再放其余各段（从锚点向后填满各自段预算）
-  for (let s = 0; s < anchors.length - 1; s++) {
-    const start = anchors[s]!;
-    const limitEnd = anchors[s + 1]!;
-    let sliceRemaining = Math.min(perSliceBudget, Math.max(0, contentBudget - usedChars));
-    if (sliceRemaining <= 0) break;
-    for (let idx = start; idx < limitEnd && sliceRemaining > 0; idx++) {
-      if (picked.has(idx)) continue;
+  const takeSlice = (start: number, step: 1 | -1, limit: number) => {
+    let budget = Math.min(perSliceBudget, Math.max(0, contentBudget - usedChars));
+    for (let idx = start; step === 1 ? idx < limit : idx >= limit; idx += step) {
+      if (budget <= 0 || picked.has(idx)) break;
       const rec = records[idx]!;
-      if (idx === start) {
-        const bounded = boundRecordToBudget(rec, sliceRemaining);
-        picked.set(idx, bounded);
-        usedChars += bounded.text.length;
-        sliceRemaining -= bounded.text.length;
-      } else if (rec.text.length <= sliceRemaining && usedChars + rec.text.length <= contentBudget) {
-        picked.set(idx, rec);
-        usedChars += rec.text.length;
-        sliceRemaining -= rec.text.length;
-      } else {
-        break;
-      }
+      const chosen = idx === start ? boundRecordToBudget(rec, budget) : rec;
+      if (idx !== start && (chosen.text.length > budget || usedChars + chosen.text.length > contentBudget)) break;
+      picked.set(idx, chosen);
+      usedChars += chosen.text.length;
+      budget -= chosen.text.length;
     }
+  };
+
+  // 尾段优先（从末尾向前），再取头段与均匀分布的中间几段
+  const anchors = Array.from({ length: sliceCount }, (_, s) =>
+    s === sliceCount - 1 ? n - 1 : Math.floor((s * (n - 1)) / (sliceCount - 1)),
+  ).filter((pos, i, arr) => i === 0 || pos !== arr[i - 1]);
+
+  takeSlice(n - 1, -1, anchors.length >= 2 ? anchors[anchors.length - 2]! + 1 : 0);
+  for (let s = 0; s < anchors.length - 1; s++) {
+    takeSlice(anchors[s]!, 1, anchors[s + 1]!);
   }
 
-  const orderedIndices = [...picked.keys()].sort((a, b) => a - b);
   const output: SummaryInputRecord[] = [];
   let omittedCount = 0;
   let omittedChars = 0;
-
-  const pushGap = (fromIdx: number, toIdx: number) => {
-    if (toIdx < fromIdx) return;
+  const pushGap = (from: number, to: number) => {
     let chars = 0;
-    for (let i = fromIdx; i <= toIdx; i++) chars += records[i]!.text.length;
-    omittedCount += toIdx - fromIdx + 1;
+    for (let i = from; i <= to; i++) chars += records[i]!.text.length;
+    omittedCount += to - from + 1;
     omittedChars += chars;
     output.push({
       role: "assistant",
       isRealUser: false,
-      text: `[--- 已按段采样：省略第 ${fromIdx + 1}–${toIdx + 1} 条记录，共 ${chars} 字，非原文 ---]`,
+      text: `[--- 已按段采样：省略第 ${from + 1}–${to + 1} 条记录，共 ${chars} 字，非原文 ---]`,
     });
   };
 
   let cursor = 0;
-  for (const idx of orderedIndices) {
+  for (const idx of [...picked.keys()].sort((a, b) => a - b)) {
     if (idx > cursor) pushGap(cursor, idx - 1);
     output.push(picked.get(idx)!);
     cursor = idx + 1;
   }
   if (cursor < n) pushGap(cursor, n - 1);
 
-  const sampledChars = output.reduce((sum, r) => sum + r.text.length, 0);
   return {
     records: output,
     inputChars,
-    sampledChars,
+    sampledChars: output.reduce((sum, r) => sum + r.text.length, 0),
     omittedChars,
     omittedCount,
     sampled: true,
@@ -566,14 +489,14 @@ export function buildTypedSummaryMessages(
 }
 
 /** 从最近几条用户消息自动派生整理焦点（A28）。 */
-export function deriveAutoFocusTopic(userRequests: readonly string[]): string | undefined {
+function deriveAutoFocusTopic(userRequests: readonly string[]): string | undefined {
   if (userRequests.length === 0) return undefined;
   const recent = userRequests
     .slice(-3)
-    .map((text) => clipTextOneLine(text, 200))
+    .map((text) => clipOneLine(text, 200, undefined, true))
     .filter(Boolean);
   if (recent.length === 0) return undefined;
-  return clipTextOneLine(recent.join(" / "), 500);
+  return clipOneLine(recent.join(" / "), 500, undefined, true);
 }
 
 function stripDeterministicHeadingsOnly(text: string): string {
@@ -699,7 +622,7 @@ export function buildSummaryUserInstruction(options: {
 
   if (hasUserTurn && latestUserSample) {
     parts.push(
-      `语言要求：请使用与用户消息相同的语言来写这份摘要（不要擅自改成其他语言）。用户最近一条消息的语言参照：「${clipTextOneLine(latestUserSample, 220)}」`,
+      `语言要求：请使用与用户消息相同的语言来写这份摘要（不要擅自改成其他语言）。用户最近一条消息的语言参照：「${clipOneLine(latestUserSample, 220, undefined, true)}」`,
     );
   } else if (!hasUserTurn) {
     parts.push("语言要求：请使用源对话记录的主要自然语言来写这份摘要。");
@@ -708,157 +631,68 @@ export function buildSummaryUserInstruction(options: {
   return parts.join("\n\n");
 }
 
-/** 从锚点生成确定性的「历史任务快照」段（A23），按剩余预算自动收紧。 */
-export function buildHistoricalTaskSnapshotSection(
-  anchors: ExtractedCompactionAnchors,
-  maxSectionChars = Number.POSITIVE_INFINITY,
-): string | undefined {
-  let body: string;
-  if (anchors.splitTurnContext) {
-    const prefix = "进行中的请求（本轮剩余内容保留在摘要之后，仅供参考）：";
-    const maxText = Math.min(
-      SUMMARY_TASK_SNAPSHOT_MAX_CHARS,
-      Math.max(0, maxSectionChars - HISTORICAL_TASK_HEADING.length - 1 - prefix.length),
-    );
-    if (maxText < 20) return undefined;
-    body = `${prefix}${clipTextOneLine(anchors.splitTurnContext, maxText)}`;
-  } else if (anchors.pendingUserRequest) {
-    const prefix = "用户最新尚未回复的交代（由系统从被压缩对话中提取，仅供参考，以摘要之后的最新消息为准）：";
-    const maxText = Math.min(
-      SUMMARY_TASK_SNAPSHOT_MAX_CHARS,
-      Math.max(0, maxSectionChars - HISTORICAL_TASK_HEADING.length - 1 - prefix.length),
-    );
-    if (maxText < 20) return undefined;
-    body = `${prefix}${clipTextOneLine(anchors.pendingUserRequest, maxText)}`;
-  } else {
-    body = NO_ACTIVE_TASK_TEXT;
-  }
-  const section = `${HISTORICAL_TASK_HEADING}\n${body}`;
-  return section.length <= maxSectionChars ? section : undefined;
-}
-
-function packFileLine(
-  label: string,
-  files: readonly string[],
-  maxPerKind: number,
-  maxLineChars: number,
-): string | undefined {
-  if (files.length === 0) return undefined;
-  const limit = Math.min(files.length, maxPerKind);
-  const shown: string[] = [];
-  for (let i = 0; i < limit; i++) {
-    const next = [...shown, files[i]!];
-    const remainingCount = files.length - next.length;
-    const more = remainingCount > 0 ? `（另省略 ${remainingCount} 个）` : "";
-    const candidate = `${label}${next.join("、")}${more}`;
-    if (candidate.length > maxLineChars) break;
-    shown.push(files[i]!);
-  }
-  if (shown.length === 0) {
-    const more = files.length > 1 ? `（另省略 ${files.length - 1} 个）` : "";
-    const avail = maxLineChars - label.length - more.length;
-    if (avail < 12) return undefined;
-    return `${label}${clipTextOneLine(files[0]!, avail)}${more}`;
-  }
-  const remainingCount = files.length - shown.length;
-  const more = remainingCount > 0 ? `（另省略 ${remainingCount} 个）` : "";
-  return `${label}${shown.join("、")}${more}`;
-}
-
-/** 从锚点生成确定性的「相关文件」段（不靠模型回忆），按剩余空间收缩条数。 */
-export function buildRelevantFilesSection(
-  anchors: ExtractedCompactionAnchors,
-  maxSectionChars = Number.POSITIVE_INFINITY,
-): string | undefined {
-  if (anchors.modifiedFiles.length === 0 && anchors.readFiles.length === 0) return undefined;
-  let remaining = maxSectionChars - RELEVANT_FILES_HEADING.length;
-  if (remaining < 20) return undefined;
-
-  const lines: string[] = [RELEVANT_FILES_HEADING];
-  const hasBoth = anchors.modifiedFiles.length > 0 && anchors.readFiles.length > 0;
-
-  if (anchors.modifiedFiles.length > 0) {
-    const modCap =
-      Number.isFinite(remaining) && hasBoth
-        ? Math.max(40, Math.floor((remaining - 2) * 0.55))
-        : remaining - 1;
-    const line = packFileLine("- 修改/新建：", anchors.modifiedFiles, SUMMARY_FILES_MAX_PER_KIND, modCap);
-    if (line && line.length + 1 <= remaining) {
-      lines.push(line);
-      remaining -= line.length + 1;
-    }
-  }
-  if (anchors.readFiles.length > 0 && remaining >= 20) {
-    const line = packFileLine("- 读取：", anchors.readFiles, SUMMARY_FILES_MAX_PER_KIND, remaining - 1);
-    if (line && line.length + 1 <= remaining) {
-      lines.push(line);
-    }
-  }
-  return lines.length > 1 ? lines.join("\n") : undefined;
-}
-
 const VERBATIM_USER_FOOTER = "（以上为被压缩部分最近几条用户原话，从新到旧；若与上方转述有出入，以原话为准。）";
 
-/** 从锚点生成确定性的「最近用户原话」段（从新到旧，带总长上限，A34）。 */
-export function buildVerbatimUserSection(
+function buildHistoricalTaskSnapshotSection(
+  anchors: ExtractedCompactionAnchors,
+  maxSectionChars = Number.POSITIVE_INFINITY,
+): string | undefined {
+  const body = formatTaskSnapshot(anchors, {
+    maxChars: SUMMARY_TASK_SNAPSHOT_MAX_CHARS,
+    maxOutputChars: maxSectionChars - HISTORICAL_TASK_HEADING.length - 1,
+    splitPrefix: "进行中的请求（本轮剩余内容保留在摘要之后，仅供参考）：",
+    pendingPrefix: "用户最新尚未回复的交代（由系统从被压缩对话中提取，仅供参考，以摘要之后的最新消息为准）：",
+    emptyText: NO_ACTIVE_TASK_TEXT,
+    preserveLocalPaths: true,
+  });
+  return body ? `${HISTORICAL_TASK_HEADING}\n${body}` : undefined;
+}
+
+function buildRelevantFilesSection(
+  anchors: ExtractedCompactionAnchors,
+  maxSectionChars = Number.POSITIVE_INFINITY,
+): string | undefined {
+  const lines = formatRelevantFileLines(anchors, {
+    maxPerKind: SUMMARY_FILES_MAX_PER_KIND,
+    maxTotalChars: maxSectionChars - RELEVANT_FILES_HEADING.length,
+    modifiedLabel: "- 修改/新建：",
+    readLabel: "- 读取：",
+    separator: "、",
+    moreSuffix: (omitted) => `（另省略 ${omitted} 个）`,
+  });
+  return lines.length > 0 ? [RELEVANT_FILES_HEADING, ...lines].join("\n") : undefined;
+}
+
+function buildVerbatimUserSection(
   userRequests: readonly string[],
   maxTotalChars = SUMMARY_VERBATIM_USER_MAX_CHARS,
   maxSectionChars = Number.POSITIVE_INFINITY,
 ): string | undefined {
-  const fixedOverhead = VERBATIM_USER_HEADING.length + 1 + 1 + VERBATIM_USER_FOOTER.length;
-  const effectiveQuotesCap = Math.min(maxTotalChars, maxSectionChars - fixedOverhead);
-  if (userRequests.length === 0 || effectiveQuotesCap < 30) return undefined;
-  const selected: string[] = [];
-  let used = 0;
-  for (let i = userRequests.length - 1; i >= 0 && selected.length < SUMMARY_VERBATIM_USER_MAX_MESSAGES; i--) {
-    const item = clipTextOneLine(userRequests[i]!, SUMMARY_VERBATIM_USER_ITEM_MAX_CHARS);
-    if (!item) continue;
-    const cost = item.length + 3; // "> " + "\n"
-    if (used + cost > effectiveQuotesCap) {
-      if (selected.length === 0 && effectiveQuotesCap >= 30) {
-        selected.push(clipTextOneLine(item, Math.max(20, effectiveQuotesCap - 4)));
-      }
-      break;
-    }
-    selected.push(item);
-    used += cost;
-  }
-  if (selected.length === 0) return undefined;
-  const section = [
-    VERBATIM_USER_HEADING,
-    ...selected.map((line) => `> ${line}`),
-    VERBATIM_USER_FOOTER,
-  ].join("\n");
+  const fixedOverhead = VERBATIM_USER_HEADING.length + 2 + VERBATIM_USER_FOOTER.length;
+  const lines = formatUserRequestLines(userRequests, {
+    maxItems: SUMMARY_VERBATIM_USER_MAX_MESSAGES,
+    maxItemChars: SUMMARY_VERBATIM_USER_ITEM_MAX_CHARS,
+    maxTotalChars: Math.min(maxTotalChars, maxSectionChars - fixedOverhead),
+    newestFirst: true,
+    prefix: "> ",
+    preserveLocalPaths: true,
+  });
+  if (lines.length === 0) return undefined;
+  const section = [VERBATIM_USER_HEADING, ...lines, VERBATIM_USER_FOOTER].join("\n");
   return section.length <= maxSectionChars ? section : undefined;
 }
 
-/** 仅当被压缩区域存在明确报错时附简短原始报错摘录，按剩余空间收缩条数与长度。 */
-export function buildRawErrorsSection(
+function buildRawErrorsSection(
   errors: readonly string[],
   maxSectionChars = Number.POSITIVE_INFINITY,
 ): string | undefined {
-  if (errors.length === 0) return undefined;
-  let remaining = maxSectionChars - RAW_ERRORS_HEADING.length;
-  if (remaining < 24) return undefined;
-
-  const recent = errors.slice(-SUMMARY_ERRORS_MAX_ITEMS);
-  const pickedReversed: string[] = [];
-  for (let i = recent.length - 1; i >= 0; i--) {
-    const clipped = clipTextOneLine(recent[i]!, 160);
-    if (!clipped) continue;
-    const line = `- ${clipped}`;
-    if (line.length + 1 <= remaining) {
-      pickedReversed.push(line);
-      remaining -= line.length + 1;
-    } else if (pickedReversed.length === 0 && remaining >= 24) {
-      pickedReversed.push(`- ${clipTextOneLine(clipped, remaining - 3)}`);
-      break;
-    } else {
-      break;
-    }
-  }
-  if (pickedReversed.length === 0) return undefined;
-  return [RAW_ERRORS_HEADING, ...pickedReversed.reverse()].join("\n");
+  const lines = formatErrorLines(errors, {
+    maxItems: SUMMARY_ERRORS_MAX_ITEMS,
+    maxItemChars: 160,
+    maxTotalChars: maxSectionChars - RAW_ERRORS_HEADING.length,
+    preserveLocalPaths: true,
+  });
+  return lines.length > 0 ? [RAW_ERRORS_HEADING, ...lines].join("\n") : undefined;
 }
 
 /**
@@ -946,8 +780,6 @@ export async function generateHobCompactionResult(
     customInstructions,
     signal,
     streamFn,
-    apiKey,
-    headers,
     retry,
     replacedEstimatedTokens,
     knownSecrets,
@@ -1000,7 +832,7 @@ export async function generateHobCompactionResult(
   const budgetTokens = computeSummaryBudget(estimatedReplaced, model.contextWindow);
 
   const manualFocus = customInstructions?.trim()
-    ? clipTextOneLine(redactForSummary(customInstructions, secretList), 500)
+    ? clipOneLine(customInstructions, 500, secretList, true)
     : undefined;
   const autoFocus = manualFocus ? undefined : deriveAutoFocusTopic(anchors.userRequests);
   const focusTopic = manualFocus || autoFocus;
@@ -1028,8 +860,6 @@ export async function generateHobCompactionResult(
   // A20：不传 maxTokens；不写提示缓存；不继承会话思考档
   const requestOptions = {
     signal,
-    ...(apiKey ? { apiKey } : {}),
-    ...(headers ? { headers } : {}),
     cacheRetention: "none" as const,
     sessionId: uuidv7(),
   };

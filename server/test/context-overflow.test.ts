@@ -180,6 +180,21 @@ describe("溢出与空截断回复的用户提示", () => {
     }
   });
 
+  it("被长度上限截断但已写出正文时不写截断提示（服务商不报用量、output 记成 0）", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const state = await hob.runtime.router.ensure("hob");
+      const message = fauxAssistantMessage("这是一段已经写出来的较长回复正文，只是到了输出上限被截断。", { stopReason: "length" });
+      expect(message.usage.output).toBe(0);
+      onSessionEvent(hob, state, { type: "message_end", message });
+      onSessionEvent(hob, state, { type: "agent_settled" });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(notes(hob.runtime.router.items("hob").items).some((item) => item.kind === "note" && item.text.includes("输出被截断"))).toBe(false);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("length 空回复且 overflow 整理失败时优先给出上下文上限的处理建议", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

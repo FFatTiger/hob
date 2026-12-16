@@ -823,10 +823,12 @@ function messageText(content: unknown): string {
   return textOfContent(content).trim();
 }
 
-/** 输出被长度上限截断且正文为空或极短（如 max_tokens 被压成 1 时的空回复）。 */
-function isTinyLengthReply(message: { stopReason?: string; content: unknown; usage?: { output?: number } }): boolean {
-  if (message.stopReason !== "length") return false;
-  return messageText(message.content).length <= 2 || (message.usage?.output ?? 0) <= 1;
+/**
+ * 输出被长度上限截断且正文为空或极短（如 max_tokens 被压成 1 时的空回复）。
+ * 只看正文：不少兼容接口在流式回复里不报用量，output 记成 0，按用量判断会把写出了大段正文的截断回复也算成没回出来。
+ */
+function isTinyLengthReply(message: { stopReason?: string; content: unknown }): boolean {
+  return message.stopReason === "length" && messageText(message.content).length <= 2;
 }
 
 /**

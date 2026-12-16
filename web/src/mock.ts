@@ -228,7 +228,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "app-env-demo"
   | "app-market-env-cards" | "app-market-env-cards-dark"
   // 466：Mermaid 图示卡片与查看器演示（浅色、深色）
-  | "mermaid" | "mermaid-dark";
+  | "mermaid" | "mermaid-dark"
+  // 469：手机长按长消息（浮起滚动与全屏阅读页）
+  | "long-message";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -444,6 +446,7 @@ export const SCENE_UI: Record<
   "cards-380-form-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-380-form-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-380-form-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "long-message": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
 /** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
@@ -2126,6 +2129,68 @@ cp now.txt "$seen"`,
     items.hob = [
       { kind: "user", id: "code-hl-user", at: minsAgo(2), text: "把刚才排查超时的脚本、配置和补丁发我一份。" },
       asst("code-hl-asst", minsAgo(1), codeHighlightMsg),
+    ];
+  }
+
+  if (scene === "long-message") {
+    const hob = assistants.find((a) => a.id === "hob");
+    if (hob) { hob.busy = false; hob.activity = undefined; }
+    const longReply = [
+      "## 秋季两天一晚山脊徒步与露营清单",
+      "",
+      "这次路线往返约 24 公里，累计爬升 1150 米，营地海拔 2100 米。夜间降温明显，按「轻量但保暖留余量」的原则整理了分段准备事项：",
+      "",
+      "### 一、行前三天核对",
+      "1. **天气与风速**：连续查看三天山顶风力预报，若阵风超过 7 级直接改走林线以下备选路线。",
+      "2. **离线轨迹**：把主路线、下撤点和水源坐标导入两台设备，出发前切飞行模式实测能否定位。",
+      "3. **交通衔接**：提前确认进山班车末班时间，把山脚客栈电话存进通讯录。",
+      "4. **体能恢复**：出发前 48 小时不再做高强度腿部训练，保证两晚充足睡眠。",
+      "",
+      "### 二、背负与睡眠系统",
+      "- **背包**：45L 轻量徒步包，配防雨罩；重物贴背居中，水袋与常用衣物放顶包或侧袋。",
+      "- **帐篷**：双层三季自立帐，风绳和地钉提前数齐，另备两根备用铝钉应对碎石营地。",
+      "- **睡袋与防潮垫**：舒适温标 0℃ 左右的羽绒睡袋，搭配 R 值 3.5 以上的充气防潮垫，避免地面导热流失。",
+      "- **头灯与备用电源**：主头灯满电，另带一节备用电池和 10000mAh 低温表现稳定的充电宝。",
+      "",
+      "### 三、三层穿衣与鞋袜",
+      "1. **贴身排汗层**：美利奴羊毛或化纤速干长袖，不穿纯棉衣物，防止停下休息时失温。",
+      "2. **中间保暖层**：轻量抓绒外套行进时穿，营地再套一件充绒 120g 以上的羽绒服。",
+      "3. **外层防风防雨**：透湿硬壳冲锋衣与雨裤，山脊垭口风大时第一时间穿上。",
+      "4. **鞋袜组合**：已经磨合过的中帮防滑徒步鞋，带两双厚羊毛袜，睡前换上干袜子。",
+      "",
+      "### 四、路餐与饮水安排",
+      "- 第一天背水 2.5L，途中在 9 公里处的山泉补水，滤水器放在最容易拿到的外袋。",
+      "- 路餐选高热量且不易结冰的食物：坚果、牛肉干、能量胶、小包装全麦饼干。",
+      "- 营地晚餐带速食意面或脱水米饭，配热汤包；气罐按一晚一早估算，带一罐 230g 高山气。",
+      "",
+      "```yaml",
+      "camp_check:",
+      "  elevation_m: 2100",
+      "  water_sources: [km_9_spring, km_15_creek]",
+      "  sunset: '17:42'",
+      "  cutoff_time: '15:30'",
+      "```",
+      "",
+      "### 五、安全与下撤预案",
+      "- 下午 15:30 前若仍未到达垭口补水点，直接按原路返回，不摸黑赶路。",
+      "- 急救包内放入弹性绷带、水泡贴、铝箔保温毯、止痛药、碘伏棉片和哨子。",
+      "- 所有垃圾装入密封袋全部背下山，营地离开前做一次地面复查。",
+      "",
+      "结尾核对：出发前一晚再查一次山顶风速与日落时间。",
+    ].join("\n");
+    const cardReply = [
+      "路线概览整理好了：",
+      "",
+      '<card>{"schema":"2.0","header":{"title":"北岭环线概览","subtitle":"两天一晚 · 24 km"},"body":[{"tag":"div","text":"营地海拔 2100 米，中途两处山泉可补水。"}]}</card>',
+      "",
+      "需要的话我再按人数折算炉头和气罐重量。",
+    ].join("\n");
+    items.hob = [
+      { kind: "user", id: "long-intro-u", at: minsAgo(8), text: "周末准备走一趟北岭环线，帮我看看路线。" },
+      asst("long-intro-a", minsAgo(7), "收到，我先把概览、装备清单和下撤节点分开整理给你。"),
+      asst("long-card-a", minsAgo(6), cardReply),
+      { kind: "user", id: "long-user", at: minsAgo(4), text: "第一行：请按两天一晚准备。\n第二行：保留 **原文星号** 不要渲染。\n第三行：重点标注补水点和关门时间。" },
+      asst("long-reply", minsAgo(2), longReply),
     ];
   }
 

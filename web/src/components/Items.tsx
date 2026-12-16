@@ -1603,7 +1603,14 @@ function useItemGestures(mentions?: string[]) {
         close();
       }
     };
-    const click = (event: MouseEvent) => { if (suppressClick.current && event.target instanceof Element && !event.target.closest(".message-popup-menu")) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false; } };
+    const click = (event: MouseEvent) => {
+      if (!suppressClick.current) return;
+      suppressClick.current = false;
+      if (event.target instanceof Element && !event.target.closest(".message-popup-menu")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointermove", move, true);
     document.addEventListener("pointerup", up, true);

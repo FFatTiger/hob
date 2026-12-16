@@ -5,6 +5,7 @@ metadata:
   title: 做应用
   requires: exec
   # 2026-12-16 核过：补齐保留环境变量清单、$notify/$handoff 脱敏、网页安装/更新快照钉住、scriptToolList 白名单与安装失败清理密钥
+  # 2026-12-16 核过：844c24c5 仅在 app-market.ts 缓存市场目录快照摘要，不影响写应用规范。
   checked: 2026-12-16
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---

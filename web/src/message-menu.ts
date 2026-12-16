@@ -25,10 +25,11 @@ export function swipeOffset(distance: number, room: number): number {
   return Math.min(distance, SWIPE_FULL) + rubberband(Math.max(0, distance - SWIPE_FULL), room);
 }
 
-export type MessageAction = "reply" | "copy" | "select" | "star" | "job";
+export type MessageAction = "reply" | "copy" | "select" | "star" | "job" | "turn";
 
-export function actionsFor(kind: string): MessageAction[] {
-  if (kind === "user" || kind === "assistant") return ["reply", "copy", "star", "select"];
+export function actionsFor(kind: string, options?: { hasTurn?: boolean }): MessageAction[] {
+  if (kind === "user") return ["reply", "copy", "star", "select"];
+  if (kind === "assistant") return options?.hasTurn ? ["reply", "copy", "star", "select", "turn"] : ["reply", "copy", "star", "select"];
   if (kind === "job") return ["reply", "job"];
   if (kind === "question" || kind === "image" || kind === "file") return ["reply"];
   return [];

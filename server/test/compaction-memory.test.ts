@@ -2,9 +2,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { memoryDir } from "../src/config.ts";
+import { PiHost } from "../src/pi.ts";
 import { createMemoryManager } from "../src/memory/registry.ts";
+import { extractLocalPreCompactNotes, formatPreCompactTranscript } from "../src/memory/pre-compact.ts";
 import { createLocalMemoryAdapter } from "../src/memory/providers/local.ts";
 import { createKiokuMemoryAdapter, saveKiokuConnection } from "../src/memory/providers/kioku.ts";
 import { createLoreMemoryAdapter, saveLoreConnection } from "../src/memory/providers/lore.ts";
@@ -87,6 +89,147 @@ describe("压缩前通知记忆插件", () => {
     }
   });
 
+  it("本地记忆只摘用户本人明确表达长期要求的那一句：问句、转述别人的话、群里其他助手发言与各类密钥均不记", () => {
+    const knownSecret = "opaque-memory-secret-54321";
+
+    // 1) 正例：只提取长期要求那一句，不把整条消息的闲聊一起记进去
+    const extracted = extractLocalPreCompactNotes(
+      [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "【现在】2026-12-17 10:00 周四\n\n顺便看看昨天的构建日志。记住：以后回复请统一用中文要点列出。这个接口晚点再测。",
+            },
+          ],
+          timestamp: 1000,
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "Please check app.ts. From now on, always use pnpm for package installs. Thanks!",
+            },
+          ],
+          timestamp: 1001,
+        },
+      ],
+      { knownSecrets: [knownSecret] },
+    );
+    expect(extracted).toEqual([
+      "记住：以后回复请统一用中文要点列出。",
+      "From now on, always use pnpm for package installs.",
+    ]);
+
+    // 2) 反例：问句、宽泛词（默认用法/规则/偏好/约定/convention/prefer）、转述别人的话均不记
+    const rejected = extractLocalPreCompactNotes([
+      {
+        role: "user",
+        content: [{ type: "text", text: "这个函数的默认用法是什么，规则你帮我查下" }],
+        timestamp: 2000,
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "以后都要用 pnpm 吗？" }],
+        timestamp: 2001,
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "What is our naming convention and which do you prefer?" }],
+        timestamp: 2002,
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "Can we always use TypeScript here?" }],
+        timestamp: 2003,
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "同事说以后都用 GraphQL，但我还不确定。" }],
+        timestamp: 2004,
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "客户要求以后每次交付都附英文说明。" }],
+        timestamp: 2005,
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "文章里写道：从现在起不要再使用全局状态。" }],
+        timestamp: 2006,
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "My colleague said to always use tabs instead of spaces." }],
+        timestamp: 2007,
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: "> 记住：以后一律用英文回复" }],
+        timestamp: 2008,
+      },
+    ]);
+    expect(rejected).toEqual([]);
+
+    // 3) 群聊里只记「用户：…」的明确长期要求，其他助手与系统的发言不记
+    const groupNotes = extractLocalPreCompactNotes(
+      [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: [
+                "【现在】2026-12-17 10:05 周四",
+                "",
+                "研发助手：记住：以后统一用 vitest 跑测试。",
+                "系统：从现在起所有定时任务已暂停。",
+                "用户：先看下发布清单。以后发布前都先跑一次 typecheck。",
+              ].join("\n"),
+            },
+          ],
+          timestamp: 3000,
+        },
+      ],
+      { chatType: "group" },
+    );
+    expect(groupNotes).toEqual(["以后发布前都先跑一次 typecheck。"]);
+
+    // 4) 各类密钥（X-Api-Key / --password= / DB_PASSWORD= / AKIA / URL access_token / Authorization: Basic / 已知密钥）
+    // 均不出现在本地记忆和压缩前对话摘录中
+    const secretMessages = [
+      "记住：以后调用带上 X-Api-Key: mem-header-111。",
+      "记住：以后脚本传 --password=mem-flag-222。",
+      "记住：以后环境配 DB_PASSWORD=mem-db-333。",
+      "记住：以后账号用 AKIAIOSFODNN7EXAMPLE。",
+      "记住：以后回调走 https://api.example.com/cb?access_token=mem-url-444。",
+      "记住：以后认证头写 Authorization: Basic dXNlcjpwYXNzNTU1。",
+      `记住：以后密钥用 ${knownSecret}。`,
+    ].map((text, idx) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text }],
+      timestamp: 4000 + idx,
+    }));
+
+    const localNotes = extractLocalPreCompactNotes(secretMessages, { knownSecrets: [knownSecret] });
+    const transcript = formatPreCompactTranscript(secretMessages, undefined, [knownSecret]);
+    const combined = `${localNotes.join("\n")}\n${transcript}`;
+    for (const leak of [
+      "mem-header-111",
+      "mem-flag-222",
+      "mem-db-333",
+      "AKIAIOSFODNN7EXAMPLE",
+      "mem-url-444",
+      "access_token",
+      "dXNlcjpwYXNzNTU1",
+      knownSecret,
+    ]) {
+      expect(combined).not.toContain(leak);
+    }
+  });
+
   it("Kioku 在压缩前收到 session.pre_compact 通知且已脱敏；服务端不支持时不阻塞也不污染 turn.end 退避", async () => {
     const home = mkdtempSync(join(tmpdir(), "hob-mem-kioku-pre-"));
     try {
@@ -143,7 +286,7 @@ describe("压缩前通知记忆插件", () => {
       await expect(adapter.onBeforeCompact(makeCtx(), makePayload())).resolves.toBeUndefined();
 
       expect(calls).toHaveLength(1);
-      expect(calls[0]!.url).toBe("http://127.0.0.1:41998/api/lifecycle/event");
+      expect(calls[0]!.url).toBe("http://127.0.0.1:41998/api/lifecycle/event?client_type=pi");
       expect(calls[0]!.body).toMatchObject({
         protocol_version: "lore.lifecycle.v1",
         event: { name: "session.pre_compact", native_name: "session_before_compact" },
@@ -262,6 +405,95 @@ describe("压缩前通知记忆插件", () => {
       expect(order).toEqual(["before_compact", "summarize_llm", "after_compacted", "refresh_open"]);
     } finally {
       hob.close();
+    }
+  });
+
+  it("压缩前钩子受超时上限约束（超时跳过不阻塞压缩）并计入压缩总时限", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-compact-hook-timeout-"));
+    try {
+      const faux = fauxProvider({
+        provider: "hob-faux",
+        models: [{ id: "m-64k", contextWindow: 64_000, maxTokens: 8_192 }],
+        tokensPerSecond: -1,
+      });
+
+      // 场景 1：钩子挂起超过 preCompactTimeoutMs（50ms）时被中止跳过，压缩仍正常完成
+      const hostSkip = new PiHost({
+        home: dir,
+        engineDir: join(dir, "engine-1"),
+        nativeProviders: [faux.provider],
+        retry: { maxRetries: 0, baseDelayMs: 1 },
+        compaction: { preCompactTimeoutMs: 50, idleTimeoutMs: 2_000, totalTimeoutMs: 5_000 },
+      });
+      let hookAborted = false;
+      const opened1 = await hostSkip.open({
+        file: join(dir, "s1.jsonl"),
+        cwd: dir,
+        model: "hob-faux/m-64k",
+        thinking: "off",
+        systemPrompt: () => "测试助手",
+        tools: [],
+        customTools: [],
+        onBeforeCompact: async (payload) => {
+          await new Promise<void>((resolve) => {
+            payload.signal.addEventListener("abort", () => {
+              hookAborted = true;
+              resolve();
+            });
+          });
+        },
+      });
+      for (let i = 0; i < 4; i++) {
+        faux.setResponses([() => fauxAssistantMessage(`历史 ${i}：` + "答".repeat(16_000))]);
+        await opened1.session.prompt(`问题 ${i}：` + "问".repeat(4_000));
+      }
+      const t0 = Date.now();
+      faux.setResponses([() => fauxAssistantMessage("## Goal\n钩子超时跳过后仍正常压缩")]);
+      const res1 = await opened1.session.compact();
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      expect(hookAborted).toBe(true);
+      expect(res1.summary).toContain("钩子超时跳过后仍正常压缩");
+      opened1.session.dispose();
+
+      // 场景 2：钩子消耗的时间计入压缩总时限（钩子占去 90ms + 后续滴流超过剩余总时限 -> 触发总超时）
+      const hostBudget = new PiHost({
+        home: dir,
+        engineDir: join(dir, "engine-2"),
+        nativeProviders: [faux.provider],
+        retry: { maxRetries: 0, baseDelayMs: 1 },
+        compaction: { preCompactTimeoutMs: 500, idleTimeoutMs: 120, totalTimeoutMs: 130 },
+      });
+      const opened2 = await hostBudget.open({
+        file: join(dir, "s2.jsonl"),
+        cwd: dir,
+        model: "hob-faux/m-64k",
+        thinking: "off",
+        systemPrompt: () => "测试助手",
+        tools: [],
+        customTools: [],
+        onBeforeCompact: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 90));
+        },
+      });
+      for (let i = 0; i < 4; i++) {
+        faux.setResponses([() => fauxAssistantMessage(`历史 ${i}：` + "答".repeat(16_000))]);
+        await opened2.session.prompt(`问题 ${i}：` + "问".repeat(4_000));
+      }
+      const origStream = opened2.session.agent.streamFunction;
+      opened2.session.agent.streamFunction = (reqModel, context, request) => {
+        if (opened2.session.isCompacting) {
+          return createAssistantMessageEventStream();
+        }
+        return origStream(reqModel, context, request);
+      };
+      const t1 = Date.now();
+      await expect(opened2.session.compact()).rejects.toThrow(/cancelled/i);
+      // 90ms 钩子 + 剩余约 40ms 总超时，绝不会再额外等完整 120ms/130ms
+      expect(Date.now() - t1).toBeLessThan(210);
+      expect(opened2.compactionGuard.consumeFailure("manual")?.kind).toBe("timeout");
+      opened2.session.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

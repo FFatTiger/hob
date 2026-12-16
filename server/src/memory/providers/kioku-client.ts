@@ -2054,7 +2054,7 @@ export class KiokuService {
             resolve();
             return;
           }
-          const timer = setTimeout(resolve, 1_500);
+          const timer = setTimeout(resolve, 500);
           timer.unref?.();
           input.signal?.addEventListener(
             "abort",
@@ -2083,7 +2083,7 @@ export class KiokuService {
       transcript: clip(transcript, 12_000),
     };
 
-    const timeoutSignal = AbortSignal.timeout(Math.min(KIOKU_REPORT_TIMEOUT_MS, 3_500));
+    const timeoutSignal = AbortSignal.timeout(Math.min(KIOKU_REPORT_TIMEOUT_MS, 1_500));
     const signal = input.signal ? AbortSignal.any([timeoutSignal, input.signal]) : timeoutSignal;
     try {
       await this.fetchImpl(`${resolved.baseUrl}/v1/lifecycle/event`, {

@@ -53,6 +53,8 @@ export const DEFAULT_MAX_ATTEMPTS_PER_TURN = 3;
 export const MIN_PROGRESS_REDUCTION_RATIO = 0.05;
 /** 持久化断路器截止时间的自定义会话条目类型（不进上下文、不显示在界面）。 */
 export const COMPACTION_BREAKER_ENTRY_TYPE = "hob.compaction.breaker";
+/** 压缩前钩子（通知记忆插件）最长等待时间（毫秒），计入压缩总时限，超时跳过不阻塞压缩。 */
+export const DEFAULT_PRE_COMPACT_HOOK_TIMEOUT_MS = 2_000;
 
 export type CompactionReason = SessionBeforeCompactEvent["reason"];
 
@@ -63,6 +65,8 @@ export interface CompactionGuardOptions extends CompactionPolicyOptions {
   idleTimeoutMs?: number;
   /** 压缩总时长上限毫秒数（默认 600_000，且不低于 idleTimeoutMs）。 */
   totalTimeoutMs?: number;
+  /** 压缩前钩子（记忆通知）超时上限毫秒数（默认 2_000，计入总时限，超时跳过）。 */
+  preCompactTimeoutMs?: number;
   /** 断路器冷却时长毫秒数（默认 300_000）。 */
   circuitCooldownMs?: number;
   /** 结构性无操作退避时长毫秒数（默认 300_000）。 */
@@ -128,6 +132,7 @@ export class CompactionGuard {
   readonly maxAttemptsPerTurn: number;
   readonly idleTimeoutMs: number;
   readonly totalTimeoutMs: number;
+  readonly preCompactTimeoutMs: number;
   readonly circuitCooldownMs: number;
   readonly structuralBackoffMs: number;
   private readonly now: () => number;
@@ -155,6 +160,10 @@ export class CompactionGuard {
     this.totalTimeoutMs = Math.max(
       this.idleTimeoutMs,
       Math.floor(options.totalTimeoutMs ?? DEFAULT_COMPACTION_TOTAL_TIMEOUT_MS),
+    );
+    this.preCompactTimeoutMs = Math.max(
+      1,
+      Math.floor(options.preCompactTimeoutMs ?? DEFAULT_PRE_COMPACT_HOOK_TIMEOUT_MS),
     );
     this.circuitCooldownMs = Math.max(1, Math.floor(options.circuitCooldownMs ?? CIRCUIT_BREAKER_COOLDOWN_MS));
     this.structuralBackoffMs = Math.max(1, Math.floor(options.structuralBackoffMs ?? STRUCTURAL_NO_OP_BACKOFF_MS));
@@ -893,25 +902,59 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         hobPrep.preparation.tokensBefore,
       );
 
+      const attemptStartedAt = Date.now();
       const knownSecrets = getKnownSecrets ? [...getKnownSecrets(model.provider)] : undefined;
 
-      // 压缩前通知记忆插件（容错隔离，插件不支持或抛错都不阻塞压缩）
+      // 压缩前通知记忆插件：计入压缩总时限，单次上限约 2 秒；超时或报错都跳过，不阻塞压缩
       if (onBeforeCompact) {
-        const messagesToCompact: AgentMessage[] = [
-          ...hobPrep.preparation.messagesToSummarize,
-          ...hobPrep.preparation.turnPrefixMessages,
-        ];
-        try {
-          await onBeforeCompact({
-            reason: event.reason,
-            messagesToCompact,
-            ...(hobPrep.preparation.previousSummary ? { previousSummary: hobPrep.preparation.previousSummary } : {}),
-            tokensBefore: hobPrep.preparation.tokensBefore,
-            signal: event.signal,
-            ...(knownSecrets?.length ? { knownSecrets } : {}),
-          });
-        } catch {
-          // 忽略插件错误，继续执行压缩
+        const remainingForHook = Math.max(0, guard.totalTimeoutMs - (Date.now() - attemptStartedAt));
+        const hookBudgetMs = Math.min(guard.preCompactTimeoutMs, remainingForHook);
+        if (hookBudgetMs > 0) {
+          const messagesToCompact: AgentMessage[] = [
+            ...hobPrep.preparation.messagesToSummarize,
+            ...hobPrep.preparation.turnPrefixMessages,
+          ];
+          const hookController = new AbortController();
+          const onParentAbort = () => hookController.abort();
+          event.signal.addEventListener("abort", onParentAbort, { once: true });
+          let hookTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.resolve()
+                .then(() =>
+                  onBeforeCompact({
+                    reason: event.reason,
+                    messagesToCompact,
+                    ...(hobPrep.preparation.previousSummary
+                      ? { previousSummary: hobPrep.preparation.previousSummary }
+                      : {}),
+                    tokensBefore: hobPrep.preparation.tokensBefore,
+                    signal: hookController.signal,
+                    ...(knownSecrets?.length ? { knownSecrets } : {}),
+                  }),
+                )
+                .catch(() => undefined),
+              new Promise<void>((resolve) => {
+                hookTimer = setTimeout(() => {
+                  hookController.abort();
+                  resolve();
+                }, hookBudgetMs);
+                hookTimer.unref?.();
+              }),
+              new Promise<void>((resolve) => {
+                if (event.signal.aborted) {
+                  resolve();
+                  return;
+                }
+                event.signal.addEventListener("abort", () => resolve(), { once: true });
+              }),
+            ]);
+          } catch {
+            // 忽略插件错误，继续执行压缩
+          } finally {
+            if (hookTimer) clearTimeout(hookTimer);
+            event.signal.removeEventListener("abort", onParentAbort);
+          }
         }
         if (isSessionClosed?.() || event.signal.aborted) {
           writeRecord({
@@ -927,6 +970,27 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         }
       }
 
+      const remainingTotalTimeoutMs = guard.totalTimeoutMs - (Date.now() - attemptStartedAt);
+      if (remainingTotalTimeoutMs <= 0) {
+        guard.recordFailure(
+          event.reason,
+          key,
+          `Compaction exceeded total timeout of ${guard.totalTimeoutMs}ms`,
+          sessionManager,
+          "timeout",
+        );
+        writeRecord({
+          model: key || undefined,
+          tokensBefore: hobPrep.preparation.tokensBefore,
+          replacedTokens: hobPrep.replacedEstimatedTokens,
+          summaryKind: "none",
+          outcome: "failed",
+          failureKind: "timeout",
+          effective: "not_applicable",
+        });
+        return { cancel: true };
+      }
+
       const streamFn = getStreamFn();
       const outcome = await runCompactWithTimeout({
         preparation: hobPrep.preparation,
@@ -935,8 +999,8 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         signal: event.signal,
         streamFn,
         retry: getRetrySettings?.(),
-        idleTimeoutMs: guard.idleTimeoutMs,
-        totalTimeoutMs: guard.totalTimeoutMs,
+        idleTimeoutMs: Math.min(guard.idleTimeoutMs, remainingTotalTimeoutMs),
+        totalTimeoutMs: remainingTotalTimeoutMs,
         compactFn,
       });
 

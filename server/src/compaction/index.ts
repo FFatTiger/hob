@@ -42,6 +42,7 @@ export {
   CompactionGuard,
   createCompactionExtension,
   DEFAULT_MAX_ATTEMPTS_PER_TURN,
+  DEFAULT_PRE_COMPACT_HOOK_TIMEOUT_MS,
   getRealInputTokens,
   MAX_INEFFECTIVE_COMPACTIONS,
   MIN_PROGRESS_REDUCTION_RATIO,

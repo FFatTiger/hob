@@ -386,7 +386,7 @@ export class MemoryManager extends MemoryRegistry {
   async onBeforeCompact(
     ctx: MemoryTurnContext,
     payload: MemoryPreCompactionPayload,
-    timeoutMs = 5_000,
+    timeoutMs = 2_000,
   ): Promise<void> {
     const adapter = this.activeAdapter();
     if (!adapter?.onBeforeCompact) return;

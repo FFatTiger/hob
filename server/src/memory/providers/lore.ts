@@ -456,10 +456,10 @@ export class LoreMemoryAdapter implements MemoryProviderAdapter {
     const transcript = formatPreCompactTranscript(payload.messagesToCompact, undefined, payload.knownSecrets);
     if (!transcript) return;
 
-    const timeoutSignal = AbortSignal.timeout(3_500);
+    const timeoutSignal = AbortSignal.timeout(2_000);
     const signal = payload.signal ? AbortSignal.any([timeoutSignal, payload.signal]) : timeoutSignal;
     try {
-      await (this.fetchImpl ?? fetch)(`${cfg.baseUrl}/api/lifecycle/event`, {
+      await (this.fetchImpl ?? fetch)(`${cfg.baseUrl}/api/lifecycle/event?client_type=pi`, {
         method: "POST",
         headers: {
           "content-type": "application/json",

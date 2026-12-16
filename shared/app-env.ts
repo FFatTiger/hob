@@ -88,3 +88,8 @@ export function isForbiddenAppEnvKey(key: string): boolean {
   if (FORBIDDEN_APP_ENV_EXACT.has(upper)) return true;
   return FORBIDDEN_APP_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }
+
+/** 单一判定：键名合法且不在系统保留/危险名单中。 */
+export function isAllowedAppEnvKey(key: string): boolean {
+  return isValidAppEnvKey(key) && !isForbiddenAppEnvKey(key);
+}

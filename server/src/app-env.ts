@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   ENV_KEY_RE,
   MAX_ENV_VALUE_BYTES,
+  isAllowedAppEnvKey,
   isForbiddenAppEnvKey,
   isValidAppEnvKey,
 } from "../../shared/app-env.ts";
@@ -28,7 +29,7 @@ import { prependPath } from "./script-tools.ts";
 import { readSecrets, writeSecret, type Secrets } from "./secrets.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
-export { ENV_KEY_RE, MAX_ENV_VALUE_BYTES, isForbiddenAppEnvKey, isValidAppEnvKey };
+export { ENV_KEY_RE, MAX_ENV_VALUE_BYTES, isAllowedAppEnvKey, isForbiddenAppEnvKey, isValidAppEnvKey };
 
 export interface AppEnvRecord {
   id: string;
@@ -48,14 +49,13 @@ export const appConfigSecretKey = (appId: string, key: string): string => `app:$
 export const appCustomEnvSecretKey = (appId: string, key: string): string => `app:${appId}:env:${key}`;
 export const appSecretPrefix = (appId: string): string => `app:${appId}:`;
 
-/** 校验键名格式与禁用表，不通过则抛清晰错误。 */
+/** 校验键名格式与禁用表，不通过则抛清晰错误（输入处统一调这个函数给出可读提示）。 */
 export function assertAllowedAppEnvKey(key: string): void {
+  if (isAllowedAppEnvKey(key)) return;
   if (!isValidAppEnvKey(key)) {
     throw new Error(`环境变量名「${key}」格式无效：只能包含字母、数字和下划线，且以字母或下划线开头，最多 128 个字符。`);
   }
-  if (isForbiddenAppEnvKey(key)) {
-    throw new Error(`环境变量 ${key} 属于系统保留或受保护变量，禁止设置。`);
-  }
+  throw new Error(`环境变量 ${key} 属于系统保留或受保护变量，禁止设置。`);
 }
 
 /** 校验一组声明配置键（app.json.config）既合法又无忽略大小写重名。 */
@@ -610,17 +610,7 @@ export interface ResolveAppRuntimeEnvOptions {
   secretChanges?: readonly Pick<SecretChange, "key" | "after">[];
 }
 
-function setCaseNormalized(target: Record<string, string>, key: string, value: string): void {
-  const upper = key.toUpperCase();
-  for (const existing of Object.keys(target)) {
-    if (existing !== key && existing.toUpperCase() === upper) {
-      delete target[existing];
-    }
-  }
-  target[key] = value;
-}
-
-/** 解析运行期用户层环境变量与待脱敏敏感片段（三层防线兜底过滤危险变量，声明配置覆盖同名旧自定义项）。 */
+/** 解析运行期用户层环境变量与待脱敏敏感片段：按优先级合并后，在装配出口统一用 isAllowedAppEnvKey 过滤一次为准。 */
 export function resolveAppRuntimeEnv(
   home: string,
   rec: Pick<AppEnvRecord, "id" | "dir" | "config" | "env">,
@@ -636,59 +626,63 @@ export function resolveAppRuntimeEnv(
     }
   }
 
-  const env: Record<string, string> = {};
-  const rawSecrets: string[] = [];
+  const entries = new Map<string, { key: string; value: string; sensitive: boolean }>();
+  const put = (key: string, value: string, sensitive: boolean) => {
+    entries.set(key.toUpperCase(), { key, value, sensitive });
+  };
   const schemaKeysUpper = new Set<string>();
 
-  // 1. 声明配置默认值（过滤禁止键）
+  // 1. 声明配置默认值
   for (const [key, field] of Object.entries(schema)) {
     schemaKeysUpper.add(key.toUpperCase());
-    if (!isValidAppEnvKey(key) || isForbiddenAppEnvKey(key)) continue;
     if (field.default === undefined) continue;
     const formatted = formatConfigEnvValue(field.default);
     if (formatted === undefined || formatted.includes("\0")) continue;
-    setCaseNormalized(env, key, formatted);
-    if (field.sensitive) rawSecrets.push(formatted);
+    put(key, formatted, Boolean(field.sensitive));
   }
 
   // 2. 声明配置已存值（仅限当前 schema 声明的键，自动屏蔽废弃键）
   for (const [key, field] of Object.entries(schema)) {
-    if (!isValidAppEnvKey(key) || isForbiddenAppEnvKey(key)) continue;
     if (field.sensitive) {
       const sKey = appConfigSecretKey(rec.id, key);
       if (secrets[sKey] !== undefined) {
         const formatted = formatConfigEnvValue(parseStoredConfigSecret(secrets[sKey]));
         if (formatted !== undefined && !formatted.includes("\0")) {
-          setCaseNormalized(env, key, formatted);
-          rawSecrets.push(formatted);
+          put(key, formatted, true);
         }
       }
     } else if (Object.hasOwn(activeConfig, key)) {
       const formatted = formatConfigEnvValue(activeConfig[key]);
       if (formatted !== undefined && !formatted.includes("\0")) {
-        setCaseNormalized(env, key, formatted);
+        put(key, formatted, false);
       }
     }
   }
 
-  // 3. 自定义环境变量（过滤禁止键与和当前 schema 同名的历史冲突键）
+  // 3. 自定义环境变量（跳过和当前 schema 同名的历史冲突键）
   for (const [key, value] of Object.entries(rec.env ?? {})) {
-    if (!isValidAppEnvKey(key) || isForbiddenAppEnvKey(key)) continue;
     if (schemaKeysUpper.has(key.toUpperCase())) continue;
     if (typeof value !== "string" || value.includes("\0")) continue;
-    setCaseNormalized(env, key, value);
+    put(key, value, false);
   }
 
   const customPrefix = `app:${rec.id}:env:`;
   for (const [sKey, rawValue] of Object.entries(secrets)) {
     if (!sKey.startsWith(customPrefix)) continue;
     const key = sKey.slice(customPrefix.length);
-    if (!isValidAppEnvKey(key) || isForbiddenAppEnvKey(key)) continue;
     if (schemaKeysUpper.has(key.toUpperCase())) continue;
     if (typeof rawValue !== "string" || rawValue.includes("\0")) continue;
     // 自定义敏感变量按原始字符串原样注入，不做 JSON.parse
-    setCaseNormalized(env, key, rawValue);
-    rawSecrets.push(rawValue);
+    put(key, rawValue, true);
+  }
+
+  // 运行期装配出口统一过滤一次为准
+  const env: Record<string, string> = {};
+  const rawSecrets: string[] = [];
+  for (const { key, value, sensitive } of entries.values()) {
+    if (!isAllowedAppEnvKey(key)) continue;
+    env[key] = value;
+    if (sensitive) rawSecrets.push(value);
   }
 
   return { env, secrets: collectSecretFragments(rawSecrets) };

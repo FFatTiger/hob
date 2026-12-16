@@ -39,6 +39,7 @@ import { limitToolCalls } from "./tool-timeout.ts";
 import { repeatFailureGuard, type RepeatFailureLog } from "./tool-repeat.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
+import { CONTEXT_OVERFLOW_ERROR, isTinyLengthOverflow, wouldClampToTinyOutput } from "./context-overflow.ts";
 import {
   classifyOAuthFailure,
   collectErrorChainText,
@@ -1185,6 +1186,12 @@ export class PiHost {
         return sanitizeModelErrorMessage(raw, { providerId: model.provider, knownSecrets: freshSecrets });
       };
 
+      // 上下文估算已超过模型窗口、pi-ai 会把 max_tokens 压到 1 时，直接按上下文溢出处理，
+      // 不再发出只回 1 个 token 的空请求，交给上层触发 overflow 压缩。
+      if (!options?.signal?.aborted && wouldClampToTinyOutput(model, context, options?.maxTokens)) {
+        return failStream(CONTEXT_OVERFLOW_ERROR, "error");
+      }
+
       // 将同步 nextStream 调用也纳入 try/catch，防止同步 throw 泄漏未脱敏异常
       let inner: ReturnType<ModelRuntime["streamSimple"]>;
       try {
@@ -1240,6 +1247,10 @@ export class PiHost {
             const safeMessage =
               bedrockGuard.reason ?? "服务商凭据或配置在请求期间已变更，已中止发送，请重新发送消息。";
             output.end(rebuildSafeErrorMessage(result, safeMessage, "error") as any);
+            return;
+          }
+          if (isTinyLengthOverflow(result, model.contextWindow)) {
+            output.end(rebuildSafeErrorMessage(result, CONTEXT_OVERFLOW_ERROR, "error") as any);
             return;
           }
           if (result.stopReason === "error" || (result.stopReason === "aborted" && result.errorMessage)) {

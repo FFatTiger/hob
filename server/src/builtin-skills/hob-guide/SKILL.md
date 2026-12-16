@@ -4,7 +4,7 @@ description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要�
 metadata:
   title: Hob 使用手册
   checked: 2026-12-17
-  sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/compaction/policy.ts server/src/compaction/guard.ts server/src/compaction/fallback.ts server/src/compaction/notice.ts server/src/compaction/record.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts web/src/components/Settings.tsx web/src/components/StorageBackupSettings.tsx web/src/components/Items.tsx web/src/components/MessageTextReader.tsx server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts
+  sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts web/src/components/Settings.tsx web/src/components/StorageBackupSettings.tsx web/src/components/Items.tsx web/src/components/MessageTextReader.tsx server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts
 ---
 
 按主题读手册。写应用、卡片、页面、技能或检查脚本读专门技能。

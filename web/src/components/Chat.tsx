@@ -628,20 +628,6 @@ function chatKey(sel: string | null, gen: number | undefined): string {
   return `${sel ?? ""}|${gen ?? 0}`;
 }
 
-function naturalColHeight(col: HTMLElement): number {
-  const last = col.lastElementChild as HTMLElement | null;
-  if (!last) return 0;
-  const mb = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(last).marginBottom) || 0 : 0;
-  return last.getBoundingClientRect().bottom - col.getBoundingClientRect().top + mb;
-}
-
-function stripFootprint(col: HTMLElement): number {
-  const strip = col.querySelector<HTMLElement>(":scope > .followup-strip");
-  if (!strip) return 0;
-  const mt = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(strip).marginTop) || 0 : 0;
-  return strip.getBoundingClientRect().height + mt;
-}
-
 const ConversationBody = memo(function ConversationBody({
   className,
   scrollRef,
@@ -689,96 +675,38 @@ const ConversationBody = memo(function ConversationBody({
   think: ReturnType<typeof useLeave>;
   stick: { atBottom: boolean; toBottom: () => void; pinnedRef: React.RefObject<boolean> };
 }) {
-  const suggestions = think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
-  const visibleSuggestions = hasMoreAfter ? undefined : suggestions;
-  const hasSuggestions = Boolean(visibleSuggestions?.length);
+  const suggestions = hasMoreAfter || think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
   const needAssistants = Boolean(g?.parentId || topic || suggestions?.length);
   const assistants = useAppSelect((s) => (needAssistants ? s.assistants : EMPTY_ASSISTANTS));
   const ready = useAppSelect((s) => hasConfiguredChatModel(s.settings?.settings?.models));
   const failed = Boolean(!loaded && error);
-  const colRef = useRef<HTMLDivElement | null>(null);
-  // 推荐问消失时，短时间内用之前的列高兜底，等新消息或思考提示撑满后再松开，
-  // 避免列变矮把贴底的已有气泡整体往下拽一截。
-  const stripHoldRef = useRef({
-    resetKey: "",
-    shown: false,
-    colHeight: 0,
-    stripHeight: 0,
-    floor: 0,
-    width: 0,
-  });
-
+  const colRef = useRef<HTMLDivElement>(null);
+  // 推荐问消失时暂用之前列高兜底，自然高度够了或换会话再清，避免贴底气泡往下跳。
+  const floorRef = useRef({ key: "", height: 0, width: 0 });
   useLayoutEffect(() => {
-    const col = colRef.current;
-    const sc = scrollRef.current;
-    const hold = stripHoldRef.current;
-    const clearFloor = () => {
-      if (hold.floor > 0 && col) col.style.minHeight = "";
-      hold.floor = 0;
-    };
-    if (!col || !sc || hold.resetKey !== resetKey || hasMoreAfter) {
-      clearFloor();
-      hold.resetKey = resetKey;
-      hold.shown = hasSuggestions;
-      hold.colHeight = 0;
-      hold.stripHeight = 0;
-      hold.width = col?.clientWidth ?? 0;
-      if (col && sc && hasSuggestions && !hasMoreAfter) {
-        hold.colHeight = col.getBoundingClientRect().height;
-        hold.stripHeight = stripFootprint(col);
-      }
+    const col = colRef.current, sc = scrollRef.current, floor = floorRef.current;
+    if (!col || !sc) return;
+    if (floor.key !== resetKey || hasMoreAfter) {
+      col.style.minHeight = "";
+      floor.key = resetKey;
+      floor.height = 0;
+    }
+    if (suggestions?.length) {
+      col.style.minHeight = "";
+      floor.height = col.getBoundingClientRect().height;
+      floor.width = col.clientWidth;
       return;
     }
-
-    if (hasSuggestions) {
-      clearFloor();
-      hold.shown = true;
-      hold.colHeight = col.getBoundingClientRect().height;
-      hold.stripHeight = stripFootprint(col);
-      hold.width = col.clientWidth;
-      return;
-    }
-
-    if (hold.shown && hold.colHeight > 0 && hold.stripHeight > 0) {
-      col.style.minHeight = `${hold.colHeight}px`;
-      const prevTop = expectRef.current;
-      const gap = Math.max(0, sc.scrollHeight - prevTop - sc.clientHeight);
-      if ((stick.pinnedRef.current || gap < hold.stripHeight + 2) && naturalColHeight(col) < hold.colHeight - 0.5) {
-        hold.floor = hold.colHeight;
-        hold.width = col.clientWidth;
-        if (sc.scrollTop < prevTop) {
-          sc.scrollTop = prevTop;
-          expectRef.current = sc.scrollTop;
-        }
-      } else {
-        col.style.minHeight = "";
-        hold.floor = 0;
-      }
-    } else if (hold.floor > 0) {
-      if (col.clientWidth !== hold.width || naturalColHeight(col) >= hold.floor - 0.5) {
-        clearFloor();
-      }
-    }
-    hold.shown = false;
-  }, [resetKey, hasMoreAfter, hasSuggestions, items.length, think.mounted, busy, scrollRef, expectRef, stick.pinnedRef]);
-
-  useEffect(() => {
-    const col = colRef.current;
-    if (!col || typeof ResizeObserver !== "function") return;
-    const ro = new ResizeObserver(() => {
-      const hold = stripHoldRef.current;
-      if (hold.shown) {
-        hold.colHeight = col.getBoundingClientRect().height;
-        hold.stripHeight = stripFootprint(col);
-        hold.width = col.clientWidth;
-      } else if (hold.floor > 0 && (col.clientWidth !== hold.width || naturalColHeight(col) >= hold.floor - 0.5)) {
-        col.style.minHeight = "";
-        hold.floor = 0;
-      }
-    });
-    ro.observe(col);
-    return () => ro.disconnect();
-  }, []);
+    if (floor.height <= 0) return;
+    const holding = col.style.minHeight !== "";
+    const prevTop = holding ? sc.scrollTop : expectRef.current;
+    const keep = col.clientWidth === floor.width && (holding || stick.pinnedRef.current || sc.scrollHeight <= sc.clientHeight + 1);
+    col.style.minHeight = "";
+    if (keep && col.getBoundingClientRect().height < floor.height - 0.5) {
+      col.style.minHeight = `${floor.height}px`;
+      if (sc.scrollTop < prevTop) { sc.scrollTop = prevTop; expectRef.current = sc.scrollTop; }
+    } else floor.height = 0;
+  }, [resetKey, hasMoreAfter, suggestions, items.length, think.mounted, busy, scrollRef, expectRef, stick.pinnedRef]);
 
   return <>
     <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty || failed ? " mid" : ""}`}
@@ -830,7 +758,7 @@ const ConversationBody = memo(function ConversationBody({
       {!isNewTopic && hasMoreAfter ? <NewerStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {!isNewTopic && !empty && !g && !topic && a && !ready ? <div className="hello setup-stay"><SetupModelCard /></div> : null}
       {think.mounted && !hasMoreAfter && g ? <GroupThinking g={g} /> : think.mounted && !hasMoreAfter && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
-      <FollowUpStrip items={visibleSuggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
+      <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
         const hasText = typeof getState === "function" ? composerDraft(getState()).text.length > 0 : false;
         setText(text);
         if (!hasText) void send();

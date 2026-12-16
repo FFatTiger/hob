@@ -723,7 +723,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     pi.on("before_agent_start", async (_event, ctx) => {
       if (!pruneController || !sessionManager || !ctx.model) return;
       const projection = sessionManager.buildSessionProjection();
-      const decision = pruneController.evaluate({
+      const decision = pruneController.decide({
         projectedEntries: projection.entries,
         branchEntries: sessionManager.getBranch(),
         model: ctx.model,
@@ -750,7 +750,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     pi.on("turn_end", async (event, ctx) => {
       if (!pruneController || !sessionManager || !ctx.model) return;
       if (event.outcome !== "completed") return;
-      const decision = pruneController.evaluate({
+      const decision = pruneController.decide({
         projectedEntries: event.context.contextEntries,
         branchEntries: sessionManager.getBranch(),
         model: ctx.model,

@@ -459,7 +459,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     // Small session (< 20K tokens) -> skip below_trigger.
     const smallMgr = buildHeavySession(2, 4_000, now - 10_000);
     controller.observeAssistantMessage(makeAssistantText("ok", now - 5_000));
-    const smallDecision = controller.evaluate({
+    const smallDecision = controller.decide({
       projectedEntries: buildSessionProjection(smallMgr.getBranch()).entries,
       branchEntries: smallMgr.getBranch(),
       model,
@@ -470,7 +470,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     // Heavy session (~32K tokens) with warm cache (elapsed 10s < 300s) -> commits!
     const mgr = buildHeavySession(8, 16_000, now - 10_000);
     controller.observeAssistantMessage(makeAssistantText("ok", now - 10_000));
-    const first = controller.evaluate({
+    const first = controller.decide({
       projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
       branchEntries: mgr.getBranch(),
       model,
@@ -500,7 +500,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
       controller.observeAssistantMessage(aMsg);
     }
 
-    const second = controller.evaluate({
+    const second = controller.decide({
       projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
       branchEntries: mgr.getBranch(),
       model,
@@ -519,7 +519,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
       mgr.appendMessage(aMsg);
       controller.observeAssistantMessage(aMsg);
     }
-    const third = controller.evaluate({
+    const third = controller.decide({
       projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
       branchEntries: mgr.getBranch(),
       model,
@@ -548,7 +548,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     mgr.appendMessage(lastA);
     controller.observeAssistantMessage(lastA);
 
-    const decision = controller.evaluate({
+    const decision = controller.decide({
       projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
       branchEntries: mgr.getBranch(),
       model,
@@ -580,7 +580,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
 
     // Elapsed ~60s < 300s -> warm -> skipped!
     expect(controller.isPromptCacheCold(model)).toBe(false);
-    const warmAttempt = controller.evaluate({
+    const warmAttempt = controller.decide({
       projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
       branchEntries: mgr.getBranch(),
       model,
@@ -591,7 +591,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     // Advance 6 minutes (> 300s short cache TTL) -> cold!
     now += 360_000;
     expect(controller.isPromptCacheCold(model)).toBe(true);
-    const coldAttempt = controller.evaluate({
+    const coldAttempt = controller.decide({
       projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
       branchEntries: mgr.getBranch(),
       model,
@@ -634,7 +634,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     });
     expect(controller.snapshot().rearmTokens).toBe(90_000);
 
-    const emergency = controller.evaluate({
+    const emergency = controller.decide({
       projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
       branchEntries: mgr.getBranch(),
       model,

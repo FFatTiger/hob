@@ -806,7 +806,7 @@ export class ContextPruneController {
    * 评估当前投影是否应该提交一次无 LLM 瘦身。
    * 仅负责决策与计算方案；真正落盘后需调用 `recordCommitted(decision)` 推进水位。
    */
-  evaluate(params: {
+  decide(params: {
     projectedEntries: readonly ProjectedSessionEntry[];
     branchEntries: readonly SessionEntry[];
     model: Model<any>;

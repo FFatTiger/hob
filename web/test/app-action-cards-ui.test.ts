@@ -29,45 +29,59 @@ async function visit(url: string, width = 1440, height = 900) {
 }
 
 describe("市场应用安装确认卡与安全配置卡交互", () => {
-  it("安装确认卡：必填校验、填密钥提交后定格掩码零明文、取消态与 TOCTOU 过期态", async () => {
+  it("安装确认卡：必填校验、展开详情、填密钥提交后收成一行零明文、取消态与 TOCTOU 过期态", async () => {
     await visit("/?mock=1&lang=zh-CN&scene=app-market-env-cards", 1440, 900);
 
     const openInstallCard = page.locator(".app-action-card", { hasText: "Webhook 转发器" });
     await openInstallCard.waitFor({ state: "visible" });
-    expect(await openInstallCard.textContent()).toContain("第三方来源 · 社区插件源");
+    expect(await openInstallCard.textContent()).toContain("第三方");
+    expect(await openInstallCard.textContent()).toContain("以 Hob 的权限运行");
+    // 准备命令、启动命令默认收在「会运行什么」折叠区里
+    expect(await openInstallCard.textContent()).not.toContain("npm ci --omit=dev");
+    await openInstallCard.locator(".disclosure-row", { hasText: "会运行什么" }).click();
     expect(await openInstallCard.textContent()).toContain("npm ci --omit=dev");
     expect(await openInstallCard.textContent()).toContain("node server.mjs");
+    expect(await openInstallCard.textContent()).toContain("API_TOKEN");
 
     // 预填值 CHECK_INTERVAL 为 30
-    const intervalInput = openInstallCard.locator(".app-env-field", { hasText: "CHECK_INTERVAL" }).locator("input");
+    const intervalInput = openInstallCard.locator("[data-env-key='CHECK_INTERVAL'] input");
     expect(await intervalInput.inputValue()).toBe("30");
 
-    // 不填必填敏感项 API_TOKEN 直接点「确认安装」→ 就地标红，保持待处理态
-    await openInstallCard.locator(".aac-actions .hob-btn-primary").click();
-    const tokenField = openInstallCard.locator(".app-env-field", { hasText: "API_TOKEN" });
-    await tokenField.locator(".app-env-field-err", { hasText: "此项为必填" }).waitFor({ state: "visible" });
+    // 敏感项输入框带占位提示「加密保存在本机」
+    const tokenField = openInstallCard.locator("[data-env-key='API_TOKEN']");
+    expect(await tokenField.locator("input").getAttribute("placeholder")).toBe("加密保存在本机");
 
-    // 填入敏感令牌并点击「确认安装」→ 定格掩码，DOM 中绝无明文
+    // 不填必填敏感项 API_TOKEN 直接点「安装」→ 就地标红，保持待处理态
+    await openInstallCard.locator(".hc-actions .hob-btn-primary").click();
+    await tokenField.locator(".hc-error", { hasText: "此项为必填" }).waitFor({ state: "visible" });
+
+    // 填入敏感令牌并点击「安装」→ 整张卡收成一行，DOM 中绝无明文
     const SECRET = "ui-install-secret-998877";
     await tokenField.locator("input").fill(SECRET);
-    await openInstallCard.locator(".aac-actions .hob-btn-primary").click();
+    await openInstallCard.locator(".hc-actions .hob-btn-primary").click();
 
-    await openInstallCard.locator(".aac-result", { hasText: "已安装并运行" }).waitFor({ state: "visible" });
-    expect(await openInstallCard.textContent()).toContain("••••••");
-    expect(await openInstallCard.textContent()).toContain("30");
-    expect(await openInstallCard.locator(".aac-actions").count()).toBe(0);
+    await openInstallCard.locator(".aac-compact", { hasText: "已安装 Webhook 转发器 v1.3.0" }).waitFor({ state: "visible" });
+    expect(await openInstallCard.locator(".aac-link", { hasText: "打开" }).count()).toBe(1);
+    expect(await openInstallCard.locator(".hc-actions").count()).toBe(0);
     expect(await page.evaluate(() => document.body.innerHTML)).not.toContain(SECRET);
 
-    // 验证取消态与 TOCTOU 过期态
+    // 验证取消态与 TOCTOU 过期态（均收成一行）
     const cancelledCard = page.locator(".app-action-card", { hasText: "订阅聚合" });
     expect(await cancelledCard.getAttribute("class")).toContain("hc-disabled");
-    expect(await cancelledCard.textContent()).toContain("已取消安装");
-    expect(await cancelledCard.locator(".aac-actions").count()).toBe(0);
+    expect(await cancelledCard.textContent()).toContain("已取消安装 订阅聚合 v0.9.2");
+    expect(await cancelledCard.locator(".hc-actions").count()).toBe(0);
 
     const expiredCard = page.locator(".app-action-card", { hasText: "值班排班表" });
     expect(await expiredCard.getAttribute("class")).toContain("hc-disabled");
     expect(await expiredCard.textContent()).toContain("发卡后市场应用清单或文件已变动");
-    expect(await expiredCard.locator(".aac-actions").count()).toBe(0);
+    expect(await expiredCard.locator(".hc-actions").count()).toBe(0);
+
+    // 官方源安装卡不显示第三方提醒
+    await visit("/?mock=1&lang=zh-CN&scene=app-market-env-cards&card=install-official", 1440, 900);
+    const officialCard = page.locator(".app-action-card", { hasText: "站点巡检" });
+    await officialCard.waitFor({ state: "visible" });
+    expect(await officialCard.textContent()).toContain("官方");
+    expect(await officialCard.textContent()).not.toContain("以 Hob 的权限运行");
   });
 
   it("应用环境变量安全配置卡：留空保留、清空/取消清空、开关与主按钮文案联动、零明文定格", async () => {

@@ -3409,6 +3409,40 @@ cp now.txt "$seen"`,
       ...patch,
     });
 
+    const cInstallOfficial = mkInstallCard("c-demo-install-official", {
+      appId: "uptime-watch",
+      appName: "站点巡检",
+      description: "周期探测接口可用性与证书到期日，异常时立刻转交助手排查。",
+      version: "1.2.0",
+      license: "Apache-2.0",
+      sourceId: "official",
+      sourceName: "Hob 官方",
+      sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+      official: true,
+      assistantId: "hob",
+      assistantName: "Hob",
+      web: true,
+      autostart: true,
+      run: "node server.mjs",
+      reason: "官方源里的站点巡检可以直接盯住接口健康状态和 TLS 证书有效期。",
+      fields: [
+        {
+          key: "TARGET_URLS",
+          field: { type: "string", title: "巡检地址", description: "多个地址用逗号分隔", required: true },
+        },
+        {
+          key: "API_TOKEN",
+          field: { type: "string", title: "探测令牌", description: "访问内部健康检查接口的凭据", required: true, sensitive: true },
+        },
+        {
+          key: "CHECK_INTERVAL",
+          field: { type: "number", title: "巡检间隔（秒）", default: 60, min: 10, max: 3600 },
+        },
+      ],
+      prefill: { TARGET_URLS: "https://api.example.test/health" },
+      defaultStart: true,
+    });
+
     const cInstallOpen = mkInstallCard("c-demo-install-open", {
       appId: "webhook-relay",
       appName: "Webhook 转发器",
@@ -3596,6 +3630,45 @@ cp now.txt "$seen"`,
       ],
     });
 
+    const cEnvSavedOk = mkEnvCard(
+      "c-demo-env-saved-ok",
+      {
+        appId: "uptime-watch",
+        appName: "站点巡检",
+        assistantId: "hob",
+        assistantName: "Hob",
+        reason: "轮换探测令牌并更新通知回调密钥。",
+        wasRunning: true,
+        defaultStartAfterSave: false,
+        fields: [],
+        outcome: "saved",
+        restarted: true,
+        resultSummary: "配置已保存并重启",
+        frozenFields: [
+          { kind: "declared", key: "API_TOKEN", title: "探测令牌", sensitive: true, state: "kept" },
+          { kind: "custom", key: "SLACK_WEBHOOK", title: "通知回调密钥", sensitive: true, state: "saved" },
+          { kind: "custom", key: "OLD_SECRET", title: "旧回调密钥", sensitive: true, state: "cleared" },
+        ],
+      },
+      { status: "done" },
+    );
+
+    const cEnvCancelled = mkEnvCard(
+      "c-demo-env-cancelled",
+      {
+        appId: "alert-relay",
+        appName: "告警中继",
+        assistantId: "hob",
+        assistantName: "Hob",
+        reason: "补充告警中继的推送密钥。",
+        wasRunning: false,
+        defaultStartAfterSave: true,
+        fields: [],
+        outcome: "cancelled",
+      },
+      { status: "done" },
+    );
+
     const cEnvSaved = mkEnvCard(
       "c-demo-env-saved",
       {
@@ -3638,28 +3711,62 @@ cp now.txt "$seen"`,
     );
 
     const allDemoCards: CardRecord[] = [
+      cInstallOfficial,
       cInstallOpen,
       cInstallDone,
       cInstallCancel,
       cInstallExpired,
       cEnvRunning,
       cEnvStopped,
+      cEnvSavedOk,
+      cEnvCancelled,
       cEnvSaved,
       cEnvExpired,
     ];
     for (const c of allDemoCards) cards[c.id] = c;
 
-    if (filter === "install-open") {
+    if (filter === "install-official") {
+      items.hob = [
+        { kind: "user", id: "ame-u0", at: minsAgo(9), text: "帮我装个能盯接口和证书有效期的应用。" },
+        { kind: "card", id: "ame-c0", at: minsAgo(8), cardId: cInstallOfficial.id },
+      ];
+    } else if (filter === "install-third-party" || filter === "install-open") {
       items.hob = [
         { kind: "user", id: "ame-u1", at: minsAgo(8), text: "帮我在市场里找个能转发 Webhook 的应用装上，轮询间隔先设 30 秒。" },
-        asst("ame-a1", minsAgo(7), "市场里的社区插件源有一个「Webhook 转发器」（v1.3.0）。需要填写鉴权令牌，我先帮你把轮询间隔预填好了，核对没问题点「确认安装」就行。"),
+        asst("ame-a1", minsAgo(7), "市场里的社区插件源有一个「Webhook 转发器」（v1.3.0）。需要填写鉴权令牌，我先帮你把轮询间隔预填好了，核对没问题点安装就行。"),
         { kind: "card", id: "ame-c1", at: minsAgo(7), cardId: cInstallOpen.id },
+      ];
+    } else if (filter === "install-done") {
+      items.hob = [
+        { kind: "card", id: "ame-c2", at: minsAgo(6), cardId: cInstallDone.id },
+      ];
+    } else if (filter === "install-cancelled") {
+      items.hob = [
+        { kind: "card", id: "ame-c3", at: minsAgo(5), cardId: cInstallCancel.id },
+        { kind: "card", id: "ame-c4", at: minsAgo(4), cardId: cInstallExpired.id },
       ];
     } else if (filter === "install-states") {
       items.hob = [
         { kind: "card", id: "ame-c2", at: minsAgo(6), cardId: cInstallDone.id },
         { kind: "card", id: "ame-c3", at: minsAgo(5), cardId: cInstallCancel.id },
         { kind: "card", id: "ame-c4", at: minsAgo(4), cardId: cInstallExpired.id },
+      ];
+    } else if (filter === "env-running") {
+      items.hob = [
+        { kind: "user", id: "ame-u2", at: minsAgo(5), text: "帮我给站点巡检加个通知回调密钥。" },
+        { kind: "card", id: "ame-c5", at: minsAgo(4), cardId: cEnvRunning.id },
+      ];
+    } else if (filter === "env-missing") {
+      items.hob = [
+        { kind: "user", id: "ame-u3", at: minsAgo(5), text: "告警中继启动不了，帮我看看缺什么配置。" },
+        { kind: "card", id: "ame-c6", at: minsAgo(4), cardId: cEnvStopped.id },
+      ];
+    } else if (filter === "env-submitted") {
+      items.hob = [
+        { kind: "card", id: "ame-c7ok", at: minsAgo(4), cardId: cEnvSavedOk.id },
+        { kind: "card", id: "ame-c7", at: minsAgo(3), cardId: cEnvSaved.id },
+        { kind: "card", id: "ame-c7c", at: minsAgo(2), cardId: cEnvCancelled.id },
+        { kind: "card", id: "ame-c8", at: minsAgo(1), cardId: cEnvExpired.id },
       ];
     } else if (filter === "env-open") {
       items.hob = [

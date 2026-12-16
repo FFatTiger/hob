@@ -176,7 +176,7 @@ describe("系统事件那一轮可以只回 NO_REPLY", () => {
     try {
       const base = hob.runtime.store.assistant("hob")!;
       hob.runtime.store.saveAssistant({ ...base, id: "ops", name: "服务器", duty: "机器", primary: false, pinned: false, sprite: "page" });
-      const group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
+      const group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
       hob.faux.setResponses([
         fauxAssistantMessage([fauxText("我先看一下它在做什么，这一步要一会儿。"), fauxToolCall("set_rule", { text: "重启前先问我" })], { stopReason: "toolUse" }),
         text("磁盘还剩一半，够用。"),
@@ -204,7 +204,7 @@ describe("系统事件那一轮可以只回 NO_REPLY", () => {
   it("群：事件那一轮中途出错，已经写好的那段照常出，再写失败原因", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob"] });
+      const group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob"] });
       vi.spyOn(hob.runtime.router, "deliverMember").mockImplementation(async (gid, assistantId) => {
         hob.runtime.groups.settle(gid, assistantId, "任务做完了：三台机器的磁盘都还有一半以上。");
         throw new Error("连接断了");
@@ -223,7 +223,7 @@ describe("系统事件那一轮可以只回 NO_REPLY", () => {
     try {
       const base = hob.runtime.store.assistant("hob")!;
       hob.runtime.store.saveAssistant({ ...base, id: "ops", name: "服务器", duty: "机器", primary: false, pinned: false, sprite: "page" });
-      const group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
+      const group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
       hob.faux.setResponses([
         fauxAssistantMessage([fauxText("先看一眼。"), fauxToolCall("set_rule", { text: "重启前先问我" })], { stopReason: "toolUse" }),
         text("NO_REPLY @服务器"),
@@ -246,7 +246,7 @@ describe("系统事件那一轮可以只回 NO_REPLY", () => {
   it("群：事件那一轮不以 NO_REPLY 收尾，照常写进时间线", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob"] });
+      const group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob"] });
       hob.faux.setResponses([
         fauxAssistantMessage([fauxText("我看一下它在做什么。"), fauxToolCall("set_rule", { text: "重启前先问我" })], { stopReason: "toolUse" }),
         text("看过了，任务还在按原计划跑，我不动它。"),
@@ -299,7 +299,7 @@ describe("收到用户消息却回了 NO_REPLY：系统替助手挂 👀", () =>
   it("群：收到用户消息的那一轮回 NO_REPLY，那条消息挂上它的 👀；纯事件那一轮不挂", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob"] });
+      const group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob"] });
       hob.faux.setResponses([text("NO_REPLY"), text("NO_REPLY")]);
       const sent = hob.runtime.groups.send(group.id, { text: "备份盘换好了" });
       await waitFor(() => hob.faux.state.callCount === 1 && hob.runtime.groups.summary(group.id).busy.length === 0);

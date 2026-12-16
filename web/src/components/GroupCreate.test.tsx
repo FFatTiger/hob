@@ -29,7 +29,7 @@ state.assistants = list;
 
 const groups: Group[] = [
   { id: "g-1", name: "Hob 开发", purpose: "仓库的需求、开发、测试和发布", ownerId: "po", members: ["po", "dev"], createdAt: "2026-11-08T01:00:00.000Z" },
-  { id: "g-2", name: "家里机器", purpose: "家里 NAS", ownerId: "hob", members: ["hob"], createdAt: "2026-11-09T01:00:00.000Z" },
+  { id: "g-2", name: "运维", purpose: "存储", ownerId: "hob", members: ["hob"], createdAt: "2026-11-09T01:00:00.000Z" },
 ];
 
 const dialog = () => {

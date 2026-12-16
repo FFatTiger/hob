@@ -42,7 +42,7 @@ describe("调用模型失败要说出来", () => {
     const hob = makeHob({}, options);
     try {
       addAssistant(hob, "ops", "运维");
-      const group: Group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
+      const group: Group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
       const topic = hob.runtime.groups.createTopic(group.id, "清理磁盘", "user");
       hob.faux.setResponses([failed(), failed(), failed()]);
       await hob.runtime.groups.send(topic.id, { text: "@运维 查一下磁盘" });

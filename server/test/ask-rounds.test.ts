@@ -235,7 +235,7 @@ describe("一张卡问几个问题", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       addAssistant(hob, "ops", "服务器");
-      const group: Group = hob.runtime.groups.create({ name: "家里机器", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
+      const group: Group = hob.runtime.groups.create({ name: "运维", purpose: "机器上的事", ownerId: "hob", members: ["hob", "ops"] });
       await run(hob, { title: "下载目录怎么清", questions }, group.id);
 
       const groupItems = hob.runtime.groups.items(group.id).items;

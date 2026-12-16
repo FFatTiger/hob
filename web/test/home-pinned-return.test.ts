@@ -124,7 +124,7 @@ describe("返回首页时置顶助手稳定不晃动", () => {
     const result = await runReturnCheck(
       "/?mock=1",
       async (p) => {
-        await p.locator(".home-row", { hasText: "家里机器" }).first().click();
+        await p.locator(".home-row", { hasText: "运维" }).first().click();
         await p.waitForSelector('.gside-head button[title="返回首页"]');
         await p.waitForTimeout(300);
         await p.fill(".comp .ta", "测试消息");

@@ -196,7 +196,7 @@ describe("左栏二级页", () => {
 
   it("群头部和聊天标题只写人数", () => {
     expect(membersLine(group("g-topics", { members: ["po", "dev", "qa"] }))).toBe("3 位成员");
-    setState([group("g-home", { name: "家里机器", members: ["hob", "house"] })], "g-home");
+    setState([group("g-home", { name: "运维", members: ["hob", "house"] })], "g-home");
     const html = render(<GroupSidebar />);
     expect(html).toContain("2 位成员");
   });
@@ -314,7 +314,7 @@ describe("新建话题弹窗的工作目录", () => {
   });
 
   it("所属群未绑定工作目录时，展示可选工作目录输入框", () => {
-    const unbound = group("g-unbound", { name: "家里机器" });
+    const unbound = group("g-unbound", { name: "运维" });
     const html = renderDialog(unbound);
     expect(html).toContain("工作目录（可选）");
     expect(html).toContain("如 /workspace/app，创建后不可修改");

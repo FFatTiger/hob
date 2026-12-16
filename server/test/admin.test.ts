@@ -608,8 +608,8 @@ describe("update_assistant", () => {
   it("普通助手的 update_assistant 只能改自己", async () => {
     const { hob } = setup();
     try {
-      expect(said(await run(hob, "ops", "update_assistant", { name: "设备管家", duty: "设备维护", dutyLong: "维护家里设备。" }))).toBe("已修改自己的资料：名字、职责、详细职责。");
-      expect(hob.runtime.store.assistant("ops")).toMatchObject({ name: "设备管家", duty: "设备维护", dutyLong: "维护家里设备。" });
+      expect(said(await run(hob, "ops", "update_assistant", { name: "设备管家", duty: "设备维护", dutyLong: "维护办公设备。" }))).toBe("已修改自己的资料：名字、职责、详细职责。");
+      expect(hob.runtime.store.assistant("ops")).toMatchObject({ name: "设备管家", duty: "设备维护", dutyLong: "维护办公设备。" });
       expect(hob.runtime.store.assistant("write")?.name).toBe("写作");
       expect(hob.runtime.router.items("ops").items.flatMap((item) => (item.kind === "note" ? [item.text] : []))).toContain("修改了自己的资料：名字、职责、详细职责");
     } finally { hob.close(); }
@@ -620,13 +620,13 @@ describe("create_group", () => {
   it("建好群，返回名字和 id；校验报错原话照旧", async () => {
     const { hob } = setup();
     try {
-      const result = await run(hob, "hob", "create_group", { name: "家里设备", purpose: "NAS 和设备", members: ["ops"], ownerId: "ops", workflow: "software" });
-      const created = hob.runtime.store.groups().find((group) => group.name === "家里设备")!;
-      expect(said(result)).toBe(`已创建群「家里设备」（${created.id}）。`);
+      const result = await run(hob, "hob", "create_group", { name: "设备运维", purpose: "NAS 和设备", members: ["ops"], ownerId: "ops", workflow: "software" });
+      const created = hob.runtime.store.groups().find((group) => group.name === "设备运维")!;
+      expect(said(result)).toBe(`已创建群「设备运维」（${created.id}）。`);
       expect(created).toMatchObject({ ownerId: "ops", members: ["ops"] });
       expect((JSON.parse(readFileSync(join(hob.home, "groups", created.id, "group.json"), "utf8")) as Record<string, unknown>).workflow).toBeUndefined();
-      expect(hobNotes(hob)).toContain("已创建群「家里设备」");
-      expect(hob.runtime.router.items("hob").items).toContainEqual(expect.objectContaining({ kind: "note", text: "已创建群「家里设备」", targetGroupId: created.id }));
+      expect(hobNotes(hob)).toContain("已创建群「设备运维」");
+      expect(hob.runtime.router.items("hob").items).toContainEqual(expect.objectContaining({ kind: "note", text: "已创建群「设备运维」", targetGroupId: created.id }));
       expect(said(await run(hob, "hob", "create_group", { name: "空群", purpose: "没人", members: [], ownerId: "ops" }))).toBe("群里至少要有一个助手");
       expect(said(await run(hob, "hob", "create_group", { name: "错群主", purpose: "不在里面", members: ["ops"], ownerId: "write" }))).toBe("群主必须是成员之一");
     } finally { hob.close(); }
@@ -697,7 +697,7 @@ describe("manage_topic", () => {
   it("open：不是群主也能开，不转消息；在本群会话说开这个群的话题时让用 open_topic", async () => {
     const { hob, group } = setup();
     try {
-      const other = hob.runtime.groups.create({ name: "家里设备", purpose: "设备", ownerId: "ops", members: ["ops"] });
+      const other = hob.runtime.groups.create({ name: "设备运维", purpose: "设备", ownerId: "ops", members: ["ops"] });
       const result = await run(hob, "hob", "manage_topic", { action: "open", groupId: other.id, title: "NAS 备份" });
       const topic = hob.runtime.store.groups().find((item) => item.name === "NAS 备份")!;
       expect(said(result)).toBe(`已创建话题「NAS 备份」（${topic.id}）。`);
@@ -705,8 +705,8 @@ describe("manage_topic", () => {
       // 没有把用户的话转进去
       expect(hob.runtime.groups.timeline(other.id).filter((item) => item.kind === "user")).toHaveLength(0);
       expect(notesOf(hob, other.id)).toContain("Hob创建了话题「NAS 备份」");
-      expect(hobNotes(hob)).toContain("已在家里设备创建了话题「NAS 备份」");
-      expect(hob.runtime.router.items("hob").items).toContainEqual(expect.objectContaining({ kind: "note", text: "已在家里设备创建了话题「NAS 备份」", targetGroupId: other.id }));
+      expect(hobNotes(hob)).toContain("已在设备运维创建了话题「NAS 备份」");
+      expect(hob.runtime.router.items("hob").items).toContainEqual(expect.objectContaining({ kind: "note", text: "已在设备运维创建了话题「NAS 备份」", targetGroupId: other.id }));
       expect(hob.runtime.store.groupItems(other.id)).toContainEqual(expect.objectContaining({ kind: "note", text: "Hob创建了话题「NAS 备份」", targetGroupId: other.id }));
       // Hob 是这个群的群主，又在这个群的会话里
       expect(said(await run(hob, "hob", "manage_topic", { action: "open", groupId: group.id, title: "新话题" }, group.id))).toBe("在这个群创建话题用 open_topic，它会把你的交接说明放进话题。");

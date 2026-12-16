@@ -23,7 +23,7 @@ function setup(ownerId = "ops"): { hob: TestHob; group: Group } {
   addAssistant(hob, "ops", "服务器", "机器");
   addAssistant(hob, "write", "写作", "周报");
   const group = hob.runtime.groups.create({
-    name: "家里机器",
+    name: "运维",
     purpose: "机器上的事",
     ownerId,
     members: ["hob", "ops", "write"],
@@ -275,7 +275,7 @@ describe("message_group", () => {
       addAssistant(hob, "ops", "服务器", "机器");
       addAssistant(hob, "write", "写作", "周报");
       const group = hob.runtime.groups.create({
-        name: "家里机器",
+        name: "运维",
         purpose: "机器上的事",
         ownerId: "ops",
         members: ["hob", "ops", "write"],
@@ -368,7 +368,7 @@ describe("message_group", () => {
       const result = await toolOf(hob, "message_group").execute("c", { groupId: group.id, title: "相册备份出错", note: "备份目录在 /vol/photo" });
       expect(isError(result)).toBe(false);
       const topic = hob.runtime.groups.topicsOf(group.id)[0]!;
-      expect(textOf(result)).toBe(`已交给群「家里机器」：创建了话题「相册备份出错」（${topic.id}），群主「服务器」接手。有了结论会回到这里。`);
+      expect(textOf(result)).toBe(`已交给群「运维」：创建了话题「相册备份出错」（${topic.id}），群主「服务器」接手。有了结论会回到这里。`);
       expect(result).toMatchObject({ terminate: true });
 
       // 话题（群记录）上记着是主助手交来的
@@ -419,7 +419,7 @@ describe("message_group", () => {
       const missing = await toolOf(hob, "message_group").execute("c", { groupId: "g-none", title: "做事" });
       expect(isError(missing)).toBe(true);
       expect(textOf(missing)).toContain("没有这个群：g-none。现有的群：");
-      expect(textOf(missing)).toContain(`家里机器（${group.id}）`);
+      expect(textOf(missing)).toContain(`运维（${group.id}）`);
 
       const asTopic = await toolOf(hob, "message_group").execute("c", { groupId: topic.id, title: "做事" });
       expect(isError(asTopic)).toBe(true);
@@ -427,7 +427,7 @@ describe("message_group", () => {
 
       const here = await toolOf(hob, "message_group", group.id).execute("c", { groupId: group.id, title: "做事" });
       expect(isError(here)).toBe(true);
-      expect(textOf(here)).toBe("你就在群「家里机器」里，不用交给它。");
+      expect(textOf(here)).toBe("你就在群「运维」里，不用交给它。");
 
       const empty = await toolOf(hob, "message_group").execute("c", { groupId: group.id, title: "  " });
       expect(isError(empty)).toBe(true);
@@ -507,7 +507,7 @@ describe("话题的结论回到主助手", () => {
       expect(isError(await close.execute("c", { note: "整理成 6 行，合计 1224.50" }))).toBe(false);
       const lines = await waitEvents(hob, (all) => all.length > 0);
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain("交给群「家里机器」的话题「整理票据」关了。结论：整理成 6 行，合计 1224.50");
+      expect(lines[0]).toContain("交给群「运维」的话题「整理票据」关了。结论：整理成 6 行，合计 1224.50");
       // 送到的标记在主助手那一轮跑完才记（handoverResult 等这一轮），事件进会话时还没有
       await waitFor(() => Boolean(hob.runtime.store.group(topic.id)?.handover?.deliveredAt));
       expect(hob.runtime.store.group(topic.id)?.handover).toMatchObject({ result: expect.any(String), deliveredAt: expect.any(String) });
@@ -534,7 +534,7 @@ describe("话题的结论回到主助手", () => {
 
       hob.runtime.groups.closeByUser(topic.id, "");
       const lines = await waitEvents(hob, (all) => all.length > 0);
-      expect(lines[0]).toContain("交给群「家里机器」的话题「整理票据」被用户关了，没有写结论。");
+      expect(lines[0]).toContain("交给群「运维」的话题「整理票据」被用户关了，没有写结论。");
       await hob.runtime.router.waitIdle("hob");
     } finally {
       hob.close();
@@ -551,7 +551,7 @@ describe("话题的结论回到主助手", () => {
       await waitFor(() => inputBody(hob, topic.id, "ops").includes("[hob-event]"));
       hob.runtime.groups.closeByUser(topic.id, "我自己弄好了");
       const lines = await waitEvents(hob, (all) => all.length > 0);
-      expect(lines[0]).toContain("交给群「家里机器」的话题「整理票据」关了。结论：我自己弄好了");
+      expect(lines[0]).toContain("交给群「运维」的话题「整理票据」关了。结论：我自己弄好了");
       await hob.runtime.router.waitIdle("hob");
     } finally {
       hob.close();
@@ -580,14 +580,14 @@ describe("话题的结论回到主助手", () => {
       hob.runtime.groups.recoverHandovers();
       await waitFor(() => Boolean(hob.runtime.store.group(topic.id)?.handover?.deliveredAt));
       await hob.runtime.router.waitIdle("hob");
-      expect((await events(hob)).filter((line) => line.includes("交给群「家里机器」"))).toHaveLength(1);
+      expect((await events(hob)).filter((line) => line.includes("交给群「运维」"))).toHaveLength(1);
 
       // 已送过的再补一次也不重复（会话条目就是去重依据）
       const current = hob.runtime.store.group(topic.id)!;
       hob.runtime.store.saveGroup({ ...current, handover: { ...current.handover!, deliveredAt: undefined } });
       hob.runtime.groups.recoverHandovers();
       await new Promise((resolve) => setTimeout(resolve, 100));
-      expect((await events(hob)).filter((line) => line.includes("交给群「家里机器」"))).toHaveLength(1);
+      expect((await events(hob)).filter((line) => line.includes("交给群「运维」"))).toHaveLength(1);
     } finally {
       hob.close();
     }
@@ -649,8 +649,8 @@ describe("主助手的提示词", () => {
     const { hob } = setup();
     try {
       const prompt = buildSystemPrompt(hob.runtime.store, "hob", settings);
-      const group = hob.runtime.store.groups().find((item) => item.name === "家里机器")!;
-      expect(prompt).toContain(`- 家里机器（${group.id}）：职责：机器上的事；群主 服务器；成员 Hob、服务器、写作`);
+      const group = hob.runtime.store.groups().find((item) => item.name === "运维")!;
+      expect(prompt).toContain(`- 运维（${group.id}）：职责：机器上的事；群主 服务器；成员 Hob、服务器、写作`);
       expect(prompt).toContain("一件事要几个助手接力，又有管这类事的群，用 message_group 交给那个群：群里会创建一个话题，群主接手，按群里的分工安排成员，有了结论会回到你这里，这期间同一件事你这边不再另行分派。群里记着分工和本群的技能，成员在同一个话题里交接，彼此可以查看做到哪儿；一个个转给成员，这些都用不上。");
     } finally {
       hob.close();

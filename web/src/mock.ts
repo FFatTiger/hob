@@ -233,7 +233,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 469：手机长按长消息（浮起滚动与全屏阅读页）
   | "long-message"
   // 468：每轮执行过程入口效果图（进行中正常、进行中无新动作、跑完对比，浅色/深色）
-  | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark" | "turn-think";
+  | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark" | "turn-think"
+  // 473：SIU 0.4.3 混合图标名条目卡（已知、新增、别名、未知圆点占位）
+  | "card-icons";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -457,6 +459,7 @@ export const SCENE_UI: Record<
   "turn-done": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "turn-done-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "turn-think": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-icons": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
 /** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
@@ -1131,7 +1134,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       seriesId: "animals-pixel",
       face: faceOf("house"),
       assistantId: "house",
-      assistantName: "家里 NAS",
+      assistantName: "存储",
       status: "running",
       step: "check",
       role: roleOf(faceOf("house"), "灰雀", "A small gray songbird wearing tiny headphones, pixel animal avatar"),
@@ -1483,7 +1486,7 @@ function buildDb(scene: SceneId): Db {
     },
     {
       id: "house",
-      name: L("家里 NAS", "Photos"),
+      name: L("存储", "Storage"),
       duty: L("相册和备份", "Photos and backups"),
       // 手上的小照片是自己做的头像（相册和备份），还没写标志物
       sprite: "f-photo1:orange",
@@ -2917,15 +2920,15 @@ cp now.txt "$seen"`,
   };
 
   const homeItems: GroupItem[] = [
-    { kind: "note", id: "gh-1", at: at(2, 15, 0), icon: "split", text: "已创建群「家里机器」：家里 NAS、服务器", speaker: "user" },
+    { kind: "note", id: "gh-1", at: at(2, 15, 0), icon: "split", text: "已创建群「运维」：存储、服务器", speaker: "user" },
     { kind: "user", id: "gh-2", at: at(0, 9, 12), text: "昨晚相册好像没备份上，看看怎么回事", speaker: "user" },
-    { kind: "assistant", id: "gh-3", at: at(0, 9, 12), text: "@家里 NAS 先看下昨晚的备份日志，找到出错的地方。", speaker: "hob" },
+    { kind: "assistant", id: "gh-3", at: at(0, 9, 12), text: "@存储 先看下昨晚的备份日志，找到出错的地方。", speaker: "hob" },
     { kind: "job", id: "gh-4", at: at(0, 9, 13), jobId: "t-g-log", speaker: "house" },
     { kind: "assistant", id: "gh-5", at: at(0, 9, 14), text: "备份在 02:14 中断：服务器上的 /backup 只剩 1.2 GB，这次要传 4.6 GB。\n@服务器 能腾点空间出来吗？", speaker: "house" },
     { kind: "user", id: "gh-6", at: at(0, 9, 15), text: "顺便看下下载目录，好像也快满了", speaker: "user" },
     { kind: "job", id: "gh-7", at: at(0, 9, 15), jobId: "t-g-clean", speaker: "server" },
     { kind: "question", id: "gh-8", at: at(0, 9, 15), approvalId: "ap-g-snap", speaker: "server" },
-    { kind: "assistant", id: "gh-9", at: at(0, 9, 16), text: "删好了，/backup 现在空出 87 GB。@家里 NAS 可以重新备份了。", quote: { itemId: "gh-5", text: "能腾点空间出来吗？" }, speaker: "server" },
+    { kind: "assistant", id: "gh-9", at: at(0, 9, 16), text: "删好了，/backup 现在空出 87 GB。@存储 可以重新备份了。", quote: { itemId: "gh-5", text: "能腾点空间出来吗？" }, speaker: "server" },
     { kind: "assistant", id: "gh-10", at: at(0, 9, 18), text: "@服务器 这件也交给你：看看下载目录里有什么能清，清之前列给我们看。", quote: { itemId: "gh-6", text: "顺便看下下载目录，好像也快满了" }, speaker: "hob" },
     { kind: "job", id: "gh-11", at: at(0, 9, 19), jobId: "t-g-backup", speaker: "house" },
     { kind: "assistant", id: "gh-12", at: at(0, 9, 19), text: "补上了：新增 312 张，共 4.6 GB。", speaker: "house" },
@@ -3036,8 +3039,8 @@ cp now.txt "$seen"`,
   const groups: GroupSummary[] = [
     {
       id: "g-home",
-      name: L("家里机器", "Home servers"),
-      purpose: L("家里 NAS 和服务器上的存储、备份和服务", "Storage, backups and services on the home machines"),
+      name: L("运维", "Ops"),
+      purpose: L("NAS 和服务器上的存储、备份和服务", "Storage, backups and services on the NAS and servers"),
       ownerId: "hob",
       members: ["hob", "house", "server"],
       createdAt: at(2, 15, 0),
@@ -3706,7 +3709,7 @@ cp now.txt "$seen"`,
       list: "看看 notes-app 里还开着的合并请求",
       draft: "给王经理回一下，周四下午可以开评审会，顺便把上周的纪要附上",
       table: "example.com 现在有哪些解析记录？",
-      validate: "帮我在家里的 NAS 上新建一个给爸妈用的账号",
+      validate: "帮我在 NAS 上新建一个给新同事用的账号",
     };
     const assistantTexts: Record<string, string> = {
       plugin: "好，密码在下面的卡片里填，会直接存进 Bitwarden，我看不到。",
@@ -4333,6 +4336,44 @@ cp now.txt "$seen"`,
           "```",
           "",
           L("如果后面要加续借或逾期提醒，我可以顺着「扫码借出」这一步再补一条分支。", "If you want to add renewals or overdue reminders later, I can branch them off the checkout step."),
+        ].join("\n"),
+      ),
+    ];
+  }
+
+  if (scene === "card-icons") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.activity = undefined;
+      hob.last = { text: L("周末市集布展清单整理好了，8 项物料和现场布置都列在卡里。", "Here is the weekend craft market setup checklist with all 8 items."), at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "icons-u1", at: minsAgo(3), text: L("把周末市集的布展物料和现场准备项整理成一张清单卡片。", "Put together a checklist card for our weekend craft market booth setup.") },
+      asst(
+        "icons-a1",
+        minsAgo(1),
+        [
+          L("按摊位 B-12 的进度整理了一张清点卡，涵盖基础图标、新增图标、别名和未收录图标：", "Here is the booth B-12 setup checklist covering known icons, new icons, aliases, and fallback dots:"),
+          "",
+          '<card title="周末市集布展清单" subtitle="摊位 B-12 · 混合图标名验收" badge="筹备中" tone="info">',
+          "<stats>",
+          '<stat label="物料清点" value="64 件" icon="tag" />',
+          '<stat label="备选点位" value="3 处" icon="compass-pin" />',
+          "</stats>",
+          '<item icon="check" title="摊位供电与照明" sub="已有图标 check · 物业已接通电源" badge="就绪" tone="success" />',
+          '<item icon="spark" title="主视觉招牌灯箱" sub="新增图标 spark · Hob 图标集覆盖" badge="就绪" tone="success" />',
+          '<item icon="search" title="现场导览检索牌" sub="新增图标 search · Hob 图标集覆盖" badge="已核对" tone="info" />',
+          '<item icon="tag" title="手作价签与分类卡" sub="新增图标 tag · 由 SIU 绘制" value="64 张" />',
+          '<item icon="apps" title="展架分层陈列方案" sub="别名 apps → layers · 三层阶梯陈列" badge="已定稿" tone="info" />',
+          '<item icon="fa-info-circle" title="入场动线与须知" sub="前缀别名 fa-info-circle → info" value="2 页" />',
+          '<item icon="lantern" title="夜场氛围灯串" sub="编造图标名 lantern · 圆点占位" badge="待领用" tone="warning" />',
+          '<item icon="wrench" title="便携折叠桌备件" sub="编造图标名 wrench · 圆点占位" badge="待确认" tone="neutral" />',
+          "</card>",
         ].join("\n"),
       ),
     ];
@@ -5543,7 +5584,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -5836,7 +5877,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "vault-books", name: "二手书市", username: "lin@example.com", uris: ["https://books.example.com"], folder: "论坛账号", hasPassword: true, hasTotp: false },
     { id: "vault-shop", name: "Example 商城", username: "lin@example.com", uris: ["https://shop.example.com"], folder: "购物", hasPassword: true, hasTotp: false },
     { id: "vault-water", name: "水电缴费", username: "13800000000", uris: ["https://pay.example.cn"], folder: "生活", hasPassword: true, hasTotp: false },
-    { id: "vault-router", name: "家里路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "家里", hasPassword: true, hasTotp: false },
+    { id: "vault-router", name: "办公室路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "网络", hasPassword: true, hasTotp: false },
   ];
   const mockVaultTotps = new Map<string, string>(scene === "vault-empty" ? [] : [["vault-forum", "JBSWY3DPEHPK3PXP"]]);
   // 399：一个外部凭据插件（Bitwarden），和自带密码库一样有「代填两步验证码」开关（这里演示打开的样子）；400：两个都声明了能存取通行密钥，有「使用通行密钥」开关

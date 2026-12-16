@@ -155,7 +155,7 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
         </label>
         <label className="gcreate-field">
           <span>{t("职责")}</span>
-          <input value={purpose} placeholder={t("一句话，如「家里 NAS 和服务器上的存储和备份」")} onChange={(event) => setPurpose(event.target.value)} />
+          <input value={purpose} placeholder={t("一句话，如「NAS 和服务器上的存储和备份」")} onChange={(event) => setPurpose(event.target.value)} />
         </label>
         <label className="gcreate-field">
           <span>{t("工作目录（可选）")}</span>

@@ -5,6 +5,9 @@ import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.
 let server: TestViteServer;
 let browser: Browser;
 const TIMEOUT = 90_000;
+// 演示数据里的消息按钟点排，和视觉测试一样固定时区和时间，结果不随跑测试的机器变。
+const FIXED_TIME = new Date("2026-05-15T14:00:00+09:00");
+const TIMEZONE = "Asia/Tokyo";
 
 beforeAll(async () => {
   server = await startTestVite("hob-followup-scroll-vite-");
@@ -24,8 +27,9 @@ async function measureSendDownwardJump(
   taSel: string,
   sendSel: string,
 ) {
-  const context = await browser.newContext({ viewport, locale: "zh-CN" });
+  const context = await browser.newContext({ viewport, locale: "zh-CN", timezoneId: TIMEZONE });
   const page = await context.newPage();
+  await page.clock.setFixedTime(FIXED_TIME);
   try {
     await page.goto(url, { waitUntil: "networkidle" });
     await page.waitForSelector(`${msgSel} .followup-strip .hob-chip`, { timeout: 15_000 });

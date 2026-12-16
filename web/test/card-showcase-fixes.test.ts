@@ -308,15 +308,17 @@ describe("421 卡片展示集的显示问题", () => {
     const { context, page, scroller } = await openScene("card-showcase-deepseek", DESKTOP);
     try {
       const projects = await scrollToCard(page, scroller, "老旧小区微改造项目");
-      // 9. deepseek s18 前两项图标名写错（wrench / leaf）被丢掉，后两项带图标：整组文字左边缘仍对齐
+      // 9. deepseek s18 前两项图标名写错（wrench / leaf）改画圆点占位，后两项带图标：整组文字左边缘仍对齐
       const itemAlignment = await projects.evaluate((card) => {
         const items = [...card.querySelectorAll<HTMLElement>(".hc-item")];
         const withIcon = items.filter((item) => item.querySelector(".hc-item-ic")).length;
+        const fallbackDots = items.filter((item) => item.querySelector(".hc-item-ic svg.hc-icon-fallback")).length;
         const lefts = items.map((item) => Math.round(item.querySelector<HTMLElement>(".hc-item-title")!.getBoundingClientRect().left));
-        return { total: items.length, withIcon, lefts };
+        return { total: items.length, withIcon, fallbackDots, lefts };
       });
       expect(itemAlignment.total).toBe(4);
-      expect(itemAlignment.withIcon).toBe(2);
+      expect(itemAlignment.withIcon).toBe(4);
+      expect(itemAlignment.fallbackDots).toBe(2);
       expect(new Set(itemAlignment.lefts).size, `条目的文字左边缘没对齐：${itemAlignment.lefts.join("、")}`).toBe(1);
 
       // 10. 条目接条形：两块之间比同类的行组之间松一点

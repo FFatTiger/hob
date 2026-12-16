@@ -18,7 +18,7 @@ import type { AppHost, AppRecord } from "./apps.ts";
 import { assistantAppCodeDir, assistantAppDataDir } from "./config.ts";
 import { listSubdirs } from "./fs-scan.ts";
 import type { PluginConfig, PluginConfigValue } from "./plugin-config.ts";
-import type { PluginSources, SourceAppEntry } from "./plugin-sources.ts";
+import type { PluginSource, PluginSources, SourceAppEntry } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { writeSecret } from "./secrets.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
@@ -281,9 +281,58 @@ export function computeAppSnapshotDigest(
   sources: PluginSources,
   entry: Pick<SourceAppEntry, "path" | "source">,
   manifest: AppManifest,
+  source?: PluginSource,
 ): string {
-  const sourceUrl = sources.list().find((s) => s.id === entry.source)?.url ?? "";
+  const sourceUrl = (source ?? sources.list().find((s) => s.id === entry.source))?.url ?? "";
   return appSnapshotDigest(computeAppDirSnapshot(entry, sourceUrl, manifest));
+}
+
+interface SnapshotDigestCacheEntry {
+  key: string;
+  digest?: string;
+  error?: string;
+}
+
+const catalogSnapshotCache = new WeakMap<PluginSources, Map<string, SnapshotDigestCacheEntry>>();
+
+/** 按应用目录与源的刷新时间缓存目录快照摘要，供市场列表与更新检查读取；安装与更新时仍调用 computeAppSnapshotDigest 现算比对。 */
+export function cachedAppSnapshotDigest(
+  sources: PluginSources,
+  entry: Pick<SourceAppEntry, "path" | "source">,
+  manifest: AppManifest,
+  opts?: {
+    source?: PluginSource;
+    compute?: (
+      sources: PluginSources,
+      entry: Pick<SourceAppEntry, "path" | "source">,
+      manifest: AppManifest,
+      source?: PluginSource,
+    ) => string;
+  },
+): string {
+  let byDir = catalogSnapshotCache.get(sources);
+  if (!byDir) {
+    byDir = new Map();
+    catalogSnapshotCache.set(sources, byDir);
+  }
+  const source = opts?.source ?? sources.list().find((s) => s.id === entry.source);
+  const mapKey = `${entry.source}\0${entry.path}`;
+  const cacheKey = sources.sourceRefreshKey(entry.source, source);
+  const hit = byDir.get(mapKey);
+  if (hit && hit.key === cacheKey) {
+    if (hit.error !== undefined) throw new Error(hit.error);
+    return hit.digest!;
+  }
+  const compute = opts?.compute ?? computeAppSnapshotDigest;
+  try {
+    const digest = compute(sources, entry, manifest, source);
+    byDir.set(mapKey, { key: cacheKey, digest });
+    return digest;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    byDir.set(mapKey, { key: cacheKey, error: msg });
+    throw error;
+  }
 }
 
 export class AppSnapshotMismatchError extends Error {
@@ -676,7 +725,7 @@ export function findAppUpdates(apps: AppHost, sources: PluginSources): AppUpdate
     const missingConfig = apps.missingForUpdate(rec, match.manifest.config);
     let snapshot: string | undefined;
     try {
-      snapshot = computeAppSnapshotDigest(sources, match, match.manifest);
+      snapshot = cachedAppSnapshotDigest(sources, match, match.manifest);
     } catch {
       snapshot = undefined;
     }

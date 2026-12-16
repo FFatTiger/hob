@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { installMarketApp, rollbackMarketApp, updateMarketApp } from "../src/app-market.ts";
+import { cachedAppSnapshotDigest, computeAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "../src/app-market.ts";
 import { appTools } from "../src/apps-tools.ts";
 import { assistantAppCodeDir, assistantAppDataDir, assistantAppsPath } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
@@ -539,5 +539,126 @@ createServer((_req, res) => {
     const rbRes = await app.request("/api/apps/http-app/rollback", { method: "POST", headers });
     expect(rbRes.status).toBe(200);
     expect((await rbRes.json()).app.source.version).toBe("1.0.0");
+  });
+
+  it("市场目录快照摘要按源刷新缓存：连续两次取列表只算一次，源刷新后重新算，安装时仍现算比对", async () => {
+    const repo = makeSourceRepo({
+      "cache-app": {
+        manifest: {
+          id: "cache-app",
+          version: "1.0.0",
+          name: "缓存测试",
+          description: "验证目录快照摘要缓存",
+          web: true,
+          autostart: false,
+          license: "MIT",
+        },
+        files: { "index.html": "<h1>v1</h1>" },
+      },
+    });
+    const hob = makeHob({}, { memory: "off" });
+    hobs.push(hob);
+    const sources = hob.runtime.plugins.store.sources;
+    (sources as unknown as { officialUrl: string }).officialUrl = pathToFileURL(repo).href;
+    await sources.refresh("official");
+
+    // 1. 单元级计数：同一刷新周期内连续调用两次只算一次；源刷新后重新计算
+    const entry1 = sources.appCatalog().find((e) => e.id === "cache-app")!;
+    let computeCalls = 0;
+    const countedCompute = (...args: Parameters<typeof computeAppSnapshotDigest>) => {
+      computeCalls += 1;
+      return computeAppSnapshotDigest(...args);
+    };
+    const d1 = cachedAppSnapshotDigest(sources, entry1, entry1.manifest, { compute: countedCompute });
+    const d2 = cachedAppSnapshotDigest(sources, entry1, entry1.manifest, { compute: countedCompute });
+    expect(d2).toBe(d1);
+    expect(computeCalls).toBe(1);
+
+    updateRepoApp(
+      repo,
+      "cache-app",
+      {
+        id: "cache-app",
+        version: "1.0.1",
+        name: "缓存测试",
+        description: "验证目录快照摘要缓存",
+        web: true,
+        autostart: false,
+        license: "MIT",
+      },
+      { "index.html": "<h1>v1.0.1</h1>" },
+    );
+    await sources.refresh("official");
+    const entry2 = sources.appCatalog().find((e) => e.id === "cache-app")!;
+    const d3 = cachedAppSnapshotDigest(sources, entry2, entry2.manifest, { compute: countedCompute });
+    expect(d3).not.toBe(d1);
+    expect(computeCalls).toBe(2);
+
+    // 2. HTTP 列表接口读缓存，不重复扫盘；安装接口仍现算比对防篡改
+    const app = createApp(hob.runtime, { home: hob.home });
+    const login = await app.request("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "test" }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const headers = { cookie, "content-type": "application/json" };
+
+    const catA = await (await app.request("/api/plugins/catalog", { headers: { cookie } })).json();
+    const snapA = catA.apps.find((a: { id: string }) => a.id === "cache-app").snapshot;
+    expect(snapA).toBe(d3);
+
+    // 未刷新源时悄悄改动缓存目录里的文件：列表接口命中缓存仍返回 snapA，证明没重算
+    writeFileSync(join(entry2.path, "index.html"), "<h1>tampered</h1>");
+    const catB = await (await app.request("/api/plugins/catalog", { headers: { cookie } })).json();
+    const snapB = catB.apps.find((a: { id: string }) => a.id === "cache-app").snapshot;
+    expect(snapB).toBe(snapA);
+
+    // 安装时照旧现算比对：发现磁盘内容与 snapA 不一致，拒绝安装（409）
+    const tamperedInstall = await app.request("/api/apps/install", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        appId: "cache-app",
+        source: "official",
+        assistantId: "hob",
+        expectedVersion: "1.0.1",
+        expectedSnapshot: snapA,
+      }),
+    });
+    expect(tamperedInstall.status).toBe(409);
+
+    // 源刷新后，列表接口重新计算新摘要，且与现算一致、可正常安装
+    updateRepoApp(
+      repo,
+      "cache-app",
+      {
+        id: "cache-app",
+        version: "1.0.2",
+        name: "缓存测试",
+        description: "验证目录快照摘要缓存",
+        web: true,
+        autostart: false,
+        license: "MIT",
+      },
+      { "index.html": "<h1>v1.0.2</h1>" },
+    );
+    await sources.refresh("official");
+    const catC = await (await app.request("/api/plugins/catalog", { headers: { cookie } })).json();
+    const snapC = catC.apps.find((a: { id: string }) => a.id === "cache-app").snapshot;
+    expect(snapC).not.toBe(snapA);
+
+    const okInstall = await app.request("/api/apps/install", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        appId: "cache-app",
+        source: "official",
+        assistantId: "hob",
+        expectedVersion: "1.0.2",
+        expectedSnapshot: snapC,
+      }),
+    });
+    expect(okInstall.status).toBe(200);
   });
 });

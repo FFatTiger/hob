@@ -39,7 +39,7 @@ import { answerApproval, answerCard, archiveAssistant, retirePluginCards, create
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
 import { AppMissingConfigError } from "./app-env.ts";
-import { AppSnapshotMismatchError, computeAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
+import { AppSnapshotMismatchError, cachedAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
 import { startAppPublishJob } from "./app-publish.ts";
 import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
@@ -1295,13 +1295,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       await store.sources.open();
       const installed = store.list();
       const installedApps = runtime.apps.list();
+      const sourceList = store.sources.list();
+      const sourceById = new Map(sourceList.map((s) => [s.id, s]));
       const apps = store.sources.appCatalog().map((item) => {
         const { path: _path, ...entry } = item;
         let snapshot: string | undefined;
         let snapshotError: string | undefined;
         if (!item.error) {
           try {
-            snapshot = computeAppSnapshotDigest(store.sources, item, item.manifest);
+            snapshot = cachedAppSnapshotDigest(store.sources, item, item.manifest, { source: sourceById.get(item.source) });
           } catch (error) {
             snapshotError = error instanceof Error ? error.message : String(error);
           }
@@ -1318,7 +1320,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         };
       });
       return c.json({
-        sources: store.sources.list().map(source => ({
+        sources: sourceList.map(source => ({
           ...source,
           git: isGitSourceUrl(source.url),
           official: source.id === OFFICIAL_SOURCE,

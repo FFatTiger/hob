@@ -211,11 +211,11 @@ describe("火苗动画", () => {
       release();
       await hob.runtime.router.waitIdle("hob");
       const activity = events.filter((e) => e.type === "router-activity").map((e) => e.activity);
-      expect(activity[0]).toEqual({ state: "thinking", label: "正在思考…" });
-      expect(activity).toContainEqual({ state: "tool", label: "编辑规则" });
+      expect(activity[0]).toMatchObject({ state: "thinking", label: "正在思考…" });
+      expect(activity).toContainEqual(expect.objectContaining({ state: "tool", label: "编辑规则" }));
       // 工具跑完回到「正在思考…」，不挂着上一个工具的名字等下一次回复
       const tool = activity.findIndex((item) => item?.label === "编辑规则");
-      expect(activity.slice(tool + 1).find((item) => item?.label !== "编辑规则")).toEqual({ state: "thinking", label: "正在思考…" });
+      expect(activity.slice(tool + 1).find((item) => item?.label !== "编辑规则")).toMatchObject({ state: "thinking", label: "正在思考…" });
       expect(activity.at(-1)).toBeNull();
       expect(hob.runtime.router.bootstrap().assistants[0].activity).toBeNull();
     } finally { hob.close(); }

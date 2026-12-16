@@ -27,7 +27,7 @@ export function statusSurface(page: StatusPage, narrow: boolean): "bg" | "side" 
   const top = page.panelStack.at(-1);
   if (top?.kind === "file" && (narrow || top.full)) return "bg";
   if (page.page === "plugins") return "bg";
-  if (narrow) return top?.kind === "job" || top?.kind === "jobs" || page.page === "settings" || page.page === "knowledge" || page.page === "apps" ? "bg" : top || page.sheet ? "panel" : "bg";
+  if (narrow) return top?.kind === "job" || top?.kind === "jobs" || top?.kind === "turn" || page.page === "settings" || page.page === "knowledge" || page.page === "apps" ? "bg" : top || page.sheet ? "panel" : "bg";
   return page.page === "settings" || page.page === "knowledge" || page.page === "apps" || page.page === "feed" ? "bg" : "side";
 }
 

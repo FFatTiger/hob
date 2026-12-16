@@ -65,7 +65,26 @@ export interface WalkInitialState {
   inEvent: boolean;
   routine?: RoutineTag;
   lead: boolean;
+  turnTools?: number;
+  turnStartedAt?: string;
   updatesAfter?: ReadonlyMap<string, ItemUpdatePatch>;
+}
+
+type BoundaryState = {
+  inEvent: boolean;
+  lead: boolean;
+  routine: RoutineTag | undefined;
+  turnTools?: number;
+  turnStartedAt?: string;
+};
+
+function countToolCalls(content: unknown): number {
+  if (!Array.isArray(content)) return 0;
+  let count = 0;
+  for (const block of content) {
+    if (block && typeof block === "object" && (block as { type?: unknown }).type === "toolCall") count += 1;
+  }
+  return count;
 }
 
 /**
@@ -282,6 +301,26 @@ export function walkSessionEntries(
   let assistantIndex = initial?.assistantIndex ?? 0;
   let routine: RoutineTag | undefined = initial?.routine;
   let lead = initial?.lead ?? false;
+  let turnTools = initial?.turnTools ?? 0;
+  let turnStartedAt = initial?.turnStartedAt;
+  let lastTurnAssistantIdx = -1;
+  const finalizeTurn = () => {
+    if (turnTools > 0 && lastTurnAssistantIdx >= 0) {
+      const target = items[lastTurnAssistantIdx];
+      if (target && target.kind === "assistant") {
+        const startMs = turnStartedAt ? Date.parse(turnStartedAt) : NaN;
+        const endMs = Date.parse(target.at);
+        const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : undefined;
+        items[lastTurnAssistantIdx] = {
+          ...target,
+          turn: { tools: turnTools, ...(durationMs !== undefined ? { durationMs } : {}) },
+        };
+      }
+    }
+    turnTools = 0;
+    turnStartedAt = undefined;
+    lastTurnAssistantIdx = -1;
+  };
   const push = (item: Item) => {
     items.push(lead ? { ...item, lead: true } : item);
     lead = false;
@@ -319,17 +358,23 @@ export function walkSessionEntries(
       continue;
     }
     if (isEventEntry(entry)) {
+      finalizeTurn();
+      turnStartedAt = entry.timestamp;
       const details = entry.details as { routine?: RoutineTag; cont?: true } | undefined;
       routine = details?.routine;
       lead = !details?.cont;
       continue;
     }
     if (isUserMessageEntry(entry)) {
+      finalizeTurn();
+      turnStartedAt = entry.timestamp;
       routine = undefined;
       continue;
     }
     if (isAssistantEntry(entry)) {
       assistantIndex += 1;
+      turnTools += countToolCalls(entry.message.content);
+      if (!turnStartedAt) turnStartedAt = entry.timestamp;
       if (silent.has(assistantIndex)) continue;
       if (errorEcho(entry.message)) continue;
       const text = redactWebhookSecrets(stripNoReply(messageText(entry.message.content)));
@@ -341,9 +386,11 @@ export function walkSessionEntries(
         text,
         ...(routine ? { routine } : {}),
       });
+      lastTurnAssistantIdx = items.length - 1;
       routine = undefined;
     }
   }
+  finalizeTurn();
 
   if (initial?.updatesAfter?.size) {
     for (let i = 0; i < items.length; i += 1) {
@@ -364,24 +411,33 @@ function resolveBoundaryState(
   entries: readonly SessionEntry[],
   startIdx: number,
   reachedFileStart: boolean,
-): { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined {
+): BoundaryState | undefined {
   let inEvent: boolean | undefined;
   let lead: boolean | undefined;
   let routineResolved = false;
   let routine: RoutineTag | undefined;
+  let turnTools = 0;
+  let turnStartedAt: string | undefined;
+  let earliestTurnAt: string | undefined;
 
   for (let i = startIdx - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
     if (isEventEntry(entry)) {
       const details = entry.details as { routine?: RoutineTag; cont?: true } | undefined;
-      if (inEvent === undefined) inEvent = true;
+      if (inEvent === undefined) {
+        inEvent = true;
+        turnStartedAt = entry.timestamp;
+      }
       if (lead === undefined) lead = !details?.cont;
       if (!routineResolved) {
         routine = details?.routine;
         routineResolved = true;
       }
     } else if (isUserMessageEntry(entry)) {
-      if (inEvent === undefined) inEvent = false;
+      if (inEvent === undefined) {
+        inEvent = false;
+        turnStartedAt = entry.timestamp;
+      }
       if (!routineResolved) {
         routine = undefined;
         routineResolved = true;
@@ -391,6 +447,10 @@ function resolveBoundaryState(
     } else if (entry.type === "custom" && entry.customType === ITEM_TYPE) {
       if (!isRelayItem(entry) && lead === undefined) lead = false;
     } else if (isAssistantEntry(entry)) {
+      if (inEvent === undefined) {
+        turnTools += countToolCalls(entry.message.content);
+        earliestTurnAt = entry.timestamp;
+      }
       if (isDefinitelyVisibleAssistant(entry)) {
         if (lead === undefined) lead = false;
         if (!routineResolved) {
@@ -400,7 +460,13 @@ function resolveBoundaryState(
       }
     }
     if (inEvent !== undefined && lead !== undefined && routineResolved) {
-      return { inEvent, lead, routine };
+      return {
+        inEvent,
+        lead,
+        routine,
+        ...(turnTools > 0 ? { turnTools } : {}),
+        ...(turnStartedAt ? { turnStartedAt } : earliestTurnAt ? { turnStartedAt: earliestTurnAt } : {}),
+      };
     }
   }
 
@@ -409,6 +475,8 @@ function resolveBoundaryState(
     inEvent: inEvent ?? false,
     lead: lead ?? false,
     routine: routineResolved ? routine : undefined,
+    ...(turnTools > 0 ? { turnTools } : {}),
+    ...(turnStartedAt ? { turnStartedAt } : earliestTurnAt ? { turnStartedAt: earliestTurnAt } : {}),
   };
 }
 
@@ -458,7 +526,7 @@ export function readSessionHeadFromTail(file: string, needAssistantCount = false
   let visibleAssistantSeen = 0;
   let sawLastTextItem = false;
   let chunkAssistantTotal = 0;
-  let resolvedInitial: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedInitial: BoundaryState | undefined;
 
   forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
     const parsed: SessionEntry[] = [];
@@ -580,7 +648,7 @@ export function readSessionTailSliceFromFile(
   let reachedStart = false;
   let visibleCount = 0;
   let pivotInCombined = 0;
-  let resolvedBoundary: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedBoundary: BoundaryState | undefined;
 
   forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
     const parsed: SessionEntry[] = [];
@@ -675,7 +743,7 @@ export function readSessionTailSliceFromEntries(
   let count = 0;
   let pivot = 0;
   let tailAssistants = 0;
-  let resolvedBoundary: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedBoundary: BoundaryState | undefined;
 
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
@@ -802,7 +870,7 @@ export function readSessionWindowFromFile(
   let visibleBeforeTarget = 0;
   let droppedAnyAfter = false;
   let reachedStart = false;
-  let resolvedBoundary: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedBoundary: BoundaryState | undefined;
   let walkPivotInCombined = 0;
 
   forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
@@ -1068,7 +1136,7 @@ export function readSessionWindowFromEntries(
   const neededBefore = limit + 1;
   let seenBefore = 0;
   let pivot = 0;
-  let resolvedBoundary: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedBoundary: BoundaryState | undefined;
   const scanStart = targetMode === "latest" ? entries.length - 1 : targetIdx - 1;
   for (let i = scanStart; i >= 0; i -= 1) {
     const entry = entries[i]!;

@@ -1,4 +1,4 @@
-import { cardRepairPrompt, isAbnormalStopReason, parseReply, repairedCardSource, type ReplySegment } from "simple-intelligent-ui";
+import { isAbnormalStopReason, parseReply, repairReply, type ReplySegment } from "simple-intelligent-ui";
 import { completeWithUsage } from "./background-usage.ts";
 import { conversationPick } from "./models.ts";
 import { CARD_CHEATSHEET_ZH } from "./prompt.ts";
@@ -35,32 +35,28 @@ export async function repairCards(runtime: HobRuntime, assistantId: string, text
   }
   const model = await runtime.pi.model(ref);
   const piRuntime = await runtime.pi.runtime();
-  const cards = parseReply(text).segments.filter((segment): segment is CardSegment => segment.type === "card");
-  // 从后往前换：前面卡片的位置不受后面替换的影响
-  let fixed = text.replace(/\r\n?/g, "\n");
-  let changed = false;
-  for (const index of [...indices].sort((a, b) => b - a)) {
-    const card = cards[index];
-    if (!card?.degraded) continue;
-    try {
-      const response = await completeWithUsage(
-        piRuntime,
-        model,
-        {
-          systemPrompt: REPAIR_SYSTEM_PROMPT,
-          messages: [{ role: "user", content: `你上一条回复的原文：\n\n${text}\n\n${cardRepairPrompt(card, index)}`, timestamp: Date.now() }],
-        },
-        { reasoning: "off", maxTokens: 8000, signal: AbortSignal.timeout(REPAIR_TIMEOUT_MS), disableContinuation: true } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
-        { home: runtime.home, source: "chat", assistantId },
-      );
-      if (response.stopReason === "error" || response.stopReason === "aborted") continue;
-      const markup = repairedCardSource(textOfContent(response.content));
-      if (!markup) continue;
-      fixed = fixed.slice(0, card.range[0]) + markup + fixed.slice(card.range[1]);
-      changed = true;
-    } catch (error) {
-      console.error("重写卡片失败：", error instanceof Error ? error.message : String(error));
-    }
-  }
-  return changed ? fixed : null;
+  const { reply, repaired } = await repairReply(
+    text,
+    async (prompt) => {
+      try {
+        const response = await completeWithUsage(
+          piRuntime,
+          model,
+          {
+            systemPrompt: REPAIR_SYSTEM_PROMPT,
+            messages: [{ role: "user", content: `你上一条回复的原文：\n\n${text}\n\n${prompt}`, timestamp: Date.now() }],
+          },
+          { reasoning: "off", maxTokens: 8000, signal: AbortSignal.timeout(REPAIR_TIMEOUT_MS), disableContinuation: true } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
+          { home: runtime.home, source: "chat", assistantId },
+        );
+        if (response.stopReason === "error" || response.stopReason === "aborted") return null;
+        return textOfContent(response.content);
+      } catch (error) {
+        console.error("重写卡片失败：", error instanceof Error ? error.message : String(error));
+        return null;
+      }
+    },
+    { indices },
+  );
+  return repaired.length ? reply : null;
 }

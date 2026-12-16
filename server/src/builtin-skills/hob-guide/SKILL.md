@@ -3,7 +3,6 @@ name: hob-guide
 description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。
 metadata:
   title: Hob 使用手册
-  # 2026-12-16 核过：459 补入回复内图示卡片（Mermaid）与 IM 渠道原样发代码块说明，摘要对齐不改变使用方式。
   checked: 2026-12-16
   sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts
 ---

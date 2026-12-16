@@ -33,7 +33,7 @@ import type {
 } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { refreshSystemPrompt } from "./pi.ts";
-import { backgroundModelPick, conversationPick, assistantForPlace, defaultWorkRef, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, NO_MODEL_NOTE, NoModelError } from "./models.ts";
+import { backgroundModelPick, conversationPick, assistantForPlace, defaultWorkRef, jobModel, nameOf, noteOf, resolveUpkeepSummaryModelRef, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, NO_MODEL_NOTE, NoModelError } from "./models.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { buildRouterTools } from "./router-tools.ts";
@@ -1443,6 +1443,16 @@ export class RouterManager {
       onBeforeCompact: async (payload) => {
         await this.runtime.memory.onBeforeCompact(this.memoryContext(state), payload);
       },
+      resolveSummaryModel: async (sessionModel) => {
+        const ref = resolveUpkeepSummaryModelRef(this.runtime.settings.settings.models, this.runtime.models);
+        if (!ref) return sessionModel;
+        try {
+          return await this.runtime.pi.model(ref);
+        } catch {
+          return sessionModel;
+        }
+      },
+      getTimezone: () => this.runtime.settings.settings.general.timezone,
       cwd: sessionCwd,
       agentsFiles,
       writeGuard: {

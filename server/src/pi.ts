@@ -150,6 +150,10 @@ export interface OpenSessionOptions {
   isSessionClosed?: () => boolean;
   /** 压缩前回调（通知记忆插件提前保存将被压掉的内容）。 */
   onBeforeCompact?: (payload: CompactionPreHookPayload) => void | Promise<void>;
+  /** 解析本次压缩使用的摘要模型（A21：「整理」upkeep 分类；返回 undefined 则用当前会话模型）。 */
+  resolveSummaryModel?: (sessionModel: Model<any>) => Model<any> | undefined | Promise<Model<any> | undefined>;
+  /** 读取当前用户时区，用于摘要时间锚定日期（A26）。 */
+  getTimezone?: () => string | undefined;
 }
 
 export interface OpenedSession {
@@ -1573,6 +1577,8 @@ export class PiHost {
       },
       ...(options.isSessionClosed ? { isSessionClosed: options.isSessionClosed } : {}),
       ...(options.onBeforeCompact ? { onBeforeCompact: options.onBeforeCompact } : {}),
+      ...(options.resolveSummaryModel ? { resolveSummaryModel: options.resolveSummaryModel } : {}),
+      ...(options.getTimezone ? { getTimezone: options.getTimezone } : {}),
     });
     const resourceLoader = await this.resourceLoader(options, settingsManager, compactionExtension);
     const provider = options.memory ?? "off";

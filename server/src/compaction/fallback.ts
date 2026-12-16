@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { CompactionResult, FileOperations } from "@earendil-works/pi-coding-agent";
-import { redactSensitiveText } from "../text.ts";
+import { redactSensitiveText, type RedactSensitiveOptions } from "../text.ts";
 import { estimateSummaryTokens, type CompactionPreparation } from "./tail.ts";
 import type { CompactionReason } from "./guard.ts";
 
@@ -36,6 +36,10 @@ export interface HobCompactionMeta {
   mode: "model" | "fallback";
   fallbackReason?: CompactionFallbackReason;
   errorMessage?: string;
+  /** 实际产出摘要的模型 ref（provider/id），供用量记账与诊断。 */
+  summaryModel?: string;
+  /** 单独配置的整理模型失败后已退回当前会话模型重试成功。 */
+  fallbackFromUpkeep?: boolean;
 }
 
 export interface CompactOutcomeLike {
@@ -158,29 +162,51 @@ export function classifyCompactOutcome(
 }
 
 /** 给模型产出的 CompactionResult 标记 mode="model"（保留原 details 里的 readFiles/modifiedFiles）。 */
-export function tagModelCompactionResult(result: CompactionResult): CompactionResult {
+export function tagModelCompactionResult(
+  result: CompactionResult,
+  meta?: Pick<HobCompactionMeta, "summaryModel" | "fallbackFromUpkeep">,
+): CompactionResult {
   const baseDetails =
     result.details && typeof result.details === "object"
       ? (result.details as Record<string, unknown>)
+      : {};
+  const existingHob =
+    baseDetails.hobCompaction && typeof baseDetails.hobCompaction === "object"
+      ? (baseDetails.hobCompaction as Partial<HobCompactionMeta>)
       : {};
   return {
     ...result,
     details: {
       ...baseDetails,
-      hobCompaction: { mode: "model" } satisfies HobCompactionMeta,
+      hobCompaction: {
+        ...existingHob,
+        mode: "model",
+        ...(meta?.summaryModel ? { summaryModel: meta.summaryModel } : {}),
+        ...(meta?.fallbackFromUpkeep ? { fallbackFromUpkeep: true } : {}),
+      } satisfies HobCompactionMeta,
     },
   };
 }
 
-function clipOneLine(text: string, maxChars: number, knownSecrets?: Iterable<string>): string {
-  const normalized = redactSensitiveText(text, knownSecrets).replace(/\s+/g, " ").trim();
+function clipOneLine(
+  text: string,
+  maxChars: number,
+  knownSecrets?: Iterable<string>,
+  redactOptions?: RedactSensitiveOptions,
+): string {
+  const normalized = redactSensitiveText(text, knownSecrets, redactOptions).replace(/\s+/g, " ").trim();
   if (!normalized) return "";
   if (normalized.length <= maxChars) return normalized;
   return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
-function clipMultiline(text: string, maxChars: number, knownSecrets?: Iterable<string>): string {
-  const cleaned = redactSensitiveText(text, knownSecrets).trim();
+function clipMultiline(
+  text: string,
+  maxChars: number,
+  knownSecrets?: Iterable<string>,
+  redactOptions?: RedactSensitiveOptions,
+): string {
+  const cleaned = redactSensitiveText(text, knownSecrets, redactOptions).trim();
   if (!cleaned) return "";
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, Math.max(1, maxChars - 1))}…`;
@@ -267,8 +293,11 @@ export interface BuildFallbackOptions {
   knownSecrets?: Iterable<string>;
 }
 
-interface ExtractedFallbackAnchors {
+export interface ExtractedCompactionAnchors {
+  /** 被压掉区域里所有真实用户消息（按时间从旧到新，已脱敏）。 */
   userRequests: string[];
+  /** 被压掉区域里是否存在至少一条真实用户消息。 */
+  hasUserTurn: boolean;
   /** 仅当被压区域最后一条用户消息之后既无助手回复也无工具结果时保留。 */
   pendingUserRequest?: string;
   actions: string[];
@@ -279,8 +308,20 @@ interface ExtractedFallbackAnchors {
   splitTurnContext?: string;
 }
 
-function extractErrorExcerpt(raw: string, maxChars: number, knownSecrets?: Iterable<string>): string {
-  const redacted = redactSensitiveText(raw, knownSecrets).trim();
+export interface ExtractCompactionAnchorsOptions {
+  /** 单条用户消息最大保留字数（默认 480）。 */
+  maxUserChars?: number;
+  /** 是否保留本机文件路径（用于正常模型摘要的确定性段）。 */
+  preserveLocalPaths?: boolean;
+}
+
+function extractErrorExcerpt(
+  raw: string,
+  maxChars: number,
+  knownSecrets?: Iterable<string>,
+  redactOptions?: RedactSensitiveOptions,
+): string {
+  const redacted = redactSensitiveText(raw, knownSecrets, redactOptions).trim();
   if (!redacted) return "";
   const singleLine = redacted.replace(/\s+/g, " ");
   if (singleLine.length <= maxChars) return singleLine;
@@ -301,10 +342,19 @@ function extractErrorExcerpt(raw: string, maxChars: number, knownSecrets?: Itera
   return `…${tail.slice(-(maxChars - 1))}`;
 }
 
-function extractFallbackAnchors(
+/**
+ * 从被压掉的会话片段里确定性提取关键锚点（用户交代、未回复请求、动作、报错、文件列表与上一份摘要）。
+ * 供正常摘要的确定性段（480）和简版兜底摘要（481）共用，不另写两套。
+ */
+export function extractCompactionAnchors(
   preparation: CompactionPreparation,
   knownSecrets?: Iterable<string>,
-): ExtractedFallbackAnchors {
+  options?: ExtractCompactionAnchorsOptions,
+): ExtractedCompactionAnchors {
+  const maxUserChars = options?.maxUserChars ?? 480;
+  const redactOptions: RedactSensitiveOptions | undefined = options?.preserveLocalPaths
+    ? { preserveLocalPaths: true }
+    : undefined;
   const allMessages: AgentMessage[] = [
     ...preparation.messagesToSummarize,
     ...preparation.turnPrefixMessages,
@@ -324,13 +374,14 @@ function extractFallbackAnchors(
   }
 
   const userRequests: string[] = [];
+  let hasUserTurn = false;
   let pendingUserRequest: string | undefined;
   const actions: string[] = [];
   const errors: string[] = [];
   const seenErrors = new Set<string>();
 
   const pushError = (raw: string, prefix?: string) => {
-    const clipped = extractErrorExcerpt(raw, 320, knownSecrets);
+    const clipped = extractErrorExcerpt(raw, 320, knownSecrets, redactOptions);
     if (!clipped) return;
     const line = prefix ? `${prefix}: ${clipped}` : clipped;
     if (seenErrors.has(line)) return;
@@ -340,8 +391,9 @@ function extractFallbackAnchors(
 
   for (const message of allMessages) {
     if (message.role === "user") {
-      const text = clipOneLine(extractMessageText(message), 480, knownSecrets);
+      const text = clipOneLine(extractMessageText(message), maxUserChars, knownSecrets, redactOptions);
       if (text) {
+        hasUserTurn = true;
         userRequests.push(text);
         pendingUserRequest = text;
       }
@@ -374,7 +426,7 @@ function extractFallbackAnchors(
       }
 
       if (!hadToolCall) {
-        const reply = clipOneLine(extractMessageText(message), 200, knownSecrets);
+        const reply = clipOneLine(extractMessageText(message), 200, knownSecrets, redactOptions);
         if (reply) actions.push(`回复：${reply}`);
       }
       continue;
@@ -399,12 +451,16 @@ function extractFallbackAnchors(
   let splitTurnContext: string | undefined;
   if (preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0) {
     const firstTurnUser = preparation.turnPrefixMessages.find((m) => m.role === "user");
-    const text = firstTurnUser ? clipOneLine(extractMessageText(firstTurnUser), 240, knownSecrets) : "";
-    splitTurnContext = text || `本轮拆分前缀共 ${preparation.turnPrefixMessages.length} 条消息，后续部分保留在对话尾部。`;
+    const text = firstTurnUser
+      ? clipOneLine(extractMessageText(firstTurnUser), 240, knownSecrets, redactOptions)
+      : "";
+    splitTurnContext =
+      text || `本轮拆分前缀共 ${preparation.turnPrefixMessages.length} 条消息，后续部分保留在对话尾部。`;
   }
 
   return {
-    userRequests: userRequests.slice(-FALLBACK_MAX_USER_REQUESTS),
+    userRequests,
+    hasUserTurn,
     ...(pendingUserRequest ? { pendingUserRequest } : {}),
     actions: actions.slice(-FALLBACK_MAX_ACTIONS),
     errors: errors.slice(-FALLBACK_MAX_ERRORS),
@@ -416,7 +472,7 @@ function extractFallbackAnchors(
 }
 
 function renderFallbackSummary(
-  anchors: ExtractedFallbackAnchors,
+  anchors: ExtractedCompactionAnchors,
   reason: CompactionFallbackReason,
   errorMessage: string | undefined,
   limits: {
@@ -542,7 +598,7 @@ export function buildFallbackCompactionResult(
   if (!preparation.firstKeptEntryId) return undefined;
 
   const knownSecrets = options.knownSecrets ? [...options.knownSecrets] : undefined;
-  const anchors = extractFallbackAnchors(preparation, knownSecrets);
+  const anchors = extractCompactionAnchors(preparation, knownSecrets);
   const safeError = options.errorMessage ? clipOneLine(options.errorMessage, 240, knownSecrets) : undefined;
 
   const baseMaxChars = Math.max(

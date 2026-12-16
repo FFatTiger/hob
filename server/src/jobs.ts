@@ -63,6 +63,7 @@ import { pauseToolTimeoutForUser } from "./tool-timeout.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
 import { CWD_BOUND_LOCKED, isInside, loadWorkspaceAgentsFile, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
+import { READ_TOOL_OUTPUT_TOOL_NAME } from "./compaction/index.ts";
 
 const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const ACTIVITY_LIMIT = 200;
@@ -853,7 +854,7 @@ export class JobManager {
     };
     const memoryBoot = await this.runtime.memory.onSessionOpen(memoryCtx);
     customTools.push(...(await this.runtime.memory.getCustomTools(memoryCtx)));
-    const existingNames = new Set([...workerTools(abilities), ...customTools.map(tool => tool.name), "tool_search"]);
+    const existingNames = new Set([...workerTools(abilities), READ_TOOL_OUTPUT_TOOL_NAME, ...customTools.map(tool => tool.name), "tool_search"]);
     // 插件要用户确认时：卡进这个任务的会话，任务标成在等；卡了结后接着跑
     const elicitation: Required<Pick<PluginToolOptions, "onElicitation" | "onElicitationDone">> = {
       onElicitation: async (payload) => {
@@ -908,6 +909,7 @@ export class JobManager {
       tools: [
         ...new Set([
           ...workerTools(abilities),
+          READ_TOOL_OUTPUT_TOOL_NAME,
           ...(sediment ? ["write", "edit"] : []),
           ...customTools.map((tool) => tool.name),
           ...(toolSearch ? ["tool_search"] : []),

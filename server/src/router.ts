@@ -91,7 +91,12 @@ import { groupNodeOf, resolveCwd } from "./ownership.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
 import { backgroundSettings } from "../../shared/background.ts";
-import { computeCompactionThreshold, shouldTriggerCompaction, type CompactionGuard } from "./compaction/index.ts";
+import {
+  computeCompactionThreshold,
+  READ_TOOL_OUTPUT_TOOL_NAME,
+  shouldTriggerCompaction,
+  type CompactionGuard,
+} from "./compaction/index.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 const IDLE_COMPACTION_INTERVAL_MS = 10 * 60 * 1000;
@@ -1392,13 +1397,13 @@ export class RouterManager {
       }));
     }
     const memoryTools = await this.runtime.memory.getCustomTools(openMemoryCtx);
-    const existingNames = new Set([...directToolNames, ...customTools.map(tool => tool.name), ...memoryTools.map(tool => tool.name), "tool_search"]);
+    const existingNames = new Set([...directToolNames, ...customTools.map(tool => tool.name), ...memoryTools.map(tool => tool.name), "tool_search", READ_TOOL_OUTPUT_TOOL_NAME]);
     const pluginTools = pluginToolsForAssistant(this.runtime.plugins, assistant.id, existingNames, {
       onCard: async (payload) => { await this.addPluginCard(assistant.id, place, payload); },
       onCardError: (pluginId, message) => this.addPluginCardError(assistant.id, place, message),
       onElicitation: (payload) => this.addPluginCard(assistant.id, place, payload),
     });
-    const availableToolNames = [...new Set([...directToolNames, ...customTools.map((tool) => tool.name), ...memoryTools.map((tool) => tool.name)])];
+    const availableToolNames = [...new Set([...directToolNames, ...customTools.map((tool) => tool.name), ...memoryTools.map((tool) => tool.name), READ_TOOL_OUTPUT_TOOL_NAME])];
     const isGroupOwner = this.isGroupOwner(place.groupId, assistant.id);
     const allowedTools = place.groupId ? availableToolNames.filter((name) => groupTool(name, assistant.primary, isGroupOwner, this.runtime.memory)) : availableToolNames;
     const tools = [

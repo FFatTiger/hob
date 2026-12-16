@@ -1572,7 +1572,7 @@ export class PiHost {
     const extSpec = adapter?.getExtensionSpec?.(this.home);
     const memoryTools = this.memory.allowedToolPatterns(provider);
     const includeReadToolOutput =
-      options.tools.length > 0 &&
+      options.tools.includes(READ_TOOL_OUTPUT_TOOL_NAME) &&
       !(options.customTools ?? []).some((tool) => tool.name === READ_TOOL_OUTPUT_TOOL_NAME);
     const customTools = [
       ...(options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
@@ -1591,7 +1591,7 @@ export class PiHost {
       resourceLoader,
       sessionManager: manager,
       settingsManager,
-      tools: [...options.tools, ...(includeReadToolOutput ? [READ_TOOL_OUTPUT_TOOL_NAME] : []), ...memoryTools],
+      tools: [...options.tools, ...memoryTools],
       customTools: toolFailureText(customTools),
     });
     activeSession = session;

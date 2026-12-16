@@ -2,13 +2,14 @@ import { readFileSync } from "node:fs";
 import { Type } from "typebox";
 import type { ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { extractSpillInfo } from "./prune-summary.ts";
+import { extractSpillInfo, summarizeToolResultOneLine } from "./prune-summary.ts";
 
 export const READ_TOOL_OUTPUT_TOOL_NAME = "read_tool_output";
 
 const DEFAULT_READ_LIMIT = 8_000;
 const MIN_READ_LIMIT = 200;
 const MAX_READ_LIMIT = 24_000;
+const MAX_LIST_CALLS = 20;
 const QUERY_CONTEXT_LINES = 2;
 
 export interface OriginalToolOutput {
@@ -82,19 +83,105 @@ export function findOriginalToolResult(
   return undefined;
 }
 
-function listRecentCallIds(branchEntries: readonly SessionEntry[], maxCount = 5): string[] {
-  const recent: string[] = [];
+interface ListedToolCall {
+  callId: string;
+  toolName: string;
+  summary: string;
+}
+
+function collectBranchToolCallArgs(branchEntries: readonly SessionEntry[]): Map<string, Record<string, unknown>> {
+  const argsByCallId = new Map<string, Record<string, unknown>>();
+  for (const entry of branchEntries) {
+    if (entry.type !== "message" || entry.message.role !== "assistant" || !Array.isArray(entry.message.content)) {
+      continue;
+    }
+    for (const block of entry.message.content) {
+      if (!block || typeof block !== "object" || block.type !== "toolCall") continue;
+      if (typeof block.id !== "string") continue;
+      if (block.arguments && typeof block.arguments === "object" && !Array.isArray(block.arguments)) {
+        argsByCallId.set(block.id, block.arguments as Record<string, unknown>);
+      }
+    }
+  }
+  return argsByCallId;
+}
+
+/**
+ * 列出当前分支上被缩略（context_edit）或已被压缩移出当前上下文（早于最新 compaction 的 firstKeptEntryId）
+ * 的工具调用清单（callId、工具名、一行说明），最近的在前，限条数。
+ */
+export function listPrunedToolCalls(
+  branchEntries: readonly SessionEntry[],
+  options?: { spillDir?: string; maxCount?: number },
+): { items: ListedToolCall[]; total: number } {
+  const maxCount = Math.max(1, options?.maxCount ?? MAX_LIST_CALLS);
+  const editedIds = new Set<string>();
+  let latestCompactionIdx = -1;
+  let latestFirstKeptId: string | undefined;
+
+  for (let i = 0; i < branchEntries.length; i++) {
+    const entry = branchEntries[i]!;
+    if (entry.type === "context_edit") {
+      editedIds.add(entry.targetId);
+    } else if (entry.type === "compaction") {
+      latestCompactionIdx = i;
+      latestFirstKeptId = entry.firstKeptEntryId;
+    }
+  }
+
+  let compactedBeforeIdx = -1;
+  if (latestCompactionIdx >= 0) {
+    const keptIdx = latestFirstKeptId
+      ? branchEntries.findIndex((entry) => entry.id === latestFirstKeptId)
+      : -1;
+    compactedBeforeIdx = keptIdx >= 0 ? keptIdx : latestCompactionIdx;
+  }
+
+  const argsByCallId = collectBranchToolCallArgs(branchEntries);
+  const items: ListedToolCall[] = [];
   const seen = new Set<string>();
-  for (let i = branchEntries.length - 1; i >= 0 && recent.length < maxCount; i--) {
+  let total = 0;
+
+  for (let i = branchEntries.length - 1; i >= 0; i--) {
     const entry = branchEntries[i]!;
     if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
     const msg = entry.message as ToolResultMessage;
-    if (msg.toolCallId && !seen.has(msg.toolCallId)) {
-      seen.add(msg.toolCallId);
-      recent.push(`${msg.toolCallId} (${msg.toolName})`);
+    if (!msg.toolCallId || msg.toolName === READ_TOOL_OUTPUT_TOOL_NAME || seen.has(msg.toolCallId)) {
+      continue;
     }
+    const isPrunedOrCompacted = editedIds.has(entry.id) || (compactedBeforeIdx > 0 && i < compactedBeforeIdx);
+    if (!isPrunedOrCompacted) continue;
+
+    seen.add(msg.toolCallId);
+    total += 1;
+    if (items.length >= maxCount) continue;
+
+    const rawText = msg.content
+      .filter((block): block is TextContent => block.type === "text")
+      .map((block) => block.text)
+      .join("\n");
+    const summary = summarizeToolResultOneLine({
+      callId: msg.toolCallId,
+      toolName: msg.toolName,
+      args: argsByCallId.get(msg.toolCallId),
+      text: rawText,
+      isError: msg.isError,
+      spillDir: options?.spillDir,
+    });
+    items.push({ callId: msg.toolCallId, toolName: msg.toolName, summary });
   }
-  return recent;
+
+  return { items, total };
+}
+
+function formatPrunedToolCallList(listed: { items: ListedToolCall[]; total: number }): string {
+  if (listed.items.length === 0) {
+    return "当前分支上没有被缩略或压缩过的工具调用。";
+  }
+  const capNote = listed.total > listed.items.length ? `，以下列出最近 ${listed.items.length} 条` : "";
+  const header = `当前分支上被缩略或压缩过的工具调用（最近在前，共 ${listed.total} 条${capNote}）：`;
+  const lines = listed.items.map((item) => `- callId="${item.callId}" (${item.toolName})：${item.summary}`);
+  return `${header}\n${lines.join("\n")}`;
 }
 
 function formatQueryMatches(
@@ -201,9 +288,11 @@ export function createReadToolOutputTool(
     name: READ_TOOL_OUTPUT_TOOL_NAME,
     label: "查看工具完整输出",
     description:
-      "按调用 id（callId）取回当前会话里已被缩略或省略的原始工具输出（文本或原图）。当历史里的工具结果被换成一行说明、需要核对具体数字或原文细节时调用；支持 offset/limit 分页和 query 关键词定位。",
+      "按调用 id（callId）取回当前会话里已被缩略、省略或压缩的原始工具输出（文本或原图）。当历史里的工具结果被换成一行说明或经摘要压缩后需要核对原文细节时调用；不传 callId 时列出当前分支上可取回的工具调用清单（含 callId、工具名和一行说明）；支持 offset/limit 分页。",
     parameters: Type.Object({
-      callId: Type.String({ description: "缩略说明里给出的工具调用 id（callId）。" }),
+      callId: Type.Optional(
+        Type.String({ description: "要取回的工具调用 id（callId）。不传时返回当前分支上被缩略或压缩过的调用清单。" }),
+      ),
       offset: Type.Optional(Type.Number({ description: "从第几个字符开始读，默认 0。" })),
       limit: Type.Optional(Type.Number({ description: "本次最多返回多少字，默认 8000，上限 24000。" })),
       query: Type.Optional(Type.String({ description: "可选关键词（空格分隔），只返回命中的行及前后上下文。" })),
@@ -211,24 +300,28 @@ export function createReadToolOutputTool(
     }),
     execute: async (
       _toolCallId,
-      params: { callId: string; offset?: number; limit?: number; query?: string; includeImages?: boolean },
+      params: { callId?: string; offset?: number; limit?: number; query?: string; includeImages?: boolean },
     ) => {
+      const branch = sessionManager.getBranch();
       const callId = typeof params.callId === "string" ? params.callId.trim() : "";
       if (!callId) {
+        const listed = listPrunedToolCalls(branch, { spillDir });
         return {
-          content: [{ type: "text", text: "请提供要取回的工具调用 id（callId）。" }],
-          details: { found: false },
-          isError: true,
+          content: [{ type: "text", text: formatPrunedToolCallList(listed) }],
+          details: { listed: listed.items.length, total: listed.total },
         };
       }
-      const branch = sessionManager.getBranch();
       const original = findOriginalToolResult(branch, callId, spillDir);
       if (!original) {
-        const recent = listRecentCallIds(branch);
-        const hint = recent.length > 0 ? ` 当前会话最近的工具调用：${recent.join("、")}。` : "";
+        const listed = listPrunedToolCalls(branch, { spillDir });
         return {
-          content: [{ type: "text", text: `当前会话里找不到 callId="${callId}" 的原始工具输出。${hint}` }],
-          details: { found: false, callId },
+          content: [
+            {
+              type: "text",
+              text: `当前会话里找不到 callId="${callId}" 的原始工具输出。\n${formatPrunedToolCallList(listed)}`,
+            },
+          ],
+          details: { found: false, callId, listed: listed.items.length, total: listed.total },
           isError: true,
         };
       }

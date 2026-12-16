@@ -415,7 +415,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
         model: "hob-faux/m-64k",
         thinking: "off",
         systemPrompt: () => "你是一个家装报价审核助手。",
-        tools: ["read_quote"],
+        tools: ["read_quote", READ_TOOL_OUTPUT_TOOL_NAME],
         customTools: [
           {
             name: "read_quote",

@@ -768,10 +768,66 @@ describe("read_tool_output: recovering original pruned tool results", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
 
-    // 5. Missing callId reports an honest error with recent available callIds.
+    // 5. Missing callId reports an honest error with pruned/compacted call list (callId, toolName, one-line summary).
     const missing = await tool.execute("t5", { callId: "non-existent" }, undefined, undefined, {} as any);
-    expect((missing.content[0] as { text: string }).text).toContain('找不到 callId="non-existent"');
-    expect((missing.content[0] as { text: string }).text).toContain("c-lab");
+    const missingMsg = (missing.content[0] as { text: string }).text;
+    expect(missing.isError).toBe(true);
+    expect(missingMsg).toContain('找不到 callId="non-existent"');
+    expect(missingMsg).toContain('callId="c-lab"');
+    expect(missingMsg).toContain("read");
+    expect(missingMsg).toContain("lab.txt");
+  });
+
+  it("lists pruned and pre-compaction tool calls (newest first, capped) when callId is omitted or unknown", async () => {
+    const manager = SessionManager.inMemory("/tmp");
+
+    // 25 tool calls before compaction (compaction summary omits their callIds).
+    for (let i = 1; i <= 25; i++) {
+      manager.appendMessage(makeUser(`读取第 ${i} 份记录`));
+      manager.appendMessage(
+        makeAssistantToolCall([{ id: `pre-${i}`, name: "read", arguments: { path: `records/r-${i}.txt` } }]),
+      );
+      manager.appendMessage(makeToolResult(`pre-${i}`, "read", `RECORD_${i}_DETAIL=val-${i}\n${"x".repeat(500)}`));
+      manager.appendMessage(makeAssistantText(`已处理第 ${i} 份`));
+    }
+    const keptUserId = manager.appendMessage(makeUser("继续后续工作"));
+    manager.appendCompaction("前期共处理了 25 份记录（摘要未保留调用 id）。", keptUserId, 50_000);
+
+    // One pruned tool call after compaction, and one unpruned tool call still live in tail.
+    manager.appendMessage(
+      makeAssistantToolCall([{ id: "post-pruned", name: "bash", arguments: { command: "echo post" } }]),
+    );
+    const postPrunedId = manager.appendMessage(makeToolResult("post-pruned", "bash", "post output line\n".repeat(100)));
+    manager.appendContextEdit(postPrunedId, {
+      content: [{ type: "text", text: "[已缩略工具输出 | bash `echo post` | ...]" }],
+    });
+    manager.appendMessage(
+      makeAssistantToolCall([{ id: "live-tail", name: "read", arguments: { path: "live.txt" } }]),
+    );
+    manager.appendMessage(makeToolResult("live-tail", "read", "live tail content"));
+
+    const tool = createReadToolOutputTool(manager);
+
+    // Omitting callId lists pruned + compacted calls, newest first, capped at 20, excluding live unpruned tail.
+    const listed = await tool.execute("list-1", {}, undefined, undefined, {} as any);
+    expect(listed.isError).toBeUndefined();
+    const listText = (listed.content[0] as { text: string }).text;
+    expect(listText).toContain("共 26 条，以下列出最近 20 条");
+    expect(listText).toContain('callId="post-pruned"');
+    expect(listText).toContain("bash `echo post`");
+    expect(listText).toContain('callId="pre-25"');
+    expect(listText).toContain("records/r-25.txt");
+    expect(listText).toContain('callId="pre-7"');
+    // Oldest beyond cap (pre-1..pre-6) and unpruned live tail are omitted from the list.
+    expect(listText).not.toContain('callId="pre-1"');
+    expect(listText).not.toContain('callId="live-tail"');
+    // Newest appears before older.
+    expect(listText.indexOf('callId="post-pruned"')).toBeLessThan(listText.indexOf('callId="pre-25"'));
+    expect(listText.indexOf('callId="pre-25"')).toBeLessThan(listText.indexOf('callId="pre-7"'));
+
+    // Model can then recover a pre-compaction call using the discovered callId.
+    const recovered = await tool.execute("get-1", { callId: "pre-25" }, undefined, undefined, {} as any);
+    expect((recovered.content[0] as { text: string }).text).toContain("RECORD_25_DETAIL=val-25");
   });
 
   it("refuses forged spill trailers, .. traversal, paths outside spillDir, other callIds, and symlinks", async () => {

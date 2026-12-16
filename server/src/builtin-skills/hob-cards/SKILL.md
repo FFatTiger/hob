@@ -11,6 +11,7 @@ metadata:
   # 438 核过：助手卡按字段存值和提交，计算结果由字段快照推导。正文与 simple-intelligent-ui 0.2.2 一致。
   # 442 核过：actions.ts 仅在归档助手时解绑渠道线路，不影响卡片写法或交互语义。
   # 2026-12-16 核过：cards.ts / actions.ts 新增应用安装确认卡（appInstall）与环境变量安全卡（appEnv）分派，不影响回复正文内联卡片写法。
+  # 462 核过：actions.ts 仅改动新建助手随机 id 与按名字判重，不影响卡片写法或交互语义。
   checked: 2026-12-16
   sources: server/src/cards.ts server/src/actions.ts
 ---

@@ -434,3 +434,11 @@ export function overflowCompactionFailureText(raw: string | undefined): string {
     error: briefModelError(raw),
   });
 }
+
+/** 模型因输出长度上限被截断、回复内容为空或极短时的用户提示。 */
+export function truncatedReplyText(modelName?: string): string {
+  const name = modelName?.trim();
+  return name
+    ? t("未能回复：{model} 的输出被截断，回复内容为空或过短。可重新发送，或更换上下文更大的模型。", { model: name })
+    : t("未能回复：模型输出被截断，回复内容为空或过短。可重新发送，或更换上下文更大的模型。");
+}

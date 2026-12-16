@@ -62,6 +62,7 @@ import {
   overflowCompactionFailureText,
   sanitizeErrorSummary,
   sanitizeModelErrorMessage,
+  truncatedReplyText,
 } from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { createStreamRedactor, redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
@@ -316,6 +317,8 @@ interface RouterState {
   turnErrorModel?: string;
   /** 这一轮触发上下文溢出自动整理，但整理也失败了：收尾时给出明确处理建议而不是提示重发 */
   overflowCompactionError?: string;
+  /** 这一轮最后一条模型回复因输出长度上限被截断、内容为空或极短：收尾时给出提示 */
+  turnTruncated?: boolean;
   /** 这一轮最后一条可见回复，用于完成通知正文 */
   turnLastText?: string;
   /** 这一轮最后一段以 NO_REPLY 收尾：助手决定不出声，没有新内容给用户看，不推「做完了」 */
@@ -818,6 +821,12 @@ function buildResumePrompt(inspection: InterruptedInspection): string {
 
 function messageText(content: unknown): string {
   return textOfContent(content).trim();
+}
+
+/** 输出被长度上限截断且正文为空或极短（如 max_tokens 被压成 1 时的空回复）。 */
+function isTinyLengthReply(message: { stopReason?: string; content: unknown; usage?: { output?: number } }): boolean {
+  if (message.stopReason !== "length") return false;
+  return messageText(message.content).length <= 2 || (message.usage?.output ?? 0) <= 1;
 }
 
 /**
@@ -1683,15 +1692,17 @@ export class RouterManager {
         void this.note(state, "info", t("{assistant} 无响应，已停止，可重新发送", { assistant: assistant?.name ?? state.assistantId }));
       }
       const failed = message.stopReason === "error" || (message.stopReason === "aborted" && !!message.errorMessage);
+      const truncated = isTinyLengthReply(message);
       const errorProviderId = state.session?.model?.provider ?? message.provider;
       const knownSecrets = errorProviderId ? this.runtime.providers.collectKnownSecrets(errorProviderId) : undefined;
+      state.turnTruncated = truncated;
       state.turnError = failed
         ? sanitizeModelErrorMessage(message.errorMessage ?? "模型服务出错", {
             providerId: errorProviderId,
             knownSecrets,
           })
         : undefined;
-      if (failed) {
+      if (failed || truncated) {
         const sessionModel = state.session?.model;
         const ref = sessionModel ? `${sessionModel.provider}/${sessionModel.id}` : message.provider && message.model ? `${message.provider}/${message.model}` : undefined;
         state.turnErrorModel = (ref ? this.runtime.models.find(ref)?.name : undefined) ?? sessionModel?.name ?? (message.model || undefined);
@@ -1703,8 +1714,10 @@ export class RouterManager {
     // 答成了的这一轮，手上没活的待办在这里收起（出错的那一轮留到下一轮）
     if (event.type === "agent_settled") {
       state.lastTurnEndedAt = Date.now();
-      const failed = Boolean(state.turnError);
+      const failed = Boolean(state.turnError || state.turnTruncated || (state.overflowCompactionError && !state.turnLastText));
       if (state.turnError) state.turnFailure = state.turnError;
+      else if (state.turnTruncated) state.turnFailure = t("模型输出被截断，回复内容为空或过短。");
+      else if (state.overflowCompactionError && !state.turnLastText) state.turnFailure = t("对话已达到模型上下文上限，自动整理对话也未能完成。");
       void this.reportTurnFailure(state).catch((error) => console.error("写失败说明失败：", error));
       if (!failed) releaseIdleTodos(this.runtime, assistantId, state.place);
     }
@@ -1724,6 +1737,7 @@ export class RouterManager {
         state.turnLastText = undefined;
         state.turnFailure = undefined;
         state.overflowCompactionError = undefined;
+        state.turnTruncated = undefined;
         state.turnReacted = undefined;
         state.turnSilent = undefined;
         state.turnDispatched = false;
@@ -2105,6 +2119,7 @@ export class RouterManager {
     state.turnError = undefined;
     state.turnErrorModel = undefined;
     state.overflowCompactionError = undefined;
+    state.turnTruncated = undefined;
     if (state.running === 1 && !state.session?.isStreaming) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
     this.progress(state);
   }
@@ -3274,11 +3289,22 @@ export class RouterManager {
     const error = state.turnError;
     const modelName = state.turnErrorModel;
     const overflowError = state.overflowCompactionError;
+    const truncated = state.turnTruncated;
+    const hadReply = Boolean(state.turnLastText);
     state.turnError = undefined;
     state.turnErrorModel = undefined;
     state.overflowCompactionError = undefined;
-    if (!error || state.stalled) return;
-    const text = overflowError ? overflowCompactionFailureText(overflowError) : modelCallFailureText(error, modelName, true);
+    state.turnTruncated = undefined;
+    if (state.stalled) return;
+    // 已经给出完整可见回复时，溢出的自动整理失败不再当成「未能回复」提示；
+    // 没回出来（出错、被截断成空回复，或没有可见回复）时明确告知原因和恢复办法。
+    const showOverflow = Boolean(overflowError && (error || truncated || !hadReply));
+    if (!error && !truncated && !showOverflow) return;
+    const text = showOverflow && overflowError
+      ? overflowCompactionFailureText(overflowError)
+      : truncated && !error
+        ? truncatedReplyText(modelName)
+        : modelCallFailureText(error, modelName, true);
     await this.note(state, "info", text);
     // 单聊里这一行是卡片，不进模型上下文：另记一句，下一轮它知道上一轮没有回出去。群里那行本来就在时间线上
     if (!state.place.groupId) await this.remember(state.assistantId, text, state.place).catch(() => undefined);

@@ -114,10 +114,10 @@ describe("回复正文里的卡片：服务端", () => {
       expect(reply.cards).toHaveLength(1);
       const record = hob.runtime.store.card(reply.cards[0]!)!;
       expect(record.card.header?.title).toBe("巡检摘要");
-      // 宽松规则生效：不认识的属性忽略、生造图标忽略、右侧两样只留一样、语气归一
+      // 宽松规则生效：不认识的属性忽略、生造图标保留供圆点占位、右侧两样只留一样、语气归一
       expect(record.card.body.elements[0]).toMatchObject({ tag: "stat", tone: "good" });
       expect(record.card.body.elements[1]).toMatchObject({ tag: "item", badge: { text: "在线" } });
-      expect((record.card.body.elements[1] as { icon?: string; value?: string }).icon).toBeUndefined();
+      expect((record.card.body.elements[1] as { icon?: string; value?: string }).icon).toBe("siren");
       // 问题记进会话：只有一次模型调用（没有另开一轮），会话里有一条 hob.context 说明
       expect(hob.faux.state.callCount).toBe(1);
       const context = (await import("node:fs")).readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))

@@ -45,7 +45,9 @@ vi.mock("../store.ts", () => {
     apps: [],
     stars: [],
     feed: [],
+    feedLoaded: false,
     feedError: null,
+    feedFocusId: null,
     livePages: {},
     items: state.items,
     itemGen: {},
@@ -84,8 +86,14 @@ vi.mock("../store.ts", () => {
   send: vi.fn(),
   openRoutine: vi.fn(),
   openJob: vi.fn(),
+  openJobs: vi.fn(),
+  openAssistantMain: vi.fn(),
+  openAssistantTopic: vi.fn(),
   openApps: vi.fn(),
   openApp: vi.fn(),
+  openFeed: vi.fn(),
+  clearFeedFocus: vi.fn(),
+  ensureHomeFeed: vi.fn(),
   openFeedWatch: vi.fn(),
   closeFeedWatch: vi.fn(),
   goHome: vi.fn(),
@@ -151,6 +159,8 @@ describe("首次使用引导卡片", () => {
     expect(emptyDesktop).not.toContain("home-ask");
     expect(emptyDesktop).not.toContain("home-sug");
     expect(emptyDesktop).not.toContain("hs-tiles");
+    expect(emptyDesktop).not.toContain("hs-starters");
+    expect(emptyDesktop).not.toContain("hs-resume-list");
 
     const emptyPhone = renderToStaticMarkup(<PhoneHome />);
     expect(emptyPhone).toContain("home-setup");
@@ -159,6 +169,8 @@ describe("首次使用引导卡片", () => {
     expect(emptyPhone).not.toContain("ph-say");
     expect(emptyPhone).not.toContain("ph-sug");
     expect(emptyPhone).not.toContain("hs-tiles");
+    expect(emptyPhone).not.toContain("hs-starters");
+    expect(emptyPhone).not.toContain("hs-resume-list");
     expect(emptyPhone).not.toContain("现在没有要你处理的事");
 
     state.models = {
@@ -170,14 +182,19 @@ describe("首次使用引导卡片", () => {
     const readyDesktop = renderToStaticMarkup(<Home />);
     expect(readyDesktop).not.toContain("home-setup");
     expect(readyDesktop).toContain("home-ask");
-    expect(readyDesktop).toContain("home-sug");
-    expect(readyDesktop).toContain("hs-tiles");
+    expect(readyDesktop).toContain("home-welcome");
+    expect(readyDesktop).not.toContain("home-sug");
+    expect(readyDesktop).not.toContain("hs-tiles");
+    expect(readyDesktop).not.toContain("今天暂无待办事项");
 
     const readyPhone = renderToStaticMarkup(<PhoneHome />);
     expect(readyPhone).not.toContain("home-setup");
     expect(readyPhone).toContain("ph-say");
-    expect(readyPhone).toContain("ph-sug");
-    expect(readyPhone).toContain("hs-tiles");
+    expect(readyPhone).toContain("hs-starters");
+    expect(readyPhone).toContain("可以这样开始");
+    expect(readyPhone).not.toContain("ph-sug");
+    expect(readyPhone).not.toContain("hs-tiles");
+    expect(readyPhone).not.toContain("今天暂无待办事项");
     expect(readyPhone).not.toContain("现在没有要你处理的事");
   });
 

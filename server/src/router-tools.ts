@@ -44,6 +44,7 @@ import { appTools } from "./apps-tools.ts";
 import { pushApproval } from "./push.ts";
 import { searchTools } from "./search.ts";
 import { searchPluginsTool } from "./search-plugins.ts";
+import { searchMarketAppsTool } from "./search-market-apps.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { assistantSkillsDir, groupSkillsDir, listSkills } from "./assistant-skills.ts";
 import { bundledPlaywrightSkillDir, generalSkillsDir, hobBuiltinSkillFile, notEditable, skillDirOf, visibleSkills } from "./skills.ts";
@@ -55,6 +56,7 @@ import { askOptions, cleanRecommended, unnumber } from "./worker-tools.ts";
 import { handOffTodos, readTodos, sessionTodosPath, updateTodosTool } from "./todos.ts";
 import { searchHistory } from "./history.ts";
 import { saveSkillTool } from "./save-skill.ts";
+import { lockedByParent, resolveCwd } from "./ownership.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
 
@@ -246,7 +248,7 @@ export function buildRouterTools(
   const isGroupTopic = Boolean(currentGroup?.parentId);
   const topicId = !groupId ? place?.topicId : undefined;
   const isAssistantTopic = Boolean(topicId);
-  const groupHasBoundCwd = Boolean(parentGroup?.cwd);
+  const groupHasBoundCwd = Boolean(parentGroup && lockedByParent({ kind: "group", groupId: parentGroup.id }, "cwd", store));
   const assistant = () => {
     const found = store.assistant(assistantId);
     if (!found) throw new Error(`助手不存在：${assistantId}`);
@@ -484,6 +486,7 @@ export function buildRouterTools(
     },
     saveSkillTool(runtime, assistantId, place, cwd, undefined, [cwd, ownWorkDir]),
     searchPluginsTool(runtime.plugins, assistantId),
+    searchMarketAppsTool(runtime, assistantId),
     {
       name: "check_job",
       label: "查看任务",
@@ -1619,7 +1622,7 @@ export function buildRouterTools(
 
   const hasAssistantTopics = !groupId && !assistant().primary && Boolean(assistant().topics);
   if (hasAssistantTopics) {
-    const assistantHasBoundCwd = Boolean(!assistant().primary && assistant().cwd);
+    const assistantHasBoundCwd = Boolean(lockedByParent({ kind: "assistant", assistantId }, "cwd", store));
     const activeAssistantTopicList = (): string => {
       const topics = store
         .assistantTopics(assistantId)
@@ -1761,7 +1764,8 @@ export function buildRouterTools(
               shouldReopen = Boolean(resolved.closedAt);
             } else {
               const normalizedCwd = params.cwd !== undefined ? normalizeWorkspaceCwdInput(params.cwd) : undefined;
-              if (liveAssistant.cwd && normalizedCwd) return fail(topicCwdLockedByAssistant(liveAssistant.cwd));
+              const cwdLocker = lockedByParent({ kind: "assistant", assistantId }, "cwd", store);
+              if (cwdLocker && normalizedCwd) return fail(topicCwdLockedByAssistant(resolveCwd(cwdLocker, store).value!));
               const created = await runtime.assistantTopics.create(assistantId, {
                 title,
                 createdBy: "assistant",

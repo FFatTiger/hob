@@ -281,7 +281,7 @@ const PINS=[{a:'hob',nm:'Hob',sub:'主助手'},{a:'page',nm:'写作',sub:'周报
 function sidebar({sel='hob',badge='page',withBird=true,birdNew=false}={}){
   const rows=[
     withBird&&{a:'bird',nm:'行业动态',tm:'09:00',pv:'今天 6 条，挑了 2 条重点',isNew:birdNew},
-    {a:'house',nm:'家里 NAS',tm:'07:30',pv:'相册备份完成，新增 312 张'},
+    {a:'house',nm:'存储',tm:'07:30',pv:'相册备份完成，新增 312 张'},
     {a:'coin',nm:'记账',tm:'昨天',pv:'10 月账单整理好了，比上月少 12%'},
   ].filter(Boolean).filter(r=>r.a!=='house');
   return `<aside class="side">
@@ -289,7 +289,7 @@ function sidebar({sel='hob',badge='page',withBird=true,birdNew=false}={}){
     <div class="pins">${PINS.map(p=>`<div class="pin ${p.a===sel?'sel':''}">${av(p.a,52)}${p.a===badge?'<span class="badge"></span>':''}<div class="nm">${p.nm}</div><div class="sub">${p.sub}</div></div>`).join('')}</div>
     <div class="home-filters"><span class="on">全部</span><span>助手</span><span>任务</span><span>定时任务</span></div>
     <div class="gt"><span>等你处理</span></div>
-    <div class="row"><div style="position:relative">${av('house',42)}<span class="askmark">?</span></div><div class="main"><div class="l1"><span class="nm">家里 NAS</span><span class="tm">07:30</span></div><div class="pv">需要你回答：备份失败后要不要重试？</div></div></div>
+    <div class="row"><div style="position:relative">${av('house',42)}<span class="askmark">?</span></div><div class="main"><div class="l1"><span class="nm">存储</span><span class="tm">07:30</span></div><div class="pv">需要你回答：备份失败后要不要重试？</div></div></div>
     <div class="gt"><span>助手</span><span class="more">⇅ 最近活跃</span></div>
     ${rows.map(r=>`<div class="row ${r.a===sel?'sel':''}">${av(r.a,42)}<div class="main"><div class="l1"><span class="nm">${r.nm}${r.isNew?'<span class="new">新</span>':''}</span><span class="tm">${r.tm}</span></div><div class="pv">${r.pv}</div></div></div>`).join('')}
     <div class="gt"><span>任务</span><span class="more">全部</span></div>
@@ -454,13 +454,13 @@ function sbar(){return `<div class="island"></div><div class="sbar"><span>08:12<
   <svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11.5 5.6 9a3.4 3.4 0 0 1 4.8 0zM3.6 7a6.2 6.2 0 0 1 8.8 0l-1.4 1.4a4.2 4.2 0 0 0-6 0zM1.2 4.6a9.6 9.6 0 0 1 13.6 0l-1.4 1.4a7.6 7.6 0 0 0-10.8 0z" fill="currentColor"/></svg>
   <svg width="26" height="12" viewBox="0 0 26 12"><rect x=".5" y=".5" width="22" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="16" height="8" rx="2" fill="currentColor"/><rect x="24" y="4" width="1.6" height="4" rx=".8" fill="currentColor" opacity=".4"/></svg></span></div>`}
 function phoneList(){
-  const rows=[{a:'bird',nm:'行业动态',tm:'09:00',pv:'今天 6 条，挑了 2 条重点'},{a:'house',nm:'家里 NAS',tm:'07:30',pv:'相册备份完成，新增 312 张'},{a:'coin',nm:'记账',tm:'昨天',pv:'10 月账单整理好了，比上月少 12%'}].filter(r=>r.a!=='house');
+  const rows=[{a:'bird',nm:'行业动态',tm:'09:00',pv:'今天 6 条，挑了 2 条重点'},{a:'house',nm:'存储',tm:'07:30',pv:'相册备份完成，新增 312 张'},{a:'coin',nm:'记账',tm:'昨天',pv:'10 月账单整理好了，比上月少 12%'}].filter(r=>r.a!=='house');
   return `<div class="phone"><div class="scr">${sbar()}
     <div class="mhead"><span class="me">${ic('user',17)}</span><span class="sp"></span><span class="ib">${ic('search',19)}</span><span class="ib">${ic('edit',19)}</span></div>
     <div class="mpins">${PINS.map(p=>`<div class="pin">${av(p.a,62)}${p.a==='page'?'<span class="badge" style="left:calc(50% + 19px);top:10px;border-color:var(--bg)"></span>':''}<div class="nm">${p.nm}</div><div class="sub">${p.sub}</div></div>`).join('')}</div>
     <div class="mfilters"><span class="on">全部</span><span>助手</span><span>任务</span><span>定时任务</span></div>
     <div class="mgt">等你处理</div>
-    <div class="row"><div style="position:relative">${av('house',44)}<span class="askmark">?</span></div><div class="main"><div class="l1"><span class="nm">家里 NAS</span><span class="tm">07:30</span></div><div class="pv">需要你回答：备份失败后要不要重试？</div></div></div>
+    <div class="row"><div style="position:relative">${av('house',44)}<span class="askmark">?</span></div><div class="main"><div class="l1"><span class="nm">存储</span><span class="tm">07:30</span></div><div class="pv">需要你回答：备份失败后要不要重试？</div></div></div>
     <div class="mgt">助手 <span>⇅ 最近活跃</span></div>
     <div class="mlist">
       ${rows.map(r=>`<div class="row">${av(r.a,44)}<div class="main"><div class="l1"><span class="nm">${r.nm}</span><span class="tm">${r.tm}</span></div><div class="pv">${r.pv}</div></div></div>`).join('')}

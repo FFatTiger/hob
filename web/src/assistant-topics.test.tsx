@@ -308,7 +308,7 @@ describe("助手话题对话页、主对话话题卡与新话题空白页", () =
     vi.unstubAllGlobals();
   });
 
-  it("多话题主对话标题下标「主对话」并渲染 AssistantTopicCard；单会话助手无「主对话」", () => {
+  it("多话题主对话顶部只显示助手名并渲染 AssistantTopicCard；单会话助手同样只显示名字", () => {
     state.items.planner = [
       { kind: "topic", id: "i-1", at: at(9), topicId: "tp-1" },
       { kind: "topic", id: "i-2", at: at(8, 30), topicId: "tp-closed" },
@@ -316,7 +316,7 @@ describe("助手话题对话页、主对话话题卡与新话题空白页", () =
     ];
     const mainHtml = renderToStaticMarkup(<Chat />);
     expect(mainHtml).toContain("日程统筹");
-    expect(mainHtml).toContain("主对话");
+    expect(mainHtml).not.toContain("ccap-sub");
     expect(mainHtml).toContain("下月搬家筹备");
     expect(mainHtml).toContain("进入话题");
     expect(mainHtml).toContain("选定聚氨酯方案");

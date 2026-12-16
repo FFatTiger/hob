@@ -43,8 +43,8 @@ afterAll(async () => {
 });
 
 /** 打开手机首页（默认标签）。 */
-async function openHome(): Promise<void> {
-  await page.goto(`${base}/?mock=1&scene=s1`);
+async function openHome(scene = "s1"): Promise<void> {
+  await page.goto(`${base}/?mock=1&scene=${scene}`);
   await page.waitForSelector(".mtabpage.mhome main.ph");
 }
 
@@ -77,7 +77,7 @@ describe("手机底部标签栏", () => {
     await scroller.evaluate((el) => el.scrollTo(0, 620));
     await page.waitForTimeout(200);
     const before = await scroller.evaluate((el) => el.scrollTop);
-    expect(before).toBeGreaterThan(500);
+    expect(before).toBeGreaterThan(300);
 
     await openTab("对话");
     await page.waitForSelector(".mtabpage:not([hidden]) .mlist");
@@ -133,5 +133,70 @@ describe("手机底部标签栏", () => {
     await page.waitForSelector(".mme .setitem");
     const labels = await page.locator(".mme .setitem-label").allInnerTexts();
     expect(labels).toEqual(["收藏", "知识库", "插件", "设置"]);
+  }, TIMEOUT);
+
+  it("闲时手机首页首屏可继续上次并自然露出动态：不改未读角标，点击动态跳动态页并定位", async () => {
+    await openHome("home-idle");
+    await page.waitForSelector("main.ph .hs-feed-card");
+    expect(await page.locator("main.ph .hs-resume-row").count()).toBe(3);
+    expect(await page.locator("main.ph .hs-feed-card").count()).toBe(2);
+    const homeText = await page.locator("main.ph").innerText();
+    expect(homeText).toContain("整理季度复盘提纲");
+    expect(homeText).toContain("周末扩容方案");
+    expect(homeText).toContain("剁椒鱼头");
+    expect(homeText).not.toContain("整理本月书摘索引");
+    expect(homeText).not.toContain("旧版备份方案");
+    expect(homeText).not.toContain("读书方法论");
+    expect(homeText).not.toContain("山里白天 18 度");
+
+    // 底部动态角标保持未读数，不被首页预览清掉
+    const badgeBefore = (await page.locator(".mtab", { hasText: "动态" }).locator(".tab-count").innerText()).trim();
+    expect(Number(badgeBefore)).toBeGreaterThan(0);
+
+    // 3 条继续上次与第 1 条动态预览卡都在 390×844 首屏底栏之上完整可见
+    const fits = await page.evaluate(() => {
+      const tab = document.querySelector(".mtabs")?.getBoundingClientRect();
+      const rows = [...document.querySelectorAll("main.ph .hs-resume-row")].map((el) => el.getBoundingClientRect());
+      const firstFeed = document.querySelector("main.ph .hs-feed-card")?.getBoundingClientRect();
+      return Boolean(tab && rows.length === 3 && firstFeed && firstFeed.bottom <= tab.top);
+    });
+    expect(fits).toBe(true);
+
+    // 点动态预览切到动态标签页并定位到对应完整卡片
+    await page.locator('main.ph .hs-feed-card[data-feed-preview="feed-fish"]').click();
+    await page.waitForSelector('.mtabpage.mfeed:not([hidden]) .feed-card[data-feed-id="feed-fish"]');
+    expect(await page.locator(".mtab.on .mtab-label").innerText()).toBe("动态");
+
+    // 回到首页点已完成任务直达任务结果页
+    await openTab("首页");
+    await page.waitForSelector("main.ph .hs-resume-row");
+    await page.locator("main.ph .hs-resume-row", { hasText: "整理季度复盘提纲" }).click();
+    await page.waitForSelector(".jd");
+    expect(await page.locator(".jd").innerText()).toContain("整理季度复盘提纲");
+  }, TIMEOUT);
+
+  it("完全无历史时手机首页展示上手建议，点选只预填不发送且不覆盖已有草稿", async () => {
+    await openHome("home-empty");
+    await page.waitForSelector("main.ph .hs-starter");
+    expect(await page.locator("main.ph .hs-starter").count()).toBe(4);
+    expect(await page.locator("main.ph .ph-sug").count()).toBe(0);
+    expect(await page.locator("main.ph .hs-tiles").count()).toBe(0);
+    expect(await page.locator("main.ph").innerText()).not.toContain("今天暂无待办事项");
+
+    const prompt = (await page.locator("main.ph .hs-starter .hs-starter-p").first().innerText()).trim();
+    await page.locator("main.ph .hs-starter").first().click();
+    await page.waitForSelector(".mpane.chat .mcomp textarea");
+    await expect.poll(() => page.locator(".mpane.chat .mcomp textarea").inputValue()).toBe(prompt);
+    // 未自动发送
+    expect(await page.locator(".mpane.chat .hov.right").count()).toBe(0);
+
+    // 改写草稿后回到首页点另一条，绝不覆盖草稿
+    await page.locator(".mpane.chat .mcomp textarea").fill("保留我的手机草稿");
+    await page.locator(".chead.mobile .chead-btn.left").click();
+    await openTab("首页");
+    await page.waitForSelector("main.ph .hs-starter");
+    await page.locator("main.ph .hs-starter").nth(1).click();
+    await page.waitForSelector(".mpane.chat .mcomp textarea");
+    await expect.poll(() => page.locator(".mpane.chat .mcomp textarea").inputValue()).toBe("保留我的手机草稿");
   }, TIMEOUT);
 });

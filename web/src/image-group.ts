@@ -3,6 +3,7 @@ import { t } from "../../shared/i18n.ts";
 import { attachmentName, isImagePath } from "../../shared/media.ts";
 import type { Card, CardElement, CardRecord, CardText, Item } from "../../shared/types.ts";
 import { cardElementChildren, mayHaveInlineCards, parseReply } from "simple-intelligent-ui";
+import { resolveInlineCardRecord } from "../../shared/cards.ts";
 import { markdownImages, SAFE_IMAGE_SRC } from "./markdown.ts";
 
 export type ViewerImage = { path: string; name: string; external?: boolean };
@@ -65,8 +66,9 @@ export function conversationImages(items: readonly Item[], cards: Record<string,
         let n = 0;
         for (const segment of parseReply(item.text, { streaming: Boolean(item.streaming) }).segments) {
           if (segment.type === "card") {
-            const id = item.cards?.[n++];
-            visitCard((id ? cards[id]?.card : undefined) ?? segment.card);
+            const cardIndex = n++;
+            const record = resolveInlineCardRecord((id) => cards[id], item.cards, segment.card, { itemId: item.id, cardIndex, digest: segment.digest });
+            visitCard(record?.card ?? segment.card);
           } else images.push(...markdownImages(segment.text));
         }
       }

@@ -36,3 +36,20 @@ describe("推送订阅", () => {
     await expect(realApi.subscribePush({ endpoint: "e", keys: { p256dh: "p", auth: "a" } }, "iPhone")).resolves.toEqual(push);
   });
 });
+
+describe("单轮执行过程接口", () => {
+  it("群聊请求走 /api/groups/:id/turns/:itemId 并按需带 assistantId", async () => {
+    const turn = { assistantId: "server", groupId: "g-home", running: true, startedAt: "2026-11-27T09:00:00Z", toolCount: 2, steps: [] };
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(turn))));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(realApi.turnTranscript("server", "current", { groupId: "g-home" })).resolves.toEqual(turn);
+    expect(fetch).toHaveBeenCalledWith("/api/groups/g-home/turns/current?assistantId=server", expect.objectContaining({ credentials: "same-origin" }));
+
+    await expect(realApi.turnTranscript("house", "gh-16", { groupId: "g-home" })).resolves.toEqual(turn);
+    expect(fetch).toHaveBeenCalledWith("/api/groups/g-home/turns/gh-16?assistantId=house", expect.objectContaining({ credentials: "same-origin" }));
+
+    await expect(realApi.turnTranscript("hob", "a-3", { topicId: "tp-1" })).resolves.toEqual(turn);
+    expect(fetch).toHaveBeenCalledWith("/api/assistants/hob/topics/tp-1/turns/a-3", expect.objectContaining({ credentials: "same-origin" }));
+  });
+});

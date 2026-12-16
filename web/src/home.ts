@@ -1,8 +1,9 @@
 // 首页各组的数据筛选：手机首页（Mobile）和桌面左栏（Sidebar）共用一份规则，渲染在
 // components/HomeSections.tsx。这里只算数据，不碰界面，好单测。
+import { feedSettings } from "../../shared/feed.ts";
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
-import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type GroupSummary, type HomeSuggestion, type Job, type ModelSettings, type Routine } from "../../shared/types.ts";
+import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type FeedPost, type GeneralSettings, type GroupSummary, type HomeSuggestion, type Job, type ModelSettings, type Routine } from "../../shared/types.ts";
 import type { GroupPrefs } from "./store.ts";
 import { topicsOf } from "./topics.ts";
 import { assistantStatus } from "./sidebar-data.ts";
@@ -528,6 +529,399 @@ export function homeFeed(s: HomeFeedSource, now = Date.now()): HomeFeed {
   const apps = (s.apps ?? []).filter((app) => app.status === "running");
   const empty = !asks.length && !live.length && !done.length && !routines.length && !apps.length;
   return { asks, live, done, routines, apps, empty };
+}
+
+export const RESUME_LIMIT = 4;
+/** 闲时首页下方同时展示动态预览时，继续上次收紧到 3 条，桌面左右更均衡、手机首屏能露出第一条动态。 */
+export const RESUME_WITH_FEED_LIMIT = 3;
+export const HOME_FEED_LIMIT = 2;
+const RESUME_CONV_WITH_JOBS_MAX = 2;
+const RESUME_CONV_ONLY_MAX = 3;
+
+/** 首页闲时动态预览的一条：经过可见性过滤、去重和优先级挑选的真实动态。 */
+export interface HomeFeedPreviewItem {
+  post: FeedPost;
+  assistant: AssistantSummary;
+}
+
+/** 动态功能是否开启（缺省按开，和设置 → 后台功能 → 动态同口径）。 */
+export function isHomeFeedEnabled(general: Pick<GeneralSettings, "feed"> | undefined): boolean {
+  return feedSettings(general ?? {}).enabled;
+}
+
+/**
+ * 闲时首页动态预览：
+ * 1. 尊重设置开关（关闭返回空）；
+ * 2. 排除用户标过「不感兴趣」（reaction === "less"）、空正文和不可见来源（已删除/已收起隐藏助手）；
+ * 3. 优先未读、按时间新到旧挑，按 id / 链接 / 正文去重；同优先级里尽量避免连续两条同助手刷屏。
+ */
+export function homeFeedPreview(
+  s: { feed?: FeedPost[]; assistants?: AssistantSummary[]; feedEnabled?: boolean },
+  limit = HOME_FEED_LIMIT,
+): HomeFeedPreviewItem[] {
+  if (s.feedEnabled === false || limit <= 0) return [];
+  const visibleAssistants = new Map<string, AssistantSummary>();
+  for (const assistant of s.assistants ?? []) {
+    if (!assistant.hidden) visibleAssistants.set(assistant.id, assistant);
+  }
+  const eligible: HomeFeedPreviewItem[] = [];
+  for (const post of s.feed ?? []) {
+    if (post.reaction === "less") continue;
+    if (!post.text?.trim()) continue;
+    const assistant = visibleAssistants.get(post.assistantId);
+    if (!assistant) continue;
+    eligible.push({ post, assistant });
+  }
+  eligible.sort((a, b) =>
+    Number(Boolean(b.post.unread)) - Number(Boolean(a.post.unread))
+    || compareIso(b.post.at, a.post.at)
+    || a.post.id.localeCompare(b.post.id),
+  );
+  const deduped: HomeFeedPreviewItem[] = [];
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const seenTexts = new Set<string>();
+  for (const item of eligible) {
+    if (seenIds.has(item.post.id)) continue;
+    const normUrl = item.post.link?.url?.trim().toLowerCase();
+    if (normUrl && seenUrls.has(normUrl)) continue;
+    const normText = item.post.text.trim().replace(/\s+/g, " ");
+    if (seenTexts.has(normText)) continue;
+    seenIds.add(item.post.id);
+    if (normUrl) seenUrls.add(normUrl);
+    seenTexts.add(normText);
+    deduped.push(item);
+  }
+  const picked: HomeFeedPreviewItem[] = [];
+  const used = new Set<number>();
+  const seenAssistants = new Set<string>();
+  while (picked.length < limit && used.size < deduped.length) {
+    let nextIdx = -1;
+    for (let i = 0; i < deduped.length; i += 1) {
+      if (!used.has(i)) { nextIdx = i; break; }
+    }
+    if (nextIdx < 0) break;
+    const tierUnread = Boolean(deduped[nextIdx]!.post.unread);
+    let chosenIdx = nextIdx;
+    if (seenAssistants.has(deduped[nextIdx]!.assistant.id)) {
+      for (let i = nextIdx + 1; i < deduped.length; i += 1) {
+        if (used.has(i)) continue;
+        if (Boolean(deduped[i]!.post.unread) !== tierUnread) break;
+        if (!seenAssistants.has(deduped[i]!.assistant.id)) {
+          chosenIdx = i;
+          break;
+        }
+      }
+    }
+    used.add(chosenIdx);
+    const chosen = deduped[chosenIdx]!;
+    picked.push(chosen);
+    seenAssistants.add(chosen.assistant.id);
+  }
+  return picked;
+}
+
+/** 首页「继续上次」的一项：优先是最近完成的可见任务，不足时用有意义、可准确回到原位置的近期可见对话/话题补位。 */
+export type HomeResumeItem =
+  | {
+      kind: "job";
+      id: string;
+      at: string;
+      job: Job;
+      assistant: AssistantSummary;
+      /** 群名、群话题名或助手话题名；单聊/主对话为空 */
+      where: string;
+    }
+  | {
+      kind: "assistant-topic";
+      id: string;
+      at: string;
+      assistant: AssistantSummary;
+      topic: AssistantTopicSummary;
+    }
+  | {
+      kind: "group-topic";
+      id: string;
+      at: string;
+      group: GroupSummary;
+      parent: GroupSummary;
+    }
+  | {
+      kind: "group";
+      id: string;
+      at: string;
+      group: GroupSummary;
+    }
+  | {
+      kind: "assistant";
+      id: string;
+      at: string;
+      assistant: AssistantSummary;
+    };
+
+/** 首次使用（完全无历史）时展示的一条具体、可用、不同类型的上手建议。 */
+export interface HomeStarter {
+  id: string;
+  icon: "server" | "clock" | "doc" | "apps";
+  title: string;
+  prompt: string;
+}
+
+export interface IdleSlotPosition {
+  column: HomeColumn;
+  anchor: "asks" | "live";
+}
+
+/** 闲时（无待审批、无进行中）把闲时主区落在用户仍保留的首个 asks/live 槽位；若用户主动收起了这两块则尊重隐藏返回 null。 */
+export function idleSlotPosition(layout: HomeLayout): IdleSlotPosition | null {
+  for (const column of ["main", "side"] as const) {
+    const anchor = layout[column].find((id): id is "asks" | "live" => id === "asks" || id === "live");
+    if (anchor) return { column, anchor };
+  }
+  return null;
+}
+
+function visibleHomeContext(s: HomeFeedSource) {
+  const assistants = new Map<string, AssistantSummary>();
+  for (const a of s.assistants ?? []) {
+    if (!a.hidden) assistants.set(a.id, a);
+  }
+  const allGroups = new Map<string, GroupSummary>();
+  for (const g of s.groups ?? []) allGroups.set(g.id, g);
+  const groupOf = (id: string): GroupSummary | undefined => {
+    const g = allGroups.get(id);
+    if (!g || g.closedAt) return undefined;
+    if (g.parentId) {
+      const parent = allGroups.get(g.parentId);
+      if (!parent || parent.closedAt) return undefined;
+    }
+    return g;
+  };
+  const topics = (s.assistantTopics ?? []).filter((topic) => {
+    if (topic.closedAt) return false;
+    const owner = assistants.get(topic.assistantId);
+    return Boolean(owner?.topics);
+  });
+  const topicOf = (assistantId: string, topicId: string) =>
+    topics.find((topic) => topic.assistantId === assistantId && topic.id === topicId);
+  return { assistants, allGroups, groupOf, topics, topicOf };
+}
+
+function visibleDoneJob(job: Job, ctx: ReturnType<typeof visibleHomeContext>): { assistant: AssistantSummary; where: string } | null {
+  if (job.status !== "done" || !job.endedAt || !job.title.trim()) return null;
+  const assistant = ctx.assistants.get(job.assistantId);
+  if (!assistant) return null;
+  if (job.groupId) {
+    const group = ctx.groupOf(job.groupId);
+    if (!group) return null;
+    const parent = group.parentId ? ctx.allGroups.get(group.parentId) : undefined;
+    return { assistant, where: parent ? `${parent.name} · ${group.name}` : group.name };
+  }
+  if (job.topicId) {
+    const topic = ctx.topicOf(job.assistantId, job.topicId);
+    if (!topic) return null;
+    return { assistant, where: topic.name };
+  }
+  return { assistant, where: "" };
+}
+
+/**
+ * 闲时首页「继续上次」的条目：
+ * 1. 优先从现有可见数据里挑最近完成的任务（跨天可用），排除页面「今天」已展示的任务以避免机械重复；
+ *    对同一条定时任务或同会话同名任务去重留最新，并过滤隐藏/收起、已删除助手或已关闭话题。
+ * 2. 不足时用有意义、可准确回到原位置的近期可见话题/对话补位，不与已选任务所在会话或同群综合重复，
+ *    也控制数量避免把侧栏平铺到主区；绝不暴露聊天正文、原始日志或文件路径。
+ */
+export function homeResume(
+  s: HomeFeedSource,
+  excludeJobIds?: ReadonlySet<string>,
+  limit = RESUME_LIMIT,
+): HomeResumeItem[] {
+  const ctx = visibleHomeContext(s);
+  const items: HomeResumeItem[] = [];
+  const usedSessions = new Set<string>();
+  const usedGroupParents = new Set<string>();
+  const usedMultiTopicAssistants = new Set<string>();
+  const seenRoutines = new Set<string>();
+  const seenJobTitles = new Set<string>();
+
+  const doneJobs = Object.values(s.jobs ?? {})
+    .filter((job) => job.status === "done" && Boolean(job.endedAt))
+    .sort(byEnded);
+
+  for (const job of doneJobs) {
+    if (items.length >= limit) break;
+    if (excludeJobIds?.has(job.id)) {
+      if (job.routineId) seenRoutines.add(job.routineId);
+      continue;
+    }
+    const resolved = visibleDoneJob(job, ctx);
+    if (!resolved) continue;
+    if (job.routineId) {
+      if (seenRoutines.has(job.routineId)) continue;
+      seenRoutines.add(job.routineId);
+    }
+    const sessionKey = job.groupId
+      ? `group:${job.groupId}`
+      : job.topicId
+        ? `topic:${job.assistantId}:${job.topicId}`
+        : `assistant:${job.assistantId}`;
+    const titleKey = `${sessionKey}|${job.title.trim()}`;
+    if (seenJobTitles.has(titleKey)) continue;
+    seenJobTitles.add(titleKey);
+    items.push({
+      kind: "job",
+      id: `job:${job.id}`,
+      at: job.endedAt!,
+      job,
+      assistant: resolved.assistant,
+      where: resolved.where,
+    });
+    usedSessions.add(sessionKey);
+    if (job.groupId) {
+      const group = ctx.allGroups.get(job.groupId);
+      usedGroupParents.add(group?.parentId ?? job.groupId);
+    } else if (job.topicId) {
+      usedMultiTopicAssistants.add(job.assistantId);
+    }
+  }
+
+  const slotsLeft = Math.min(
+    limit - items.length,
+    items.length > 0 ? RESUME_CONV_WITH_JOBS_MAX : RESUME_CONV_ONLY_MAX,
+  );
+  if (slotsLeft <= 0) return items;
+
+  type Candidate = {
+    item: Exclude<HomeResumeItem, { kind: "job" }>;
+    sessionKey: string;
+    groupParentId?: string;
+    multiTopicAssistantId?: string;
+    specific: boolean;
+  };
+  const candidates: Candidate[] = [];
+
+  for (const topic of ctx.topics) {
+    if (!topic.last?.at) continue;
+    const assistant = ctx.assistants.get(topic.assistantId);
+    if (!assistant) continue;
+    const sessionKey = `topic:${assistant.id}:${topic.id}`;
+    if (usedSessions.has(sessionKey)) continue;
+    candidates.push({
+      item: { kind: "assistant-topic", id: sessionKey, at: topic.last.at, assistant, topic },
+      sessionKey,
+      multiTopicAssistantId: assistant.id,
+      specific: true,
+    });
+  }
+
+  for (const g of s.groups ?? []) {
+    const visible = ctx.groupOf(g.id);
+    // 系统建群提示没有发言人（speaker 为空），不算真实对话历史，避免首次启动把自带空群当成「继续上次」
+    if (!visible || !visible.last?.at || !visible.last.speaker) continue;
+    const sessionKey = `group:${visible.id}`;
+    if (usedSessions.has(sessionKey)) continue;
+    if (visible.parentId) {
+      const parent = ctx.allGroups.get(visible.parentId);
+      if (!parent) continue;
+      candidates.push({
+        item: { kind: "group-topic", id: sessionKey, at: visible.last.at, group: visible, parent },
+        sessionKey,
+        groupParentId: parent.id,
+        specific: true,
+      });
+    } else {
+      candidates.push({
+        item: { kind: "group", id: sessionKey, at: visible.last.at, group: visible },
+        sessionKey,
+        groupParentId: visible.id,
+        specific: false,
+      });
+    }
+  }
+
+  for (const assistant of ctx.assistants.values()) {
+    if (!assistant.last?.at) continue;
+    const sessionKey = `assistant:${assistant.id}`;
+    if (usedSessions.has(sessionKey)) continue;
+    candidates.push({
+      item: { kind: "assistant", id: sessionKey, at: assistant.last.at, assistant },
+      sessionKey,
+      ...(assistant.topics ? { multiTopicAssistantId: assistant.id } : {}),
+      specific: false,
+    });
+  }
+
+  // 具体话题（助手话题、群话题）比泛对话更有「继续上次」语义；同类别按最近活跃倒序
+  candidates.sort((a, b) =>
+    Number(b.specific) - Number(a.specific)
+    || compareIso(b.item.at, a.item.at)
+    || a.item.id.localeCompare(b.item.id),
+  );
+
+  let added = 0;
+  for (const candidate of candidates) {
+    if (added >= slotsLeft) break;
+    if (usedSessions.has(candidate.sessionKey)) continue;
+    if (candidate.groupParentId && !candidate.specific && usedGroupParents.has(candidate.groupParentId)) continue;
+    if (candidate.multiTopicAssistantId && !candidate.specific && usedMultiTopicAssistants.has(candidate.multiTopicAssistantId)) continue;
+    items.push(candidate.item);
+    usedSessions.add(candidate.sessionKey);
+    if (candidate.groupParentId) usedGroupParents.add(candidate.groupParentId);
+    if (candidate.multiTopicAssistantId) usedMultiTopicAssistants.add(candidate.multiTopicAssistantId);
+    added += 1;
+  }
+
+  return items;
+}
+
+/** 是否有任何可见的工作或对话历史（不含隐藏/已收起助手、已删除对象或已关闭话题）。 */
+export function hasHomeHistory(s: HomeFeedSource): boolean {
+  const approvals = Object.values(s.approvals ?? {});
+  if (approvals.some((a) => a.status === "pending" && a.source !== "job")) return true;
+  const jobs = Object.values(s.jobs ?? {});
+  if (jobs.some(isLive)) return true;
+  const ctx = visibleHomeContext(s);
+  if (jobs.some((job) => visibleDoneJob(job, ctx) !== null)) return true;
+  for (const assistant of ctx.assistants.values()) {
+    if (assistant.last?.at) return true;
+  }
+  if (ctx.topics.some((topic) => Boolean(topic.last?.at))) return true;
+  for (const g of s.groups ?? []) {
+    const visible = ctx.groupOf(g.id);
+    if (visible?.last?.at && visible.last.speaker) return true;
+  }
+  return false;
+}
+
+/** 首次使用（完全无历史）时的 4 条具体、可用、不同类型的上手建议，复用 Hob 现有能力。 */
+export function homeStarters(): HomeStarter[] {
+  return [
+    {
+      id: "check-machine",
+      icon: "server",
+      title: t("检查电脑状态"),
+      prompt: t("查看这台电脑的磁盘和内存占用"),
+    },
+    {
+      id: "daily-brief",
+      icon: "clock",
+      title: t("安排每日简报"),
+      prompt: t("每天早上 9 点给我一份科技新闻简报"),
+    },
+    {
+      id: "meeting-notes",
+      icon: "doc",
+      title: t("整理会议纪要"),
+      prompt: t("把附件里的会议记录整理成要点"),
+    },
+    {
+      id: "mini-app",
+      icon: "apps",
+      title: t("做个日常小工具"),
+      prompt: t("帮我做一个记录喝水和运动的每日打卡页"),
+    },
+  ];
 }
 
 /** 推荐里的一句：说给哪个助手、说什么。 */

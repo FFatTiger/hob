@@ -3,7 +3,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import type { Model } from "@earendil-works/pi-ai";
 import type { GroupItem } from "../../shared/types.ts";
 import { backgroundSettings } from "../../shared/background.ts";
-import { makeHob } from "./helpers.ts";
+import { makeHob, text, waitFor } from "./helpers.ts";
 import { createApp } from "../src/http.ts";
 async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
   const response = await app.request("/api/login", {
@@ -189,6 +189,66 @@ describe("follow-up suggestion output", () => {
         }),
       });
       expect(response.status).toBe(400);
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("follow-up suggestion trigger", () => {
+  it("single chat: generates after a user-initiated turn, not after a routine turn", async () => {
+    const hob = makeHob({}, { followUpSuggestions: true, memory: "off" });
+    try {
+      const spy = vi.spyOn(hob.runtime.router, "generateSuggestionsFor");
+
+      hob.faux.setResponses([text("已帮你列好提纲。"), text('["展开第二点", "发我文档"]')]);
+      await hob.runtime.router.send("hob", { text: "帮我列个季度总结提纲" });
+      await waitFor(() => (hob.runtime.router.suggestionsFor("hob")?.length ?? 0) > 0);
+      expect(hob.runtime.router.suggestionsFor("hob")).toEqual(["展开第二点", "发我文档"]);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      const routine = hob.runtime.routines.create({
+        assistantId: "hob",
+        name: "晨间巡检",
+        instruction: "汇总今日安排",
+        schedules: ["0 9 * * *"],
+      });
+      hob.faux.setResponses([text("今天有 2 项日程。"), text('["不该出现的推荐"]')]);
+      await hob.runtime.routines.runNow(routine.id);
+      await hob.runtime.router.waitIdle("hob");
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(hob.runtime.router.suggestionsFor("hob")).toBeUndefined();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("group chat: generates after a user-initiated turn, not after a routine turn", async () => {
+    const hob = makeHob({}, { followUpSuggestions: true, memory: "off" });
+    try {
+      const spy = vi.spyOn(hob.runtime.router, "generateSuggestionsFor");
+      const group = hob.runtime.groups.create({ name: "项目讨论群", purpose: "推进发布", ownerId: "hob", members: ["hob"] });
+
+      hob.faux.setResponses([text("发布清单已经核对完毕。"), text('["开始灰度", "看回滚步骤"]')]);
+      await hob.runtime.groups.send(group.id, { text: "帮我核对一下发布清单" });
+      await waitFor(() => (hob.runtime.router.suggestionsFor("hob", { groupId: group.id })?.length ?? 0) > 0);
+      expect(hob.runtime.router.suggestionsFor("hob", { groupId: group.id })).toEqual(["开始灰度", "看回滚步骤"]);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      const routine = hob.runtime.routines.create({
+        assistantId: "hob",
+        groupId: group.id,
+        name: "群巡检",
+        instruction: "汇报服务状态",
+        schedules: ["0 10 * * *"],
+      });
+      hob.faux.setResponses([text("所有节点运行正常。"), text('["不该出现的群推荐"]')]);
+      await hob.runtime.routines.runNow(routine.id);
+      await waitFor(() => hob.runtime.store.groupItems(group.id).some((item) => item.kind === "assistant" && item.text.includes("所有节点运行正常")));
+      await hob.runtime.router.waitIdle("hob", { groupId: group.id });
+      await waitFor(() => hob.runtime.groups.summary(group.id).busy.length === 0);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(hob.runtime.router.suggestionsFor("hob", { groupId: group.id })).toBeUndefined();
     } finally {
       hob.close();
     }

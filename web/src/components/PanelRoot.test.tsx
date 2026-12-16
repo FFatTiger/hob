@@ -148,7 +148,7 @@ it("群与话题右栏及群编辑页按来源只读展示工作目录，未绑�
   });
 
   // 未绑定的群综合与编辑页均不显示工作目录
-  const gPlain = baseGroup("g-plain", { name: "家里机器" });
+  const gPlain = baseGroup("g-plain", { name: "运维" });
   const tPlain = baseGroup("t-plain", { name: "普通话题", parentId: "g-plain" });
   const tOwn = baseGroup("t-own", { name: "独立目录话题", parentId: "g-plain", cwd: "/srv/scripts" });
   const gBound = baseGroup("g-bound", { name: "敏捷团队", cwd: "/workspace/hob" });

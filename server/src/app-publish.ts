@@ -23,6 +23,7 @@ import type {
   ApprovalOption,
   Job,
 } from "../../shared/types.ts";
+import { collectAppSecretsForPublish } from "./app-env.ts";
 import { parseAppManifest, type AppManifest } from "./app-manifest.ts";
 import { assistantAppDataDir, assistantAppReleasesDir } from "./config.ts";
 import { newId } from "./ids.ts";
@@ -83,7 +84,7 @@ export function publishJobInstruction(params: {
   const noteText = params.note?.trim() ? `，这次的改动：${params.note.trim()}` : "";
   return [
     `用户要把应用「${params.appName}」（${params.appId}）发布到 ${params.sourceName}（${params.sourceUrl}）${noteText}。发布出去的代码会被别人装到他们自己的 Hob 上运行，所以要整理成一个别人拿到就能用、不带走这位用户任何东西的版本。`,
-    "先把应用整理好：数据写到环境变量 HOB_APP_DATA 指向的目录，已有的数据挪过去，代码目录里只留代码；写死的本机路径、地址、账号和密钥，改成 app.json 里 config 声明的配置项，由安装的人自己填；在代码目录根上写好 app.json，版本号要比来源里已有的高（第一次发布从 1.0.0 开始）。改完用 start_app 重启这个应用，确认用户这边照常能用、数据还在。",
+    "先把应用整理好：数据写到环境变量 HOB_APP_DATA 指向的目录，已有的数据挪过去，代码目录里只留代码；写死的本机路径、地址、账号和密钥，改成 app.json 里 config 声明的配置项，由安装的人自己填（本地测试时添加的自定义环境变量不会随发布带出，如果安装的人也需要配置，应声明到 app.json 的 config 中）；在代码目录根上写好 app.json，版本号要比来源里已有的高（第一次发布从 1.0.0 开始）。改完用 start_app 重启这个应用，确认用户这边照常能用、数据还在。",
     "再从空数据试一遍：把代码复制到一个临时目录，HOB_APP_DATA 指向另一个空的临时目录，照 app.json 跑一遍 setup 和启动命令，打开看看能不能正常用，试完关掉、删掉临时目录。",
     "都没问题了，用 submit_app_release 交给用户确认。用户确认以后，工具会告诉你导出的目录和怎么推送。",
   ].join("\n\n");
@@ -509,6 +510,22 @@ export async function submitAppRelease(
 
   const scannable = collected.files.map((f) => ({ relPath: f.relPath, absPath: f.absPath }));
   const secretHits = scanSecretsInFiles(scannable);
+  // 纵深防御：检查源码文件是否硬编码了当前应用已存的敏感配置/自定义敏感环境变量（长度 >= 8），命中绝不回显明文
+  const appSecrets = collectAppSecretsForPublish(runtime.home, rec);
+  if (appSecrets.length > 0) {
+    for (const file of scannable) {
+      const buf = readFileSync(file.absPath);
+      if (buf.includes(0)) continue;
+      const lines = buf.toString("utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]!;
+        if (appSecrets.some((secret) => line.includes(secret))) {
+          secretHits.push({ file: file.relPath, line: i + 1, kind: "已配置的应用敏感值" });
+          break;
+        }
+      }
+    }
+  }
   if (secretHits.length > 0) {
     const lines = secretHits.map((hit) =>
       hit.forbiddenFile

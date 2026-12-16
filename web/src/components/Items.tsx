@@ -1,5 +1,5 @@
 // 对话条目的渲染：气泡、选择题、任务卡、草稿卡、文件卡、灰字提示。
-import { t, tIn } from "../../../shared/i18n.ts";
+import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, FillLoginCandidate, LoginApprovalScope, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
@@ -47,6 +47,8 @@ import {
   openLivePreview,
   openNoteGroup,
   openJob,
+  openTextReader,
+  openTurn,
   replyJob,
   retryDelegation,
   saveLoginCapture,
@@ -71,7 +73,10 @@ import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
 import type { CardRecord } from "../../../shared/types.ts";
-import { cardNeedsRecord, cardRecordPlainText, inlineCardRecordMatches, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "simple-intelligent-ui";
+import { cardRecordPlainText, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "simple-intelligent-ui";
+import { DEFAULT_CARD_MESSAGES, InlineCardMessage, ZH_CARD_MESSAGES } from "simple-intelligent-ui/react";
+import { hasMermaidFence, splitMermaidMarkdown } from "simple-intelligent-ui/mermaid";
+import { inlineCardRecordsForPlainText, resolveInlineCardRecord } from "../../../shared/cards.ts";
 
 /* ---------------- markdown ---------------- */
 
@@ -143,12 +148,14 @@ const Tools = memo(function Tools({
   text,
   getCopyText,
   itemId,
+  onOpenTurn,
   menu = false,
   close,
 }: {
   text: string;
   getCopyText?: () => string;
   itemId: string;
+  onOpenTurn?: () => void;
   menu?: boolean;
   close?: () => void;
 }) {
@@ -200,23 +207,41 @@ const Tools = memo(function Tools({
       >
         <Icon name={copied ? "check" : "copy"} size={16} />{menu ? t("复制") : null}
       </button>
+      {onOpenTurn ? (
+        <button
+          title={t("查看过程")}
+          aria-label={t("查看过程")}
+          onClick={() => {
+            onOpenTurn();
+            close?.();
+          }}
+        >
+          <Icon name="tasks" size={16} />{menu ? t("查看过程") : null}
+        </button>
+      ) : null}
     </div>
     </>
   );
 });
 
-type Popup = { anchor: HTMLElement; item: Item; text: string; right: boolean };
+type Popup = { anchor: HTMLElement; item: Item | GroupItem; text: string; right: boolean };
 
 function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; close: () => void; selectText: () => void; closing: boolean }) {
-  const { convKind, convId, starred } = useAppSelect((s) => {
+  const groupSpeaker = "speaker" in popup.item && typeof popup.item.speaker === "string" && popup.item.speaker !== "user" ? popup.item.speaker : null;
+  const { convKind, convId, starred, assistantId, topicId, groupId } = useAppSelect((s) => {
     const conv = starConversation(s);
     return {
       convKind: conv.kind,
       convId: conv.id,
       starred: isStarredInState(s, conv, popup.item.id),
+      assistantId: s.gsel ? groupSpeaker : s.sel,
+      topicId: s.gsel ? null : s.tsel,
+      groupId: s.gsel ?? null,
     };
   }, shallow);
   const conversation = { kind: convKind, id: convId };
+  const hasTurn = popup.item.kind === "assistant" && !popup.item.streaming && Boolean(popup.item.turn?.tools) && Boolean(assistantId);
+  const actions = actionsFor(popup.item.kind, { hasTurn });
   const menu = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number; above: boolean } | null>(null);
   useLayoutEffect(() => {
@@ -226,7 +251,7 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     el.style.transition = "none";
     el.style.transform = "none";
     const box = el.getBoundingClientRect();
-    const pos = menuPosition(box, { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight }, popup.right, actionsFor(popup.item.kind).length);
+    const pos = menuPosition(box, { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight }, popup.right, actions.length);
     const placeholder = document.createElement("div");
     const computed = getComputedStyle(el);
     const { padding, backgroundColor, border } = computed;
@@ -234,8 +259,8 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     el.before(placeholder);
     el.classList.add("message-lifted");
     el.setAttribute("popover", "manual");
-    Object.assign(el.style, { position: "fixed", left: `${box.left}px`, top: `${pos.bubbleTop}px`, width: `${box.width}px`, maxWidth: `${box.width}px`, margin: "0", padding, backgroundColor, border, maxHeight: pos.maxHeight === undefined ? "none" : `${pos.maxHeight}px`, overflow: pos.maxHeight === undefined ? "visible" : "hidden" });
-    if (pos.maxHeight !== undefined) el.classList.add("message-clipped");
+    Object.assign(el.style, { position: "fixed", left: `${box.left}px`, top: `${pos.bubbleTop}px`, width: `${box.width}px`, maxWidth: `${box.width}px`, margin: "0", padding, backgroundColor, border, maxHeight: pos.maxHeight === undefined ? "none" : `${pos.maxHeight}px`, overflow: pos.maxHeight === undefined ? "visible" : "auto" });
+    if (pos.maxHeight !== undefined) el.classList.add("message-scrollable");
     el.showPopover();
     el.style.removeProperty("transform");
     el.style.removeProperty("transition");
@@ -246,11 +271,19 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
       if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) { event.stopPropagation(); close(); }
     };
     el.addEventListener("pointerdown", backdrop);
+    // 浮起时手指还按着：这时就能选字，系统会把同一次长按接着当成选字。先清掉已有选区，松手后才放开选字
+    window.getSelection()?.removeAllRanges();
+    const allowSelect = () => el.classList.add("message-selectable");
+    const ends = ["pointerup", "touchend", "touchcancel"] as const;
+    for (const type of ends) document.addEventListener(type, allowSelect, { once: true, capture: true });
     return () => {
+      for (const type of ends) document.removeEventListener(type, allowSelect, { capture: true });
       el.removeEventListener("pointerdown", backdrop);
       if (el.matches(":popover-open")) el.hidePopover();
       el.removeAttribute("popover");
-      el.classList.remove("message-lifted", "message-clipped", "message-closing");
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+      el.classList.remove("message-lifted", "message-scrollable", "message-closing", "message-selectable");
       if (oldStyle === null) el.removeAttribute("style"); else el.setAttribute("style", oldStyle);
       placeholder.remove();
     };
@@ -264,15 +297,19 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     if (action === "star") { void toggleStar(conversation, popup.item.id); close(); }
     if (action === "select") selectText();
     if (action === "job" && popup.item.kind === "job") { openJob(popup.item.jobId); close(); }
+    if (action === "turn" && assistantId) {
+      openTurn(assistantId, popup.item.id, { ...(topicId ? { topicId } : {}), ...(groupId ? { groupId } : {}) });
+      close();
+    }
   };
   return createPortal(<div ref={menu} popover="manual" className={`message-popup-menu${popup.right ? " right" : ""}${position.above ? " above" : ""}${closing ? " closing" : ""}`} style={{ top: position.top, left: position.left }} onPointerDown={(event) => {
     if (event.target !== event.currentTarget) return;
     const r = event.currentTarget.getBoundingClientRect();
     if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
   }}>
-    {actionsFor(popup.item.kind).map((action) => <button key={action} onClick={() => run(action)}>
-      <span>{action === "reply" ? t("回复") : action === "copy" ? t("复制") : action === "select" ? t("选择文字") : action === "star" ? (starred ? t("取消收藏") : tIn("消息", "收藏")) : t("查看任务详情")}</span>
-      <Icon name={action === "reply" ? "reply" : action === "copy" ? "copy" : action === "select" ? "textSelect" : action === "star" ? (starred ? "starFilled" : "star") : "chev"} size={17} />
+    {actions.map((action) => <button key={action} onClick={() => run(action)}>
+      <span>{action === "reply" ? t("回复") : action === "copy" ? t("复制") : action === "select" ? t("选择文字") : action === "star" ? (starred ? t("取消收藏") : tIn("消息", "收藏")) : action === "turn" ? t("查看过程") : t("查看任务详情")}</span>
+      <Icon name={action === "reply" ? "reply" : action === "copy" ? "copy" : action === "select" ? "textSelect" : action === "star" ? (starred ? "starFilled" : "star") : action === "turn" ? "tasks" : "chev"} size={17} />
     </button>)}
   </div>, document.body);
 }
@@ -1179,49 +1216,93 @@ const CardItem = memo(function CardItem({ cardId, fresh, itemId }: { cardId: str
  */
 const InlineCard = memo(function InlineCard({
   card,
-  recordId,
+  cardIds,
   itemId,
   cardIndex,
   digest,
   closed,
   interactionBroken,
+  held,
   streaming,
 }: {
   card: CardRecord["card"];
-  recordId: string | null;
+  cardIds: readonly (string | null)[] | undefined;
   itemId: string;
   cardIndex: number;
   digest: string;
   closed: boolean;
   interactionBroken: boolean;
+  held: boolean;
   streaming: boolean;
 }) {
   const record = useAppSelect((s) => {
-    if (!recordId || !closed || interactionBroken) return undefined;
-    const candidate = s.cards[recordId];
-    if (!candidate) return undefined;
-    if (candidate.source) {
-      return inlineCardRecordMatches(candidate, { itemId, cardIndex, digest }) ? candidate : undefined;
-    }
-    return cardNeedsRecord(card) ? candidate : undefined;
+    if (held || !closed || interactionBroken) return undefined;
+    return resolveInlineCardRecord((id) => s.cards[id], cardIds, card, { itemId, cardIndex, digest });
   });
   if (record) return <CardView record={record} fresh={false} bare className="inline-card" />;
   const live: CardRecord = { id: "inline", owner: { type: "assistant", assistantId: "" }, card, status: "open", createdAt: "" };
   return <CardView record={live} fresh={false} bare readOnly skeleton={streaming} className="inline-card" />;
 });
 
-/** 助手的一条回复切成几块：文字照旧走表格拆分，正文里的 `<card>` 按顺序画成卡片（气泡 → 卡片 → 气泡）。 */
-function replyParts(text: string, streaming: boolean): { part: { table: boolean; md: string }; card: Extract<ReplySegment, { type: "card" }> | null; cardIndex: number }[] {
+function fencedMermaid(source: string, closed: boolean): string {
+  let maxRun = 2;
+  for (const match of source.matchAll(/`+/g)) {
+    if (match[0].length > maxRun) maxRun = match[0].length;
+  }
+  const fence = "`".repeat(maxRun + 1);
+  return closed ? `${fence}mermaid\n${source}\n${fence}` : `${fence}mermaid\n${source}`;
+}
+
+/** 正文里独立的 ```mermaid 代码块：复用 SIU 的 InlineCardMessage 渲染成无标题图示卡片（懒加载 Mermaid 运行时）。 */
+const BareMermaidCard = memo(function BareMermaidCard({
+  source,
+  closed,
+  streaming,
+}: {
+  source: string;
+  closed: boolean;
+  streaming: boolean;
+}) {
+  const text = useMemo(() => fencedMermaid(source, closed || !streaming), [source, closed, streaming]);
+  return (
+    <InlineCardMessage
+      text={text}
+      streaming={streaming && !closed}
+      cardClassName="b q inline-card"
+      cardClassNames={{ root: "hob-card" }}
+      messages={currentLocale() === "en" ? DEFAULT_CARD_MESSAGES : ZH_CARD_MESSAGES}
+    />
+  );
+});
+
+type ReplyPart =
+  | { kind: "text"; part: { table: boolean; md: string } }
+  | { kind: "card"; card: Extract<ReplySegment, { type: "card" }>; cardIndex: number }
+  | { kind: "mermaid"; source: string; closed: boolean };
+
+/** 助手的一条回复切成几块：文字照旧走表格拆分，正文里的 `<card>` 与独立 `mermaid` 代码块按顺序画成卡片（气泡 → 卡片 → 气泡）。 */
+function replyParts(text: string, streaming: boolean): ReplyPart[] {
   const { segments } = parseReply(text, { streaming });
-  const out: { part: { table: boolean; md: string }; card: Extract<ReplySegment, { type: "card" }> | null; cardIndex: number }[] = [];
+  const out: ReplyPart[] = [];
   let cards = 0;
   for (const segment of segments) {
     if (segment.type === "card") {
-      out.push({ part: { table: false, md: "" }, card: segment, cardIndex: cards });
+      out.push({ kind: "card", card: segment, cardIndex: cards });
       cards += 1;
       continue;
     }
-    for (const part of splitTables(segment.text)) out.push({ part, card: null, cardIndex: -1 });
+    const mmd = splitMermaidMarkdown(segment.text, { streaming });
+    if (!mmd.hasMermaid && !mmd.pending) {
+      for (const part of splitTables(segment.text)) out.push({ kind: "text", part });
+      continue;
+    }
+    for (const piece of mmd.segments) {
+      if (piece.kind === "mermaid") {
+        out.push({ kind: "mermaid", source: piece.source, closed: piece.closed });
+      } else {
+        for (const part of splitTables(piece.text)) out.push({ kind: "text", part });
+      }
+    }
   }
   return out;
 }
@@ -1233,17 +1314,22 @@ const ItemView = memo(function ItemView({
   touch,
   swipeDistance,
   swipeReady,
+  swipePart = 0,
+  swipeTop,
   onTouchStartItem,
   mentions,
   quoteSenderName,
   forwarded,
 }: {
-  item: Item;
+  item: Item | GroupItem;
   inlineDraftId?: string;
   fresh: boolean;
   touch: boolean;
   swipeDistance: number;
   swipeReady: boolean;
+  /** 一条回复被卡片分成几块时，左滑的是第几块（`data-part`）；回复图标对齐到这块的顶上（`swipeTop`，相对这一行） */
+  swipePart?: number;
+  swipeTop?: number;
   onTouchStartItem?: (item: Item | GroupItem, event: React.PointerEvent) => void;
   /** 群里的成员名字：消息里的 @名字 标成强调色 */
   mentions?: string[];
@@ -1258,15 +1344,28 @@ const ItemView = memo(function ItemView({
   const [albumOpen, setAlbumOpen] = useState(false);
   // 带附件的不收：照片是定宽的，按文字收会把照片裁掉
   const bubble = useFit<HTMLDivElement>(item.kind === "user" && !item.files?.length ? item.text : undefined);
-  // 手机上长按不弹系统菜单；浮起来或在选字的那条放行，系统才能选文字
-  const preventMenu = touch ? (event: React.MouseEvent) => { if (!(event.target as Element).closest(".message-lifted, .message-selecting")) event.preventDefault(); } : undefined;
+  // 手机上长按不弹系统菜单；浮起来的那条放行，系统才能选文字
+  const preventMenu = touch ? (event: React.MouseEvent) => { if (!(event.target as Element).closest(".message-lifted")) event.preventDefault(); } : undefined;
   const startTouch = onTouchStartItem ? (event: React.PointerEvent) => onTouchStartItem(item, event) : undefined;
   // 左滑回复：64px 之前 1:1 跟手，过了用橡皮筋越拖越沉；减弱动效时气泡不动，只看得到右边的回复图标
   const swipeStyle = swipeDistance && !prefersReducedMotion() ? { transform: `translateX(-${swipeOffset(swipeDistance, document.documentElement.clientWidth)}px)`, transition: "none" } : undefined;
   const progress = Math.min(1, swipeDistance / 48);
-  const swipeIcon = swipeDistance > 0 ? <span className={`swipe-reply${swipeReady ? " ready" : ""}`} style={{ opacity: progress, transform: `scale(${progress})` }}><span className="swipe-reply-inner"><Icon name="reply" size={18} /></span></span> : null;
+  const swipeIcon = swipeDistance > 0 ? <span className={`swipe-reply${swipeReady ? " ready" : ""}`} style={{ opacity: progress, transform: `scale(${progress})`, ...(swipeTop !== undefined ? { top: swipeTop + 8 } : {}) }}><span className="swipe-reply-inner"><Icon name="reply" size={18} /></span></span> : null;
   const pend = useAppSelect((s) => (item.kind === "user" ? pendingOf(s, pendingKeyOf(s), item.id) : undefined));
   const noteSel = useAppSelect((s) => (item.kind === "note" && item.targetTopicId ? s.sel : null));
+  const groupSpeaker = "speaker" in item && typeof item.speaker === "string" && item.speaker !== "user" ? item.speaker : null;
+  const turnTarget = useAppSelect(
+    (s) => {
+      if (item.kind !== "assistant" || item.streaming || !item.turn?.tools) {
+        return { assistantId: null as string | null, topicId: undefined as string | undefined, groupId: undefined as string | undefined };
+      }
+      if (s.gsel) {
+        return { assistantId: groupSpeaker, topicId: undefined, groupId: s.gsel };
+      }
+      return { assistantId: s.sel, topicId: s.tsel ?? undefined, groupId: undefined };
+    },
+    shallow,
+  );
 
   if (item.kind === "user") {
     const photos = item.files?.filter(isImagePath) ?? [];
@@ -1332,8 +1431,10 @@ const ItemView = memo(function ItemView({
   }
 
   if (item.kind === "assistant") {
-    const hasCards = Boolean(item.streaming) || Boolean(item.cards?.length) || mayHaveInlineCards(item.text);
-    const parts = hasCards ? replyParts(item.text, Boolean(item.streaming)) : splitTables(item.text).map((part) => ({ part, card: null, cardIndex: -1 }));
+    const hasCards = Boolean(item.streaming) || Boolean(item.cards?.length) || mayHaveInlineCards(item.text) || hasMermaidFence(item.text);
+    const parts: ReplyPart[] = hasCards
+      ? replyParts(item.text, Boolean(item.streaming))
+      : splitTables(item.text).map((part) => ({ kind: "text", part }));
     return (
       <>
         {item.routine ? (
@@ -1346,31 +1447,48 @@ const ItemView = memo(function ItemView({
         <div className="message-row" data-item-id={item.id} onPointerDown={startTouch} onContextMenu={preventMenu}>
           {swipeIcon}
           <div className={`hov msg${enter}`}>
-          {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；正文里的 <card> 按顺序画成卡片；第一块接住滑动回复和菜单定位 */}
-          {parts.map(({ part, card, cardIndex }, i) => card ? (
+          {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；正文里的 <card> 和独立 mermaid 按顺序画成卡片；第一块接住滑动回复和菜单定位 */}
+          {parts.map((entry, i) => entry.kind === "card" ? (
             <InlineCard
               key={`c${i}`}
-              card={card.card}
-              recordId={item.cards?.[cardIndex] ?? null}
+              card={entry.card.card}
+              cardIds={item.cards}
               itemId={item.id}
-              cardIndex={cardIndex}
-              digest={card.digest}
-              closed={card.closed}
-              interactionBroken={card.interactionBroken}
-              streaming={card.streaming}
+              cardIndex={entry.cardIndex}
+              digest={entry.card.digest}
+              closed={entry.card.closed}
+              interactionBroken={entry.card.interactionBroken}
+              held={Boolean(item.holdCards?.includes(entry.cardIndex))}
+              streaming={entry.card.streaming || Boolean(item.holdCards?.includes(entry.cardIndex))}
             />
-          ) : part.table ? (
-            <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
-              <Markdown text={part.md} />
+          ) : entry.kind === "mermaid" ? (
+            <BareMermaidCard
+              key={`m${i}`}
+              source={entry.source}
+              closed={entry.closed}
+              streaming={Boolean(item.streaming)}
+            />
+          ) : entry.part.table ? (
+            <div key={i} className="tablecard" data-part={i} ref={i === 0 ? bubble : undefined} style={i === swipePart ? swipeStyle : undefined}>
+              <Markdown text={entry.part.md} />
             </div>
           ) : (
-            <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
+            <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} data-part={i} ref={i === 0 ? bubble : undefined} style={i === swipePart ? swipeStyle : undefined}>
               {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
-              <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
+              <Markdown text={entry.part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
             </div>
           ))}
-          <Tools text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text} getCopyText={() => itemCopyText(item)} itemId={item.id} />
+          <Tools
+            text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text}
+            getCopyText={() => itemCopyText(item)}
+            itemId={item.id}
+            onOpenTurn={
+              turnTarget.assistantId
+                ? () => openTurn(turnTarget.assistantId!, item.id, { ...(turnTarget.topicId ? { topicId: turnTarget.topicId } : {}), ...(turnTarget.groupId ? { groupId: turnTarget.groupId } : {}) })
+                : undefined
+            }
+          />
           </div>
         </div>
       </>
@@ -1470,7 +1588,7 @@ export function itemCopyText(item: Item | GroupItem): string {
   if (item.kind === "file") return item.name;
   if (item.kind === "assistant") {
     if (!item.cards?.length && !/<card\b/i.test(item.text)) return item.text;
-    const records = item.cards?.map((id) => (id ? st?.cards[id] : undefined));
+    const records = inlineCardRecordsForPlainText(item.id, item.cards, (id) => st?.cards[id]);
     return replyPlainText(item.text, records);
   }
   return "text" in item ? item.text : "";
@@ -1480,17 +1598,16 @@ export function itemCopyText(item: Item | GroupItem): string {
  * 消息上的指针手势：触屏长按出菜单、左滑回复（桌面上没有这两样，悬停就有工具行）。
  * 单聊的列表和群里的时间线共用这一份。
  */
-function useItemGestures() {
+function useItemGestures(mentions?: string[]) {
   const touch = useNoHover();
   const [popup, setPopup] = useState<Popup | null>(null);
   const popupRef = useRef(popup);
   popupRef.current = popup;
   const [closing, setClosing] = useState(false);
   const closeTimer = useRef(0);
-  const [selected, setSelected] = useState<HTMLElement | null>(null);
-  const press = useRef<{ timer: number; pointerId: number; item: Item; text: string; anchor: HTMLElement; swipe: SwipeState; ready: boolean } | null>(null);
+  const press = useRef<{ timer: number; pointerId: number; item: Item; text: string; anchor: HTMLElement; part: number; top?: number; swipe: SwipeState; ready: boolean } | null>(null);
   const suppressClick = useRef(false);
-  const [swipe, setSwipe] = useState<{ id: string; distance: number; ready: boolean } | null>(null);
+  const [swipe, setSwipe] = useState<{ id: string; part: number; top?: number; distance: number; ready: boolean } | null>(null);
   const close = useCallback(() => {
     setClosing(true);
     window.clearTimeout(closeTimer.current);
@@ -1509,7 +1626,6 @@ function useItemGestures() {
         window.setTimeout(() => { suppressClick.current = false; }, 1000);
         close();
       }
-      if (selected && event.target instanceof Node && !selected.contains(event.target)) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); }
     };
     const move = (event: PointerEvent) => {
       const p = press.current;
@@ -1523,16 +1639,31 @@ function useItemGestures() {
       if (ready && !p.ready) navigator.vibrate?.(10);
       p.ready = ready;
       // 减弱动效时气泡不动（ItemView 不写 transform），图标照常显示进度和就绪；引不引用和正常模式一样，松手时才定
-      setSwipe({ id: p.item.id, distance: p.swipe.distance, ready });
+      setSwipe({ id: p.item.id, part: p.part, top: p.top, distance: p.swipe.distance, ready });
     };
     const up = (event: PointerEvent) => {
       const p = press.current;
       if (!p || p.pointerId !== event.pointerId) return;
-      if (swipeReply(p.swipe)) { setQuote({ itemId: p.item.id, text: plain(p.text).slice(0, 60) }); focusComposer(); }
+      // 被卡片分开的后几块：引用这一块自己的字，不是整条回复的开头
+      const partText = p.anchor.dataset.part && p.anchor.dataset.part !== "0" ? p.anchor.querySelector(":scope > div")?.textContent?.trim() : undefined;
+      if (swipeReply(p.swipe)) { setQuote({ itemId: p.item.id, text: (partText || plain(p.text)).slice(0, 60) }); focusComposer(); }
       cancel();
     };
-    const scroll = () => { cancel(); if (popupRef.current) close(); if (selected) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); } };
-    const click = (event: MouseEvent) => { if (suppressClick.current && event.target instanceof Element && !event.target.closest(".message-popup-menu")) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false; } };
+    const scroll = (event: Event) => {
+      cancel();
+      if (popupRef.current) {
+        if (event.target instanceof Node && popupRef.current.anchor.contains(event.target)) return;
+        close();
+      }
+    };
+    const click = (event: MouseEvent) => {
+      if (!suppressClick.current) return;
+      suppressClick.current = false;
+      if (event.target instanceof Element && !event.target.closest(".message-popup-menu")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointermove", move, true);
     document.addEventListener("pointerup", up, true);
@@ -1548,17 +1679,19 @@ function useItemGestures() {
       document.removeEventListener("scroll", scroll, true);
       document.removeEventListener("click", click, true);
     };
-  }, [close, selected]);
+  }, [close]);
   const startTouch = useCallback((item: Item | GroupItem, event: React.PointerEvent) => {
     if (event.pointerType !== "touch" || !actionsFor(item.kind).length) return;
     const target = event.target as Element;
     const interactive = target.closest("a,button,input,textarea,select,[contenteditable],.draft,.album-stack");
     const cardRoot = interactive && (interactive.matches(".filecard,.imgcard,.igen-img") && (item.kind === "file" || item.kind === "image"));
     if (interactive && !cardRoot) return;
+    // 回复正文里的卡片有自己的滑动和点按（轮播、标签页、翻卡），不接长按菜单和左滑回复
+    if (target.closest(".inline-card")) return;
     const row = event.currentTarget as HTMLElement;
     const anchor = target.closest<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video") ?? row.querySelector<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video");
     // 已经浮起来的那条再长按：交给系统选文字，不再弹我们的菜单
-    if (!anchor || selected === anchor || popupRef.current?.anchor === anchor) return;
+    if (!anchor || popupRef.current?.anchor === anchor) return;
     if (press.current) { window.clearTimeout(press.current.timer); press.current.anchor.classList.remove("message-press"); }
     anchor.classList.add("message-press");
     const text = itemCopyText(item);
@@ -1572,20 +1705,24 @@ function useItemGestures() {
       setClosing(false);
       setPopup({ anchor, item, text, right: item.kind === "user" });
     }, HOLD_MS);
-    press.current = { timer, pointerId, item, text, anchor, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
-  }, [selected]);
+    const part = Number(anchor.dataset.part ?? 0);
+    const top = part ? anchor.getBoundingClientRect().top - row.getBoundingClientRect().top : undefined;
+    press.current = { timer, pointerId, item, text, anchor, part, top, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
+  }, []);
   const selectText = () => {
     if (!popup) return;
-    const el = popup.anchor;
-    close();
-    window.setTimeout(() => {
-      el.classList.add("message-selecting");
-      const range = document.createRange();
-      range.selectNodeContents(el.querySelector(".u-text, .markdown") ?? el);
-      const selection = window.getSelection();
-      selection?.removeAllRanges(); selection?.addRange(range);
-      setSelected(el);
-    }, 200);
+    const target = popup.item;
+    window.clearTimeout(closeTimer.current);
+    suppressClick.current = false;
+    setClosing(false);
+    setPopup(null);
+    if (target.kind === "user" || target.kind === "assistant") {
+      openTextReader({
+        kind: target.kind,
+        text: itemCopyText(target),
+        ...(mentions?.length ? { mentions } : {}),
+      });
+    }
   };
   return { touch, swipe, onTouchStartItem: touch ? startTouch : undefined, popup: popup ? <MessagePopup popup={popup} close={close} selectText={selectText} closing={closing} /> : null };
 }
@@ -1707,6 +1844,8 @@ export const ItemList = memo(function ItemList({
               touch={touch}
               swipeDistance={swiping ? swipe.distance : 0}
               swipeReady={swiping ? swipe.ready : false}
+              swipePart={swiping ? swipe.part : 0}
+              swipeTop={swiping ? swipe.top : undefined}
               onTouchStartItem={onTouchStartItem}
               forwarded={item.kind === "user" ? item.forwardedFrom : undefined}
             />
@@ -1755,9 +1894,9 @@ export const GroupItemList = memo(function GroupItemList({
 }: { g: GroupSummary; items: GroupItem[] } & VirtualViewportProps) {
   const assistants = useAppSelect((s) => s.assistants, sameAssistantsMeta);
   const items = useMemo(() => visibleItems(all), [all]);
-  const { touch, swipe, onTouchStartItem, popup } = useItemGestures();
   const members = useMemo(() => membersOf(g, assistants), [g, assistants]);
   const names = useMemo(() => members.map((m) => m.name), [members]);
+  const { touch, swipe, onTouchStartItem, popup } = useItemGestures(names);
   const quoteNames = useMemo(() => {
     const byId = new Map<string, string | "user">();
     for (const entry of items) byId.set(entry.id, entry.speaker);
@@ -1799,6 +1938,8 @@ export const GroupItemList = memo(function GroupItemList({
                 touch={touch}
                 swipeDistance={swiping ? swipe.distance : 0}
                 swipeReady={swiping ? swipe.ready : false}
+                swipePart={swiping ? swipe.part : 0}
+                swipeTop={swiping ? swipe.top : undefined}
                 onTouchStartItem={onTouchStartItem}
                 mentions={names}
                 quoteSenderName={quoteNames.get(item.id)}
@@ -1842,6 +1983,8 @@ export const GroupItemList = memo(function GroupItemList({
                       touch={touch}
                       swipeDistance={swiping ? swipe.distance : 0}
                       swipeReady={swiping ? swipe.ready : false}
+                      swipePart={swiping ? swipe.part : 0}
+                      swipeTop={swiping ? swipe.top : undefined}
                       onTouchStartItem={onTouchStartItem}
                       mentions={names}
                       quoteSenderName={quoteNames.get(entry.id)}

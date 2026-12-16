@@ -18,6 +18,9 @@ import type {
   BackupSettings,
   BackupTestResult,
   BackupView,
+  AppConfigUpdateRequest,
+  AppConfigUpdateResponse,
+  AppConfigView,
   AppLogLine,
   AppStats,
   AppSummary,
@@ -67,6 +70,7 @@ import type {
   JobsPage,
   JobStatus,
   JobTranscript,
+  TurnTranscript,
   FileMeta,
   KiokuDevicePollResult,
   KiokuDeviceStartResult,
@@ -308,6 +312,10 @@ export interface HobApi {
   appLog(id: string): Promise<{ lines: AppLogLine[] }>;
   /** 这个应用的访问和运行数据：今天、7 天、30 天，最近一次访问，14 天曲线，7 天重启次数 */
   appStats(id: string): Promise<AppStats>;
+  /** 应用声明配置与自定义环境变量（不含敏感明文） */
+  appConfig(id: string): Promise<AppConfigView>;
+  /** 保存应用声明配置与自定义环境变量（运行中默认重启并等待就绪） */
+  saveAppConfig(id: string, body: AppConfigUpdateRequest): Promise<AppConfigUpdateResponse>;
   controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ app: AppSummary }>;
   /** 带网页的应用谁能打开：private 只有登录的用户，key 有访问密钥的人，public 任何拿到地址的人 */
   setAppAccess(id: string, access: AppAccess): Promise<{ app: AppSummary }>;
@@ -318,8 +326,8 @@ export interface HobApi {
   setAppAutostart(id: string, on: boolean): Promise<{ app: AppSummary }>;
   /** 换图标：表单里 kind 是 emoji（text）、image（file）或 default（用默认） */
   setAppIcon(id: string, form: FormData): Promise<{ app: AppSummary }>;
-  installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }): Promise<{ app: AppSummary; error?: string }>;
-  updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }): Promise<{ app: AppSummary }>;
+  installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean; expectedVersion?: string; expectedSnapshot?: string }): Promise<{ app: AppSummary; error?: string }>;
+  updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown>; expectedVersion?: string; expectedSnapshot?: string }): Promise<{ app: AppSummary }>;
   rollbackMarketApp(id: string): Promise<{ app: AppSummary }>;
   publishApp(id: string, body: { sourceId: string; note?: string }): Promise<{ job: Job }>;
   deleteApp(id: string): Promise<{ ok: true }>;
@@ -565,6 +573,7 @@ export interface HobApi {
   refreshStorage(): Promise<{ stats: StorageStats }>;
   runCleanup(): Promise<{ result: CleanupRunResult; stats: StorageStats | null }>;
   transcript(jobId: string): Promise<JobTranscript>;
+  turnTranscript(assistantId: string, itemId: string, place?: { topicId?: string; groupId?: string }): Promise<TurnTranscript>;
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
   upload(file: File, target: { assistantId?: string; groupId?: string }): Promise<string>;
   groupProfile(groupId: string): Promise<GroupProfile>;
@@ -657,6 +666,8 @@ export const realApi: HobApi = {
   appsSettings: () => req<AppsSettings>("api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`api/apps/${encodeURIComponent(id)}/log`),
   appStats: (id) => req<AppStats>(`api/apps/${encodeURIComponent(id)}/stats`),
+  appConfig: (id) => req<AppConfigView>(`api/apps/${encodeURIComponent(id)}/config`),
+  saveAppConfig: (id, body) => req<AppConfigUpdateResponse>(`api/apps/${encodeURIComponent(id)}/config`, json(body, "PUT")),
   controlApp: (id, action) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
   setAppAccess: (id, access) => req<{ app: AppSummary }>(`api/apps/${encodeURIComponent(id)}/access`, json({ access }, "PUT")),
   appKey: (id) => req<{ key: string; url?: string }>(`api/apps/${encodeURIComponent(id)}/key`),
@@ -1026,6 +1037,17 @@ export const realApi: HobApi = {
   refreshStorage: () => req<{ stats: StorageStats }>("api/storage/refresh", { method: "POST" }),
   runCleanup: () => req<{ result: CleanupRunResult; stats: StorageStats | null }>("api/storage/cleanup", { method: "POST" }),
   transcript: (jobId) => req<JobTranscript>(`api/jobs/${encodeURIComponent(jobId)}/transcript`),
+  turnTranscript: (assistantId, itemId, place) => {
+    if (place?.groupId) {
+      const qs = assistantId ? `?assistantId=${encodeURIComponent(assistantId)}` : "";
+      return req<TurnTranscript>(`api/groups/${encodeURIComponent(place.groupId)}/turns/${encodeURIComponent(itemId)}${qs}`);
+    }
+    return req<TurnTranscript>(
+      place?.topicId
+        ? `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(place.topicId)}/turns/${encodeURIComponent(itemId)}`
+        : `api/assistants/${encodeURIComponent(assistantId)}/turns/${encodeURIComponent(itemId)}`,
+    );
+  },
   jobs: (query = {}) => {
     const params = new URLSearchParams();
     if (query.assistantId) params.set("assistantId", query.assistantId);

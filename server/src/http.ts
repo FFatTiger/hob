@@ -12,6 +12,7 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type {
   AboutInfo,
+  AppConfigUpdateRequest,
   BackupRestoreBody,
   BackupSaveBody,
   BackupSettings,
@@ -33,11 +34,12 @@ import type {
   UsagePricePatch,
   UsageRange,
 } from "../../shared/types.ts";
-import { MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_VALUES_BODY_BYTES } from "./cards.ts";
+import { MAX_APP_CARD_ACTION_BODY_BYTES, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_VALUES_BODY_BYTES } from "./cards.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, saveCardValues, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
-import { installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
+import { AppMissingConfigError } from "./app-env.ts";
+import { AppSnapshotMismatchError, cachedAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
 import { startAppPublishJob } from "./app-publish.ts";
 import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
@@ -70,7 +72,7 @@ import {
   type DesktopFileConflictMode,
   type DesktopFileUploadResult,
 } from "./desktop-files.ts";
-import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
+import { listJobFiles, lookupFile, MAX_TEXT_BYTES, saveUploadBuffer } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
@@ -84,6 +86,7 @@ import { imageConfigured, imageKey } from "./image.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { embeddingKey } from "./embedding.ts";
 import { groupDefaultModelPick, groupModelPick } from "./models.ts";
+import { groupNodeOf, resolveCwd, resolveReplyMode } from "./ownership.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { verifyPassword } from "./password.ts";
 import { forwardedPrefix, requestOrigin } from "./apps.ts";
@@ -1292,16 +1295,32 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       await store.sources.open();
       const installed = store.list();
       const installedApps = runtime.apps.list();
-      const apps = store.sources.appCatalog().map(({ path: _path, ...entry }) => ({
-        ...entry,
-        official: entry.source === OFFICIAL_SOURCE,
-        installedAssistants: installedApps
-          .filter((rec) => rec.source?.appId === entry.id || rec.id === entry.id)
-          .map((rec) => rec.assistantId),
-        ...(entry.error ? { error: userError(entry.error) } : {}),
-      }));
+      const sourceList = store.sources.list();
+      const sourceById = new Map(sourceList.map((s) => [s.id, s]));
+      const apps = store.sources.appCatalog().map((item) => {
+        const { path: _path, ...entry } = item;
+        let snapshot: string | undefined;
+        let snapshotError: string | undefined;
+        if (!item.error) {
+          try {
+            snapshot = cachedAppSnapshotDigest(store.sources, item, item.manifest, { source: sourceById.get(item.source) });
+          } catch (error) {
+            snapshotError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        const err = item.error ?? snapshotError;
+        return {
+          ...entry,
+          official: entry.source === OFFICIAL_SOURCE,
+          installedAssistants: installedApps
+            .filter((rec) => rec.source?.appId === entry.id || rec.id === entry.id)
+            .map((rec) => rec.assistantId),
+          ...(snapshot ? { snapshot } : {}),
+          ...(err ? { error: userError(err) } : {}),
+        };
+      });
       return c.json({
-        sources: store.sources.list().map(source => ({
+        sources: sourceList.map(source => ({
           ...source,
           git: isGitSourceUrl(source.url),
           official: source.id === OFFICIAL_SOURCE,
@@ -2298,6 +2317,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(router.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }));
   });
 
+  app.get("/api/assistants/:id/turns/:itemId", (c) => {
+    const id = c.req.param("id");
+    if (!store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
+    const turn = router.turnTranscript(id, c.req.param("itemId"));
+    if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
+    return c.json(turn);
+  });
+
   app.get("/api/assistants/:id/export", (c) => {
     const id = c.req.param("id");
     const assistant = store.assistant(id);
@@ -2439,9 +2466,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const tid = c.req.param("tid");
     const body = (await c.req.json().catch(() => ({}))) as { title?: unknown; cwd?: unknown };
     try {
-      const assistant = runtime.assistantTopics.requireAssistant(id);
-      const topic = runtime.assistantTopics.requireTopic(id, tid);
-      const currentCwd = (!assistant.primary ? assistant.cwd : undefined) ?? topic.cwd;
+      runtime.assistantTopics.requireAssistant(id);
+      runtime.assistantTopics.requireTopic(id, tid);
+      const currentCwd = resolveCwd({ kind: "assistantTopic", assistantId: id, topicId: tid }, store).value;
       if (isWorkspaceCwdChanged(body.cwd, currentCwd)) return c.json({ error: CWD_IMMUTABLE }, 400);
       return c.json(runtime.assistantTopics.rename(id, tid, body.title));
     } catch (error) {
@@ -2475,6 +2502,19 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const before = c.req.query("before") ?? undefined;
       const around = c.req.query("around") ?? undefined;
       return c.json(router.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }, { topicId: tid }));
+    } catch (error) {
+      return topicErr(c, error);
+    }
+  });
+
+  app.get("/api/assistants/:id/topics/:tid/turns/:itemId", (c) => {
+    const id = c.req.param("id");
+    const tid = c.req.param("tid");
+    try {
+      runtime.assistantTopics.requireTopic(id, tid);
+      const turn = router.turnTranscript(id, c.req.param("itemId"), { topicId: tid });
+      if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
+      return c.json(turn);
     } catch (error) {
       return topicErr(c, error);
     }
@@ -2702,9 +2742,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return [[id, groupModelPick(assistant, parent, runtime.models, settings, overrides)]];
     }));
     const hiddenRules = isTopic ? topicHiddenRules(store.groupParentRules(parent.id), store.groupRuleOverrides(selected.id)) : [];
+    const resolvedReplyMode = resolveReplyMode(groupNodeOf(selected), store);
     const replyMode = {
-      value: selected.replyMode ?? ("owner" as const),
-      source: isTopic && selected.overrides?.replyMode !== undefined ? ("topic" as const) : ("group" as const),
+      value: resolvedReplyMode.value,
+      source:
+        resolvedReplyMode.source !== "global" &&
+        resolvedReplyMode.source !== "default" &&
+        resolvedReplyMode.source.kind === "groupTopic"
+          ? ("topic" as const)
+          : ("group" as const),
     };
     const defaultModel = groupDefaultModelPick(parent, overrides, runtime.models, settings);
     return c.json({
@@ -2756,7 +2802,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const group = store.group(id);
     if (!group) return c.json({ error: "群不存在" }, 404);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const currentCwd = group.parentId ? (store.group(group.parentId)?.cwd ?? group.cwd) : group.cwd;
+    const currentCwd = resolveCwd(groupNodeOf(group), store).value;
     if (isWorkspaceCwdChanged(body.cwd, currentCwd)) {
       return c.json({ error: CWD_IMMUTABLE }, 400);
     }
@@ -2862,6 +2908,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(runtime.groups.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }));
   });
 
+  app.get("/api/groups/:id/turns/:itemId", (c) => {
+    const id = c.req.param("id");
+    if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
+    const assistantId = c.req.query("assistantId") || undefined;
+    const turn = router.groupTurnTranscript(id, c.req.param("itemId"), assistantId);
+    if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
+    return c.json(turn);
+  });
+
   app.get("/api/groups/:id/export", (c) => {
     const id = c.req.param("id");
     const group = store.group(id);
@@ -2887,7 +2942,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   app.post("/api/groups/:id/messages", async (c) => {
     const id = c.req.param("id");
-    if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
+    const group = store.group(id);
+    if (!group) return c.json({ error: "群不存在" }, 404);
     const body = (await c.req.json().catch(() => ({}))) as { text?: unknown; quote?: unknown; files?: unknown };
     const text = typeof body.text === "string" ? body.text.trim() : "";
     const files = Array.isArray(body.files) ? body.files.filter((path): path is string => typeof path === "string" && !!path) : [];
@@ -2971,13 +3027,18 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.post("/api/cards/:id", async (c) => {
+    const cardId = c.req.param("id");
+    const existing = store.card(cardId);
+    const maxBodyBytes = existing?.appInstall || existing?.appEnv
+      ? MAX_APP_CARD_ACTION_BODY_BYTES
+      : MAX_CARD_ACTION_BODY_BYTES;
     const contentLength = Number(c.req.header("content-length") ?? "");
-    if (Number.isFinite(contentLength) && contentLength > MAX_CARD_ACTION_BODY_BYTES) {
-      return c.json({ error: `卡片操作请求不能超过 ${MAX_CARD_ACTION_BODY_BYTES} 字节` }, 413);
+    if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+      return c.json({ error: `卡片操作请求不能超过 ${maxBodyBytes} 字节` }, 413);
     }
     let raw: Buffer;
     try {
-      raw = await readLimitedBody(c.req.raw, MAX_CARD_ACTION_BODY_BYTES);
+      raw = await readLimitedBody(c.req.raw, maxBodyBytes);
     } catch (error) {
       const status = (error as { status?: number })?.status === 413 ? 413 : 400;
       const message = error instanceof Error ? error.message : "读取请求正文失败";
@@ -2989,7 +3050,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } catch {
       return c.json({ error: "卡片操作请求不是有效的 JSON" }, 400);
     }
-    const result = await answerCard(runtime, c.req.param("id"), body);
+    const result = await answerCard(runtime, cardId, body);
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });
 
@@ -3392,15 +3453,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       uploads = assistantFilesDir(options.home, assistantId, "uploads");
     }
     const body = await c.req.parseBody({ all: true });
-    mkdirSync(uploads, { recursive: true });
     const saved: { path: string; name: string }[] = [];
     const values = Object.values(body).flatMap((value) => (Array.isArray(value) ? value : [value]));
     for (const value of values) {
       if (!(value instanceof File)) continue;
-      const safeName = value.name.replace(/[/\\]/g, "_") || "file";
-      const path = join(uploads, `${newId("u-")}-${safeName}`);
-      writeFileSync(path, Buffer.from(await value.arrayBuffer()));
-      saved.push({ path, name: safeName });
+      saved.push(saveUploadBuffer(uploads, value.name, Buffer.from(await value.arrayBuffer())));
     }
     if (!saved.length) return c.json({ error: "没有收到文件" }, 400);
     return c.json({ files: saved.map((item) => item.path), file: saved[0] });
@@ -3484,11 +3541,40 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const rec = appOrNotFound(c);
     return rec ? c.json(runtime.apps.statsOf(rec)) : c.json({ error: "应用不存在" }, 404);
   });
+  // 应用配置与自定义环境变量：受登录鉴权保护，绝不返回任何敏感明文
+  app.get("/api/apps/:id/config", (c) => {
+    const rec = appOrNotFound(c);
+    return rec ? c.json(runtime.apps.configView(rec)) : c.json({ error: "应用不存在" }, 404);
+  });
+  app.put("/api/apps/:id/config", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => null)) as AppConfigUpdateRequest | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ error: userError("请求体无效") }, 400);
+    }
+    try {
+      return c.json(await runtime.apps.saveConfig(rec, body));
+    } catch (error) {
+      if (error instanceof AppMissingConfigError) {
+        return c.json({ error: userError(`缺少必填配置项：${error.missing.join("、")}`), missing: error.missing }, 400);
+      }
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
   app.post("/api/apps/:id/start", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
-    if (!rec.running) await runtime.apps.run(rec);
-    return c.json({ app: runtime.apps.summary(rec) });
+    try {
+      runtime.apps.assertReadyToStart(rec);
+      if (!rec.running) await runtime.apps.run(rec);
+      return c.json({ app: runtime.apps.summary(rec) });
+    } catch (error) {
+      if (error instanceof AppMissingConfigError) {
+        return c.json({ error: userError(error.message), missing: error.missing }, 400);
+      }
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
   });
   app.post("/api/apps/:id/stop", (c) => {
     const rec = appOrNotFound(c);
@@ -3499,9 +3585,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/apps/:id/restart", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
-    runtime.apps.stop(rec);
-    await runtime.apps.run(rec);
-    return c.json({ app: runtime.apps.summary(rec) });
+    try {
+      runtime.apps.assertReadyToStart(rec);
+      runtime.apps.stop(rec);
+      await runtime.apps.run(rec);
+      return c.json({ app: runtime.apps.summary(rec) });
+    } catch (error) {
+      if (error instanceof AppMissingConfigError) {
+        return c.json({ error: userError(error.message), missing: error.missing }, 400);
+      }
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
   });
   app.put("/api/apps/:id/access", async (c) => {
     const rec = appOrNotFound(c);
@@ -3576,29 +3670,41 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ key: rec.key!, url: runtime.apps.keyUrl(rec) });
   });
   app.post("/api/apps/install", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { appId?: unknown; source?: unknown; assistantId?: unknown; values?: unknown; start?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { appId?: unknown; source?: unknown; assistantId?: unknown; values?: unknown; start?: unknown; expectedVersion?: unknown; expectedSnapshot?: unknown } | null;
     try {
       const appId = typeof body?.appId === "string" ? body.appId.trim() : "";
       const assistantId = typeof body?.assistantId === "string" ? body.assistantId.trim() : "";
       if (!appId) throw new Error("缺少 appId");
       if (!assistantId) throw new Error("请选择要装到哪个助手下");
+      const expectedVersion = typeof body?.expectedVersion === "string" ? body.expectedVersion.trim() : "";
+      const expectedSnapshot = typeof body?.expectedSnapshot === "string" ? body.expectedSnapshot.trim() : "";
+      if (!expectedVersion || !expectedSnapshot) {
+        return c.json({ error: userError("缺少市场应用版本或快照信息，请刷新页面后重试。") }, 400);
+      }
       const source = typeof body?.source === "string" && body.source.trim() ? body.source.trim() : undefined;
       const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
       const start = typeof body?.start === "boolean" ? body.start : undefined;
-      return c.json(await installMarketApp(runtime, { appId, source, assistantId, values, start }));
+      return c.json(await installMarketApp(runtime, { appId, source, assistantId, values, start, expectedVersion, expectedSnapshot }));
     } catch (error) {
-      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+      const status = error instanceof AppSnapshotMismatchError ? 409 : 400;
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, status);
     }
   });
   app.post("/api/apps/:id/update", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { confirmOverwrite?: unknown; values?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { confirmOverwrite?: unknown; values?: unknown; expectedVersion?: unknown; expectedSnapshot?: unknown };
     try {
+      const expectedVersion = typeof body?.expectedVersion === "string" ? body.expectedVersion.trim() : "";
+      const expectedSnapshot = typeof body?.expectedSnapshot === "string" ? body.expectedSnapshot.trim() : "";
+      if (!expectedVersion || !expectedSnapshot) {
+        return c.json({ error: userError("缺少市场应用版本或快照信息，请刷新页面后重试。") }, 400);
+      }
       const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
-      return c.json(await updateMarketApp(runtime, rec.id, { confirmOverwrite: body?.confirmOverwrite === true, values }));
+      return c.json(await updateMarketApp(runtime, rec.id, { confirmOverwrite: body?.confirmOverwrite === true, values, expectedVersion, expectedSnapshot }));
     } catch (error) {
-      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+      const status = error instanceof AppSnapshotMismatchError ? 409 : 400;
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, status);
     }
   });
   app.post("/api/apps/:id/rollback", async (c) => {

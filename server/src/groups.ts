@@ -31,12 +31,15 @@ import { extractMentions } from "../../shared/mention.ts";
 import { clearTodos, readTodos, todosBusy } from "./todos.ts";
 import { groupTodosPath } from "./config.ts";
 import { nowBlock } from "./now.ts";
+import { degradedCards, repairCards } from "./card-repair.ts";
 import { cardHistoryLine, cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, cardTitle, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, parseReply, prepareCardActions, recoverInlineCards, replyHistoryText, replyPlainText, validateCard } from "simple-intelligent-ui";
 import { checkAssistantModels } from "./models.ts";
 import type { EventText, NewItem, TurnOutcome } from "./router.ts";
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { CWD_IMMUTABLE, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, topicCwdLockedByGroup, validateWorkspaceCwd } from "./workspace.ts";
+import { publicCardRecord } from "./cards.ts";
+import { groupNodeOf, lockedByParent, resolveCwd, resolveReplyMode } from "./ownership.ts";
 
 /** 一条用户消息引出的助手回合上限：挡来回 @ 的死循环，不是限制正常协作。 */
 export const MAX_WAVE_TURNS = 20;
@@ -116,6 +119,7 @@ interface Wave {
 interface RunningTurn {
   itemId?: string;
   lastId?: string;
+  summarizedId?: string;
   text: string;
   triggerId?: string;
   wave?: Wave;
@@ -365,9 +369,10 @@ export class GroupManager {
     const group = this.group(gid);
     if (group.parentId) throw new Error("话题挂在群下面：话题里不能再创建话题。");
     const normalizedCwd = normalizeWorkspaceCwdInput(options?.cwd);
+    const cwdLocker = lockedByParent({ kind: "group", groupId: gid }, "cwd", this.store);
     let cwd: string | undefined;
-    if (group.cwd) {
-      if (normalizedCwd) throw new Error(topicCwdLockedByGroup(group.cwd));
+    if (cwdLocker) {
+      if (normalizedCwd) throw new Error(topicCwdLockedByGroup(resolveCwd(cwdLocker, this.store).value!));
     } else if (normalizedCwd) {
       cwd = validateWorkspaceCwd(normalizedCwd, this.runtime.home);
     }
@@ -582,7 +587,7 @@ export class GroupManager {
   /** 话题不再依赖工作方式字段。旧群文件里的 workflow 由存储层原样保留。 */
   update(gid: string, patch: UpdateGroupInput): Group {
     const group = this.group(gid);
-    const currentCwd = group.parentId ? (this.store.group(group.parentId)?.cwd ?? group.cwd) : group.cwd;
+    const currentCwd = resolveCwd(groupNodeOf(group), this.store).value;
     if (isWorkspaceCwdChanged(patch.cwd, currentCwd)) throw new Error(CWD_IMMUTABLE);
     if (group.parentId) {
       return this.updateTopic(group, patch);
@@ -695,7 +700,7 @@ export class GroupManager {
 
   /** 话题只能改名、回应方式、覆盖层模型和置顶：成员、群主、负责什么跟着所属的群。 */
   private updateTopic(topic: Group, patch: UpdateGroupInput): Group {
-    const currentCwd = (topic.parentId ? this.store.group(topic.parentId)?.cwd : undefined) ?? topic.cwd;
+    const currentCwd = resolveCwd(groupNodeOf(topic), this.store).value;
     if (isWorkspaceCwdChanged(patch.cwd, currentCwd)) throw new Error(CWD_IMMUTABLE);
     if (patch.members !== undefined || patch.ownerId !== undefined || patch.purpose !== undefined) {
       throw new Error("话题的成员、群主与职责随所属的群，请在群设置中修改。");
@@ -821,7 +826,7 @@ export class GroupManager {
     if (group.closedAt) throw new Error(TOPIC_CLOSED);
     const explicit = this.explicitTargetsOf(group, body.text, body.quote);
     const targets = explicit.length ? explicit : [group.ownerId];
-    const allReply = !explicit.length && group.replyMode === "all";
+    const allReply = !explicit.length && resolveReplyMode(groupNodeOf(group), this.store).value === "all";
     const recipients = allReply ? group.members : targets;
     for (const id of recipients) this.runtime.router.cancelPendingResume(id, { groupId: gid });
     // 被用户重新叫到的成员可以按新消息继续处理；其他成员仍在等自己问题卡的答复。
@@ -956,7 +961,7 @@ export class GroupManager {
     if (wave.pending > 0) return;
     if (!wave.stopped && wave.allReply && (this.epochs.get(gid) ?? 0) === wave.allReply.epoch) {
       const group = this.store.group(gid);
-      if (group && group.replyMode === "all") {
+      if (group && resolveReplyMode(groupNodeOf(group), this.store).value === "all") {
         const nextMember = group.members.find((id) => !wave.allReply!.participated.has(id));
         if (nextMember) {
           void this.schedule(gid, nextMember, wave, wave.allReply.triggerId, undefined, false, true);
@@ -976,7 +981,7 @@ export class GroupManager {
       this.flushWavePush(gid, wave);
       this.reportWaveTurnEnd(gid, wave);
     }
-    if (wave.finalSpeaker && !wave.stopped) void this.runtime.router.generateSuggestionsFor(wave.finalSpeaker, { groupId: gid });
+    if (wave.finalSpeaker && !wave.stopped && wave.userInitiated) void this.runtime.router.generateSuggestionsFor(wave.finalSpeaker, { groupId: gid });
   }
 
   private itemSeq(id: string): number {
@@ -1082,7 +1087,7 @@ export class GroupManager {
     if (!user || !reply) return;
     const group = this.store.group(gid);
     const sessionId = group?.parentId ? `hob:gtopic:${group.parentId}:${group.id}` : `hob:group:${gid}`;
-    const boundCwd = (group?.parentId ? this.store.group(group.parentId)?.cwd : undefined) ?? group?.cwd;
+    const boundCwd = group ? resolveCwd(groupNodeOf(group), this.store).value : undefined;
     void this.runtime.memory.onTurnEnd(
       {
         sessionId,
@@ -1293,6 +1298,7 @@ export class GroupManager {
       wave.suppressedByAction = true;
       wave.lastPushable = undefined;
     } finally {
+      this.finalizeSegmentTurn(gid, assistantId, false);
       this.turns.delete(key);
     }
     // 这一轮收到了用户的消息、回了 NO_REPLY、自己也没点表情也没有发展示卡片：替它挂 👀，用户看得出消息到了
@@ -1468,7 +1474,7 @@ export class GroupManager {
         const job = this.store.job(id);
         return job ? [job] : [];
       }),
-      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)) : [],
+      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)).map(publicCardRecord) : [],
       hasMore: res.hasMore,
       ...(options.around ? { hasMoreAfter: res.hasMoreAfter } : {}),
       ...(starredIds.length ? { starredIds } : {}),
@@ -1519,12 +1525,60 @@ export class GroupManager {
     const plain = replyPlainText(visible);
     turn.text = turn.text ? `${turn.text}\n${plain}` : plain;
     const itemId = id ?? this.nextId(gid);
+    // 有卡片坏到用户看得出来：先按「还在写」的样子占着位，后台让助手只重写这几张，写好原地换上再建记录
+    const held = degradedCards(visible, stopReason);
+    if (held.length) {
+      const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible }, itemId);
+      turn.lastId = item.id;
+      this.bus.emit({ type: "group-item", groupId: gid, item: { ...item, holdCards: held } as GroupItem });
+      this.publish(gid);
+      void repairCards(this.runtime, assistantId, visible, held)
+        .catch(() => null)
+        .then((fixed) => this.settleHeld(gid, assistantId, item, fixed ?? visible, fixed ? "stop" : stopReason));
+      const heldCards = parseReply(visible).segments.filter((segment) => segment.type === "card").filter((_, index) => held.includes(index));
+      return heldCards.some((segment) => segment.type === "card" && cardIsInteractive(segment.card));
+    }
     const { cards, interactive } = this.inlineCards(gid, assistantId, visible, itemId, stopReason);
     const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible, ...(cards.some((cid) => cid !== null) ? { cards } : {}) }, itemId);
     turn.lastId = item.id;
     this.bus.emit({ type: "group-item", groupId: gid, item });
     this.publish(gid);
     return interactive;
+  }
+
+  /** 这一轮（或中途插话前的那一段）结束时：若用过工具，把轻量摘要附在最后一条可见回复上。 */
+  finalizeSegmentTurn(gid: string, assistantId: string, clearLast = true): void {
+    const turn = this.turns.get(`${gid}@${assistantId}`);
+    const itemId = turn?.lastId;
+    if (!turn || !itemId || turn.summarizedId === itemId) return;
+    turn.summarizedId = itemId;
+    if (clearLast) turn.lastId = undefined;
+    const summary = this.runtime.router.lastCompletedTurnSummary(assistantId, { groupId: gid });
+    if (!summary) return;
+    const existing = readGroupWindowFromFile(this.store.groupTimelineFile(gid), { around: itemId, limit: 5 }).items.find((entry) => entry.id === itemId)
+      ?? this.store.groupItems(gid).find((entry) => entry.id === itemId);
+    if (!existing || existing.kind !== "assistant") return;
+    const updated: GroupItem = { ...existing, turn: summary };
+    this.store.appendGroupItem(gid, updated);
+    this.syncGroupHead(gid, updated);
+    this.bus.emit({ type: "group-item", groupId: gid, item: updated });
+  }
+
+  /** 占着位的那条回复重写完（或没修成）：同一个 id 再写一行，正文换成修好的，卡片照常建记录。 */
+  private settleHeld(gid: string, assistantId: string, item: GroupItem, text: string, stopReason?: string): void {
+    try {
+      this.group(gid);
+    } catch {
+      return;
+    }
+    const latest = readGroupWindowFromFile(this.store.groupTimelineFile(gid), { around: item.id, limit: 5 }).items.find((entry) => entry.id === item.id);
+    const turnSummary = latest?.kind === "assistant" ? latest.turn : undefined;
+    const { cards } = this.inlineCards(gid, assistantId, text, item.id, stopReason);
+    const full = { ...item, text, ...(cards.some((cid) => cid !== null) ? { cards } : {}), ...(turnSummary ? { turn: turnSummary } : {}) } as GroupItem;
+    this.store.appendGroupItem(gid, full);
+    this.syncGroupHead(gid, full);
+    this.bus.emit({ type: "group-item", groupId: gid, item: full });
+    this.publish(gid);
   }
 
   /** 回复正文里的卡片：问题卡、快捷提问、活卡片都建记录（记下群 id，操作回到这个群）；只有问题卡/快捷提问算停下等用户。 */

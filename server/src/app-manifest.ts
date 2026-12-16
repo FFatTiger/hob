@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { isSemver } from "../../shared/plugin-version.ts";
 import type { AppManifestView } from "../../shared/types.ts";
 import { ICON_EXT } from "./app-icon.ts";
+import { assertAllowedAppConfigKeys } from "./app-env.ts";
 import { parseConfigSchema, validatePluginValues, type PluginConfig } from "./plugin-config.ts";
 
 /** 应用 id：小写字母、数字和连字符，不超过 63 个字符，能直接当域名的一段。 */
@@ -170,6 +171,7 @@ export function parseAppManifest(raw: unknown, dir?: string): AppManifest {
   let config: PluginConfig | undefined;
   if (raw.config !== undefined) {
     config = parseConfigSchema(raw.config, "config");
+    assertAllowedAppConfigKeys(config);
     validatePluginValues(config, {});
   }
 

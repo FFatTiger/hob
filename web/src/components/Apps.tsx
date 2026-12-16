@@ -4,17 +4,18 @@ import { Fragment, memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { APP_ICON_PRESETS, APP_ICON_PRESET_NAMES, APP_ICON_TINTS, APP_ICON_TINT_IDS, DEFAULT_APP_ICON, appIconTint } from "../../../shared/app-icons.ts";
 import { t, currentLocale } from "../../../shared/i18n.ts";
-import type { AppAccess, AppStats, AppStatus, AppSummary, GroupSummary, PluginSourceView } from "../../../shared/types.ts";
+import type { AppAccess, AppConfigFieldView, AppStats, AppStatus, AppSummary, AppUpdate, GroupSummary, PluginSourceView } from "../../../shared/types.ts";
 import { appAddress, canEmbed } from "../app-url.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, focusComposer, getAppsListScroll, goHome, loadAppKey, loadApps, loadPluginCatalog, openApp, openPlugins, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, select, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, setText, showAppInChat, updateMarketApp, useApp, useAppSelect,
+  MOCK, closeApp, controlApp, deleteApp, focusComposer, getAppsListScroll, goHome, loadAppConfig, loadAppKey, loadApps, loadPluginCatalog, openApp, openPlugins, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, select, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, setText, showAppInChat, updateMarketApp, useApp, useAppSelect,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
+import { AppConfigFieldInput, AppEnvPanel, normalizeFieldValue, sortConfigEntries, validateConfigFieldDraft } from "./AppEnvFields.tsx";
 import { AppIcon, PresetAppIcon } from "./AppIcon.tsx";
 import { DetailRow } from "./DetailRow.tsx";
 import { DialogShell } from "./DialogShell.tsx";
@@ -256,6 +257,7 @@ function AppRow({ app }: { app: AppSummary }) {
           <span className="app-row-state">
             <Status status={app.status} />
             {app.status === "running" ? <><span aria-hidden="true">·</span><span>{upFor(app.since)}</span></> : null}
+            {app.missingConfig?.length ? <span className="app-need-config">{t("待配置")}</span> : null}
             {app.autostart ? null : <span className="app-manual">{t("手动启动")}</span>}
             {update ? <span className="app-update-badge">{t("有新版本 {current} → {latest}", { current: update.current, latest: update.latest })}</span> : null}
           </span>
@@ -342,11 +344,15 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const [publishOpen, setPublishOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
-  const [overwriteOpen, setOverwriteOpen] = useState(false);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [rollbackOpen, setRollbackOpen] = useState(false);
   const [marketErr, setMarketErr] = useState<string | null>(null);
   const [frameTick, setFrameTick] = useState(0);
+  const [focusMissingNonce, setFocusMissingNonce] = useState(0);
+  const [highlightMissing, setHighlightMissing] = useState<string[] | undefined>(undefined);
   const update = (s.appUpdates ?? []).find((u) => u.id === app.id);
+  const missingUpdateEntries = sortConfigEntries(Object.entries(update?.missingConfig ?? {}) as [string, AppConfigFieldView][]);
+  const hasMissingUpdateConfig = missingUpdateEntries.length > 0;
   const canPublish = !app.source || Boolean(app.source.modified);
   const assistant = s.assistants.find((a) => a.id === app.assistantId);
   const address = appAddress(app);
@@ -355,13 +361,23 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const running = app.status === "running";
   const copy = () => void copyText(app.url ?? "").then((ok) => setNotice(ok ? t("已复制") : t("复制失败：浏览器不允许写入剪贴板")));
   const split = Boolean(app.web) && !narrow;
-  const doUpdate = async (confirmOverwrite = false) => {
+  useEffect(() => {
+    setFocusMissingNonce(0);
+    setHighlightMissing(undefined);
+    setUpdateDialogOpen(false);
+    setMarketErr(null);
+  }, [app.id]);
+  const doUpdate = async (confirmOverwrite = false, values?: Record<string, unknown>) => {
     setUpdating(true);
     setMarketErr(null);
     try {
-      await updateMarketApp(app.id, { confirmOverwrite });
+      await updateMarketApp(app.id, {
+        confirmOverwrite,
+        ...(values && Object.keys(values).length ? { values } : {}),
+        ...(update ? { expectedVersion: update.latest, expectedSnapshot: update.snapshot } : {}),
+      });
       setFrameTick((n) => n + 1);
-      setOverwriteOpen(false);
+      setUpdateDialogOpen(false);
     } catch (error) {
       setMarketErr(error instanceof Error ? error.message : String(error));
     } finally {
@@ -391,7 +407,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
               type="button"
               className="hob-btn hob-btn-primary hob-btn-sm"
               disabled={updating || rollingBack}
-              onClick={() => app.source?.modified ? setOverwriteOpen(true) : void doUpdate(false)}
+              onClick={() => (app.source?.modified || hasMissingUpdateConfig) ? setUpdateDialogOpen(true) : void doUpdate(false)}
             >
               {updating ? t("正在更新…") : t("更新")}
             </button>
@@ -400,6 +416,14 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
             <div className="app-update-changes">
               {update.runChanged ? <div>{t("新启动命令：")}<code>{update.run ?? t("（静态网页）")}</code></div> : null}
               {update.setupChanged ? <div>{t("新准备命令：")}<code>{update.setup ?? t("（无）")}</code></div> : null}
+            </div>
+          ) : null}
+          {hasMissingUpdateConfig ? (
+            <div className="app-update-missing">
+              {t("新版本需补充 {n} 项配置：{keys}", {
+                n: missingUpdateEntries.length,
+                keys: missingUpdateEntries.map(([k]) => k).join("、"),
+              })}
             </div>
           ) : null}
           {app.source?.modified ? (
@@ -548,7 +572,18 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
               <Icon name="out" size={15} />{narrow ? null : <span>{t("打开")}</span>}
             </a>
           ) : null}
-          <button className="hob-btn app-open-ctl" onClick={() => void controlApp(app.id, running ? "restart" : "start").then(() => setFrameTick((n) => n + 1))}>
+          <button
+            className="hob-btn app-open-ctl"
+            onClick={() => void controlApp(app.id, running ? "restart" : "start").then((res) => {
+              if (res.ok) {
+                setHighlightMissing(undefined);
+                setFrameTick((n) => n + 1);
+              } else if (res.missing?.length) {
+                setHighlightMissing(res.missing);
+                setFocusMissingNonce((n) => n + 1);
+              }
+            })}
+          >
             {running ? t("重启") : t("启动")}
           </button>
           <button className="hob-icon-btn" title={t("更多")} aria-label={t("更多")} onClick={(event) => menu.toggle("app", event.currentTarget)}>
@@ -557,9 +592,41 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         </span>
       </div>
       {split ? (
-        <div className="app-body split">{frame}<div className="app-side">{marketCard}{facts}<AppData app={app} stats={s.appStats} />{output}</div></div>
+        <div className="app-body split">
+          {frame}
+          <div className="app-side">
+            {marketCard}
+            {facts}
+            <AppEnvPanel
+              app={app}
+              config={s.appConfig?.appId === app.id ? s.appConfig : null}
+              configError={s.appConfigError}
+              focusMissingNonce={focusMissingNonce}
+              highlightMissing={highlightMissing}
+              onReload={() => void loadAppConfig(app.id)}
+              onSavedRestarted={() => setFrameTick((n) => n + 1)}
+            />
+            <AppData app={app} stats={s.appStats} />
+            {output}
+          </div>
+        </div>
       ) : (
-        <div className="app-body">{marketCard}{facts}<AppData app={app} stats={s.appStats} />{frame}{output}</div>
+        <div className="app-body">
+          {marketCard}
+          {facts}
+          <AppEnvPanel
+            app={app}
+            config={s.appConfig?.appId === app.id ? s.appConfig : null}
+            configError={s.appConfigError}
+            focusMissingNonce={focusMissingNonce}
+            highlightMissing={highlightMissing}
+            onReload={() => void loadAppConfig(app.id)}
+            onSavedRestarted={() => setFrameTick((n) => n + 1)}
+          />
+          <AppData app={app} stats={s.appStats} />
+          {frame}
+          {output}
+        </div>
       )}
       {menu.menu ? createPortal(
         <div className="amenu" ref={menu.box}>
@@ -571,19 +638,15 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
       ) : null}
       {iconOpen ? <IconDialog app={app} onClose={() => setIconOpen(false)} /> : null}
       {publishOpen ? <PublishDialog app={app} onClose={() => setPublishOpen(false)} /> : null}
-      {overwriteOpen && update ? (
-        <DialogShell
-          label={t("覆盖本地改动")}
-          title={t("确认更新到 {version}？", { version: update.latest })}
-          onClose={() => setOverwriteOpen(false)}
-          onSubmit={(event) => { event.preventDefault(); void doUpdate(true); }}
-          actions={<>
-            <button type="button" className="hob-btn" disabled={updating} onClick={() => setOverwriteOpen(false)}>{t("取消")}</button>
-            <button type="submit" className="hob-btn hob-btn-primary" disabled={updating}>{updating ? t("正在更新…") : t("覆盖并更新")}</button>
-          </>}
-        >
-          <p className="app-dialog-note">{t("本地改动会被新版本覆盖")}</p>
-        </DialogShell>
+      {updateDialogOpen && update ? (
+        <UpdateAppDialog
+          app={app}
+          update={update}
+          busy={updating}
+          error={marketErr}
+          onClose={() => setUpdateDialogOpen(false)}
+          onSubmit={(vals) => void doUpdate(Boolean(app.source?.modified), vals)}
+        />
       ) : null}
       {rollbackOpen && app.source?.previousVersion ? (
         <DialogShell
@@ -600,6 +663,99 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         </DialogShell>
       ) : null}
     </main>
+  );
+}
+
+function UpdateAppDialog({
+  app,
+  update,
+  busy,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  app: AppSummary;
+  update: AppUpdate;
+  busy: boolean;
+  error: string | null;
+  onClose: () => void;
+  onSubmit: (values: Record<string, unknown>) => void;
+}) {
+  const entries = sortConfigEntries(Object.entries(update.missingConfig ?? {}) as [string, AppConfigFieldView][]);
+  const [values, setValues] = useState<Record<string, unknown>>(() => {
+    const init: Record<string, unknown> = {};
+    for (const [key, field] of entries) {
+      if (field.default !== undefined && !field.sensitive) init[key] = field.default;
+    }
+    return init;
+  });
+  const [showValidation, setShowValidation] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const fieldErrors: Record<string, string> = {};
+  for (const [key, field] of entries) {
+    const err = validateConfigFieldDraft(field, values[key]);
+    if (err) fieldErrors[key] = err;
+  }
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setShowValidation(true);
+    const badKeys = Object.keys(fieldErrors);
+    if (badKeys.length > 0) {
+      setLocalError(t("请先补齐或修正必填配置：{keys}", { keys: badKeys.join("、") }));
+      return;
+    }
+    setLocalError(null);
+    const submitValues: Record<string, unknown> = {};
+    for (const [key, field] of entries) {
+      const normalized = normalizeFieldValue(field, values[key]);
+      if (normalized !== undefined) submitValues[key] = normalized;
+    }
+    onSubmit(submitValues);
+  };
+
+  return (
+    <DialogShell
+      label={app.source?.modified ? t("覆盖本地改动") : t("更新应用")}
+      title={t("确认更新到 {version}？", { version: update.latest })}
+      className="app-update-dialog"
+      onClose={onClose}
+      onSubmit={handleSubmit}
+      actions={<>
+        <button type="button" className="hob-btn" disabled={busy} onClick={onClose}>{t("取消")}</button>
+        <button type="submit" className="hob-btn hob-btn-primary" disabled={busy}>
+          {busy ? t("正在更新…") : app.source?.modified ? t("覆盖并更新") : t("确认更新")}
+        </button>
+      </>}
+    >
+      {app.source?.modified ? <p className="app-dialog-note">{t("本地改动会被新版本覆盖")}</p> : null}
+      <p className="app-dialog-note">{t("更新后会清理新版本不再使用的敏感配置项；如果以后回退到旧版本，这些密钥需要重新填写。")}</p>
+      {entries.length > 0 ? (
+        <>
+          <p className="app-dialog-note">{t("新版本需要以下配置，填写后将继续更新：")}</p>
+          <div className="app-update-fields">
+            {entries.map(([key, field]) => (
+              <AppConfigFieldInput
+                key={key}
+                envKey={key}
+                field={field}
+                value={values[key] ?? (field.sensitive ? "" : field.default ?? "")}
+                mode="install"
+                disabled={busy}
+                error={showValidation ? fieldErrors[key] : undefined}
+                onChange={(next) => {
+                  setValues((cur) => ({ ...cur, [key]: next }));
+                  setLocalError(null);
+                }}
+              />
+            ))}
+          </div>
+        </>
+      ) : null}
+      {(localError || error) ? <div className="badline" role="alert">{localError ?? error}</div> : null}
+    </DialogShell>
   );
 }
 

@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { App, Crashed } from "./App.tsx";
 import { ImageViewerHost } from "./components/FilePreview.tsx";
+import { MessageTextReaderHost } from "./components/MessageTextReader.tsx";
 import { startHistory } from "./history.ts";
 import { registerServiceWorker } from "./pwa.ts";
 import { markUpdateReady } from "./store.ts";
@@ -9,7 +10,7 @@ import "github-markdown-css/github-markdown.css";
 import "./styles.css";
 import "simple-intelligent-ui/styles.css";
 
-createRoot(document.getElementById("root")!).render(<Crashed><App /><ImageViewerHost /></Crashed>);
+createRoot(document.getElementById("root")!).render(<Crashed><App /><MessageTextReaderHost /><ImageViewerHost /></Crashed>);
 
 // 手机上侧滑 / 返回键退回上一层页面
 startHistory();

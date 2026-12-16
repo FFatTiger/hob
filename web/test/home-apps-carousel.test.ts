@@ -70,8 +70,18 @@ describe("首页应用轮播", () => {
       });
       expect(page2.page).toBe(1);
       expect(page2.apps).toEqual(["应用 5", "应用 6", "应用 7"]);
-      // 最后一页不满（3 个）时高度不跳
+      // 最后一页不满（3 个）时高度不跳，且每个应用卡片等高、无横向溢出
       expect(page2.height).toBe(initial.height);
+      const tileMetrics = await page.evaluate(() => {
+        const grid = document.querySelector<HTMLElement>('.ha-page:not([aria-hidden="true"]) .ha-grid');
+        const tiles = [...(grid?.querySelectorAll<HTMLElement>(".ha") ?? [])];
+        return {
+          heights: tiles.map((el) => Math.round(el.getBoundingClientRect().height)),
+          overflow: grid ? grid.scrollWidth > grid.clientWidth + 1 : true,
+        };
+      });
+      expect(tileMetrics.overflow).toBe(false);
+      expect(new Set(tileMetrics.heights).size).toBe(1);
 
       // 悬停在模块里时暂停轮播
       await page.hover(".hm-apps-g");

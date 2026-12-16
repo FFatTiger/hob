@@ -229,7 +229,7 @@ describe("首页分组", () => {
         assistants: [
           asst("hob", { pinned: true, name: "Hob" }),
           asst("page", { name: "写作", duty: "周报和文章" }),
-          asst("house", { name: "家里 NAS", duty: "相册和备份" }),
+          asst("house", { name: "存储", duty: "相册和备份" }),
         ],
         jobs: index([job("t-live", "running", { startedAt: minsAgo(3) })]),
         approvals: index([approval("ap-1", "pending")]),
@@ -321,9 +321,9 @@ describe("群和助手混在一起", () => {
     const result = source(
       [
         asst("hob", { name: "Hob", last: { text: "刚看完了", at: minsAgo(30) } }),
-        asst("house", { name: "家里 NAS", last: { text: "备份好了", at: minsAgo(2) } }),
+        asst("house", { name: "存储", last: { text: "备份好了", at: minsAgo(2) } }),
       ],
-      [group("g-home", { name: "家里机器", last: { at: minsAgo(10), speaker: "server", text: "开始检查下载目录" } })],
+      [group("g-home", { name: "运维", last: { at: minsAgo(10), speaker: "server", text: "开始检查下载目录" } })],
     );
     expect(result.rows.map((row) => row.id)).toEqual(["house", "g-home", "hob"]);
     expect(result.rows.map((row) => row.kind)).toEqual(["assistant", "group", "assistant"]);
@@ -356,7 +356,7 @@ describe("群和助手混在一起", () => {
     const result = homeGroups(
       {
         assistants: [asst("hob", { name: "Hob" })],
-        groups: [group("g-home", { name: "家里机器", purpose: "存储、备份和服务" })],
+        groups: [group("g-home", { name: "运维", purpose: "存储、备份和服务" })],
         groupPrefs: {},
         jobs: {},
         approvals: {},

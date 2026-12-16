@@ -4,9 +4,10 @@ import { t } from "../../../shared/i18n.ts";
 import type { AppConfigFieldView, AssistantSummary, CatalogAppItem, PluginCatalogView, PluginInstallProgress, ProviderHostStatusView } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { appUrl } from "../base-url.ts";
+import { AppConfigFieldInput, normalizeFieldValue, sortConfigEntries, validateConfigFieldDraft } from "./AppEnvFields.tsx";
 import { PresetAppIcon } from "./AppIcon.tsx";
+import { Disclosure } from "./Disclosure.tsx";
 import { Select } from "./Select.tsx";
-import { FileField } from "./PluginDetail.tsx";
 import {
   formatBytesMb,
   formatSourceDisplay,
@@ -370,6 +371,7 @@ export function AppMarketCard({
   const kindLabel = item.manifest?.web ? t("带网页") : t("后台运行");
   const meta = [kindLabel, sourceLabel].filter(Boolean).join(" · ");
   const installedCount = item.installedAssistants.length;
+  const requiredCount = Object.values(item.manifest?.config ?? {}).filter((field) => field.required).length;
   return (
     <div
       className={`plugin-card${onOpen ? " clickable" : ""}`}
@@ -399,7 +401,10 @@ export function AppMarketCard({
       <div className="plugin-card-desc">{item.manifest?.description || ""}</div>
       {item.error ? <div className="badline">{item.error}</div> : null}
       <div className="plugin-card-foot">
-        <span className="plugin-card-cats">{t("应用")} · v{item.version || "?"}</span>
+        <span className="plugin-card-cats">
+          {t("应用")} · v{item.version || "?"}
+          {requiredCount > 0 ? ` · ${t("需配置 {n} 项", { n: requiredCount })}` : ""}
+        </span>
         <span className="plugin-card-unoff">{item.official ? t("官方仓库") : t("第三方来源")}</span>
       </div>
     </div>
@@ -428,76 +433,81 @@ export function AppMarketDetail({
   const defaultAssistant = available.find((a) => a.primary)?.id ?? available[0]?.id ?? "";
   const [assistantId, setAssistantId] = useState(defaultAssistant);
   const [startAfter, setStartAfter] = useState(m.autostart);
-  const [values, setValues] = useState<Record<string, unknown>>(() => {
+  const [moreCfgOpen, setMoreCfgOpen] = useState(false);
+  const [showValidation, setShowValidation] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const initialValues = () => {
     const initial: Record<string, unknown> = {};
     for (const [key, field] of Object.entries(m.config ?? {})) {
       if (field.default !== undefined && !field.sensitive) initial[key] = field.default;
     }
     return initial;
-  });
+  };
+  const [values, setValues] = useState<Record<string, unknown>>(initialValues);
 
   useEffect(() => {
     setAssistantId(available.find((a) => a.primary)?.id ?? available[0]?.id ?? "");
     setStartAfter(m.autostart);
+    setMoreCfgOpen(false);
+    setShowValidation(false);
+    setLocalError(null);
+    setValues(initialValues());
   }, [item.id, item.source]);
 
-  const configEntries = Object.entries(m.config ?? {}) as [string, AppConfigFieldView][];
+  const configEntries = sortConfigEntries(Object.entries(m.config ?? {}) as [string, AppConfigFieldView][]);
+  const totalCfg = configEntries.length;
+  const reqCfg = configEntries.filter(([, f]) => f.required).length;
+  const headCfg = configEntries.slice(0, 4);
+  const restCfg = configEntries.slice(4);
 
-  const renderField = ([key, field]: [string, AppConfigFieldView]) => {
-    const value = values[key] ?? (field.sensitive ? "" : field.default ?? "");
-    const label = String(field.title ?? key);
-    if (field.type === "boolean") {
-      return (
-        <div className="lbl plugin-bool" key={key}>
-          <div className="plugin-bool-row">
-            <span>{label}</span>
-            <button
-              type="button"
-              role="switch"
-              aria-label={label}
-              aria-checked={Boolean(value)}
-              className={`tog${value ? "" : " off"}`}
-              onClick={() => setValues({ ...values, [key]: !value })}
-            />
-          </div>
-          {field.description ? <div className="plugin-sub">{field.description}</div> : null}
-        </div>
-      );
+  const fieldErrors: Record<string, string> = {};
+  for (const [key, field] of configEntries) {
+    const err = validateConfigFieldDraft(field, values[key]);
+    if (err) fieldErrors[key] = err;
+  }
+
+  const handleInstallClick = () => {
+    setShowValidation(true);
+    const badKeys = Object.keys(fieldErrors);
+    if (badKeys.length > 0) {
+      setLocalError(t("请先补齐或修正必填配置：{keys}", { keys: badKeys.join("、") }));
+      return;
     }
-    if (Array.isArray(field.options)) {
-      const options = field.options.map((opt) => ({ value: String(opt), label: String(opt) }));
-      return (
-        <div className="lbl" key={key}>
-          <div>{label}{field.required ? " *" : ""}</div>
-          <Select
-            className="field"
-            aria-label={label}
-            value={String(value)}
-            displayLabel={String(value) || t("请选择")}
-            onChange={(next) => setValues({ ...values, [key]: field.type === "number" ? Number(next) : next })}
-            options={options}
-          />
-          {field.description ? <div className="plugin-sub">{field.description}</div> : null}
-        </div>
-      );
+    setLocalError(null);
+    const submitValues: Record<string, unknown> = {};
+    for (const [key, field] of configEntries) {
+      const normalized = normalizeFieldValue(field, values[key]);
+      if (normalized !== undefined) submitValues[key] = normalized;
     }
+    onInstall({ assistantId, values: submitValues, start: startAfter });
+  };
+
+  const renderConfigSummaryRow = ([key, field]: [string, AppConfigFieldView]) => {
+    const title = field.title?.trim() || key;
+    const showSeparateKey = Boolean(field.title?.trim() && field.title.trim() !== key);
     return (
-      <label className="lbl" key={key}>
-        {label}{field.required ? " *" : ""}
-        {field.type === "file" ? (
-          <FileField configured={false} onChange={(text) => setValues({ ...values, [key]: text })} />
-        ) : (
-          <input
-            className="field"
-            type={field.sensitive ? "password" : field.type === "number" ? "number" : "text"}
-            min={typeof field.min === "number" ? field.min : undefined}
-            max={typeof field.max === "number" ? field.max : undefined}
-            value={String(value)}
-            onChange={(e) => setValues({ ...values, [key]: field.type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value })}
-          />
-        )}
-        {field.description ? <div className="plugin-sub">{field.description}</div> : null}
-      </label>
+      <div className="app-cfg-summary-row" key={key}>
+        <div className="app-cfg-summary-main">
+          <div className="app-cfg-summary-head">
+            <span className="app-cfg-summary-title">
+              {showSeparateKey ? title : <code className="app-env-code solo">{key}</code>}
+            </span>
+            {showSeparateKey ? <code className="app-env-code">{key}</code> : null}
+          </div>
+          {field.description ? <div className="app-cfg-summary-desc">{field.description}</div> : null}
+        </div>
+        <div className="app-cfg-summary-tags">
+          <span className={field.required ? "app-cfg-req" : "app-cfg-opt"}>
+            {field.required ? t("必填") : t("可选")}
+          </span>
+          {field.sensitive ? (
+            <span className="app-cfg-secret">
+              <Icon name="lock" size={12} />
+              {t("敏感加密")}
+            </span>
+          ) : null}
+        </div>
+      </div>
     );
   };
 
@@ -555,6 +565,34 @@ export function AppMarketDetail({
               </a>
             </div>
           ) : null}
+          <div className="plugin-kv">
+            <span className="k">{t("所需配置")}</span>
+            <span className={`v${totalCfg === 0 ? " app-cfg-none" : ""}`}>
+              {totalCfg === 0
+                ? t("无需配置")
+                : reqCfg > 0
+                  ? t("共 {total} 项（{req} 项必填）", { total: totalCfg, req: reqCfg })
+                  : t("共 {total} 项（均为可选）", { total: totalCfg })}
+            </span>
+          </div>
+          {totalCfg > 0 ? (
+            <div className="app-cfg-summary-list">
+              {headCfg.map(renderConfigSummaryRow)}
+              {restCfg.length > 0 ? (
+                <Disclosure
+                  className="app-cfg-summary-more"
+                  label={t("其余配置项")}
+                  count={t("{n} 项", { n: restCfg.length })}
+                  open={moreCfgOpen}
+                  onToggle={() => setMoreCfgOpen((v) => !v)}
+                >
+                  <div className="app-cfg-summary-rest">
+                    {restCfg.map(renderConfigSummaryRow)}
+                  </div>
+                </Disclosure>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -590,7 +628,21 @@ export function AppMarketDetail({
                 })}
               />
             </div>
-            {configEntries.map(renderField)}
+            {configEntries.map(([key, field]) => (
+              <AppConfigFieldInput
+                key={key}
+                envKey={key}
+                field={field}
+                value={values[key] ?? (field.sensitive ? "" : field.default ?? "")}
+                mode="install"
+                disabled={busy}
+                error={showValidation ? fieldErrors[key] : undefined}
+                onChange={(next) => {
+                  setValues((cur) => ({ ...cur, [key]: next }));
+                  setLocalError(null);
+                }}
+              />
+            ))}
             <div className="lbl plugin-bool">
               <div className="plugin-bool-row">
                 <span>{t("安装后立即启动")}</span>
@@ -608,14 +660,14 @@ export function AppMarketDetail({
         </div>
       </section>
 
-      {error ? <div className="badline" role="alert">{error}</div> : null}
+      {(localError || error) ? <div className="badline" role="alert">{localError ?? error}</div> : null}
 
       <div className="plugin-actions plugin-install-actions">
         <button
           type="button"
           className="hob-btn hob-btn-primary"
           disabled={busy || !assistantId}
-          onClick={() => onInstall({ assistantId, values, start: startAfter })}
+          onClick={handleInstallClick}
         >
           {busy ? <Icon name="spin" size={14} className="spin" /> : null}
           {!assistantId ? t("所有助手都已安装") : t("安装")}

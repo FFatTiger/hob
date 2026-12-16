@@ -6,9 +6,9 @@ import { faceById } from "../../shared/faces.ts";
 import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
-import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval, LoginFlowState } from "../../shared/types.ts";
-import { cardElementChildren, cardIsQuickChoice, cardPlainText, cardTitle, checkNumericFieldValue, describeCardActions, isCardField, validateCard } from "simple-intelligent-ui";
-import { newId, slugify } from "./ids.ts";
+import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval, LoginFlowState } from "../../shared/types.ts";
+import { applyCardAction, applyCardValues, cardAnswerText, cardElementChildren, cardPlainText, cardTitle, checkNumericFieldValue, CUSTOM_OPTION_VALUE, freezeCard, isCardField, validateCard } from "simple-intelligent-ui";
+import { newId } from "./ids.ts";
 import { placeOf, sessionKey } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -16,7 +16,8 @@ import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
-import { MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, type PluginCardSettlement } from "./cards.ts";
+import { MAX_APP_CARD_ACTION_BODY_BYTES, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, publicCardRecord, type PluginCardSettlement } from "./cards.ts";
+import { answerAppEnvCard, answerAppInstallCard } from "./app-cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
 import {
   applyBrowserPermissions,
@@ -176,8 +177,6 @@ function cardValue(value: unknown): string {
   return String(value);
 }
 
-const CUSTOM_OPTION_VALUE = "__custom__";
-
 function cardDefaultValues(card: CardRecord): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const element of cardElements(card)) {
@@ -213,23 +212,16 @@ export function formatBoundedCardValue(value: string, indent = "  "): { multilin
   return { multiline: true, text: `\n${indent}${fence}text\n${body}\n${indent}${fence}` };
 }
 
-/** 单选切回预设项后，清除遗留的 __custom 旧文字，避免进入草稿同步、结果快照或回执。 */
-function pruneStaleCustomValues(card: CardRecord, values: Record<string, unknown>, editedAt?: Record<string, string>): boolean {
-  let removed = false;
+/** 判断草稿里是否存在需要随本次修改清掉的遗留 __custom 值。 */
+function hasStaleCustomValues(card: CardRecord, values: Record<string, unknown>): boolean {
   for (const element of cardElements(card)) {
     if (element.tag !== "select_static" || !element.allow_custom || typeof element.name !== "string" || !element.name) continue;
     const customKey = `${element.name}__custom`;
-    if (values[element.name] !== CUSTOM_OPTION_VALUE) {
-      if (Object.prototype.hasOwnProperty.call(values, customKey)) {
-        delete values[customKey];
-        removed = true;
-      }
-      if (editedAt && Object.prototype.hasOwnProperty.call(editedAt, customKey)) {
-        delete editedAt[customKey];
-      }
+    if (values[element.name] !== CUSTOM_OPTION_VALUE && Object.prototype.hasOwnProperty.call(values, customKey)) {
+      return true;
     }
   }
-  return removed;
+  return false;
 }
 
 /** calc 是只读中间量。用包的纯文本模板按本次快照求值，和界面共用公式、空值和密码策略。 */
@@ -240,27 +232,6 @@ export function cardCalculations(card: CardRecord, values: Record<string, unknow
   const content = calcs.map(el => `${el.name}={${el.name}}`).join("\n");
   const text = cardPlainText({ body: { elements: [{ tag: "markdown", content }, ...calcs, ...fields] } }, { mode: "current", values });
   return text.split("\n", calcs.length).map(line => `- 计算结果：${line}`);
-}
-
-function cardFormFields(card: CardRecord, values: Record<string, unknown>): string[] {
-  return cardElements(card)
-    .filter(isCardField)
-    .flatMap((element) => {
-      const raw = element as unknown as { name?: unknown; label?: unknown; text?: unknown };
-      if (typeof raw.name !== "string" || !raw.name) return [];
-      const label = (cardText(raw.label) || cardText(raw.text) || raw.name).replace(/[\r\n]+/g, " ");
-      const val = values[raw.name];
-      let rendered: string;
-      if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
-        rendered = cardValue(values[`${raw.name}__custom`]);
-      } else if (["select_static", "multi_select_static", "overflow"].includes(element.tag) && val !== undefined && val !== null && val !== "") {
-        rendered = cardOption(card, raw.name, val);
-      } else {
-        rendered = formatCardFieldValue(card, raw.name, val);
-      }
-      const bounded = formatBoundedCardValue(rendered, "  ");
-      return [bounded.multiline ? `- ${label}：${bounded.text}` : `- ${label}：${bounded.text}`];
-    });
 }
 
 function recordObject(value: unknown): value is Record<string, unknown> {
@@ -328,12 +299,15 @@ function nextCardVersion(record: CardRecord): number {
 export function settlePluginCard(runtime: HobRuntime, cardId: string, settlement: PluginCardSettlement): CardRecord | undefined {
   const current = runtime.store.card(cardId);
   if (!current || current.status !== "open") return undefined;
-  let next: CardRecord = { ...current, status: "done", version: nextCardVersion(current), updatedAt: new Date().toISOString() };
+  let next: CardRecord;
   if ("result" in settlement) {
+    next = { ...current, status: "done", version: nextCardVersion(current), updatedAt: new Date().toISOString() };
     delete next.feedback;
     next.result = settlement.result;
   } else {
-    next.feedback = { unavailable: settlement.unavailable };
+    const base: CardRecord = { ...current };
+    delete base.feedback;
+    next = freezeCard(base, settlement.unavailable) as CardRecord;
   }
   runtime.store.saveCard(next);
   runtime.bus.emit({ type: "card", card: next });
@@ -379,13 +353,6 @@ function versionsOnlyFromSameClient(runtime: HobRuntime, cardId: string, fromVer
     if (!entry || entry.clientId !== clientId) return false;
   }
   return true;
-}
-
-function publicCardRecord(record: CardRecord): CardRecord {
-  if (!record.pendingDelivery) return record;
-  const copy = { ...record };
-  delete copy.pendingDelivery;
-  return copy;
 }
 
 async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: CardActionRequest): Promise<ActionResult> {
@@ -498,13 +465,6 @@ export function formatCardFieldValue(card: CardRecord, name: string, value: unkn
   return cardValue(value);
 }
 
-function isFieldValueEmpty(value: unknown): boolean {
-  if (value === undefined || value === null) return true;
-  if (typeof value === "string") return value.trim() === "";
-  if (Array.isArray(value)) return value.length === 0;
-  return false;
-}
-
 function validateCardFieldValue(card: CardRecord, name: string, value: unknown, options: { strict?: boolean } = {}): string | undefined {
   const strict = Boolean(options.strict);
   if (name.endsWith("__custom")) {
@@ -593,27 +553,6 @@ function validateCardFieldValue(card: CardRecord, name: string, value: unknown, 
   }
 }
 
-function validateCardSubmitRequired(record: CardRecord, combined: Record<string, unknown>): string | undefined {
-  for (const element of cardElements(record).filter(isCardField)) {
-    const raw = element as unknown as { name?: unknown; required?: boolean };
-    if (typeof raw.name !== "string" || !raw.name) continue;
-    const name = raw.name;
-    const val = combined[name];
-    if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
-      if (raw.required && isFieldValueEmpty(combined[`${name}__custom`])) {
-        return `卡片字段「${name}」需要填写自定义内容`;
-      }
-    }
-    if (val === undefined) {
-      if (raw.required) return `卡片字段「${name}」是必填项`;
-      continue;
-    }
-    const err = validateCardFieldValue(record, name, val, { strict: true });
-    if (err) return err;
-  }
-  return undefined;
-}
-
 function jsonByteLength(value: unknown): number {
   try {
     return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
@@ -634,7 +573,7 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
   const { store, bus } = runtime;
   const record = store.card(cardId);
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
-  if (record.owner.type !== "assistant" || record.secret) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
+  if (record.owner.type !== "assistant" || record.secret || record.appInstall || record.appEnv) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
   if (!input || !recordObject(input.values)) return { status: 400, body: { error: "卡片字段值无效" } };
   if (jsonByteLength(input) > MAX_CARD_VALUES_BODY_BYTES) {
@@ -649,31 +588,29 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
     if (error) return { status: 400, body: { error } };
   }
 
-  const now = new Date().toISOString();
   const defaults = cardDefaultValues(record);
   const prevValues = record.values ?? {};
-  const nextValues: Record<string, unknown> = { ...prevValues };
-  const nextEditedAt: Record<string, string> = { ...(record.valuesEditedAt ?? {}) };
-  let changed = false;
+  const changedValues: Record<string, unknown> = {};
   for (const [name, value] of entries) {
     const effectivePrev = Object.prototype.hasOwnProperty.call(prevValues, name) ? prevValues[name] : defaults[name];
     if (JSON.stringify(effectivePrev) !== JSON.stringify(value)) {
-      nextValues[name] = value;
-      nextEditedAt[name] = now;
-      changed = true;
+      changedValues[name] = value;
     }
   }
-  if (pruneStaleCustomValues(record, nextValues, nextEditedAt)) changed = true;
-  if (!changed) return { status: 200, body: { card: record } };
+  const hasChanged = Object.keys(changedValues).length > 0;
+  if (!hasChanged && !hasStaleCustomValues(record, prevValues)) {
+    return { status: 200, body: { card: record } };
+  }
 
-  const updated: CardRecord = {
-    ...record,
-    version: nextCardVersion(record),
-    values: nextValues,
-    valuesUpdatedAt: now,
-    valuesEditedAt: nextEditedAt,
-    updatedAt: now,
-  };
+  const now = new Date().toISOString();
+  const applied = applyCardValues(
+    record,
+    record.card,
+    { values: changedValues, ...(input.clientId ? { clientId: input.clientId } : {}) },
+    { now },
+  );
+  if ("conflict" in applied) return { status: 409, body: { error: "这张卡片已操作" } };
+  const updated = applied.record as CardRecord;
   if (jsonByteLength(updated) > MAX_CARD_RECORD_BYTES) {
     return { status: 413, body: { error: `卡片记录总大小不能超过 ${MAX_CARD_RECORD_BYTES} 字节` } };
   }
@@ -683,50 +620,6 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
   return { status: 200, body: { card: updated } };
 }
 
-/** 解析一次助手卡点击对应的动作描述：优先按 action_id 精确命中，旧请求按动作名、element_id 或唯一按钮文字匹配。 */
-function resolveCardAction(record: CardRecord, input: CardActionRequest): CardActionDescriptor | undefined {
-  const actions = record.actions ?? describeCardActions(record.card);
-  const action = input.action;
-  const requestedId = typeof input.action_id === "string" && input.action_id.trim()
-    ? input.action_id.trim()
-    : typeof action.action_id === "string" && action.action_id.trim()
-      ? action.action_id.trim()
-      : undefined;
-  if (requestedId) return actions.find((item) => item.id === requestedId);
-
-  const tag = typeof action.tag === "string" ? action.tag : "";
-  if (tag === "button") {
-    const buttons = actions.filter((item) => item.kind === "button");
-    if (!buttons.length) return undefined;
-    const actionName = typeof action.action === "string" && action.action.trim() ? action.action.trim() : undefined;
-    const elementId = typeof action.element_id === "string" && action.element_id.trim() ? action.element_id.trim() : undefined;
-    const buttonText = typeof input.button_text === "string" && input.button_text.trim()
-      ? input.button_text.trim()
-      : typeof action.text === "string" && action.text.trim()
-        ? action.text.trim()
-        : undefined;
-    let matches = buttons;
-    if (elementId) matches = matches.filter((item) => item.elementId === elementId);
-    if (actionName) matches = matches.filter((item) => item.actionName === actionName);
-    if (buttonText) matches = matches.filter((item) => item.label === buttonText);
-    return matches.length === 1 ? matches[0] : undefined;
-  }
-  if (tag === "select_static") {
-    const name = typeof action.name === "string" ? action.name : undefined;
-    const rawValue = action.option ?? action.value;
-    if (typeof rawValue !== "string") return undefined;
-    return actions.find((item) => item.kind === "choice" && (!name || item.fieldName === name) && item.optionValue === rawValue);
-  }
-  return undefined;
-}
-
-/** 按钮回执首句：写清卡片标题、条目标题、按钮文字和动作名。 */
-function buttonReceiptPrefix(title: string, buttonText: string, descriptor?: CardActionDescriptor): string {
-  const itemPart = descriptor?.itemTitle ? `的条目「${descriptor.itemTitle}」` : "";
-  const actionPart = descriptor?.actionName ? `（动作：${descriptor.actionName}）` : "";
-  return `用户在卡片「${title}」${itemPart}上点了「${buttonText}」${actionPart}`;
-}
-
 /** 用户操作助手发的卡片：按按钮（或快捷提问点选项）时锁卡、带上整张卡的值，并以事件消息回到原来的助手。 */
 export async function answerCard(runtime: HobRuntime, cardId: string, input: CardActionRequest): Promise<ActionResult> {
   const { store, bus, router } = runtime;
@@ -734,8 +627,10 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作", card: publicCardRecord(record) } };
   if (!input || !recordObject(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
-  if (jsonByteLength(input) > MAX_CARD_ACTION_BODY_BYTES) {
-    return { status: 413, body: { error: `卡片操作请求不能超过 ${MAX_CARD_ACTION_BODY_BYTES} 字节` } };
+  const isAppCard = Boolean(record.appInstall || record.appEnv);
+  const maxBodyBytes = isAppCard ? MAX_APP_CARD_ACTION_BODY_BYTES : MAX_CARD_ACTION_BODY_BYTES;
+  if (jsonByteLength(input) > maxBodyBytes) {
+    return { status: 413, body: { error: `卡片操作请求不能超过 ${maxBodyBytes} 字节` } };
   }
   if (input.form_value !== undefined && !recordObject(input.form_value)) return { status: 400, body: { error: "卡片字段值无效" } };
   if (input.action_id !== undefined && typeof input.action_id !== "string") return { status: 400, body: { error: "卡片动作标识无效" } };
@@ -745,114 +640,38 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   if (record.owner.type === "plugin") return answerPluginCard(runtime, record, input);
   if (record.owner.type !== "assistant") return { status: 400, body: { error: "卡片主人无效" } };
   if (record.secret) return answerSecretCard(runtime, record, input);
-  if (input.version !== undefined) {
-    const currentVersion = record.version ?? 0;
-    const clientId = typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined;
-    if (input.version !== currentVersion && !versionsOnlyFromSameClient(runtime, cardId, input.version, currentVersion, clientId)) {
-      return {
-        status: 409,
-        body: {
-          error: "卡片已被其他地方修改，请确认最新内容后再提交",
-          code: "version_conflict",
-          card: publicCardRecord(record),
-        },
-      };
-    }
-  }
-  const action = input.action;
-  const tag = typeof action.tag === "string" ? action.tag : "";
-  const name = typeof action.name === "string" ? action.name : undefined;
-  const title = cardTitle(record.card) || "未命名卡片";
-  const fields = input.form_value;
-  const descriptor = resolveCardAction(record, input);
-  if (!descriptor) return { status: 400, body: { error: "卡片操作无效或不存在" } };
-  if (descriptor.kind === "button" && tag && tag !== "button") return { status: 400, body: { error: "卡片操作类型无效" } };
-  if (descriptor.kind === "choice") {
-    if (tag && tag !== "select_static") return { status: 400, body: { error: "卡片操作类型无效" } };
-    if (name && descriptor.fieldName && name !== descriptor.fieldName) return { status: 400, body: { error: "卡片操作的字段不存在" } };
-    const givenOpt = action.option ?? action.value;
-    if (givenOpt !== undefined && givenOpt !== descriptor.optionValue) return { status: 400, body: { error: "卡片操作的选项不匹配" } };
-  }
-  if (fields) {
-    for (const [fieldName, fieldVal] of Object.entries(fields)) {
+  if (record.appInstall) return answerAppInstallCard(runtime, record, input);
+  if (record.appEnv) return answerAppEnvCard(runtime, record, input);
+  if (input.form_value) {
+    for (const [fieldName, fieldVal] of Object.entries(input.form_value)) {
       const sizeErr = checkFieldByteLimit(fieldName, fieldVal);
       if (sizeErr) return { status: 413, body: { error: sizeErr } };
-      const err = validateCardFieldValue(record, fieldName, fieldVal, { strict: false });
-      if (err) return { status: 400, body: { error: err } };
     }
   }
   const now = new Date().toISOString();
-  let text: string;
-  let result: CardActionResult;
-  let mergedValues: Record<string, unknown> | undefined = record.values;
-  if (descriptor.kind === "button") {
-    const buttonText = descriptor.label || "提交";
-    const defaults = cardDefaultValues(record);
-    // 带 version 且提供完整快照时，完全以客户端屏幕上这一版为准，不偷偷把服务端未同步的旧值补进回执
-    const combined = input.version !== undefined && fields !== undefined
-      ? { ...fields }
-      : { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
-    pruneStaleCustomValues(record, combined);
-    if (descriptor.submit) {
-      const submitError = validateCardSubmitRequired(record, combined);
-      if (submitError) return { status: 400, body: { error: submitError } };
-    }
-    const hasFields = Object.keys(combined).length > 0 || cardElements(record).some(isCardField);
-    const prefix = buttonReceiptPrefix(title, buttonText, descriptor);
-    const resultMeta = {
-      ...(record.actions ? { actionId: descriptor.id } : {}),
-      buttonText,
-      ...(descriptor.itemTitle ? { itemTitle: descriptor.itemTitle } : {}),
-      ...(descriptor.actionName ? { actionName: descriptor.actionName } : {}),
+  const outcome = applyCardAction(record, record.card, input, {
+    now,
+    isSameClientVersion: (clientVersion, currentVersion, clientId) =>
+      versionsOnlyFromSameClient(runtime, cardId, clientVersion, currentVersion, clientId),
+  });
+  if ("conflict" in outcome) {
+    return {
+      status: 409,
+      body: {
+        error: "卡片已被其他地方修改，请确认最新内容后再提交",
+        code: "version_conflict",
+        card: publicCardRecord(record),
+      },
     };
-    if (hasFields) {
-      mergedValues = combined;
-      const lines = [...cardFormFields(record, combined), ...cardCalculations(record, combined)];
-      text = `${prefix}，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
-      result = { action, ...resultMeta, fields: combined, values: combined };
-    } else {
-      text = `${prefix}。`;
-      result = { action, ...resultMeta };
-    }
-  } else if (descriptor.kind === "choice" && cardIsQuickChoice(record.card)) {
-    const fieldName = descriptor.fieldName ?? name;
-    const field = cardField(record, fieldName);
-    if (!field) return { status: 400, body: { error: "卡片操作的字段不存在" } };
-    const rawValue = descriptor.optionValue!;
-    const isCustom = rawValue === CUSTOM_OPTION_VALUE;
-    const customRaw = isCustom && fieldName
-      ? (fields && Object.prototype.hasOwnProperty.call(fields, `${fieldName}__custom`) ? fields[`${fieldName}__custom`] : record.values?.[`${fieldName}__custom`])
-      : undefined;
-    const customText = typeof customRaw === "string" ? customRaw.trim() : "";
-    if (isCustom && !customText) return { status: 400, body: { error: "请填写自定义内容" } };
-    const selected = isCustom ? customText : cardOption(record, fieldName, rawValue);
-    text = `用户在卡片「${title}」的「${field.label}」里选了「${selected}」。`;
-    const nextVals: Record<string, unknown> = { ...(record.values ?? {}) };
-    if (fieldName) {
-      nextVals[fieldName] = rawValue;
-      if (isCustom) nextVals[`${fieldName}__custom`] = customText;
-      else delete nextVals[`${fieldName}__custom`];
-    }
-    mergedValues = fieldName ? nextVals : record.values;
-    result = {
-      action,
-      ...(record.actions ? { actionId: descriptor.id } : {}),
-      fields: fieldName ? { [fieldName]: selected } : undefined,
-      values: fieldName ? (isCustom ? { [fieldName]: CUSTOM_OPTION_VALUE, [`${fieldName}__custom`]: customText } : { [fieldName]: rawValue }) : undefined,
-    };
-  } else {
-    return { status: 400, body: { error: "卡片操作类型无效" } };
   }
+  if ("error" in outcome) {
+    return { status: 400, body: { error: outcome.error } };
+  }
+  const text = cardAnswerText(record.card, outcome.record, { locale: "zh" });
   const pendingDelivery = { id: newId("cev-"), text, createdAt: now };
   const answered: CardRecord = {
-    ...record,
-    version: nextCardVersion(record),
-    status: "done",
-    ...(mergedValues ? { values: mergedValues } : {}),
-    valuesSeenAt: now,
-    result,
+    ...(outcome.record as CardRecord),
     pendingDelivery,
-    updatedAt: now,
   };
   if (jsonByteLength(publicCardRecord(answered)) > MAX_CARD_RECORD_BYTES) {
     return { status: 413, body: { error: `卡片记录总大小不能超过 ${MAX_CARD_RECORD_BYTES} 字节` } };
@@ -2252,36 +2071,98 @@ export async function enableAssistantTopics(runtime: HobRuntime, id: string): Pr
   return { status: 200, body: summary };
 }
 
+export interface AssistantDraftValidationInput {
+  name: string;
+  routines: Draft["routines"];
+  cwd?: unknown;
+}
+
+export type AssistantDraftValidationResult =
+  | { ok: true; name: string; cwd?: string }
+  | { ok: false; status: 400 | 409; error: string; toolError: string };
+
+function sameAssistantName(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+function nextAssistantId(store: HobRuntime["store"]): string {
+  const used = new Set([
+    ...store.assistants().map((assistant) => assistant.id),
+    ...store.archivedAssistants().map((assistant) => assistant.id),
+  ]);
+  for (let i = 0; i < 64; i += 1) {
+    const id = newId("a-", 4);
+    if (!used.has(id)) return id;
+  }
+  return newId("a-", 8);
+}
+
+/** 创建助手前的共享校验：名字、同名（含已归档）、定时表达式、工作目录。 */
+export function validateAssistantDraft(runtime: HobRuntime, input: AssistantDraftValidationInput): AssistantDraftValidationResult {
+  const name = input.name.trim();
+  if (!name) {
+    return {
+      ok: false,
+      status: 400,
+      error: t("名称不能为空"),
+      toolError: "助手名字不能为空：请填一个名字。",
+    };
+  }
+  const activeDup = runtime.store.assistants().some((item) => sameAssistantName(item.name, name));
+  const archivedDup = !activeDup && runtime.store.archivedAssistants().some((item) => sameAssistantName(item.name, name));
+  if (activeDup || archivedDup) {
+    return {
+      ok: false,
+      status: 409,
+      error: t("已经有叫「{name}」的助手了", { name }),
+      toolError: archivedDup
+        ? `已经有叫「${name}」的助手了（已归档），换个名字再试。`
+        : `已经有叫「${name}」的助手了，换个名字再试。`,
+    };
+  }
+
+  // 先把全部定时校验一遍：有一条不合法就整个不建，说清是哪条
+  for (const [index, item] of input.routines.entries()) {
+    try { validate([item.schedule], runtime.settings.settings.general.timezone); }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const message = `第 ${index + 1} 条定时「${item.name}」：${detail}`;
+      return { ok: false, status: 400, error: message, toolError: `${message}；请改好定时表达式再试。` };
+    }
+  }
+
+  let cwd: string | undefined;
+  try {
+    const normalized = normalizeWorkspaceCwdInput(input.cwd);
+    if (normalized) cwd = validateWorkspaceCwd(normalized, runtime.home);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, status: 400, error: message, toolError: message };
+  }
+
+  return { ok: true, name, ...(cwd ? { cwd } : {}) };
+}
+
 /** 草稿 → 真正创建助手：带规则、定时任务，两边对话各写一行说明。 */
 export async function createFromDraft(runtime: HobRuntime, draftId: string, options?: { topics?: boolean }): Promise<ActionResult> {
   const { store, bus, router, routines } = runtime;
   const draft = store.draft(draftId);
   if (!draft) return { status: 404, body: { error: "草稿不存在" } };
   if (draft.status !== "pending") return { status: 409, body: { error: "这个草稿已处理" } };
-  const id = slugify(draft.name);
-  if (store.assistant(id)) {
-    return { status: 409, body: { error: `已存在名称为「${draft.name}」的助手` } };
-  }
-
-  // 先把全部定时校验一遍：有一条不合法就整个不建，说清是哪条
-  for (const [index, item] of draft.routines.entries()) {
-    try { validate([item.schedule], runtime.settings.settings.general.timezone); }
-    catch (error) { return { status: 400, body: { error: `第 ${index + 1} 条定时「${item.name}」：${error instanceof Error ? error.message : String(error)}` } }; }
-  }
-
-  let cwd: string | undefined;
-  try {
-    const normalized = normalizeWorkspaceCwdInput(draft.cwd);
-    if (normalized) cwd = validateWorkspaceCwd(normalized, runtime.home);
-  } catch (error) {
-    return { status: 400, body: { error: error instanceof Error ? error.message : String(error) } };
-  }
+  const checked = validateAssistantDraft(runtime, {
+    name: draft.name,
+    routines: draft.routines,
+    cwd: draft.cwd,
+  });
+  if (!checked.ok) return { status: checked.status, body: { error: checked.error } };
+  const id = nextAssistantId(store);
+  const { name, cwd } = checked;
 
   const now = new Date().toISOString();
   const topicsEnabled = options?.topics ?? draft.topics === true;
   const assistant: Assistant = {
     id,
-    name: draft.name,
+    name,
     duty: draft.duty,
     dutyLong: draft.dutyLong,
     ...(typeof draft.instructions === "string" && draft.instructions.trim() ? { instructions: draft.instructions.trim() } : {}),

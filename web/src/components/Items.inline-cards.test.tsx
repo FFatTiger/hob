@@ -276,4 +276,63 @@ describe("回复正文里的卡片", () => {
     );
     state.cards = {};
   });
+
+  it("459：按卡片来源摘要对齐记录，即使卡片位置错位也能准确匹配渲染和复制文本", () => {
+    const segs = parseReply(reply).segments.filter((s): s is Extract<typeof s, { type: "card" }> => s.type === "card");
+    const formSeg = segs[1]!;
+    state.cards = {
+      "c-form": {
+        id: "c-form",
+        owner: { type: "assistant", assistantId: "hob" },
+        status: "done",
+        card: formSeg.card,
+        source: { itemId: "a-digest", cardIndex: 0, digest: formSeg.digest },
+        result: { action: { tag: "button" }, buttonText: "定下来", values: { vent: "明天" } },
+        createdAt: at,
+      },
+    };
+    // cards 数组把记录放在位置 0，但正文里这张卡位于索引 1：按来源摘要对齐仍然只匹配第二张卡
+    const html = render({ kind: "assistant", id: "a-digest", at, text: reply, cards: ["c-form"] });
+    expect(html).toContain("已提交");
+    expect(html).toContain("明天");
+    expect(itemCopyText({ kind: "assistant", id: "a-digest", at, text: reply, cards: ["c-form"] })).toContain("通风安排 [已提交]");
+    state.cards = {};
+  });
+
+  it("459：正文里的独立 mermaid 代码块渲染为独立图示卡片，不挤占 <card> 记录序号", () => {
+    const mermaidReply = [
+      "审核路径如下：",
+      "",
+      "```mermaid",
+      "flowchart TD",
+      "  A[提交] --> B{通过?}",
+      "  B -->|是| C[发布]",
+      "  B -->|否| D[退回]",
+      "```",
+      "",
+      FORM,
+    ].join("\n");
+    const seg = parseReply(mermaidReply).segments.find((s): s is Extract<typeof s, { type: "card" }> => s.type === "card")!;
+    state.cards = {
+      "c-after-mmd": {
+        id: "c-after-mmd",
+        owner: { type: "assistant", assistantId: "hob" },
+        status: "done",
+        card: seg.card,
+        source: { itemId: "a-mmd", cardIndex: 0, digest: seg.digest },
+        result: { action: { tag: "button" }, buttonText: "定下来", values: { vent: "今天" } },
+        createdAt: at,
+      },
+    };
+    const html = render({ kind: "assistant", id: "a-mmd", at, text: mermaidReply, cards: ["c-after-mmd"] });
+    expect(order(html)).toEqual(["bubble", "card", "card"]);
+    expect(html).toContain("siu-mmd");
+    expect(html).toContain("已提交");
+    expect(html).toContain("今天");
+    // 复制保留 mermaid 源码和卡片定格值
+    const copied = itemCopyText({ kind: "assistant", id: "a-mmd", at, text: mermaidReply, cards: ["c-after-mmd"] });
+    expect(copied).toContain("```mermaid");
+    expect(copied).toContain("通风安排 [已提交]");
+    state.cards = {};
+  });
 });

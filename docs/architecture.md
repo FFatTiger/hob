@@ -32,7 +32,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ### 工作目录（`server/src/workspace.ts`）
 
-非主助手、群、群话题、助手话题可以在创建时绑一个项目目录（`cwd`），创建后不能改（不进入随时可改的话题覆盖层）。在哪个会话里就用哪个会话的目录，全部经 `resolveWorkspaceCwd(store, home, assistantId, place)` 解析：
+非主助手、群、群话题、助手话题可以在创建时绑一个项目目录（`cwd`），创建后不能改（不进入随时可改的话题覆盖层）。工作目录属于归属树里的「继承，上级定了就锁住」属性（见下文「核心对象 → 归属树」）：会话目录解析经 `resolveWorkspaceCwd(store, home, assistantId, place)` 委托给 `ownership.ts` 的 `resolveCwd`，建话题时的上级锁定检查走 `lockedByParent`：
 
 - 群和群话题：群绑了，群和它所有话题都用群的，话题不能另绑；群没绑，话题创建时可以绑自己的；都没绑就是没绑定。成员助手自己的 `cwd` 在群里不生效。
 - 助手和助手话题：非主助手绑了，主对话和所有助手话题都沿用助手的，话题不能另绑；助手没绑，话题创建时可以绑自己的；都没绑就是没绑定。主助手不支持绑定。
@@ -111,7 +111,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     skills/                  本助手的技能（含 .history/、.archive/、skills.json），各话题共用
     spill/                   主对话/单聊里大工具结果的全文
     approvals.json           这个助手提的审批 Approval[]（含主对话、群和助手话题）
-    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图、用户或助手设过的图标、市场来源、非敏感配置与发布记录 published）；进程输出只在内存里
+    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图、用户或助手设过的图标、市场来源、非敏感配置 config、非敏感自定义环境变量 env 与发布记录 published）；进程输出只在内存里
     app-code/<应用 id>/<版本>/  从市场安装的应用代码目录，只保留当前版本和上一个版本（用于回滚）
     app-releases/<应用 id>/<版本>/  发布到市场前经扫描并由用户确认导出的干净代码目录（按版本保留）
     app-data/<应用 id>/      每个应用独占的持久数据目录（HOB_APP_DATA），第一次启动时建好，重启、更新、回滚和删除应用都保留
@@ -172,6 +172,19 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 ## 核心对象（契约在 `shared/types.ts`，前后端共用，改它要两边一起改）
 
 - **`Place`（会话地址，`server/src/place.ts`）**：`{ groupId?: string; topicId?: string }`，统一表达一件事属于哪个会话——都不填是助手的主对话（单会话助手即单聊），`groupId` 是群的综合或群话题，`topicId` 是助手自己的话题；两者不同时存在。`Job`、`Approval`、`CardRecord`、`Routine`、`PageLive`、`DesktopScreenUser` 和相关实时事件都据此定位会话和回流；`Delegation` 另记 `fromTopicId` / `toTopicId`，`TopicHandover` 记 `fromTopicId`。
+- **归属树（`server/src/ownership.ts`）**：统一表达「全局 → 助手 / 群 → 话题」的归属关系与配置继承。
+  - **节点**：树根 `"global"`，以及四种可序列化对话节点 `OwnerNode`（带稳定字符串键）：助手（`assistant`，`a:<aid>`，单会话助手单聊或多话题助手主对话）、助手话题（`assistantTopic`，`at:<aid>:<tid>`，父节点为助手）、群（`group`，`g:<gid>`，群的综合）、群话题（`groupTopic`，`gt:<tid>`，父节点为群）。
+  - **属性分类与生效规则**：
+
+    | 类 | 规则 | 属性 |
+    |---|---|---|
+    | 继承，可覆盖 | 自己设了用自己的，没设往上找，一直找到全局或默认 | 助手话题模型（`topic` > `assistant` > `global`，对话与任务分别叠加）；群/群话题成员模型（六层，对话与任务共用：`topicMember` > `member` > `topic` > `group` > `assistant` > `global`）；群话题的回应方式（`replyMode`：`groupTopic` > `group` > 默认 `owner`） |
+    | 继承，上级定了就锁住 | 上级设了，下级只能跟随；上级没设，下级可以自己设 | 工作目录（`cwd`，另有：只在创建时能设，之后不能改） |
+    | 合并 | 上级的加本级的，本级可以改写、停用上级某条 | 规则（`own` / `changed` / `hidden` 有独立语义，由 `server/src/topic-config.ts` 负责，不硬塞进归属树） |
+    | 在哪建归哪 | 用 `Place` 记出处，结果回到那里 | 定时、任务、应用、卡片、提问 |
+    | 固定在一层 | 不往话题以外继承 | 技能、记忆、补充提示词、名字形象职责、能力开关、知识库、通知、插件（这些在助手上；群自己的技能在群上） |
+
+  - **接口**：`nodeKey` / `parseNodeKey` / `sameNode` 做节点键互转；`nodeOf(assistantId, place, store)` 与 `placeOfNode(node)`（及 `groupNodeOf`）在会话地址与节点间互转（群节点不依赖助手）；`parentOf(node, store)`、`chainOf(node, store)` 从当前节点一路遍历到 `"global"`；解析结果统一为 `ResolvedValue<T>`（`{ value, source, inherited? }`，`source` 为生效节点或 `"global"` / `"default"`，`inherited` 为不算当前层时的值与来源），通用求值走 `resolveChain`；锁住类属性用 `lockedBy(node, prop, store)`（及建下级前的 `lockedByParent(parent, prop, store)`）返回锁住它的上级节点。工作目录（`workspace.ts`、建话题时的锁定检查）和群话题回应方式经此求值。模型的几层候选各自带成员维度和可用性过滤，仍在 `models.ts`（`groupModelPick`、`groupDefaultModelPick`、`assistantTopicModelPick`），返回同样的 `{ source, pick, inherited }`，层次照上表。
 - **Assistant（助手）**：主助手 `id = "hob"` 唯一内置，首次启动自动创建；其余都是用户数据。首次启动另外带上「敏捷团队」：5 个收起的助手（产品负责人、架构师、开发、测试、发布）和一个默认群，只建一次，标记写在 `system/seeded.json`，用户删了、归档了都不补回来；这 5 个是 `hidden`（收起的助手），老用户已经占了同名 id（`po`、`dev`…）就换一个不冲突的，不覆盖原来的助手。`duty` 是职责简介，`dutyLong` 是详细职责；创建助手时从草稿复制，旧助手启动时从对应的已创建草稿幂等回填。`topics?: { enabledAt: Iso }` 是多话题模式的单向开关：存在即为多话题模式，缺失为单会话；只能开启不能关回，主助手不支持。`look?: { emblem?, error? }` 是头像特征（标志物），只在画头像时用、不进任何给模型的上下文（见下文“助手的头像特征”）。长期记忆不属于某个助手（见下文“记忆”）。
 - **AssistantTopic（助手话题）**：多话题助手名下的独立会话（id 为 `tp-` + 6 位），记录 `id`、`assistantId`、`name`（最多 40 字）、`nameAuto`（未指定标题时自动生成，改名后去掉）、`cwd`（助手未绑定目录时可在创建时绑定）、`overrides`、`createdAt`、`createdBy`、`closedAt`、`closeNote`；主对话仍是原 `router.jsonl`。摘要类型 `AssistantTopicSummary` 附带 `last`、`unread`、`readAt`、`busy`、`activity`、`todos`、`suggestions`。
 - **话题覆盖层（`TopicOverrides` / `RuleOverrides`）**：群话题和助手话题共用。`TopicOverrides` 存话题自己改过的配置：助手话题用 `models?: { conversation?: ModelPick; work?: ModelPick }`，群话题用 `models?: { default?: ModelPick }`、`memberModels?: Record<string, { model?: ModelPick }>`（每位成员单设一个模型，对话和任务共用）和 `replyMode?: GroupReplyMode`；未写的项跟随上级。`RuleOverrides`（存 `rule-overrides.json`）记录 `own: Rule[]`（仅本话题规则）、`changed`（对上级某条规则文字的覆盖）和 `hidden`（本话题停用的上级规则）。每条 `Rule` 只含 `id`、`text`、`changedAt`，是一行完整的话；读旧数据时把残留的 `mode` 就地拼成「执行前确认：…」或「直接执行：…」，下次保存写回新格式。
@@ -184,11 +197,17 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **Routine（定时）**：cron 表达式或具体时间（`croner` 库），带 `groupId`（群综合或群话题）、`topicId`（助手话题）和 `pausedBy?: "topicClosed"`（见下文“定时”）。定时任务保存「要做的事」是谁写的（`instructionBy`：`"user"` 或助手 id）；到点时区分标明。
 - **Draft（新助手草稿）**：提议创建助手时生成，可带 `cwd` 与 `topics?: boolean`（建成多话题助手）。点"创建"才真正建助手，在新助手对话开头写一行"X月X日 由 X 创建"。
 
-## 应用（`apps.ts`、`apps-serve.ts`、`apps-tools.ts`）
+## 应用（`apps.ts`、`app-env.ts`、`app-cards.ts`、`search-market-apps.ts`、`apps-serve.ts`、`apps-tools.ts`）
 
 应用是 Hob 一直替用户跑着的程序，带网页或不带：退出了会重新拉起，Hob 重启后接着跑，用户看得到它的状态和输出，出错停下时助手会收到消息。它常常是从助手替用户办的长期的事里长出来的：用户把一件事长期交给助手，要办好它，助手不在对话里时也得有程序在跑，这个程序就做成应用；之后用户的想法变了、要添新能力，就在它上面接着改。它和定时任务的分别在于谁干活：定时任务到点叫醒助手，每次由助手判断；应用是程序自己一直干，遇到它定不了的事才用 `$handoff` 交给助手。只为手上这一步服务的进程照常在命令里跑，用完关掉。
 
-- **运行**：`AppHost`（`runtime.apps`）用 `bash -c <command>` 在应用目录里起进程，环境里有 `PORT`（Hob 分配的空闲端口，程序监听 `127.0.0.1:$PORT`）、`HOB_APP_DATA`（指向 `assistants/<id>/app-data/<应用 id>/`，第一次启动时自动建好，重启、更新、回滚和删除应用都不删它；已有应用不迁移，不读它也能照旧跑）、用户配置项同名环境变量（敏感值只存在 `secrets.json` 里，不进 `apps.json`、工具返回与日志，日志中自动脱敏），以及和定时检查脚本一样的工具桥（`HOB_TOOLS_URL` 加一个只属于这次运行的令牌）。输出保留最近 500 行。没有命令、只有 `index.html` 的静态网页，不起进程，由 Hob 直接提供目录里的文件。
+- **运行**：`AppHost`（`runtime.apps`）用 `bash -c <command>` 在应用目录里起进程，环境由单一权威模块 `app-env.ts`（`buildAppProcessEnv`）与市场 `setup` 统一装配：宿主机清洗基座（`scrubSubprocessEnv`）→ 网络代理层 → 用户配置层（`app.json` 声明配置默认值、非敏感 `AppRecord.config` + 敏感 `secrets.json` `app:<id>:config:<key>`、以及所有应用通用的自定义环境变量 `AppRecord.env` + 敏感 `app:<id>:env:<key>` 原样字符串）→ Hob 运行期变量（`HOB_APP_DATA`、`PORT` 以及工具桥 `HOB_TOOLS_URL`/`HOB_TOOLS_TOKEN`/`NODE_OPTIONS`）。系统保留与危险变量统一维护在 `shared/app-env.ts`（大小写不敏感匹配 `PORT`、`HOB_*`、`PI_*`、`LD_*`、`DYLD_*`、`PATH`/`BASH_ENV`/`SHELL`/`LESSOPEN`/`PAGER`/`EDITOR`/`VISUAL`、`NODE_OPTIONS`/`NODE_EXTRA_CA_CERTS`/`SSL_CERT_*`、`PYTHON*`/`PERL5*`/`RUBYOPT`/`LUA_INIT*`、`npm_config_*`/`GIT_*`、代理变量 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` 及 `HOME`/`TMPDIR`/`XDG_*`），以 `resolveAppRuntimeEnv` 运行期装配出口的一次 `isAllowedAppEnvKey` 过滤为准，输入处调同一函数给出可读报错；敏感值按长度降序（`>= 4`，多行密钥每行 `>= 8`）脱敏为 `[已隐藏]`，不写入 `apps.json`，也不进入 `GET /api/apps/:id/config`、`AppSummary`、事件、工具返回、`$notify`/`$handoff` 转发消息或日志；删除应用时清理 `app:<id>:` 全前缀；发布导出前额外拦截源码中硬编码的当前应用敏感值字面量。**安全边界**：应用与 Hob 使用同一个系统用户运行，已安装的应用进程可以读取本机 `HOB_HOME` 里的文件（包括其他应用的密钥）；上述措施保证敏感值不进对话、不进模型上下文、不进日志，不提供应用进程之间的系统级隔离。输出保留最近 500 行。没有命令、只有 `index.html` 的静态网页，不起进程，由 Hob 直接提供目录里的文件。
+  - **环境变量管理与启动门禁**：提供受登录保护的 `GET/PUT /api/apps/:id/config`（应用详情页「环境变量」卡片：无缺项默认收起、缺必填或配置出错自动展开；运行中保存默认重启并等待带网页应用 `waitReady`，超时保留已保存配置返回 `restartError`；未运行时只保存不启动）。`AppHost.run` 顶部统一校验 `app.json` 声明的 `required: true` 项，缺项抛 `AppMissingConfigError`：`POST /start` 与 `/restart` 返回 `400`（`/restart` 先校验不杀原进程），`start_app` 登记为 `stopped` 并引导用 `update_app_env` / `request_app_secrets` 或在应用页「环境变量」补齐（不让在对话发密钥），`resume()` 与崩溃重试跳过不进循环，`show_app` 附带轻摘要（声明配置数、敏感已设数、缺项键名与自定义变量数）。市场详情页前置展示「所需配置」清单并在卡片仅存在必填项时轻提示 `需配置 N 项`；市场更新检查（`AppUpdate.missingConfig`）检出新版本新增或不兼容必填项，在更新弹窗补填；更新和回滚全程保留自定义环境变量，升级成功时清理新版本不再声明的敏感项（升级中途失败自动回滚时会恢复；之后用户手动回滚到旧版本不会恢复已清理的旧密钥，需重新填写）。
+  - **市场应用搜索与确认安装卡 / 环境变量工具三件套**（`search-market-apps.ts`、`app-cards.ts`）：
+    - `search_market_apps` 对所有助手开放（含未开 `exec` 的助手，引导改由具备权限的助手或在市场页安装），查官方与第三方源（自动 `sources.open()`）、标注官方/第三方、兼容性、已安装/可更新/同名冲突与 `app.json.config` 字段清单（不含敏感值）。
+    - `install_market_app` 只发系统安全卡（`CardRecord.appInstall`），不静默安装，参数拒绝 `sensitive: true` 与 `type: "file"` 键及保留环境变量名。发卡时对市场缓存目录树计算防 TOCTOU 快照（`computeAppDirSnapshot`：拒符号链接、单文件 >1MB、目录 >20MB，校验 `treeSha256`、`configDigest`、`version`、`run`、`setup`），该快照只在 `cards.json` 持久化并经 `publicCardRecord` 剥离不出端。用户点击「确认安装」后重新校验快照，有变动则拦截并作废卡片；用户填入的敏感值仅在内存中转写入 `secrets.json`，不写 `cards.json`、不进 `saveCardValues`（400 阻断）、不进事件总线与助手上下文（Router 走 `endTurn` + `deliverCardAnswer`，Worker 走 `waitForCard` + `resolveCardWait`，Worker 结束/取消时自动作废未决卡片）。网页端的 `POST /api/apps/install` 与 `POST /api/apps/:id/update` 复用同一份 `computeAppDirSnapshot`（通过 `appSnapshotDigest` 随目录项和 `AppUpdate` 下发摘要），提交时必须带上页面看到的版本与快照摘要，服务端核对不一致返回 `409` 并提示刷新页面。
+    - `show_app_env`（只读脱敏清单）、`update_app_env`（非敏感增量增删改，保护已有敏感项不被覆盖/删除；运行中默认自动重启、未运行不启动）、`request_app_secrets`（要求至少含 1 个敏感项才允许发系统安全配置卡 `CardRecord.appEnv`，提交后原地定格为 `••••••` 掩码，删除应用或 Worker 结束自动作废未决卡）。
+    - 应用脚本工具边界：`appScriptTools` 通过 `scriptToolList` 白名单只提供可脚本化的本机/插件工具加上 `$notify`、`$handoff`，不包含应用管理、市场、设置与填卡工具。
   - **别的语言怎么调工具**：node 跑的 JS 由 `script-tools-preload.mjs` 经 `NODE_OPTIONS` 注入 `tools` 全局对象（`tools.名字({ 参数 })`、`tools.$list()`）。别的语言写的程序不经过它，直接向 `HOB_TOOLS_URL` 发 POST：请求头 `Authorization: Bearer $HOB_TOOLS_TOKEN`，JSON 请求体 `{ name, args }`；成功时 `200` 和 `{ value }`，出错时非 2xx 和 `{ error }`。调的是同一批工具，包括 `$notify`、`$handoff`。`start_app` 的说明里写了这一句。
 - **提示词**（`prompt.ts`）：助手开着执行命令时，系统提示词里的 `APPS_PROMPT_LINES` 五段讲应用是什么、什么时候从替用户办的事里长成应用、和定时任务的分工、做好要自己试一遍、`access` 三档。其中「## 应用」一节（`appSection`）列这个会话能管的应用，范围和 `show_app` 不填参数时一样（`AppHost.manageable`：主助手列全部助手的，其余助手列自己的，归档助手的不列；同一个判断只写在这里）——每行名字、id、一句话说明、带网页或没有网页、运行中 / 已停止 / 出错，不写运行了多久这类一直在变的东西，免得提示词缓存老失效；一个应用都没有时不出这一节，超过 20 个只列最近的 20 个，末尾写一句其余的用 `show_app` 看。任务的系统提示词（`buildWorkerPrompt`）也带同一份。任务那边另有一句 `APPS_WORKER_LINE`：交回结果以后还要接着跑的程序用 `start_app` 做成应用，只为这次任务服务的进程照常在命令里跑、交回前关掉，做成应用的自己试一遍并在 report 里写名字、做什么和地址。
 - **守护**：进程退出就重启，2 秒、10 秒、60 秒退避（每次退出后等的时间）；10 分钟内第 4 次退出就停在「出错」，并以 `[hob-event]` 送到应用所在的会话（带最后 20 行输出）。`AppRecord.running` 记着用户想要它跑；关机杀掉子进程但不改这个意图。
@@ -199,8 +218,8 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **应用清单与市场应用**（`app-manifest.ts`、`app-market.ts`、`plugin-sources.ts`）：
   - **清单 `app.json`**：放在应用代码目录根上，包含 `id`（规则同 `APP_ID_RE`）、`version`（semver）、`name`、`description`、`icon`（可选相对路径，防止越界与符号链接）、`run`（纯静态网页且有 `index.html` 时可省）、`setup`（可选，安装和每次更新切换前在代码目录运行）、`web`、`autostart`、`config`（复用 `plugin-config.ts` 的 schema 与校验，敏感项存进 `secrets.json` 的 `app:<应用 id>:config:<键>`）、`minHobVersion`、`license`、`homepage`。
   - **来源与市场**：插件源的 `index.json` 除 `plugins` 外可带 `apps` 数组（`{ id, path, files }`，Git 仓库放在 `apps/<id>/`；只有 `plugins` 的旧索引照样能读）。插件页「市场」同时列出插件和应用并带「全部 / 插件 / 应用」筛选；应用安装前详情页展示全部清单命令与配置表单、照实标出是否为官方仓库，并显示固定的系统权限提醒。
-  - **安装布局与隔离**：同一个应用 id 在同一个助手下只能装一份，不同助手可各装一份（通过 `uniqueId` 分开路由与密钥，各有独立的 `app-code` 与 `app-data`）。安装时代码复制到 `assistants/<助手>/app-code/<应用 id>/<版本>/`，先跑 `setup`（失败停在「出错」并把输出记入应用日志），再建 `app-data/<应用 id>/`、登记 `apps.json`（含 `source: { sourceId, appId, version, ... }`）并按 `autostart` 与用户选择启动；第一次启动时在所属助手主对话落应用卡并经 `router.remember` 写入一条 `[hob-event]`。
-  - **更新与回滚**：`AppUpdateChecker` 随来源刷新比对版本号，有更高版本时在列表和详情页提示并推送 `app-updates` 事件（并在 `bootstrap` 返回），同时标出新版本的 `run` / `setup` 是否变化。更新时先把新版本复制到 `app-code/<id>/<新版本>/` 并跑 `setup`，成功后再停旧进程、切换目录并启动；若 `setup` 或启动失败，自动切回旧版本并拉起旧进程，数据目录全程不动。更新成功后仅保留上一个版本的代码目录，更早的删掉；详情页提供「回到上一个版本」并提示数据不会回退。
+  - **安装布局与隔离**：同一个应用 id 在同一个助手下只能装一份，不同助手可各装一份（通过 `uniqueId` 分开路由与密钥键名，各有独立的 `app-code` 与 `app-data`）。安装时代码复制到 `assistants/<助手>/app-code/<应用 id>/<版本>/`，先建 `app-data/<应用 id>/`、写入密钥并登记 `apps.json`（任一步落盘失败时回退已写密钥并清理代码目录，不留孤儿密钥），再跑 `setup`（失败停在「出错」并把输出记入应用日志），按 `autostart` 与用户选择启动；第一次启动时在所属助手主对话落应用卡并经 `router.remember` 写入一条 `[hob-event]`。
+  - **更新与回滚**：`AppUpdateChecker` 随来源刷新比对版本号与快照摘要，有更高版本时在列表和详情页提示并推送 `app-updates` 事件（并在 `bootstrap` 返回），同时标出新版本的 `run` / `setup` 是否变化。更新时先把新版本复制到 `app-code/<id>/<新版本>/` 并跑 `setup`，成功后再停旧进程、切换目录并启动；若 `setup` 或启动失败，自动切回旧版本并拉起旧进程，数据目录全程不动。更新成功后仅保留上一个版本的代码目录，更早的删掉，并清理新版本不再声明的敏感项；详情页提供「回到上一个版本」并提示数据不会回退，旧版本被清理掉的敏感项回退后需重新填写。
   - **助手改动标记**：`show_app` 对市场应用列出其来源和版本；助手若通过 `start_app` 改动了该应用的 `dir` 或 `command`，记录上标 `modified: true`，后续市场更新需用户确认会覆盖本地改动。
 - **发布应用到市场**（`app-publish.ts`、`secret-scan.ts`）：
   - **触发与目标源**：打开的应用详情页支持点击「发布到市场」或「发布新版本」（原生应用，或被助手改过的市场应用即 `!source || source.modified`）。弹窗只列出支持发布的 Git 来源（`PluginSourceView.git`），区分官方仓库（`official`：提示准备 PR）和用户自己的仓库；`POST /api/apps/:id/publish` 派发带 `Job.appPublish` 的后台任务到所属助手（带用户备注与目标源信息），任务提示词引导助手按《贡献应用指南》准备 `app.json`、`HOB_APP_DATA` 数据分离、自测并用新版本重启应用，再调 `submit_app_release`（仅 `appPublish` 任务挂载）。
@@ -211,7 +230,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - `GET /api/apps/:id/stats`（`AppStats`）：今天、最近 7 天、最近 30 天的访问次数、访问人数（按访客哈希跨天去重）、请求数和出错数，最近一次访问，最近 14 天每天的访问次数，7 天重启次数。
   - `AppSummary.visitsToday` 只在今天有访问时带，列表每行写「今天 N 次访问」；`show_app` 的返回里有一行数据（访问、人数、今天、请求、出错、最近一次访问、7 天重启）。运行了多久用 `since` 算，不另算在线占比。
 - **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片；重启不发，返回里如实写没发；可选参数 `icon` 设图标，填预设的名字或一张图片的路径）、`stop_app`、`show_app`（`card: true` 时把这个应用的卡片发到当前对话，用来在别的对话里给用户看已有的应用）、`set_app_icon`（换已有应用的图标，不重启；会换掉用户在界面上选的）、`delete_app`。`icon` 的图片可以是应用目录里的相对路径，也可以是 `generate_image` 刚生成的那张（它的绝对路径，落在 `assistants/<id>/files/images/` 里才认，按真实路径检查、跑出去的不认），后者复制进应用数据。`start_app` 重启时不覆盖用户在界面上设过的图标。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`access` 换成 `key` 或 `public` 不直接改，发一张选择卡（`Approval.app` 记着要换成的档位），卡上写清给谁看（有访问密钥的人 / 任何拿到地址的人），用户选了才改；换回 `private` 不用确认。工具返回写现在谁能打开，`key` 时说带密钥的链接在 Hob 的应用页复制。
-- **应用发来的消息**：应用里 `tools.$notify(text)` 落一行提醒（前面标上应用名），`tools.$handoff(text)` 作为 `[hob-event]` 交给助手。同一句 10 分钟内只送一次，每个应用每小时最多 20 条，超了落一行说明。
+- **应用发来的消息**：应用里 `tools.$notify(text)` 落一行提醒（前面标上应用名），`tools.$handoff(text)` 作为 `[hob-event]` 交给助手。转发前先用当前应用的敏感配置值脱敏（同日志脱敏规则），同一句 10 分钟内只送一次，每个应用每小时最多 20 条，超了落一行说明。
 - **地址**（`config.json` 的 `apps`，环境变量 `HOB_APPS_PORT`（数字或 `off`）、`HOB_APPS_URL`、`HOB_APPS_SAME_ORIGIN=1` 优先）：
   - 默认独立端口：Hob 端口 + 1（`sameOrigin` 时应用走 Hob 自己的地址，`port` 不写就不开），`http://<打开 Hob 的主机名>:<端口>/<id>/`；
   - `apps.url` 固定地址：应用在它下面按 `/<id>/` 分；带 `{app}` 的（如 `https://{app}-apps.example.com`）每个应用一个子域名，id 从主机名第一段按模板前后缀取出；
@@ -299,6 +318,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - 事件消息（任务结束、定时结果、别的助手回复、审批答案）以用户角色进入 Router 上下文，但前缀固定的标记 `[hob-event]`，**不渲染成用户气泡**。
 - 事件那一轮可以不说话：模型回 `NO_REPLY`（`shared/no-reply.ts`）的那一段整段不给用户看，卡片、文件、提示行照常。其余文字和用户那一轮一样边写边推：事件那一轮常常一边汇报一边接着派任务、跑命令，攒到这一轮结束才出，用户就只能看着「正在思考」干等。流式开头还可能是 `NO_REPLY` 的几个字先不推，确定不是再连同攒的一起推，这个词不会闪一下。单聊/助手话题刷新后由 `walk` 按同样的分界（事件到下一条用户消息）推导，群里在 `GroupManager.settle` 里判断。什么时候回 `NO_REPLY` 由提示词讲、模型判断；这个词本身任何一轮都不显示。
 - 对话按“同一次回复”分组：组内条目贴着，组间拉开。事件之后的第一条带 `lead`（由会话条目推导，实时推送的条目算法相同）；任务提问和文件先交给助手，助手决定如何呈现。
+- 回复正文里的卡片写坏了（`server/src/card-repair.ts`）：一段回复写完时，卡片包把坏到用户看得出来的卡片标成 `degraded`（半截标签把卡片截断、字段按钮降成只读、组件原文露成了字；结尾漏 `</card>` 这类照原意显示的不算）。有的话这条回复带 `holdCards` 推出去（不落盘），界面把这几张画成还在写的样子；后台用这个助手的对话模型单独调一次（不进会话，用量算「对话」），只重写这几张，按原文位置换回去，前后的文字不动。换好后单聊和话题追加条目更新（`hob.item.update` 带 `text`），群里同一个 id 再写一行，然后照常建记录、推「等待你的操作」。重写只做一次，没修成就照宽松解析显示原文，写法问题照旧记给模型下一轮。用户按停或出错收尾的那一轮不修。界面上不出现修复的状态。
 - 出卡片的工具（`start_job` / `ask_user` / `message_assistant` / `message_group`）的工具结果带 `terminate: true`：pi 在一批工具结果全部 terminate 时停止本批之后的模型请求，所以出了交互卡片这一轮就结构上结束，模型不会再补一句“卡在上面了”；同一批里混了别的工具（如 `set_rule`）就不提前结束，这是 pi 的规则。回复正文里写出的问题卡或快捷提问同样在执行路径挡住同一条消息里的工具调用并结束本轮（纯展示卡和活卡片不受影响）；历史会话里由旧工具 `send_card` 落下的卡片记录照旧兼容显示。`create_assistant` 出的助手卡不结束本轮：建好之后还要说一句建了什么。
 - 所有助手的单聊和助手话题都有建助手、建群、查看助手、查看群、overview、转交助手和交给群的工具；主助手能管理其他助手、群和话题，普通助手只能用 update_assistant 改自己的名字、职责和详细职责。群会话工具名单保持现状。每次成功修改资料或群，按原有规则在对话和群里落提示。
 - Router 正在回复时你又发消息 → `steer`；Router 空闲时来事件 → 直接开新一轮；忙时来事件 → 排在 Hob 自己的队列里，等这一轮结束再送（不交给引擎的 `followUp` 队列：那样正文在入队时就定死了）。
@@ -326,11 +346,9 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - 进行中的群话题支持置顶（`PATCH /api/groups/:id { pinned }` 写/清 `pinnedAt`，已关闭的话题拒绝置顶；关闭或重开时清除 `pinnedAt`）。二级页进行中话题按置顶时间降序排前，其余按最近活跃排。
   - 关了的话题不能再发消息，能重新打开；关闭时暂停名下定时任务（见下文「定时」），关闭说明在话题卡上。群归档时话题一起搬进 `archive/groups/<gid>-<时间>/topics/`。话题不用归档，用关闭。
   - **话题配置覆盖层（`server/src/topic-config.ts`，群话题和助手话题共用）**：
-    - 技能、长期记忆、补充提示词、群成员与群主（或助手的身份、能力开关与知识库绑定）由上级共用；规则、模型偏好、群话题的回应方式（`replyMode`）和定时任务归话题自己，以「上级默认值 + 话题覆盖层」叠加生效。上级修改时，未覆盖的话题自动跟随，覆盖过的不受影响。
+    - 各属性的继承、锁定、合并与固定归属规则统一见上文「核心对象 → 归属树」；本模块负责「合并」类的规则合成与覆盖层读写（`patchOverrides` / `layerOverrides`），工作目录和回应方式的生效解析走 `server/src/ownership.ts`，模型走 `server/src/models.ts`。
     - **规则层（`rule-overrides.json` + `effectiveRules`）**：`RuleOverrides` 记 `own`（本话题新增）、`changed`（覆盖上级某条规则的文字）和 `hidden`（本话题停用的上级规则）。合成顺序为未停用的上级规则（应用 `changed`）在前、`own` 在后；上级已删除规则在 `changed`/`hidden` 中的孤儿记录读取时忽略、写入时清理。支持单条恢复跟随（`resetTopicRule` 移除 `changed`/`hidden`）。话题内调 `set_rule` / `remove_rule` 须传 `scope`（`"topic"` 写或停用话题层，`"group"` 或 `"assistant"` 写回或删自上级）；提问卡（`ask_user`）带 `always` 的选项记成「直接执行：…」写进提卡的那一层（话题内写话题层，综合写群层，单聊/主对话写助手层），若该层已有「执行前确认：…」或同文字规则则原地替换。系统提示词和任务提示词均使用当前会话合成后的规则。
-    - **模型层（`overrides.models` / `overrides.memberModels` + `server/src/models.ts`）**：群和群话题中每位成员不再区分对话模型和任务模型，统一用同一个模型。`Store.saveGroup` 写入时清理老字段 `conversation` / `work`，只写 `models.default` 与 `memberModels[*].model`。生效优先级：
-      - 群/群话题成员模型（六层，对话与任务共用，`groupModelPick`）：话题内该成员模型（`overrides.memberModels[aid].model`，`topicMember`）→ 群内该成员模型（`group.memberModels[aid].model`，`member`）→ 话题成员默认模型（`overrides.models.default`，`topic`）→ 群成员默认模型（`group.models.default`，`group`）→ 助手对话模型（`assistant.models.conversation`，`assistant`）→ 全局对话模型（`config.models.conversation`，`global`）；读取老数据时 `memberModels` 依次兜底 `model` → `work`，`models` 依次兜底 `default` → `conversation` → `work`。
-      - 助手话题模型（三层）：话题覆盖（`overrides.models[conversation|work]`）→ 助手自身模型 → 全局模型（`assistantTopicModelPick`）。各层传 `null` 删除对应覆盖键以恢复跟随。
+    - **模型层与老数据兼容（`overrides.models` / `overrides.memberModels` + `server/src/models.ts`）**：生效优先级见上文「核心对象 → 归属树」（`groupModelPick`、`groupDefaultModelPick`、`assistantTopicModelPick`、`assistantForPlace`；各层传 `null` 删除对应覆盖键以恢复跟随）。群和群话题中每位成员不再区分对话模型和任务模型，`Store.saveGroup` 写入时清理老字段 `conversation` / `work`，只写 `models.default` 与 `memberModels[*].model`；读取老数据时 `memberModels` 依次兜底 `model` → `work`，`models` 依次兜底 `default` → `conversation` → `work`。
     - **不固化继承值与老数据迁移**：`Store.saveGroup` 存群话题时只写话题自身字段与 `overrides` 原值，绝不把读视图里叠出的继承 `replyMode`/`models`/`memberModels` 固化回文件，因此改话题名、置顶或开关话题不会产生多余覆盖。启动时 `Store.migrateTopicOverrides()` 为尚无 `overrides` 键的旧群话题做一次幂等迁移（顶层 `replyMode` 与父群不同才迁入 `overrides.replyMode`，相同或缺失写 `{}` 并移除顶层 `replyMode`）。
   - **助手或助手话题交来的话题**：任何助手用 `message_group` 在群里开话题交给群主，话题上记着 `handover`（谁交的、什么时候；若从助手话题发起还记 `fromTopicId`）。转进去的第一条是交接说明和附带文件，`forwardedFrom` 记着来源，界面上方标明转来出处；给群主的交接事件和空结论报错都写明实际交接助手的名字。话题进行中，若非群主成员在非全员回应、非用户单独点名该成员的波次里正常发言结束且话题无未结任务、待答提问或其他忙碌成员，代码向群主送一条写事实的事件（「群成员已结束这一轮发言。」），由群主自行判断继续处理、关闭话题或回 `NO_REPLY`（用户叫停、成员仅回 `NO_REPLY`、成员本轮报错或已触发 `MAX_WAVE_TURNS` 停下时不触发）。交来的话题关的时候要写结论（`close_topic` 没写报错），关了会把结论与当时本话题已交付的文件、已完成图片和已完成任务产物（经 `checkSensitivePath` 过滤并按路径去重，排除失败/已停止任务与关闭后新增文件）一起写入 `handover.result` / `resultFiles` 并送回发起方原会话（若原助手话题已关闭则先自动重开；视觉模型图片内联走 `safeImageFiles`）：写了结论的带结论，用户在界面上没写结论关的说明这一点。先记下要送的话与文件快照再送，结论落入目标会话后记下 `deliveredAt`，重启补送没送到的同一批结论和文件；同一次关闭按 `(handoverTopicId, handoverAt)` 去重只送一次，通过 `message_group` 填 `topic` 再次转入并关闭时因刷新 `handover.at` 会送回新一次结论。
 - **待办（所有会话通用）**：每个会话（单聊、群的综合、每个话题）一份待办，`TodoItem { text, status }`，`status` 只有 `todo`、`doing`、`done`。存在单聊的 `assistants/<id>/todos.json` 和群（综合、话题）的 `groups/<gid>/todos.json`。待办只归助手，任务没有：交给后台任务的一步就是助手那份里的一项。只有模型调 `update_todos` 改，每次传完整的一份整份替换，同一份谁后写以谁为准；不跟任务状态联动、不自动开任务。

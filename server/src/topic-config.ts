@@ -1,4 +1,5 @@
-// 话题配置覆盖层：群话题和助手话题共用一套规则合成、配置叠加与恢复跟随逻辑。
+// 话题配置覆盖层：群话题和助手话题共用一套规则合成（归属树里的「合并」类：own / changed / hidden）、
+// 视图叠加与覆盖写入逻辑。工作目录和回应方式的生效解析在 ownership.ts，模型在 models.ts。
 import type {
   EffectiveRule,
   GroupReplyMode,

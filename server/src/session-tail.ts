@@ -34,7 +34,14 @@ export interface ImageUpdateData {
 export interface AssistantCardsUpdate {
   id: string;
   cards: (string | null)[];
+  /** 坏掉的卡片在后台重写过：换好之后的正文（会话里的原消息不动） */
+  text?: string;
 }
+
+export type ItemUpdatePatch = Partial<Omit<ImageUpdateData, "id">> &
+  Partial<Omit<AssistantCardsUpdate, "id">>;
+
+export type ItemUpdateData = ImageUpdateData | AssistantCardsUpdate;
 
 export interface SessionHeadInfo {
   fileSize: number;
@@ -58,7 +65,26 @@ export interface WalkInitialState {
   inEvent: boolean;
   routine?: RoutineTag;
   lead: boolean;
-  updatesAfter?: ReadonlyMap<string, Omit<ImageUpdateData, "id"> | Omit<AssistantCardsUpdate, "id">>;
+  turnTools?: number;
+  turnStartedAt?: string;
+  updatesAfter?: ReadonlyMap<string, ItemUpdatePatch>;
+}
+
+type BoundaryState = {
+  inEvent: boolean;
+  lead: boolean;
+  routine: RoutineTag | undefined;
+  turnTools?: number;
+  turnStartedAt?: string;
+};
+
+function countToolCalls(content: unknown): number {
+  if (!Array.isArray(content)) return 0;
+  let count = 0;
+  for (const block of content) {
+    if (block && typeof block === "object" && (block as { type?: unknown }).type === "toolCall") count += 1;
+  }
+  return count;
 }
 
 /**
@@ -75,13 +101,27 @@ function previewLast(item: Item & { text: string }): { text: string; at: Iso } {
   return { text: item.kind === "assistant" ? replyPlainText(item.text) : item.text, at: item.at };
 }
 
-/** 条目更新（图片画完、失败；回复里的卡片记录建好了）：同一个 id 再写一行，读的时候后者覆盖前者。 */
-function applyItemUpdate(items: Item[], update: ImageUpdateData | AssistantCardsUpdate): void {
+/** 条目更新（图片画完、失败；回复里的卡片记录建好了）：同一个 id 再写一行，读的时候合并覆盖。 */
+function applyItemUpdate(items: Item[], update: { id: string } & ItemUpdatePatch): void {
   const index = items.findIndex((item) => item.id === update.id);
   if (index === -1) return;
-  const item = items[index]!;
-  if (item.kind === "image" && "status" in update) items[index] = { ...item, ...(update as ImageUpdateData) } as Item;
-  else if (item.kind === "assistant" && "cards" in update) items[index] = { ...item, ...(update as AssistantCardsUpdate) } as Item;
+  let next: Item = items[index]!;
+  if (next.kind === "image" && update.status !== undefined) {
+    next = {
+      ...next,
+      status: update.status,
+      ...(update.path !== undefined ? { path: update.path } : {}),
+      ...(update.error !== undefined ? { error: update.error } : {}),
+    };
+  }
+  if (next.kind === "assistant" && update.cards !== undefined) {
+    next = {
+      ...next,
+      cards: update.cards,
+      ...(update.text !== undefined ? { text: update.text } : {}),
+    };
+  }
+  items[index] = next;
 }
 
 function messageText(content: unknown): string {
@@ -261,6 +301,26 @@ export function walkSessionEntries(
   let assistantIndex = initial?.assistantIndex ?? 0;
   let routine: RoutineTag | undefined = initial?.routine;
   let lead = initial?.lead ?? false;
+  let turnTools = initial?.turnTools ?? 0;
+  let turnStartedAt = initial?.turnStartedAt;
+  let lastTurnAssistantIdx = -1;
+  const finalizeTurn = () => {
+    if (turnTools > 0 && lastTurnAssistantIdx >= 0) {
+      const target = items[lastTurnAssistantIdx];
+      if (target && target.kind === "assistant") {
+        const startMs = turnStartedAt ? Date.parse(turnStartedAt) : NaN;
+        const endMs = Date.parse(target.at);
+        const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : undefined;
+        items[lastTurnAssistantIdx] = {
+          ...target,
+          turn: { tools: turnTools, ...(durationMs !== undefined ? { durationMs } : {}) },
+        };
+      }
+    }
+    turnTools = 0;
+    turnStartedAt = undefined;
+    lastTurnAssistantIdx = -1;
+  };
   const push = (item: Item) => {
     items.push(lead ? { ...item, lead: true } : item);
     lead = false;
@@ -294,21 +354,27 @@ export function walkSessionEntries(
       continue;
     }
     if (entry.type === "custom" && entry.customType === ITEM_UPDATE_TYPE) {
-      applyItemUpdate(items, entry.data as ImageUpdateData | AssistantCardsUpdate);
+      applyItemUpdate(items, entry.data as { id: string } & ItemUpdatePatch);
       continue;
     }
     if (isEventEntry(entry)) {
+      finalizeTurn();
+      turnStartedAt = entry.timestamp;
       const details = entry.details as { routine?: RoutineTag; cont?: true } | undefined;
       routine = details?.routine;
       lead = !details?.cont;
       continue;
     }
     if (isUserMessageEntry(entry)) {
+      finalizeTurn();
+      turnStartedAt = entry.timestamp;
       routine = undefined;
       continue;
     }
     if (isAssistantEntry(entry)) {
       assistantIndex += 1;
+      turnTools += countToolCalls(entry.message.content);
+      if (!turnStartedAt) turnStartedAt = entry.timestamp;
       if (silent.has(assistantIndex)) continue;
       if (errorEcho(entry.message)) continue;
       const text = redactWebhookSecrets(stripNoReply(messageText(entry.message.content)));
@@ -320,16 +386,17 @@ export function walkSessionEntries(
         text,
         ...(routine ? { routine } : {}),
       });
+      lastTurnAssistantIdx = items.length - 1;
       routine = undefined;
     }
   }
+  finalizeTurn();
 
   if (initial?.updatesAfter?.size) {
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]!;
-      if (item.kind !== "image" && item.kind !== "assistant") continue;
       const update = initial.updatesAfter.get(item.id);
-      if (update) applyItemUpdate(items, { id: item.id, ...update } as ImageUpdateData | AssistantCardsUpdate);
+      if (update) applyItemUpdate(items, { id: item.id, ...update });
     }
   }
 
@@ -344,24 +411,33 @@ function resolveBoundaryState(
   entries: readonly SessionEntry[],
   startIdx: number,
   reachedFileStart: boolean,
-): { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined {
+): BoundaryState | undefined {
   let inEvent: boolean | undefined;
   let lead: boolean | undefined;
   let routineResolved = false;
   let routine: RoutineTag | undefined;
+  let turnTools = 0;
+  let turnStartedAt: string | undefined;
+  let earliestTurnAt: string | undefined;
 
   for (let i = startIdx - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
     if (isEventEntry(entry)) {
       const details = entry.details as { routine?: RoutineTag; cont?: true } | undefined;
-      if (inEvent === undefined) inEvent = true;
+      if (inEvent === undefined) {
+        inEvent = true;
+        turnStartedAt = entry.timestamp;
+      }
       if (lead === undefined) lead = !details?.cont;
       if (!routineResolved) {
         routine = details?.routine;
         routineResolved = true;
       }
     } else if (isUserMessageEntry(entry)) {
-      if (inEvent === undefined) inEvent = false;
+      if (inEvent === undefined) {
+        inEvent = false;
+        turnStartedAt = entry.timestamp;
+      }
       if (!routineResolved) {
         routine = undefined;
         routineResolved = true;
@@ -371,6 +447,10 @@ function resolveBoundaryState(
     } else if (entry.type === "custom" && entry.customType === ITEM_TYPE) {
       if (!isRelayItem(entry) && lead === undefined) lead = false;
     } else if (isAssistantEntry(entry)) {
+      if (inEvent === undefined) {
+        turnTools += countToolCalls(entry.message.content);
+        earliestTurnAt = entry.timestamp;
+      }
       if (isDefinitelyVisibleAssistant(entry)) {
         if (lead === undefined) lead = false;
         if (!routineResolved) {
@@ -380,7 +460,13 @@ function resolveBoundaryState(
       }
     }
     if (inEvent !== undefined && lead !== undefined && routineResolved) {
-      return { inEvent, lead, routine };
+      return {
+        inEvent,
+        lead,
+        routine,
+        ...(turnTools > 0 ? { turnTools } : {}),
+        ...(turnStartedAt ? { turnStartedAt } : earliestTurnAt ? { turnStartedAt: earliestTurnAt } : {}),
+      };
     }
   }
 
@@ -389,6 +475,8 @@ function resolveBoundaryState(
     inEvent: inEvent ?? false,
     lead: lead ?? false,
     routine: routineResolved ? routine : undefined,
+    ...(turnTools > 0 ? { turnTools } : {}),
+    ...(turnStartedAt ? { turnStartedAt } : earliestTurnAt ? { turnStartedAt: earliestTurnAt } : {}),
   };
 }
 
@@ -438,7 +526,7 @@ export function readSessionHeadFromTail(file: string, needAssistantCount = false
   let visibleAssistantSeen = 0;
   let sawLastTextItem = false;
   let chunkAssistantTotal = 0;
-  let resolvedInitial: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedInitial: BoundaryState | undefined;
 
   forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
     const parsed: SessionEntry[] = [];
@@ -560,7 +648,7 @@ export function readSessionTailSliceFromFile(
   let reachedStart = false;
   let visibleCount = 0;
   let pivotInCombined = 0;
-  let resolvedBoundary: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedBoundary: BoundaryState | undefined;
 
   forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
     const parsed: SessionEntry[] = [];
@@ -655,7 +743,7 @@ export function readSessionTailSliceFromEntries(
   let count = 0;
   let pivot = 0;
   let tailAssistants = 0;
-  let resolvedBoundary: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedBoundary: BoundaryState | undefined;
 
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
@@ -735,14 +823,16 @@ function countDefinitelyVisibleInEntries(entries: readonly SessionEntry[]): numb
   return count;
 }
 
-function collectImageUpdates(entries: readonly SessionEntry[], into: Map<string, Omit<ImageUpdateData, "id"> | Omit<AssistantCardsUpdate, "id">>): void {
+function collectImageUpdates(entries: readonly SessionEntry[], into: Map<string, ItemUpdatePatch>): void {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
     if (!isHobItemUpdateEntry(entry)) continue;
-    const data = entry.data as ImageUpdateData | AssistantCardsUpdate;
-    if (typeof data?.id === "string" && !into.has(data.id)) {
+    const data = entry.data as { id?: unknown } & ItemUpdatePatch;
+    if (typeof data?.id === "string") {
       const { id: _id, ...rest } = data;
-      into.set(data.id, rest);
+      const existing = into.get(data.id);
+      // 倒序遍历：后写（更新）的字段优先，但保留更早更新里的不同字段
+      into.set(data.id, existing ? { ...rest, ...existing } : rest);
     }
   }
 }
@@ -771,7 +861,7 @@ export function readSessionWindowFromFile(
     return { items: [], hasMore: false, hasMoreAfter: false, foundTarget: false };
   }
 
-  const updatesAfter = new Map<string, Omit<ImageUpdateData, "id">>();
+  const updatesAfter = new Map<string, ItemUpdatePatch>();
   const chunksOldToNew: { entries: SessionEntry[]; visibleCount: number; assistantCount: number }[] = [];
   let assistantCursor = totalAssistantCount;
   let foundTarget = targetMode === "latest";
@@ -780,7 +870,7 @@ export function readSessionWindowFromFile(
   let visibleBeforeTarget = 0;
   let droppedAnyAfter = false;
   let reachedStart = false;
-  let resolvedBoundary: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedBoundary: BoundaryState | undefined;
   let walkPivotInCombined = 0;
 
   forEachFileChunkBackward(file, stat.size, TAIL_CHUNK_BYTES, (lines, startOffset) => {
@@ -1019,7 +1109,7 @@ export function readSessionWindowFromEntries(
 
   let sliceEnd = entries.length;
   let hasAfterDropped = false;
-  const updatesAfter = new Map<string, Omit<ImageUpdateData, "id">>();
+  const updatesAfter = new Map<string, ItemUpdatePatch>();
   if (targetMode === "before") {
     sliceEnd = targetIdx + 1;
     collectImageUpdates(entries.slice(sliceEnd), updatesAfter);
@@ -1046,7 +1136,7 @@ export function readSessionWindowFromEntries(
   const neededBefore = limit + 1;
   let seenBefore = 0;
   let pivot = 0;
-  let resolvedBoundary: { inEvent: boolean; lead: boolean; routine: RoutineTag | undefined } | undefined;
+  let resolvedBoundary: BoundaryState | undefined;
   const scanStart = targetMode === "latest" ? entries.length - 1 : targetIdx - 1;
   for (let i = scanStart; i >= 0; i -= 1) {
     const entry = entries[i]!;

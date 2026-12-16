@@ -1,25 +1,29 @@
 // 市场应用的安装、更新、回滚与更新检查（票 365）。
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { join, posix } from "node:path";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import type { AppSourceRef, AppSummary, AppUpdate } from "../../shared/types.ts";
+import type { AppInstallSnapshot, AppSourceRef, AppSummary, AppUpdate, Place } from "../../shared/types.ts";
+import {
+  AppMissingConfigError,
+  applySecretChanges,
+  buildAppProcessEnv,
+  computeAppConfigUpdate,
+  redactSecrets,
+  type SecretChange,
+} from "./app-env.ts";
 import { currentHobVersion, parseAppManifest, type AppManifest } from "./app-manifest.ts";
 import type { AppHost, AppRecord } from "./apps.ts";
-import { assistantAppCodeDir, assistantAppDataDir, engineDir } from "./config.ts";
+import { assistantAppCodeDir, assistantAppDataDir } from "./config.ts";
 import { listSubdirs } from "./fs-scan.ts";
-import { proxyEnvironment } from "./network-proxy.ts";
-import { validatePluginValues, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
-import type { PluginSources, SourceAppEntry } from "./plugin-sources.ts";
+import type { PluginConfig, PluginConfigValue } from "./plugin-config.ts";
+import type { PluginSource, PluginSources, SourceAppEntry } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { readSecrets, writeSecret } from "./secrets.ts";
-import { prependPath } from "./script-tools.ts";
+import { writeSecret } from "./secrets.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
-import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
 const SETUP_TIMEOUT_MS = 5 * 60_000;
-const appSecretKey = (appId: string, key: string) => `app:${appId}:config:${key}`;
 
 function pipeSetupLines(stream: NodeJS.ReadableStream | null, onLine: (line: string) => void): void {
   if (!stream) return;
@@ -64,80 +68,28 @@ function copyCodeDir(src: string, dest: string): void {
   }
 }
 
-function applyAppConfig(
-  home: string,
-  appId: string,
-  schema: PluginConfig | undefined,
-  existingConfig: Record<string, PluginConfigValue> | undefined,
-  supplied: Record<string, unknown> | undefined,
-  requireMissing: boolean,
-): { config: Record<string, PluginConfigValue>; secretChanges: { key: string; before?: string; after: string }[] } {
-  const defs = schema ?? {};
-  const secrets = readSecrets(home);
-  const merged: Record<string, unknown> = {};
-  for (const [key, field] of Object.entries(defs)) {
-    if (supplied && Object.hasOwn(supplied, key)) {
-      if (supplied[key] !== undefined && supplied[key] !== null) merged[key] = supplied[key];
-      continue;
-    }
-    if (field.sensitive) {
-      const sKey = appSecretKey(appId, key);
-      if (secrets[sKey] !== undefined) {
-        try { merged[key] = JSON.parse(secrets[sKey]); } catch { merged[key] = secrets[sKey]; }
-        continue;
-      }
-    }
-    if (existingConfig && Object.hasOwn(existingConfig, key)) {
-      merged[key] = existingConfig[key];
-    }
-  }
-
-  const missing = validatePluginValues(defs, merged);
-  if (requireMissing && missing.length > 0) {
-    throw new Error(`缺少必填配置项：${missing.join("、")}`);
-  }
-
-  const config: Record<string, PluginConfigValue> = {};
-  const secretChanges: { key: string; before?: string; after: string }[] = [];
-  for (const [key, field] of Object.entries(defs)) {
-    const sKey = appSecretKey(appId, key);
-    if (Object.hasOwn(merged, key)) {
-      const value = merged[key] as PluginConfigValue;
-      if (field.sensitive) {
-        secretChanges.push({ key: sKey, before: secrets[sKey], after: JSON.stringify(value) });
-      } else {
-        config[key] = value;
-        if (secrets[sKey] !== undefined) secretChanges.push({ key: sKey, before: secrets[sKey], after: "" });
-      }
-    } else if (secrets[sKey] !== undefined) {
-      secretChanges.push({ key: sKey, before: secrets[sKey], after: "" });
-    }
-  }
-  return { config, secretChanges };
-}
-
 function runSetupCommand(
   runtime: HobRuntime,
   rec: AppRecord,
   codeDir: string,
   command: string,
-  extraEnv: Record<string, string>,
-  secrets: string[],
+  envOpts: {
+    dataDir: string;
+    schema?: PluginConfig;
+    configOverride?: Record<string, PluginConfigValue>;
+    secretChanges?: readonly Pick<SecretChange, "key" | "after">[];
+  },
   timeoutMs = SETUP_TIMEOUT_MS,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const redact = (text: string) => {
-    let out = text;
-    for (const secret of secrets) if (secret) out = out.replaceAll(secret, "[已隐藏]");
-    return out;
-  };
-  const env = prependPath(
-    {
-      ...proxyEnvironment(scrubSubprocessEnv(process.env, runtime.memory, { home: runtime.home }), runtime.settings.settings.general),
-      ...extraEnv,
-    },
-    [join(engineDir(runtime.home), "bin"), ...runtime.plugins.binDirsForAssistant(rec.assistantId)],
-  );
-  runtime.apps.pushLog(rec, `$ ${command}`, false);
+  const { env, secrets } = buildAppProcessEnv(runtime, rec, {
+    mode: "setup",
+    dataDir: envOpts.dataDir,
+    schema: envOpts.schema,
+    configOverride: envOpts.configOverride,
+    secretChanges: envOpts.secretChanges,
+  });
+  const redact = (text: string) => redactSecrets(text, secrets);
+  runtime.apps.pushLog(rec, redact(`$ ${command}`), false);
   return new Promise((resolve) => {
     let settled = false;
     const tail: string[] = [];
@@ -181,13 +133,13 @@ function runSetupCommand(
       } else {
         const reason = code !== null ? `退出码 ${code}` : `信号 ${signal ?? "未知"}`;
         const summary = tail.length ? `${reason}：${tail.slice(-3).join(" | ")}` : reason;
-        resolve({ ok: false, error: `setup 执行失败（${summary}）` });
+        resolve({ ok: false, error: redact(`setup 执行失败（${summary}）`) });
       }
     });
   });
 }
 
-async function verifyStarted(runtime: HobRuntime, rec: AppRecord, child: ChildProcess | undefined): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function verifyStarted(runtime: HobRuntime, rec: AppRecord, child: ChildProcess | undefined): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!child) return { ok: true };
   if (rec.web) {
     const up = await runtime.apps.waitReady(rec.id, child);
@@ -218,20 +170,176 @@ async function verifyStarted(runtime: HobRuntime, rec: AppRecord, child: ChildPr
   });
 }
 
-function checkMinHobVersion(manifest: AppManifest): void {
+export function checkMinHobVersion(manifest: AppManifest): void {
   if (manifest.minHobVersion && newerPluginVersion(manifest.minHobVersion, currentHobVersion())) {
     throw new Error(`这个应用需要 Hob ${manifest.minHobVersion} 或更高版本（当前是 ${currentHobVersion()}）`);
   }
 }
 
-function resolveCatalogEntry(sources: PluginSources, appId: string, sourceId?: string): { entry: SourceAppEntry; manifest: AppManifest } {
+export function resolveCatalogEntry(sources: PluginSources, appId: string, sourceId?: string): { entry: SourceAppEntry; manifest: AppManifest } {
   const matches = sources.appCatalog().filter((item) => item.id === appId && (!sourceId || item.source === sourceId));
   if (!matches.length) throw new Error(`市场里没有找到应用：${appId}`);
+  if (!sourceId && matches.length > 1) {
+    const candidates = matches.map((m) => `「${m.sourceName}」（${m.source}）`).join("、");
+    throw new Error(`多个市场来源都包含应用「${appId}」：${candidates}，请指定 source。`);
+  }
   const entry = matches[0]!;
   if (entry.error) throw new Error(`应用「${appId}」清单有问题：${entry.error}`);
   const raw = JSON.parse(readFileSync(join(entry.path, "app.json"), "utf8")) as unknown;
   const manifest = parseAppManifest(raw, entry.path);
   return { entry, manifest };
+}
+
+const SNAPSHOT_MAX_FILE_BYTES = 1024 * 1024;
+const SNAPSHOT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+
+function stableJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableJsonValue);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) out[key] = stableJsonValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** 计算市场应用源码目录与清单的不可变防 TOCTOU 快照。遇符号链接或超限直接拒绝。 */
+export function computeAppDirSnapshot(
+  entry: Pick<SourceAppEntry, "path" | "source">,
+  sourceUrl: string,
+  manifest: AppManifest,
+): AppInstallSnapshot {
+  const rootStat = lstatSync(entry.path);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("市场应用源码目录无效或包含符号链接");
+  }
+  const files: Array<{ relPath: string; size: number; sha256: string }> = [];
+  let totalBytes = 0;
+
+  const walk = (absDir: string, relDir: string): void => {
+    const entries = readdirSync(absDir).sort();
+    for (const name of entries) {
+      const abs = join(absDir, name);
+      const rel = relDir ? posix.join(relDir, name) : name;
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        throw new Error(`市场应用目录包含不允许的符号链接：${rel}`);
+      }
+      if (st.isDirectory()) {
+        walk(abs, rel);
+      } else if (st.isFile()) {
+        if (st.size > SNAPSHOT_MAX_FILE_BYTES) {
+          throw new Error(`市场应用文件超过 1 MB：${rel}`);
+        }
+        totalBytes += st.size;
+        if (totalBytes > SNAPSHOT_MAX_TOTAL_BYTES) {
+          throw new Error("市场应用目录总大小超过 20 MB");
+        }
+        const buf = readFileSync(abs);
+        const fileSha = createHash("sha256").update(buf).digest("hex");
+        files.push({ relPath: rel, size: buf.length, sha256: fileSha });
+      }
+    }
+  };
+
+  walk(entry.path, "");
+  files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+
+  const treeHash = createHash("sha256");
+  for (const file of files) {
+    treeHash.update(`${file.relPath}\0${file.size}\0${file.sha256}\n`);
+  }
+  const configDigest = createHash("sha256")
+    .update(JSON.stringify(stableJsonValue(manifest.config ?? {})))
+    .digest("hex");
+
+  return {
+    sourceId: entry.source,
+    sourceUrl,
+    appId: manifest.id,
+    version: manifest.version,
+    ...(manifest.run !== undefined ? { run: manifest.run } : {}),
+    ...(manifest.setup !== undefined ? { setup: manifest.setup } : {}),
+    web: manifest.web,
+    autostart: manifest.autostart,
+    configDigest,
+    treeSha256: treeHash.digest("hex"),
+  };
+}
+
+/** 计算市场应用快照对象的确定性摘要，供网页安装/更新接口钉住版本与目录内容。 */
+export function appSnapshotDigest(snapshot: AppInstallSnapshot): string {
+  return createHash("sha256")
+    .update(JSON.stringify(stableJsonValue(snapshot)))
+    .digest("hex");
+}
+
+export function computeAppSnapshotDigest(
+  sources: PluginSources,
+  entry: Pick<SourceAppEntry, "path" | "source">,
+  manifest: AppManifest,
+  source?: PluginSource,
+): string {
+  const sourceUrl = (source ?? sources.list().find((s) => s.id === entry.source))?.url ?? "";
+  return appSnapshotDigest(computeAppDirSnapshot(entry, sourceUrl, manifest));
+}
+
+interface SnapshotDigestCacheEntry {
+  key: string;
+  digest?: string;
+  error?: string;
+}
+
+const catalogSnapshotCache = new WeakMap<PluginSources, Map<string, SnapshotDigestCacheEntry>>();
+
+/** 按应用目录与源的刷新时间缓存目录快照摘要，供市场列表与更新检查读取；安装与更新时仍调用 computeAppSnapshotDigest 现算比对。 */
+export function cachedAppSnapshotDigest(
+  sources: PluginSources,
+  entry: Pick<SourceAppEntry, "path" | "source">,
+  manifest: AppManifest,
+  opts?: {
+    source?: PluginSource;
+    compute?: (
+      sources: PluginSources,
+      entry: Pick<SourceAppEntry, "path" | "source">,
+      manifest: AppManifest,
+      source?: PluginSource,
+    ) => string;
+  },
+): string {
+  let byDir = catalogSnapshotCache.get(sources);
+  if (!byDir) {
+    byDir = new Map();
+    catalogSnapshotCache.set(sources, byDir);
+  }
+  const source = opts?.source ?? sources.list().find((s) => s.id === entry.source);
+  const mapKey = `${entry.source}\0${entry.path}`;
+  const cacheKey = sources.sourceRefreshKey(entry.source, source);
+  const hit = byDir.get(mapKey);
+  if (hit && hit.key === cacheKey) {
+    if (hit.error !== undefined) throw new Error(hit.error);
+    return hit.digest!;
+  }
+  const compute = opts?.compute ?? computeAppSnapshotDigest;
+  try {
+    const digest = compute(sources, entry, manifest, source);
+    byDir.set(mapKey, { key: cacheKey, digest });
+    return digest;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    byDir.set(mapKey, { key: cacheKey, error: msg });
+    throw error;
+  }
+}
+
+export class AppSnapshotMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AppSnapshotMismatchError";
+  }
 }
 
 export interface InstallMarketAppOptions {
@@ -240,6 +348,9 @@ export interface InstallMarketAppOptions {
   assistantId: string;
   values?: Record<string, unknown>;
   start?: boolean;
+  place?: Place;
+  expectedVersion?: string;
+  expectedSnapshot?: string;
 }
 
 /** 从市场安装一个应用到指定助手下。 */
@@ -252,6 +363,12 @@ export async function installMarketApp(
 
   const { entry, manifest } = resolveCatalogEntry(runtime.plugins.store.sources, options.appId, options.source);
   checkMinHobVersion(manifest);
+  if (options.expectedVersion !== undefined || options.expectedSnapshot !== undefined) {
+    const currentDigest = computeAppSnapshotDigest(runtime.plugins.store.sources, entry, manifest);
+    if (manifest.version !== options.expectedVersion || currentDigest !== options.expectedSnapshot) {
+      throw new AppSnapshotMismatchError("市场应用版本或文件已变动，请刷新页面重新查看后再安装。");
+    }
+  }
 
   const duplicate = runtime.apps
     .list(assistant.id)
@@ -261,15 +378,16 @@ export async function installMarketApp(
   }
 
   const recId = runtime.apps.uniqueId(manifest.id);
-  const { config, secretChanges } = applyAppConfig(runtime.home, recId, manifest.config, undefined, options.values, true);
+  const { nextConfig: config, secretChanges } = computeAppConfigUpdate(
+    runtime.home,
+    { id: recId, dir: entry.path },
+    { config: options.values ?? {} },
+    { schema: manifest.config ?? {} },
+  );
 
   const codeRoot = assistantAppCodeDir(runtime.home, assistant.id, recId);
   const codeDir = join(codeRoot, manifest.version);
   const dataDir = assistantAppDataDir(runtime.home, assistant.id, recId);
-
-  copyCodeDir(entry.path, codeDir);
-  mkdirSync(dataDir, { recursive: true });
-  for (const change of secretChanges) writeSecret(runtime.home, change.key, change.after);
 
   const now = new Date().toISOString();
   const source: AppSourceRef = {
@@ -285,6 +403,7 @@ export async function installMarketApp(
     name: manifest.name,
     summary: manifest.description,
     assistantId: assistant.id,
+    ...(options.place?.groupId || options.place?.topicId ? { place: options.place } : {}),
     dir: codeDir,
     ...(manifest.run ? { command: manifest.run } : {}),
     web: manifest.web,
@@ -297,17 +416,27 @@ export async function installMarketApp(
     ...(Object.keys(config).length ? { config } : {}),
     createdAt: now,
   };
-  runtime.apps.save(rec);
+
+  copyCodeDir(entry.path, codeDir);
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    applySecretChanges(runtime.home, secretChanges);
+    runtime.apps.save(rec);
+  } catch (error) {
+    for (const change of secretChanges) {
+      try { writeSecret(runtime.home, change.key, change.before ?? ""); } catch { /* 清理失败不覆盖原错误 */ }
+    }
+    rmSync(codeDir, { recursive: true, force: true });
+    throw error;
+  }
 
   if (manifest.setup) {
-    const { env: configEnv, secrets } = runtime.apps.configEnvironment(rec);
     const setupResult = await runSetupCommand(
       runtime,
       rec,
       codeDir,
       manifest.setup,
-      { ...configEnv, HOB_APP_DATA: dataDir },
-      secrets,
+      { dataDir },
     );
     if (!setupResult.ok) {
       rec.running = false;
@@ -361,6 +490,8 @@ function pruneOldVersions(codeRoot: string, keepVersions: Set<string>): void {
 export interface UpdateMarketAppOptions {
   confirmOverwrite?: boolean;
   values?: Record<string, unknown>;
+  expectedVersion?: string;
+  expectedSnapshot?: string;
 }
 
 /** 更新从市场安装的应用：保留数据目录，setup 或启动失败时自动切回旧版本并重新拉起。 */
@@ -378,17 +509,22 @@ export async function updateMarketApp(
 
   const { entry, manifest } = resolveCatalogEntry(runtime.plugins.store.sources, rec.source.appId, rec.source.sourceId);
   checkMinHobVersion(manifest);
+  if (options.expectedVersion !== undefined || options.expectedSnapshot !== undefined) {
+    const currentDigest = computeAppSnapshotDigest(runtime.plugins.store.sources, entry, manifest);
+    if (manifest.version !== options.expectedVersion || currentDigest !== options.expectedSnapshot) {
+      runtime.appUpdates.refresh();
+      throw new AppSnapshotMismatchError("市场应用的新版本内容已变动，请刷新页面重新查看后再更新。");
+    }
+  }
   if (!newerPluginVersion(manifest.version, rec.source.version)) {
     throw new Error(`应用「${rec.name}」已经是最新版本（${rec.source.version}）`);
   }
 
-  const { config: nextConfig, secretChanges } = applyAppConfig(
+  const { nextConfig, secretChanges } = computeAppConfigUpdate(
     runtime.home,
-    rec.id,
-    manifest.config,
-    rec.config,
-    options.values,
-    true,
+    rec,
+    { config: options.values ?? {} },
+    { schema: manifest.config ?? {} },
   );
 
   const codeRoot = assistantAppCodeDir(runtime.home, rec.assistantId, rec.id);
@@ -398,30 +534,17 @@ export async function updateMarketApp(
   copyCodeDir(entry.path, newCodeDir);
 
   if (manifest.setup) {
-    const { env: baseEnv, secrets: oldSecrets } = runtime.apps.configEnvironment(rec);
-    const pendingEnv: Record<string, string> = { ...baseEnv };
-    const pendingSecrets = [...oldSecrets];
-    for (const [k, v] of Object.entries(nextConfig)) {
-      pendingEnv[k] = Array.isArray(v) ? v.map(String).join(",") : String(v);
-    }
-    for (const change of secretChanges) {
-      if (change.after) {
-        const key = change.key.slice(`app:${rec.id}:config:`.length);
-        try {
-          const parsed = JSON.parse(change.after);
-          const formatted = Array.isArray(parsed) ? parsed.map(String).join(",") : String(parsed);
-          pendingEnv[key] = formatted;
-          if (formatted) pendingSecrets.push(formatted);
-        } catch { /* ignore */ }
-      }
-    }
     const setupResult = await runSetupCommand(
       runtime,
       rec,
       newCodeDir,
       manifest.setup,
-      { ...pendingEnv, HOB_APP_DATA: dataDir },
-      pendingSecrets,
+      {
+        dataDir,
+        schema: manifest.config ?? {},
+        configOverride: nextConfig,
+        secretChanges,
+      },
     );
     if (!setupResult.ok) {
       rmSync(newCodeDir, { recursive: true, force: true });
@@ -445,7 +568,7 @@ export async function updateMarketApp(
 
   if (snapshot.running) runtime.apps.stop(rec);
 
-  for (const change of secretChanges) writeSecret(runtime.home, change.key, change.after);
+  applySecretChanges(runtime.home, secretChanges);
   rec.name = manifest.name;
   rec.summary = manifest.description;
   rec.dir = newCodeDir;
@@ -541,10 +664,22 @@ export async function rollbackMarketApp(runtime: HobRuntime, id: string): Promis
     rmSync(join(codeRoot, abandonedVersion), { recursive: true, force: true });
   }
   if (wasRunning) {
-    const child = await runtime.apps.run(rec);
-    await verifyStarted(runtime, rec, child);
-    rec.since = new Date().toISOString();
-    runtime.apps.save(rec);
+    try {
+      const child = await runtime.apps.run(rec);
+      await verifyStarted(runtime, rec, child);
+      rec.since = new Date().toISOString();
+      runtime.apps.save(rec);
+    } catch (error) {
+      if (error instanceof AppMissingConfigError) {
+        rec.running = false;
+        rec.status = "stopped";
+        rec.since = new Date().toISOString();
+        runtime.apps.pushLog(rec, `已回退到 ${manifest.version}，但缺少该版本必填配置项（${error.missing.join("、")}），请在「环境变量」中补齐后启动。`, true);
+        runtime.apps.save(rec);
+      } else {
+        throw error;
+      }
+    }
   }
   runtime.appUpdates.refresh();
   return { app: runtime.apps.summary(rec) };
@@ -563,7 +698,9 @@ function sameAppUpdates(a: AppUpdate[], b: AppUpdate[]): boolean {
       item.run === other.run &&
       item.setup === other.setup &&
       item.runChanged === other.runChanged &&
-      item.setupChanged === other.setupChanged
+      item.setupChanged === other.setupChanged &&
+      item.snapshot === other.snapshot &&
+      JSON.stringify(item.missingConfig ?? null) === JSON.stringify(other.missingConfig ?? null)
     );
   });
 }
@@ -585,6 +722,13 @@ export function findAppUpdates(apps: AppHost, sources: PluginSources): AppUpdate
     if (!match || !newerPluginVersion(match.version, rec.source.version)) continue;
     const runChanged = (match.manifest.run ?? undefined) !== (rec.source.run ?? undefined);
     const setupChanged = (match.manifest.setup ?? undefined) !== (rec.source.setup ?? undefined);
+    const missingConfig = apps.missingForUpdate(rec, match.manifest.config);
+    let snapshot: string | undefined;
+    try {
+      snapshot = cachedAppSnapshotDigest(sources, match, match.manifest);
+    } catch {
+      snapshot = undefined;
+    }
     updates.push({
       id: rec.id,
       appId: rec.source.appId,
@@ -595,6 +739,8 @@ export function findAppUpdates(apps: AppHost, sources: PluginSources): AppUpdate
       ...(match.manifest.setup ? { setup: match.manifest.setup } : {}),
       ...(runChanged ? { runChanged: true } : {}),
       ...(setupChanged ? { setupChanged: true } : {}),
+      ...(snapshot ? { snapshot } : {}),
+      ...(missingConfig ? { missingConfig } : {}),
     });
   }
   updates.sort((a, b) => a.id.localeCompare(b.id));

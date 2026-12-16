@@ -75,8 +75,13 @@ function checkTree(root: string): void {
 export class PluginSources {
   private pending = new Map<string, Promise<void>>();
   private attempted = new Map<string, number>();
+  private refreshSeq = new Map<string, number>();
   onChanged?: () => void;
   isRefreshing(id: string): boolean { return this.pending.has(id); }
+  sourceRefreshKey(id: string, source?: PluginSource): string {
+    const meta = source ?? this.list().find((s) => s.id === id);
+    return `${meta?.updatedAt ?? ""}\0${meta?.url ?? ""}\0${this.refreshSeq.get(id) ?? 0}`;
+  }
   constructor(readonly home: string, private readonly proxy: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly officialUrl = OFFICIAL_SOURCE_URL) {}
   private get root() { return join(this.home, "cache", "plugin-sources"); }
   private get statePath() { return join(this.home, "system", "plugin-sources.json"); }
@@ -115,6 +120,7 @@ export class PluginSources {
     if (this.pending.has(id)) throw new Error("插件源正在更新，请稍后再试");
     this.save(this.list().filter(s => s.id !== id));
     rmSync(this.dir(id), { recursive: true, force: true });
+    this.refreshSeq.set(id, (this.refreshSeq.get(id) ?? 0) + 1);
     this.onChanged?.();
   }
   async open(): Promise<void> {
@@ -176,6 +182,7 @@ export class PluginSources {
           error: undefined,
         };
       }));
+      this.refreshSeq.set(id, (this.refreshSeq.get(id) ?? 0) + 1);
       this.onChanged?.();
     } catch (error) {
       this.save(this.list().map(s => s.id === id ? { ...s, error: reason(error) } : s));

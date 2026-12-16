@@ -4,21 +4,21 @@ import { describe, expect, it, vi } from "vitest";
 import type { AssistantSummary } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
 
-const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn(), unwatchFeed: vi.fn() }));
+const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn(), unwatchFeed: vi.fn(), openFeed: vi.fn(), clearFeedFocus: vi.fn(), openApps: vi.fn(), openApp: vi.fn() }));
 const feed = vi.hoisted(() => ({ posts: [] as FeedPost[] }));
 
 vi.mock("../store.ts", () => ({
-  useApp: () => ({ assistants: [{ id: "hob", name: "Hob", sprite: "hob" }] as AssistantSummary[], feed: feed.posts, feedError: null }),
+  useApp: () => ({ assistants: [{ id: "hob", name: "Hob", sprite: "hob" }] as AssistantSummary[], feed: feed.posts, feedLoaded: true, feedError: null, feedFocusId: null }),
   ...actions,
 }));
 vi.mock("../sprites.tsx", () => ({ Avatar: () => <span className="avatar" /> }));
-vi.mock("./Apps.tsx", () => ({ AppShot: () => null }));
 vi.mock("./Chat.tsx", () => ({ examples: () => [], sendName: (name: string) => name }));
 vi.mock("./HomeSections.tsx", () => ({ openJobRow: vi.fn() }));
 vi.mock("./Panel.tsx", () => ({ activityParts: () => ["", ""] }));
 
+import type { AppSummary } from "../../../shared/types.ts";
 import { HomeSuggest } from "./Home.tsx";
-import { FeedPage } from "./HomeBoard.tsx";
+import { Apps, FeedPage } from "./HomeBoard.tsx";
 
 const at = "2026-11-27T01:30:00.000Z";
 const posts: FeedPost[] = [
@@ -73,5 +73,40 @@ describe("首页推荐胶囊", () => {
 
   it("没有推荐时整行不出现", () => {
     expect(renderToStaticMarkup(<HomeSuggest items={[]} assistants={assistants} onSend={() => {}} />)).toBe("");
+  });
+});
+
+describe("首页应用快捷入口", () => {
+  const mkApp = (id: string, name: string, extra: Partial<AppSummary> = {}): AppSummary => ({
+    id,
+    name,
+    summary: "",
+    assistantId: "hob",
+    status: "running",
+    since: at,
+    autostart: true,
+    ...extra,
+  });
+
+  it("统一用图标+名称+必要副文案，不再嵌网页缩略图 iframe 或孤立状态点", () => {
+    const html = renderToStaticMarkup(
+      <Apps
+        apps={[
+          mkApp("daka", "每日打卡", { web: { access: "private" }, url: "http://example.test/daka/", visitsToday: 4, icon: { kind: "image", url: "mock/app-icons/daka.svg" } }),
+          mkApp("orders", "小店订单", { icon: { kind: "preset", name: "orders", color: "orange" } }),
+          mkApp("stock", "库存盘点", { web: { access: "private" }, unavailable: "端口未映射" }),
+        ]}
+      />,
+    );
+    expect(html).toContain("app-icon");
+    expect(html).toContain("每日打卡");
+    expect(html).toContain("今天 4 次访问");
+    expect(html).toContain("小店订单");
+    expect(html).toContain("库存盘点");
+    expect(html).toContain("地址打不开");
+    expect(html).toContain("ha-sub warn");
+    expect(html).not.toContain("ha-frame");
+    expect(html).not.toContain("ha-dot");
+    expect(html).not.toContain("<iframe");
   });
 });

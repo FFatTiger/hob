@@ -16,6 +16,7 @@ import { ApiError } from "../api.ts";
 import { appUrl } from "../base-url.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Icon, isIconName } from "../icons.tsx";
+import { AppEnvCard, AppInstallCard } from "./AppActionCards.tsx";
 
 export { SHARE_COLORS };
 
@@ -86,6 +87,33 @@ export function CardView({
   skeleton?: boolean;
   className?: string;
 }) {
+  if (record.appInstall) {
+    return (
+      <AppInstallCard
+        record={record}
+        fresh={fresh}
+        itemId={itemId}
+        onSubmit={onSubmit}
+        bare={bare}
+        readOnly={readOnly}
+        className={className}
+      />
+    );
+  }
+  if (record.appEnv) {
+    return (
+      <AppEnvCard
+        record={record}
+        fresh={fresh}
+        itemId={itemId}
+        onSubmit={onSubmit}
+        bare={bare}
+        readOnly={readOnly}
+        className={className}
+      />
+    );
+  }
+
   const plugin = record.owner.type === "plugin";
   const isSecretCard = Boolean(record.secret);
   const isAssistantCard = !plugin && !isSecretCard;

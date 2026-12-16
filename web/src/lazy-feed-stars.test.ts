@@ -205,4 +205,80 @@ describe("feed / stars 懒加载与精准星标状态", () => {
     expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "a-1")).toBe(true);
     expect(store.getState().notice).toContain("收藏操作失败：权限不足");
   });
+
+  it("闲时首页冷启动通过 ensureHomeFeed 按需拉取并防重，关闭动态或失败时优雅降级", async () => {
+    await store.start();
+    expect(api.feed).not.toHaveBeenCalled();
+
+    let resolveFeed!: (value: { posts: Array<{ id: string; assistantId: string; at: string; text: string; unread: boolean }> }) => void;
+    api.feed.mockImplementationOnce(() => new Promise((resolve) => { resolveFeed = resolve; }));
+
+    // 连续两次调用合并为一次真实请求，不触发 feedWatch
+    const p1 = store.ensureHomeFeed();
+    const p2 = store.ensureHomeFeed();
+    expect(api.feed).toHaveBeenCalledTimes(1);
+    expect(api.feedWatch).not.toHaveBeenCalled();
+
+    resolveFeed({
+      posts: [{ id: "p-1", assistantId: "hob", at: "2026-01-01T00:00:00Z", text: "第一条", unread: true }],
+    });
+    await Promise.all([p1, p2]);
+    expect(store.getState().feedLoaded).toBe(true);
+    expect(store.getState().feed.map((p) => p.id)).toEqual(["p-1"]);
+    // 首页预览不标记已读，未读计数来自数据本身
+    expect(api.feedSeen).not.toHaveBeenCalled();
+
+    // 已在首页加载过时，收到 feed 事件刷新首页预览；切到对话页不再拉
+    api.feed.mockResolvedValueOnce({
+      posts: [
+        { id: "p-3", assistantId: "hob", at: "2026-01-01T00:05:00Z", text: "最新动态", unread: true },
+        { id: "p-1", assistantId: "hob", at: "2026-01-01T00:00:00Z", text: "第一条", unread: true },
+      ],
+    });
+    store.applyEvent({ type: "feed", unreadCount: 2 });
+    await vi.waitFor(() => {
+      expect(api.feed).toHaveBeenCalledTimes(2);
+    });
+    expect(store.getState().feed[0]?.id).toBe("p-3");
+
+    // 动态开关关闭时不拉 /api/feed
+    api.feed.mockClear();
+    Object.assign(store.getState(), {
+      feed: [],
+      feedLoaded: false,
+      feedError: null,
+      settings: {
+        revision: 2,
+        settings: {
+          ...store.getState().settings!.settings,
+          general: {
+            ...store.getState().settings!.settings.general,
+            feed: { enabled: false, dailyLimit: 5, searchBudget: 30 },
+          },
+        },
+      },
+    });
+    await store.ensureHomeFeed();
+    expect(api.feed).not.toHaveBeenCalled();
+
+    // 开启但接口失败时只记错，不抛异常，且不重复刷请求
+    Object.assign(store.getState(), {
+      settings: {
+        revision: 3,
+        settings: {
+          ...store.getState().settings!.settings,
+          general: {
+            ...store.getState().settings!.settings.general,
+            feed: { enabled: true, dailyLimit: 5, searchBudget: 30 },
+          },
+        },
+      },
+    });
+    api.feed.mockRejectedValueOnce(new Error("网络波动"));
+    await store.ensureHomeFeed();
+    expect(api.feed).toHaveBeenCalledTimes(1);
+    expect(store.getState().feedError).toContain("网络波动");
+    await store.ensureHomeFeed();
+    expect(api.feed).toHaveBeenCalledTimes(1);
+  });
 });

@@ -69,6 +69,7 @@ import type {
   PushSubscriptionJson,
   PushView,
   TokenPrice,
+  TurnTranscript,
   UpdateCheck,
   UsageAssistant,
   UsageModelPrice,
@@ -139,9 +140,9 @@ import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.t
 import { CARDS_V2_ENTRIES, cardsV2Records } from "./mock-cards-v2.ts";
 import { CHARTS_SCENES } from "./mock-cards-charts.ts";
 import { CARD_SHOWCASE_DATA, SHOWCASE_MODEL_LABELS, type ShowcaseModelKey } from "./mock-card-showcase.ts";
-import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
+import { demoAppConfigs, demoAppLog, demoApps, demoAppStats, demoAppUpdates, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
-const mockUpdate: UpdateCheck = { status: "available", latest: "1.30.0" };
+const mockUpdate: UpdateCheck = { status: "available", latest: "1.31.0" };
 
 /** 演示里「让模型写」会给每个助手选的标志物（现编，换不同领域）；主助手没有标志物，不走这里。 */
 const MOCK_LOOKS: Record<string, string> = {
@@ -199,8 +200,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
   | "proactive" | "proactive-mobile" | "proactive-routines"
-  // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的
-  | "home-empty" | "home-asks"
+  // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的；另补日常空闲、跨天有日程、仅动态和从忙到闲场景
+  | "home-empty" | "home-asks" | "home-idle" | "home-idle-day" | "home-feed-only" | "home-one-ask"
   // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
   | "cards-380-single-pending" | "cards-380-single-answered" | "cards-380-single-expired"
   | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
@@ -224,7 +225,17 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "card-showcase-glm" | "card-showcase-glm-dark"
   | "card-showcase-deepseek" | "card-showcase-deepseek-dark"
   | "card-showcase-gemini" | "card-showcase-gemini-dark"
-  | "card-showcase-qwen" | "card-showcase-qwen-dark";
+  | "card-showcase-qwen" | "card-showcase-qwen-dark"
+  | "app-env-demo"
+  | "app-market-env-cards" | "app-market-env-cards-dark"
+  // 466：Mermaid 图示卡片与查看器演示（浅色、深色）
+  | "mermaid" | "mermaid-dark"
+  // 469：手机长按长消息（浮起滚动与全屏阅读页）
+  | "long-message"
+  // 468：每轮执行过程入口效果图（进行中正常、进行中无新动作、跑完对比，浅色/深色）
+  | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark" | "turn-think"
+  // 473：SIU 0.4.3 混合图标名条目卡（已知、新增、别名、未知圆点占位）
+  | "card-icons";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -312,6 +323,11 @@ export const SCENE_UI: Record<
   "readme-desktop": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-assistant": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-apps": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "app-env-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "app-market-env-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "app-market-env-cards-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  mermaid: { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "mermaid-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "readme-knowledge": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "readme-profile": { sel: "page", panel: "assistant", collapsed: false, dark: false, mobile: "chat" },
   "readme-group-now": { sel: null, gsel: "t-readme", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -349,6 +365,10 @@ export const SCENE_UI: Record<
   "home-attention": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "home-empty": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   "home-asks": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-idle": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-idle-day": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-feed-only": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-one-ask": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   s1: { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   s2: { sel: "bird", panel: "routine:r-daily", collapsed: false, dark: false, mobile: "list" },
   s3: { sel: "page", panel: "assistant", collapsed: false, dark: false, mobile: "list" },
@@ -431,6 +451,15 @@ export const SCENE_UI: Record<
   "cards-380-form-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-380-form-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-380-form-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "long-message": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-run": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-run-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "turn-stuck": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-stuck-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "turn-done": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-done-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "turn-think": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-icons": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
 /** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
@@ -582,6 +611,10 @@ function at(daysAgo: number, h: number, m = 0): string {
 
 function minsAgo(n: number): string {
   return new Date(Date.now() - n * 60000).toISOString();
+}
+
+function secsAgo(n: number): string {
+  return new Date(Date.now() - n * 1000).toISOString();
 }
 
 /** 具体时间点的写法（设置时区里的钟点）：相对今天的那一天几点几分，形如 2026-11-08T09:00。 */
@@ -742,7 +775,7 @@ export function desktopMockKeepDelayMs(): number {
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.29.0",
+  version: "1.30.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
   maxScreens: 6,
@@ -1021,6 +1054,7 @@ interface Db {
   groupItems: Record<string, GroupItem[]>;
   items: Record<string, Item[]>;
   jobs: Record<string, Job>;
+  turns: Record<string, TurnTranscript>;
   delegations: Record<string, Delegation>;
   approvals: Record<string, Approval>;
   drafts: Record<string, Draft>;
@@ -1040,7 +1074,7 @@ interface Db {
  * 演示数据按界面语言出两份。只有 README 截图用到的场景有英文版：界面英文时这些场景的数据
  * 也换成英文，免得截图里一半英文一半中文。别的场景照旧只有中文数据。
  */
-const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
+const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "home-empty", "home-idle", "home-idle-day", "home-feed-only", "home-one-ask", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
 
 function englishDemo(scene: SceneId): boolean {
   return currentLocale() === "en" && ENGLISH_DEMO_SCENES.includes(scene);
@@ -1100,7 +1134,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       seriesId: "animals-pixel",
       face: faceOf("house"),
       assistantId: "house",
-      assistantName: "家里 NAS",
+      assistantName: "存储",
       status: "running",
       step: "check",
       role: roleOf(faceOf("house"), "灰雀", "A small gray songbird wearing tiny headphones, pixel animal avatar"),
@@ -1452,7 +1486,7 @@ function buildDb(scene: SceneId): Db {
     },
     {
       id: "house",
-      name: L("家里 NAS", "Photos"),
+      name: L("存储", "Storage"),
       duty: L("相册和备份", "Photos and backups"),
       // 手上的小照片是自己做的头像（相册和备份），还没写标志物
       sprite: "f-photo1:orange",
@@ -2033,6 +2067,22 @@ cp now.txt "$seen"`,
         "已记录：每月 1 号凌晨 3 点清理一次。",
       ),
       { kind: "job", id: "i-s4", at: at(1, 3, 5), jobId: "t-0927" },
+      { kind: "user", id: "i-s-light-u", at: minsAgo(24), text: "查一下播客构建目录里第 14 期导出的 RSS 校验有没有报错。" },
+      {
+        kind: "assistant",
+        id: "i-s-light-a",
+        at: minsAgo(23),
+        text: "查过了，RSS 校验本身没有报错，音频文件大小和时长字段都完整，只是第 14 期的 6 个章节时间戳整体晚了约 3 秒。",
+        turn: { tools: 3, durationMs: 18_000 },
+      },
+      { kind: "user", id: "i-s-heavy-u", at: minsAgo(16), text: "顺便把自动切章和音频响度校准脚本一起修掉，重新生成第 14 期的章节索引并跑一遍验证。" },
+      {
+        kind: "assistant",
+        id: "i-s-heavy-a",
+        at: minsAgo(13),
+        text: "已经修好并重新验证了第 14 期：\n\n- **章节偏移**：`build_chapters.py` 没有扣掉片头淡入插入的 3.0s 静音缓冲，已在偏移计算里统一减去 `intro_pad_ms`\n- **响度漂移**：两遍 `loudnorm` 第二遍漏传实测 `measured_thresh`，导致成片偏低 1.4 LUFS，已补齐参数\n- **回归校验**：重跑批处理与 6 项校验测试全部通过，第 14 期章节文件与 RSS 已更新",
+        turn: { tools: 12, durationMs: 154_000 },
+      },
     ],
     house: small(
       "i-ho",
@@ -2062,6 +2112,188 @@ cp now.txt "$seen"`,
     ],
     leaf: small("i-lf", "本周三次训练已记录。", "下周增加到四次。", "好的，下周安排四次。"),
   };
+
+  const turns: Record<string, TurnTranscript> = {
+    "server::i-s-light-a": {
+      assistantId: "server",
+      itemId: "i-s-light-a",
+      running: false,
+      startedAt: minsAgo(24),
+      endedAt: minsAgo(23),
+      durationMs: 18_000,
+      toolCount: 3,
+      lastStepAt: minsAgo(23),
+      cwd: "/srv/podcast-studio",
+      steps: [
+        { id: "sl-1", kind: "thinking", at: minsAgo(24), text: "先看 dist/ep14 下的导出产物和校验日志。" },
+        { id: "sl-2", kind: "tool", at: minsAgo(24), name: "ls", title: "看目录 `dist/ep14`", args: { path: "dist/ep14" }, output: "ep14_master.m4a\nep14_chapters.json\nfeed.xml\nvalidate.log", durationMs: 120 },
+        { id: "sl-3", kind: "tool", at: minsAgo(24), name: "read", title: "读 `dist/ep14/validate.log`", args: { path: "dist/ep14/validate.log" }, output: "OK enclosure length=48219440 duration=00:46:18\nWARN chapter[0] starts at 00:00:03.000 (expected 00:00:00.000)", durationMs: 90 },
+        { id: "sl-4", kind: "tool", at: minsAgo(24), name: "bash", title: "跑 `python3 scripts/check_rss.py dist/ep14/feed.xml`", args: { command: "python3 scripts/check_rss.py dist/ep14/feed.xml" }, output: "RSS 2.0 + iTunes tags valid (14 episodes, 0 errors)", durationMs: 1420 },
+        { id: "sl-5", kind: "text", at: minsAgo(23), from: "assistant", text: "查过了，RSS 校验本身没有报错，音频文件大小和时长字段都完整，只是第 14 期的 6 个章节时间戳整体晚了约 3 秒。" },
+      ],
+    },
+    "server::i-s-heavy-a": {
+      assistantId: "server",
+      itemId: "i-s-heavy-a",
+      running: false,
+      startedAt: minsAgo(16),
+      endedAt: minsAgo(13),
+      durationMs: 154_000,
+      toolCount: 12,
+      lastStepAt: minsAgo(13),
+      cwd: "/srv/podcast-studio",
+      steps: [
+        { id: "sh-k1", kind: "thinking", at: minsAgo(16), text: "先找出切章脚本、响度脚本和相关测试的位置，再对照第 14 期原始标记文件确认偏移来源。" },
+        { id: "sh-1", kind: "tool", at: minsAgo(16), name: "find", title: "找 `scripts/*.py`", args: { path: "scripts" }, output: "scripts/build_chapters.py\nscripts/loudnorm_pass.py\nscripts/check_rss.py\nscripts/render_episode.py", durationMs: 140 },
+        { id: "sh-2", kind: "tool", at: minsAgo(16), name: "read", title: "读 `scripts/build_chapters.py`", args: { path: "scripts/build_chapters.py", offset: 1, limit: 90 }, output: "def export_chapters(markers, intro_pad_ms=3000):\n    out = []\n    for item in markers:\n        out.append({\"title\": item.title, \"start_ms\": item.ms + intro_pad_ms})\n    return out", durationMs: 110 },
+        { id: "sh-3", kind: "tool", at: minsAgo(16), name: "grep", title: "搜 `intro_pad_ms`", args: { pattern: "intro_pad_ms", path: "scripts" }, output: "scripts/build_chapters.py:18: def export_chapters(markers, intro_pad_ms=3000):\nscripts/render_episode.py:42: pad_ms = cfg[\"intro_pad_ms\"]", durationMs: 180 },
+        { id: "sh-4", kind: "tool", at: minsAgo(15), name: "read", title: "读 `scripts/render_episode.py`", args: { path: "scripts/render_episode.py", offset: 30, limit: 60 }, output: "# markers 已经基于混音后的成片导出，包含片头淡入；切章时不应再次叠加 intro_pad_ms", durationMs: 95 },
+        { id: "sh-5", kind: "tool", at: minsAgo(15), name: "read", title: "读 `dist/ep14/ep14_chapters.json`", args: { path: "dist/ep14/ep14_chapters.json" }, output: "[{\"title\":\"开场与本周选题\",\"start_ms\":3000},{\"title\":\"户外录音降噪对比\",\"start_ms\":428000}]", durationMs: 85 },
+        { id: "sh-k2", kind: "thinking", at: minsAgo(15), text: "切章偏移已经定位：render_episode 导出的标记本来就带片头，build_chapters 又加了一次 intro_pad_ms。接着看 loudnorm_pass.py 的两遍参数。" },
+        { id: "sh-6", kind: "tool", at: minsAgo(15), name: "read", title: "读 `scripts/loudnorm_pass.py`", args: { path: "scripts/loudnorm_pass.py", offset: 1, limit: 100 }, output: "second_pass = f\"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_LRA={m['input_lra']}:measured_TP={m['input_tp']}:linear=true\"", durationMs: 105 },
+        { id: "sh-7", kind: "tool", at: minsAgo(15), name: "bash", title: "跑 `ffprobe -v error -show_entries format=duration dist/ep14/ep14_master.m4a`", args: { command: "ffprobe -v error -show_entries format=duration dist/ep14/ep14_master.m4a" }, output: "duration=2778.412000", durationMs: 1240 },
+        {
+          id: "sh-8",
+          kind: "tool",
+          at: minsAgo(15),
+          name: "edit",
+          title: "改 `scripts/build_chapters.py`",
+          args: {
+            path: "scripts/build_chapters.py",
+            edits: [{
+              oldText: "    for item in markers:\n        out.append({\"title\": item.title, \"start_ms\": item.ms + intro_pad_ms})",
+              newText: "    for item in markers:\n        start_ms = max(0, item.ms - intro_pad_ms) if item.includes_intro else item.ms\n        out.append({\"title\": item.title, \"start_ms\": start_ms})",
+            }],
+          },
+          output: "已更新 scripts/build_chapters.py",
+          durationMs: 130,
+        },
+        {
+          id: "sh-9",
+          kind: "tool",
+          at: minsAgo(14),
+          name: "edit",
+          title: "改 `scripts/loudnorm_pass.py`",
+          args: {
+            path: "scripts/loudnorm_pass.py",
+            edits: [{
+              oldText: "second_pass = f\"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_LRA={m['input_lra']}:measured_TP={m['input_tp']}:linear=true\"",
+              newText: "second_pass = f\"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_LRA={m['input_lra']}:measured_TP={m['input_tp']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true\"",
+            }],
+          },
+          output: "已更新 scripts/loudnorm_pass.py",
+          durationMs: 120,
+        },
+        { id: "sh-10", kind: "tool", at: minsAgo(14), name: "bash", title: "跑 `python3 scripts/render_episode.py --episode 14 --rebuild`", args: { command: "python3 scripts/render_episode.py --episode 14 --rebuild" }, output: "pass 1 measured: I=-17.4 LUFS, TP=-1.2 dBTP, thresh=-27.9\npass 2 output: I=-16.0 LUFS, TP=-1.5 dBTP\nchapters written: 6 entries (00:00:00.000 .. 00:39:14.000)", durationMs: 41200 },
+        { id: "sh-11", kind: "tool", at: minsAgo(14), name: "bash", title: "跑 `pytest tests/test_chapters.py tests/test_loudnorm.py`", args: { command: "pytest tests/test_chapters.py tests/test_loudnorm.py" }, output: "6 passed in 1.84s", durationMs: 2150 },
+        { id: "sh-12", kind: "tool", at: minsAgo(13), name: "bash", title: "跑 `python3 scripts/check_rss.py dist/ep14/feed.xml`", args: { command: "python3 scripts/check_rss.py dist/ep14/feed.xml" }, output: "RSS 2.0 + chapters valid (14 episodes, 0 warnings, 0 errors)", durationMs: 1180 },
+        { id: "sh-13", kind: "text", at: minsAgo(13), from: "assistant", text: "已经修好并重新验证了第 14 期：\n\n- **章节偏移**：`build_chapters.py` 没有扣掉片头淡入插入的 3.0s 静音缓冲，已在偏移计算里统一减去 `intro_pad_ms`\n- **响度漂移**：两遍 `loudnorm` 第二遍漏传实测 `measured_thresh`，导致成片偏低 1.4 LUFS，已补齐参数\n- **回归校验**：重跑批处理与 6 项校验测试全部通过，第 14 期章节文件与 RSS 已更新" },
+      ],
+    },
+  };
+
+  if (scene === "turn-run" || scene === "turn-run-dark") {
+    const srv = assistants.find((a) => a.id === "server")!;
+    const started = secsAgo(78);
+    const lastStep = secsAgo(12);
+    srv.busy = true;
+    srv.activity = {
+      state: "tool",
+      label: "跑 `ffmpeg -i ep15_raw.wav -af loudnorm=I=-16:print_format=json -f null -`",
+      startedAt: started,
+      step: 6,
+      lastStepAt: lastStep,
+    };
+    items.server.push({
+      kind: "user",
+      id: "i-s-run-u",
+      at: started,
+      text: "把第 15 期的原始音轨也按新脚本做一遍响度校准，顺便检查封面图和字幕时间轴。",
+    });
+    turns["server::current"] = {
+      assistantId: "server",
+      running: true,
+      startedAt: started,
+      toolCount: 6,
+      lastStepAt: lastStep,
+      cwd: "/srv/podcast-studio",
+      steps: [
+        { id: "sr-k1", kind: "thinking", at: secsAgo(76), text: "先确认第 15 期素材目录里的原始音轨、封面图和字幕文件是否齐全。" },
+        { id: "sr-1", kind: "tool", at: secsAgo(75), name: "ls", title: "看目录 `raw/ep15`", args: { path: "raw/ep15" }, output: "ep15_raw.wav (612 MB)\nep15_cover.png\nep15_subs.srt\nmarkers.csv", durationMs: 110 },
+        { id: "sr-2", kind: "tool", at: secsAgo(71), name: "bash", title: "跑 `file raw/ep15/ep15_cover.png`", args: { command: "file raw/ep15/ep15_cover.png" }, output: "PNG image data, 3000 x 3000, 8-bit/color RGB, non-interlaced", durationMs: 260 },
+        { id: "sr-3", kind: "tool", at: secsAgo(64), name: "read", title: "读 `raw/ep15/markers.csv`", args: { path: "raw/ep15/markers.csv" }, output: "00:00:00,开场\n00:08:15,冬季登山装备复盘\n00:26:40,轻量化帐篷实测\n00:44:10,听众来信", durationMs: 95 },
+        { id: "sr-4", kind: "tool", at: secsAgo(52), name: "bash", title: "跑 `python3 scripts/check_srt.py raw/ep15/ep15_subs.srt`", args: { command: "python3 scripts/check_srt.py raw/ep15/ep15_subs.srt" }, output: "642 cues checked: 0 overlaps, 2 minor gaps (>4s) noted", durationMs: 1480 },
+        { id: "sr-5", kind: "tool", at: secsAgo(34), name: "read", title: "读 `configs/ep15.toml`", args: { path: "configs/ep15.toml" }, output: "episode = 15\ntarget_lufs = -16.0\nintro_pad_ms = 3000", durationMs: 80 },
+        { id: "sr-6", kind: "tool", at: lastStep, name: "bash", title: "跑 `ffmpeg -i ep15_raw.wav -af loudnorm=I=-16:print_format=json -f null -`", args: { command: "ffmpeg -i raw/ep15/ep15_raw.wav -af loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json -f null -" }, running: true },
+      ],
+    };
+  }
+
+  if (scene === "turn-think") {
+    const srv = assistants.find((a) => a.id === "server")!;
+    const started = secsAgo(28);
+    srv.busy = true;
+    srv.activity = {
+      state: "thinking",
+      label: L("正在思考…", "Thinking…"),
+      startedAt: started,
+      step: 1,
+      lastStepAt: started,
+    };
+    items.server.push({
+      kind: "user",
+      id: "i-s-think-u",
+      at: started,
+      text: "帮我对比一下这两份音频响度配置，看看哪种更适合户外采访那一期。",
+    });
+    turns["server::current"] = {
+      assistantId: "server",
+      running: true,
+      startedAt: started,
+      toolCount: 0,
+      lastStepAt: started,
+      cwd: "/srv/podcast-studio",
+      steps: [],
+    };
+  }
+
+  if (scene === "turn-stuck" || scene === "turn-stuck-dark") {
+    const srv = assistants.find((a) => a.id === "server")!;
+    const started = secsAgo(265);
+    const lastStep = secsAgo(195);
+    srv.busy = true;
+    srv.activity = {
+      state: "tool",
+      label: "跑 `ffprobe -v error -show_frames -select_streams a dist/ep15/ep15_master.m4a`",
+      startedAt: started,
+      step: 7,
+      lastStepAt: lastStep,
+    };
+    items.server.push({
+      kind: "user",
+      id: "i-s-run-u",
+      at: started,
+      text: "把第 15 期的原始音轨也按新脚本做一遍响度校准，顺便检查封面图和字幕时间轴。",
+    });
+    turns["server::current"] = {
+      assistantId: "server",
+      running: true,
+      startedAt: started,
+      toolCount: 7,
+      lastStepAt: lastStep,
+      cwd: "/srv/podcast-studio",
+      steps: [
+        { id: "ss-k1", kind: "thinking", at: secsAgo(262), text: "依次核对素材、字幕时间轴，然后跑两遍响度校准并抽帧检查成片。" },
+        { id: "ss-1", kind: "tool", at: secsAgo(260), name: "ls", title: "看目录 `raw/ep15`", args: { path: "raw/ep15" }, output: "ep15_raw.wav (612 MB)\nep15_cover.png\nep15_subs.srt\nmarkers.csv", durationMs: 115 },
+        { id: "ss-2", kind: "tool", at: secsAgo(254), name: "bash", title: "跑 `file raw/ep15/ep15_cover.png`", args: { command: "file raw/ep15/ep15_cover.png" }, output: "PNG image data, 3000 x 3000, 8-bit/color RGB", durationMs: 240 },
+        { id: "ss-3", kind: "tool", at: secsAgo(246), name: "read", title: "读 `raw/ep15/markers.csv`", args: { path: "raw/ep15/markers.csv" }, output: "00:00:00,开场\n00:08:15,冬季登山装备复盘\n00:26:40,轻量化帐篷实测\n00:44:10,听众来信", durationMs: 90 },
+        { id: "ss-4", kind: "tool", at: secsAgo(238), name: "bash", title: "跑 `python3 scripts/check_srt.py raw/ep15/ep15_subs.srt`", args: { command: "python3 scripts/check_srt.py raw/ep15/ep15_subs.srt" }, output: "642 cues checked: 0 overlaps", durationMs: 1320 },
+        { id: "ss-5", kind: "tool", at: secsAgo(225), name: "bash", title: "跑 `python3 scripts/loudnorm_pass.py --episode 15 --pass 1`", args: { command: "python3 scripts/loudnorm_pass.py --episode 15 --pass 1" }, output: "measured_I=-18.1, measured_TP=-1.4, measured_thresh=-28.6", durationMs: 14800 },
+        { id: "ss-6", kind: "tool", at: secsAgo(208), name: "bash", title: "跑 `python3 scripts/loudnorm_pass.py --episode 15 --pass 2`", args: { command: "python3 scripts/loudnorm_pass.py --episode 15 --pass 2" }, output: "wrote dist/ep15/ep15_master.m4a (51.4 MB)", durationMs: 12100 },
+        { id: "ss-7", kind: "tool", at: lastStep, name: "bash", title: "跑 `ffprobe -v error -show_frames -select_streams a dist/ep15/ep15_master.m4a`", args: { command: "ffprobe -v error -show_frames -select_streams a dist/ep15/ep15_master.m4a" }, running: true },
+      ],
+    };
+  }
 
   if (scene === "image") {
     items.hob = [
@@ -2113,6 +2345,68 @@ cp now.txt "$seen"`,
     items.hob = [
       { kind: "user", id: "code-hl-user", at: minsAgo(2), text: "把刚才排查超时的脚本、配置和补丁发我一份。" },
       asst("code-hl-asst", minsAgo(1), codeHighlightMsg),
+    ];
+  }
+
+  if (scene === "long-message") {
+    const hob = assistants.find((a) => a.id === "hob");
+    if (hob) { hob.busy = false; hob.activity = undefined; }
+    const longReply = [
+      "## 秋季两天一晚山脊徒步与露营清单",
+      "",
+      "这次路线往返约 24 公里，累计爬升 1150 米，营地海拔 2100 米。夜间降温明显，按「轻量但保暖留余量」的原则整理了分段准备事项：",
+      "",
+      "### 一、行前三天核对",
+      "1. **天气与风速**：连续查看三天山顶风力预报，若阵风超过 7 级直接改走林线以下备选路线。",
+      "2. **离线轨迹**：把主路线、下撤点和水源坐标导入两台设备，出发前切飞行模式实测能否定位。",
+      "3. **交通衔接**：提前确认进山班车末班时间，把山脚客栈电话存进通讯录。",
+      "4. **体能恢复**：出发前 48 小时不再做高强度腿部训练，保证两晚充足睡眠。",
+      "",
+      "### 二、背负与睡眠系统",
+      "- **背包**：45L 轻量徒步包，配防雨罩；重物贴背居中，水袋与常用衣物放顶包或侧袋。",
+      "- **帐篷**：双层三季自立帐，风绳和地钉提前数齐，另备两根备用铝钉应对碎石营地。",
+      "- **睡袋与防潮垫**：舒适温标 0℃ 左右的羽绒睡袋，搭配 R 值 3.5 以上的充气防潮垫，避免地面导热流失。",
+      "- **头灯与备用电源**：主头灯满电，另带一节备用电池和 10000mAh 低温表现稳定的充电宝。",
+      "",
+      "### 三、三层穿衣与鞋袜",
+      "1. **贴身排汗层**：美利奴羊毛或化纤速干长袖，不穿纯棉衣物，防止停下休息时失温。",
+      "2. **中间保暖层**：轻量抓绒外套行进时穿，营地再套一件充绒 120g 以上的羽绒服。",
+      "3. **外层防风防雨**：透湿硬壳冲锋衣与雨裤，山脊垭口风大时第一时间穿上。",
+      "4. **鞋袜组合**：已经磨合过的中帮防滑徒步鞋，带两双厚羊毛袜，睡前换上干袜子。",
+      "",
+      "### 四、路餐与饮水安排",
+      "- 第一天背水 2.5L，途中在 9 公里处的山泉补水，滤水器放在最容易拿到的外袋。",
+      "- 路餐选高热量且不易结冰的食物：坚果、牛肉干、能量胶、小包装全麦饼干。",
+      "- 营地晚餐带速食意面或脱水米饭，配热汤包；气罐按一晚一早估算，带一罐 230g 高山气。",
+      "",
+      "```yaml",
+      "camp_check:",
+      "  elevation_m: 2100",
+      "  water_sources: [km_9_spring, km_15_creek]",
+      "  sunset: '17:42'",
+      "  cutoff_time: '15:30'",
+      "```",
+      "",
+      "### 五、安全与下撤预案",
+      "- 下午 15:30 前若仍未到达垭口补水点，直接按原路返回，不摸黑赶路。",
+      "- 急救包内放入弹性绷带、水泡贴、铝箔保温毯、止痛药、碘伏棉片和哨子。",
+      "- 所有垃圾装入密封袋全部背下山，营地离开前做一次地面复查。",
+      "",
+      "结尾核对：出发前一晚再查一次山顶风速与日落时间。",
+    ].join("\n");
+    const cardReply = [
+      "路线概览整理好了：",
+      "",
+      '<card>{"schema":"2.0","header":{"title":"北岭环线概览","subtitle":"两天一晚 · 24 km"},"body":[{"tag":"div","text":"营地海拔 2100 米，中途两处山泉可补水。"}]}</card>',
+      "",
+      "需要的话我再按人数折算炉头和气罐重量。",
+    ].join("\n");
+    items.hob = [
+      { kind: "user", id: "long-intro-u", at: minsAgo(8), text: "周末准备走一趟北岭环线，帮我看看路线。" },
+      asst("long-intro-a", minsAgo(7), "收到，我先把概览、装备清单和下撤节点分开整理给你。"),
+      asst("long-card-a", minsAgo(6), cardReply),
+      { kind: "user", id: "long-user", at: minsAgo(4), text: "第一行：请按两天一晚准备。\n第二行：保留 **原文星号** 不要渲染。\n第三行：重点标注补水点和关门时间。" },
+      asst("long-reply", minsAgo(2), longReply),
     ];
   }
 
@@ -2626,21 +2920,83 @@ cp now.txt "$seen"`,
   };
 
   const homeItems: GroupItem[] = [
-    { kind: "note", id: "gh-1", at: at(2, 15, 0), icon: "split", text: "已创建群「家里机器」：家里 NAS、服务器", speaker: "user" },
+    { kind: "note", id: "gh-1", at: at(2, 15, 0), icon: "split", text: "已创建群「运维」：存储、服务器", speaker: "user" },
     { kind: "user", id: "gh-2", at: at(0, 9, 12), text: "昨晚相册好像没备份上，看看怎么回事", speaker: "user" },
-    { kind: "assistant", id: "gh-3", at: at(0, 9, 12), text: "@家里 NAS 先看下昨晚的备份日志，找到出错的地方。", speaker: "hob" },
+    { kind: "assistant", id: "gh-3", at: at(0, 9, 12), text: "@存储 先看下昨晚的备份日志，找到出错的地方。", speaker: "hob" },
     { kind: "job", id: "gh-4", at: at(0, 9, 13), jobId: "t-g-log", speaker: "house" },
     { kind: "assistant", id: "gh-5", at: at(0, 9, 14), text: "备份在 02:14 中断：服务器上的 /backup 只剩 1.2 GB，这次要传 4.6 GB。\n@服务器 能腾点空间出来吗？", speaker: "house" },
     { kind: "user", id: "gh-6", at: at(0, 9, 15), text: "顺便看下下载目录，好像也快满了", speaker: "user" },
     { kind: "job", id: "gh-7", at: at(0, 9, 15), jobId: "t-g-clean", speaker: "server" },
     { kind: "question", id: "gh-8", at: at(0, 9, 15), approvalId: "ap-g-snap", speaker: "server" },
-    { kind: "assistant", id: "gh-9", at: at(0, 9, 16), text: "删好了，/backup 现在空出 87 GB。@家里 NAS 可以重新备份了。", quote: { itemId: "gh-5", text: "能腾点空间出来吗？" }, speaker: "server" },
+    { kind: "assistant", id: "gh-9", at: at(0, 9, 16), text: "删好了，/backup 现在空出 87 GB。@存储 可以重新备份了。", quote: { itemId: "gh-5", text: "能腾点空间出来吗？" }, speaker: "server" },
     { kind: "assistant", id: "gh-10", at: at(0, 9, 18), text: "@服务器 这件也交给你：看看下载目录里有什么能清，清之前列给我们看。", quote: { itemId: "gh-6", text: "顺便看下下载目录，好像也快满了" }, speaker: "hob" },
     { kind: "job", id: "gh-11", at: at(0, 9, 19), jobId: "t-g-backup", speaker: "house" },
     { kind: "assistant", id: "gh-12", at: at(0, 9, 19), text: "补上了：新增 312 张，共 4.6 GB。", speaker: "house" },
     { kind: "assistant", id: "gh-13", at: at(0, 9, 26), text: "相册这件办完了：服务器的备份盘满了，删掉 11 个旧快照后，相册已经补上。", quote: { itemId: "gh-2", text: "昨晚相册好像没备份上，看看怎么回事" }, speaker: "hob" },
     { kind: "job", id: "gh-14", at: at(0, 9, 27), jobId: "t-g-dl", speaker: "server" },
+    { kind: "user", id: "gh-15", at: minsAgo(4), text: "顺便查下两块数据盘的 SMART 健康度和温度，另外把下载目录的大文件列一下。", speaker: "user" },
+    {
+      kind: "assistant",
+      id: "gh-16",
+      at: minsAgo(3),
+      text: "NAS 这边查完了：两块 8TB 盘 SMART 都是 PASSED，温度 34°C / 36°C，重映射扇区 0，最近一次 scrub 没有校验错误。下载目录在服务器那边，@服务器 正在核对明细。",
+      speaker: "house",
+      turn: { tools: 4, durationMs: 38_000, sessionItemId: "a-5" },
+    },
   ];
+
+  const groupServerStart = secsAgo(54);
+  const groupServerLastStep = secsAgo(8);
+  const groupHouseStart = secsAgo(28);
+  turns["group:g-home:house:gh-16"] = {
+    assistantId: "house",
+    groupId: "g-home",
+    itemId: "gh-16",
+    running: false,
+    startedAt: minsAgo(4),
+    endedAt: minsAgo(3),
+    durationMs: 38_000,
+    toolCount: 4,
+    lastStepAt: minsAgo(3),
+    cwd: "/volume1/ops",
+    steps: [
+      { id: "gh-h-k1", kind: "thinking", at: minsAgo(4), text: "依次查看两块数据盘的 SMART 健康度、温度、池状态以及最近一次 scrub 校验记录。" },
+      { id: "gh-h-1", kind: "tool", at: minsAgo(4), name: "bash", title: "跑 `smartctl -H -A /dev/sda`", args: { command: "smartctl -H -A /dev/sda" }, output: "SMART overall-health self-assessment test result: PASSED\nTemperature_Celsius: 34\nReallocated_Sector_Ct: 0", durationMs: 620 },
+      { id: "gh-h-2", kind: "tool", at: minsAgo(4), name: "bash", title: "跑 `smartctl -H -A /dev/sdb`", args: { command: "smartctl -H -A /dev/sdb" }, output: "SMART overall-health self-assessment test result: PASSED\nTemperature_Celsius: 36\nReallocated_Sector_Ct: 0", durationMs: 590 },
+      { id: "gh-h-3", kind: "tool", at: minsAgo(4), name: "bash", title: "跑 `zpool status tank`", args: { command: "zpool status tank" }, output: "  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 04:12:18 with 0 errors on Sun", durationMs: 340 },
+      { id: "gh-h-4", kind: "tool", at: minsAgo(3), name: "read", title: "读 `/var/log/nas-scrub.log`", args: { path: "/var/log/nas-scrub.log", offset: 1, limit: 40 }, output: "2026-11-26 04:12:18 scrub finished: 0 checksum errors, 2 disks healthy", durationMs: 95 },
+      { id: "gh-h-5", kind: "text", at: minsAgo(3), from: "assistant", text: "NAS 这边查完了：两块 8TB 盘 SMART 都是 PASSED，温度 34°C / 36°C，重映射扇区 0，最近一次 scrub 没有校验错误。下载目录在服务器那边，@服务器 正在核对明细。" },
+    ],
+  };
+  turns["group:g-home:server:current"] = {
+    assistantId: "server",
+    groupId: "g-home",
+    running: true,
+    startedAt: groupServerStart,
+    toolCount: 4,
+    lastStepAt: groupServerLastStep,
+    cwd: "/data/downloads",
+    steps: [
+      { id: "gh-s-k1", kind: "thinking", at: secsAgo(52), text: "先统计下载目录总占用和前 15 个大文件，再检查有没有正在做种的镜像避免误删。" },
+      { id: "gh-s-1", kind: "tool", at: secsAgo(50), name: "ls", title: "看目录 `/data/downloads`", args: { path: "/data/downloads" }, output: "iso/\narchives/\nscratch/\ntemp/", durationMs: 110 },
+      { id: "gh-s-2", kind: "tool", at: secsAgo(39), name: "bash", title: "跑 `du -sh /data/downloads/* | sort -hr`", args: { command: "du -sh /data/downloads/* | sort -hr" }, output: "64G\t/data/downloads/iso\n29G\t/data/downloads/archives\n14G\t/data/downloads/temp\n2.1G\t/data/downloads/scratch", durationMs: 1420 },
+      { id: "gh-s-3", kind: "tool", at: secsAgo(21), name: "read", title: "读 `/etc/seed-keep.list`", args: { path: "/etc/seed-keep.list" }, output: "debian-12.8.0-amd64-netinst.iso\nubuntu-24.04.1-live-server-amd64.iso", durationMs: 85 },
+      { id: "gh-s-4", kind: "tool", at: groupServerLastStep, name: "bash", title: "跑 `find /data/downloads -type f -size +1G -printf '%s %p\\n' | sort -nr | head -n 15`", args: { command: "find /data/downloads -type f -size +1G -printf '%s %p\\n' | sort -nr | head -n 15" }, running: true },
+    ],
+  };
+  turns["group:g-home:house:current"] = {
+    assistantId: "house",
+    groupId: "g-home",
+    running: true,
+    startedAt: groupHouseStart,
+    toolCount: 1,
+    lastStepAt: groupHouseStart,
+    cwd: "/volume1/ops",
+    steps: [
+      { id: "gh-hc-1", kind: "tool", at: secsAgo(26), name: "read", title: "读 `/volume1/ops/retention.yaml`", args: { path: "/volume1/ops/retention.yaml" }, output: "keep_days: 30\nmin_free_gb: 50", durationMs: 90 },
+      { id: "gh-hc-k1", kind: "thinking", at: secsAgo(24), text: "对照保留策略整理一份可归档清单，等服务器列完下载目录后一起确认。" },
+    ],
+  };
 
   jobs["t-g-dev"] = { ...groupJob({ id: "t-g-dev", assistantId: "server", title: L("实现「记住我」", "Build \"Remember me\""), startedAt: minsAgo(6) }), groupId: "g-dev", status: "running", endedAt: undefined };
   approvals["ap-g-dev"] = {
@@ -2683,15 +3039,18 @@ cp now.txt "$seen"`,
   const groups: GroupSummary[] = [
     {
       id: "g-home",
-      name: L("家里机器", "Home servers"),
-      purpose: L("家里 NAS 和服务器上的存储、备份和服务", "Storage, backups and services on the home machines"),
+      name: L("运维", "Ops"),
+      purpose: L("NAS 和服务器上的存储、备份和服务", "Storage, backups and services on the NAS and servers"),
       ownerId: "hob",
       members: ["hob", "house", "server"],
       createdAt: at(2, 15, 0),
       last: { at: at(0, 9, 27), speaker: "server", text: L("开始检查下载目录", "Started checking the downloads folder") },
       unread: 0,
-      busy: ["server"],
-      activity: { server: { state: "tool", label: L("正在读取：downloads", "Reading: downloads") } },
+      busy: ["house", "server"],
+      activity: {
+        house: { state: "thinking", label: L("正在思考…", "Thinking…"), startedAt: groupHouseStart, step: 1, lastStepAt: groupHouseStart },
+        server: { state: "tool", label: L("正在读取：downloads", "Reading: downloads"), startedAt: groupServerStart, step: 4, lastStepAt: groupServerLastStep },
+      },
       ...(scene === "g-chat" || scene === "g-mobile" || scene === "g-dark" ? { suggestions: [L("先把下载目录的清理清单发我", "Send me the cleanup list for the downloads folder first"), L("让服务器继续检查剩下的旧快照", "Have Ops check the remaining old snapshots")] } : {}),
     },
     {
@@ -3350,7 +3709,7 @@ cp now.txt "$seen"`,
       list: "看看 notes-app 里还开着的合并请求",
       draft: "给王经理回一下，周四下午可以开评审会，顺便把上周的纪要附上",
       table: "example.com 现在有哪些解析记录？",
-      validate: "帮我在家里的 NAS 上新建一个给爸妈用的账号",
+      validate: "帮我在 NAS 上新建一个给新同事用的账号",
     };
     const assistantTexts: Record<string, string> = {
       plugin: "好，密码在下面的卡片里填，会直接存进 Bitwarden，我看不到。",
@@ -3366,6 +3725,425 @@ cp now.txt "$seen"`,
       { kind: "assistant", id: "mock-card-assistant", at: minsAgo(2), text: assistantTexts[variant] ?? assistantTexts.plugin },
       ...(variant === "plugin-done" ? [{ kind: "card" as const, id: "mock-card-item", at: minsAgo(1), cardId: record.id }, { kind: "assistant" as const, id: "mock-card-after", at: minsAgo(1), text: "存好了：Example 论坛（lin@example.com），在 Bitwarden 的「论坛账号」文件夹里。" }] : [{ kind: "card" as const, id: "mock-card-item", at: minsAgo(1), cardId: record.id }]),
     ];
+  }
+
+  if (scene === "app-market-env-cards" || scene === "app-market-env-cards-dark") {
+    const hobEntry = assistants.find((a) => a.id === "hob");
+    if (hobEntry) { hobEntry.busy = false; hobEntry.activity = undefined; }
+    const now = new Date().toISOString();
+    const filter = new URLSearchParams(globalThis.location?.search ?? "").get("card");
+    const mkInstallCard = (id: string, spec: import("../../shared/types.ts").AppInstallCardSpec, patch: Partial<CardRecord> = {}): CardRecord => ({
+      id,
+      owner: { type: "assistant", assistantId: "hob" },
+      appInstall: spec,
+      card: {
+        schema: "2.0",
+        header: { title: `安装市场应用：${spec.appName}`, subtitle: spec.reason ?? spec.description },
+        body: { elements: [{ tag: "markdown", content: `${spec.appName} v${spec.version}` }, { tag: "button", text: "取消", type: "default" }, { tag: "button", text: "确认安装", type: "primary_filled" }] },
+      },
+      status: "open",
+      createdAt: now,
+      ...patch,
+    });
+    const mkEnvCard = (id: string, spec: import("../../shared/types.ts").AppEnvCardSpec, patch: Partial<CardRecord> = {}): CardRecord => ({
+      id,
+      owner: { type: "assistant", assistantId: "hob" },
+      appEnv: spec,
+      card: {
+        schema: "2.0",
+        header: { title: `配置应用环境变量：${spec.appName}`, subtitle: spec.reason },
+        body: { elements: [{ tag: "markdown", content: `${spec.appName}（${spec.appId}）` }, { tag: "button", text: "取消", type: "default" }, { tag: "button", text: "保存", type: "primary_filled" }] },
+      },
+      status: "open",
+      createdAt: now,
+      ...patch,
+    });
+
+    const cInstallOfficial = mkInstallCard("c-demo-install-official", {
+      appId: "uptime-watch",
+      appName: "站点巡检",
+      description: "周期探测接口可用性与证书到期日，异常时立刻转交助手排查。",
+      version: "1.2.0",
+      license: "Apache-2.0",
+      sourceId: "official",
+      sourceName: "Hob 官方",
+      sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+      official: true,
+      assistantId: "hob",
+      assistantName: "Hob",
+      web: true,
+      autostart: true,
+      run: "node server.mjs",
+      reason: "官方源里的站点巡检可以直接盯住接口健康状态和 TLS 证书有效期。",
+      fields: [
+        {
+          key: "TARGET_URLS",
+          field: { type: "string", title: "巡检地址", description: "多个地址用逗号分隔", required: true },
+        },
+        {
+          key: "API_TOKEN",
+          field: { type: "string", title: "探测令牌", description: "访问内部健康检查接口的凭据", required: true, sensitive: true },
+        },
+        {
+          key: "CHECK_INTERVAL",
+          field: { type: "number", title: "巡检间隔（秒）", default: 60, min: 10, max: 3600 },
+        },
+      ],
+      prefill: { TARGET_URLS: "https://api.example.test/health" },
+      defaultStart: true,
+    });
+
+    const cInstallOpen = mkInstallCard("c-demo-install-open", {
+      appId: "webhook-relay",
+      appName: "Webhook 转发器",
+      description: "接收第三方服务事件并按规则签名转发到内部接口，支持证书校验。",
+      version: "1.3.0",
+      license: "Apache-2.0",
+      sourceId: "community",
+      sourceName: "社区插件源",
+      sourceSubtitle: "github.com/hob-community/hob-plugins",
+      sourceUrl: "https://github.com/hob-community/hob-plugins",
+      official: false,
+      assistantId: "hob",
+      assistantName: "Hob",
+      web: true,
+      autostart: true,
+      setup: "npm ci --omit=dev",
+      run: "node server.mjs",
+      reason: "市场里找到现成的 Webhook 转发器，我帮你预填了巡检周期，请核对来源和命令并补齐令牌后确认安装。",
+      fields: [
+        {
+          key: "API_TOKEN",
+          field: { type: "string", title: "鉴权令牌", description: "用于上游接口签名验证的访问令牌", required: true, sensitive: true },
+        },
+        {
+          key: "CHECK_INTERVAL",
+          field: { type: "number", title: "轮询间隔（秒）", description: "健康状态自检频率", required: true, default: 60, min: 10, max: 3600 },
+        },
+        {
+          key: "TLS_CERT",
+          field: { type: "file", title: "CA 证书文件", description: "可选，用于校验自签名下游服务的 PEM 证书" },
+        },
+      ],
+      prefill: { CHECK_INTERVAL: 30 },
+      defaultStart: true,
+    });
+
+    const cInstallDone = mkInstallCard(
+      "c-demo-install-done",
+      {
+        appId: "uptime-watch",
+        appName: "站点巡检",
+        description: "周期探测接口可用性与证书到期日，异常时立刻转交助手排查。",
+        version: "1.1.0",
+        license: "Apache-2.0",
+        sourceId: "official",
+        sourceName: "Hob 官方",
+        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        official: true,
+        assistantId: "hob",
+        assistantName: "Hob",
+        web: true,
+        autostart: true,
+        run: "node server.mjs",
+        reason: "按你的需求从官方源安装站点巡检，用于每分钟探测主站和文档接口。",
+        fields: [
+          { key: "TARGET_URLS", field: { type: "string", title: "巡检地址", required: true } },
+          { key: "API_TOKEN", field: { type: "string", title: "探测令牌", required: true, sensitive: true } },
+          { key: "CHECK_INTERVAL", field: { type: "number", title: "巡检间隔（秒）", default: 60 } },
+        ],
+        defaultStart: true,
+        outcome: "installed",
+        installedAppId: "uptime-watch",
+        startedAfterInstall: true,
+        resultSummary: "已安装并运行",
+        frozenFields: [
+          { key: "TARGET_URLS", title: "巡检地址", sensitive: false, displayValue: "https://api.example.test/health,https://docs.example.test/" },
+          { key: "API_TOKEN", title: "探测令牌", sensitive: true, configured: true },
+          { key: "CHECK_INTERVAL", title: "巡检间隔（秒）", sensitive: false, displayValue: "60" },
+        ],
+      },
+      { status: "done" },
+    );
+
+    const cInstallCancel = mkInstallCard(
+      "c-demo-install-cancel",
+      {
+        appId: "rss-digest",
+        appName: "订阅聚合",
+        description: "后台定时拉取 RSS 源并去重，新文章汇总后推送到对话。",
+        version: "0.9.2",
+        license: "MIT",
+        sourceId: "official",
+        sourceName: "Hob 官方",
+        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        official: true,
+        assistantId: "hob",
+        assistantName: "Hob",
+        web: false,
+        autostart: true,
+        run: "node worker.mjs",
+        fields: [],
+        defaultStart: true,
+        outcome: "cancelled",
+      },
+      { status: "done" },
+    );
+
+    const cInstallExpired = mkInstallCard(
+      "c-demo-install-expired",
+      {
+        appId: "oncall-roster",
+        appName: "值班排班表",
+        description: "团队轮值日历与交接清单，支持一键换班和临近提醒。",
+        version: "1.0.1",
+        license: "MIT",
+        sourceId: "community",
+        sourceName: "社区插件源",
+        sourceSubtitle: "github.com/hob-community/hob-plugins",
+        sourceUrl: "https://github.com/hob-community/hob-plugins",
+        official: false,
+        assistantId: "hob",
+        assistantName: "Hob",
+        web: true,
+        autostart: false,
+        run: "node server.mjs",
+        fields: [],
+        defaultStart: false,
+        outcome: "expired",
+        resultSummary: "发卡后市场应用清单或文件已变动，本次确认已作废，请重新发起。",
+      },
+      { status: "done", feedback: { unavailable: "发卡后市场应用清单或文件已变动，本次确认已作废，请重新发起。" } },
+    );
+
+    const cEnvRunning = mkEnvCard("c-demo-env-running", {
+      appId: "uptime-watch",
+      appName: "站点巡检",
+      assistantId: "hob",
+      assistantName: "Hob",
+      reason: "需要轮换探测令牌并新增通知密钥，填完保存会自动重启站点巡检。",
+      wasRunning: true,
+      defaultStartAfterSave: false,
+      fields: [
+        {
+          kind: "declared",
+          key: "API_TOKEN",
+          title: "探测令牌",
+          description: "留空则继续保留当前已存密钥",
+          field: { type: "string", title: "探测令牌", description: "留空则继续保留当前已存密钥", required: true, sensitive: true },
+          configured: true,
+        },
+        {
+          kind: "custom",
+          key: "SLACK_WEBHOOK",
+          title: "通知回调密钥",
+          description: "自定义敏感环境变量，将加密存入本机密钥库",
+          field: { type: "string", title: "通知回调密钥", description: "自定义敏感环境变量，将加密存入本机密钥库", required: true, sensitive: true },
+          configured: false,
+        },
+        {
+          kind: "custom",
+          key: "SIGNING_SALT",
+          title: "签名盐值",
+          field: { type: "string", title: "签名盐值", required: false, sensitive: true },
+          configured: false,
+          upgradingFromPlain: true,
+        },
+      ],
+    });
+
+    const cEnvStopped = mkEnvCard("c-demo-env-stopped", {
+      appId: "alert-relay",
+      appName: "告警中继",
+      assistantId: "hob",
+      assistantName: "Hob",
+      reason: "告警中继缺少 2 项必填配置，补齐后勾选下方开关即可直接启动。",
+      wasRunning: false,
+      defaultStartAfterSave: true,
+      fields: [
+        {
+          kind: "declared",
+          key: "API_TOKEN",
+          title: "上游鉴权令牌",
+          description: "告警平台颁发的访问密钥，将加密保存",
+          field: { type: "string", title: "上游鉴权令牌", description: "告警平台颁发的访问密钥，将加密保存", required: true, sensitive: true },
+          configured: false,
+        },
+        {
+          kind: "declared",
+          key: "WEBHOOK_URL",
+          title: "回调地址",
+          description: "告警聚合后推送的目标地址",
+          field: { type: "string", title: "回调地址", description: "告警聚合后推送的目标地址", required: true },
+          configured: false,
+        },
+      ],
+    });
+
+    const cEnvSavedOk = mkEnvCard(
+      "c-demo-env-saved-ok",
+      {
+        appId: "uptime-watch",
+        appName: "站点巡检",
+        assistantId: "hob",
+        assistantName: "Hob",
+        reason: "轮换探测令牌并更新通知回调密钥。",
+        wasRunning: true,
+        defaultStartAfterSave: false,
+        fields: [],
+        outcome: "saved",
+        restarted: true,
+        resultSummary: "配置已保存并重启",
+        frozenFields: [
+          { kind: "declared", key: "API_TOKEN", title: "探测令牌", sensitive: true, state: "kept" },
+          { kind: "custom", key: "SLACK_WEBHOOK", title: "通知回调密钥", sensitive: true, state: "saved" },
+          { kind: "custom", key: "OLD_SECRET", title: "旧回调密钥", sensitive: true, state: "cleared" },
+        ],
+      },
+      { status: "done" },
+    );
+
+    const cEnvCancelled = mkEnvCard(
+      "c-demo-env-cancelled",
+      {
+        appId: "alert-relay",
+        appName: "告警中继",
+        assistantId: "hob",
+        assistantName: "Hob",
+        reason: "补充告警中继的推送密钥。",
+        wasRunning: false,
+        defaultStartAfterSave: true,
+        fields: [],
+        outcome: "cancelled",
+      },
+      { status: "done" },
+    );
+
+    const cEnvSaved = mkEnvCard(
+      "c-demo-env-saved",
+      {
+        appId: "uptime-watch",
+        appName: "站点巡检",
+        assistantId: "hob",
+        assistantName: "Hob",
+        reason: "更新站点巡检密钥与自定义通知密钥。",
+        wasRunning: true,
+        defaultStartAfterSave: false,
+        fields: [],
+        outcome: "saved",
+        restarted: false,
+        resultSummary: "配置已保存，但重启未成功",
+        restartError: "应用启动后 15 秒内未就绪（请通过日志排查端口占用）",
+        frozenFields: [
+          { kind: "declared", key: "API_TOKEN", title: "探测令牌", sensitive: true, state: "kept" },
+          { kind: "custom", key: "SLACK_WEBHOOK", title: "通知回调密钥", sensitive: true, state: "saved" },
+          { kind: "custom", key: "OLD_SECRET", title: "旧回调密钥", sensitive: true, state: "cleared" },
+        ],
+      },
+      { status: "done" },
+    );
+
+    const cEnvExpired = mkEnvCard(
+      "c-demo-env-expired",
+      {
+        appId: "removed-relay",
+        appName: "旧告警中继",
+        assistantId: "hob",
+        assistantName: "Hob",
+        reason: "请填写旧告警中继的推送令牌。",
+        wasRunning: false,
+        defaultStartAfterSave: false,
+        fields: [],
+        outcome: "expired",
+        resultSummary: "应用已不存在",
+      },
+      { status: "done", feedback: { unavailable: "应用已不存在" } },
+    );
+
+    const allDemoCards: CardRecord[] = [
+      cInstallOfficial,
+      cInstallOpen,
+      cInstallDone,
+      cInstallCancel,
+      cInstallExpired,
+      cEnvRunning,
+      cEnvStopped,
+      cEnvSavedOk,
+      cEnvCancelled,
+      cEnvSaved,
+      cEnvExpired,
+    ];
+    for (const c of allDemoCards) cards[c.id] = c;
+
+    if (filter === "install-official") {
+      items.hob = [
+        { kind: "user", id: "ame-u0", at: minsAgo(9), text: "帮我装个能盯接口和证书有效期的应用。" },
+        { kind: "card", id: "ame-c0", at: minsAgo(8), cardId: cInstallOfficial.id },
+      ];
+    } else if (filter === "install-third-party" || filter === "install-open") {
+      items.hob = [
+        { kind: "user", id: "ame-u1", at: minsAgo(8), text: "帮我在市场里找个能转发 Webhook 的应用装上，轮询间隔先设 30 秒。" },
+        asst("ame-a1", minsAgo(7), "市场里的社区插件源有一个「Webhook 转发器」（v1.3.0）。需要填写鉴权令牌，我先帮你把轮询间隔预填好了，核对没问题点安装就行。"),
+        { kind: "card", id: "ame-c1", at: minsAgo(7), cardId: cInstallOpen.id },
+      ];
+    } else if (filter === "install-done") {
+      items.hob = [
+        { kind: "card", id: "ame-c2", at: minsAgo(6), cardId: cInstallDone.id },
+      ];
+    } else if (filter === "install-cancelled") {
+      items.hob = [
+        { kind: "card", id: "ame-c3", at: minsAgo(5), cardId: cInstallCancel.id },
+        { kind: "card", id: "ame-c4", at: minsAgo(4), cardId: cInstallExpired.id },
+      ];
+    } else if (filter === "install-states") {
+      items.hob = [
+        { kind: "card", id: "ame-c2", at: minsAgo(6), cardId: cInstallDone.id },
+        { kind: "card", id: "ame-c3", at: minsAgo(5), cardId: cInstallCancel.id },
+        { kind: "card", id: "ame-c4", at: minsAgo(4), cardId: cInstallExpired.id },
+      ];
+    } else if (filter === "env-running") {
+      items.hob = [
+        { kind: "user", id: "ame-u2", at: minsAgo(5), text: "帮我给站点巡检加个通知回调密钥。" },
+        { kind: "card", id: "ame-c5", at: minsAgo(4), cardId: cEnvRunning.id },
+      ];
+    } else if (filter === "env-missing") {
+      items.hob = [
+        { kind: "user", id: "ame-u3", at: minsAgo(5), text: "告警中继启动不了，帮我看看缺什么配置。" },
+        { kind: "card", id: "ame-c6", at: minsAgo(4), cardId: cEnvStopped.id },
+      ];
+    } else if (filter === "env-submitted") {
+      items.hob = [
+        { kind: "card", id: "ame-c7ok", at: minsAgo(4), cardId: cEnvSavedOk.id },
+        { kind: "card", id: "ame-c7", at: minsAgo(3), cardId: cEnvSaved.id },
+        { kind: "card", id: "ame-c7c", at: minsAgo(2), cardId: cEnvCancelled.id },
+        { kind: "card", id: "ame-c8", at: minsAgo(1), cardId: cEnvExpired.id },
+      ];
+    } else if (filter === "env-open") {
+      items.hob = [
+        { kind: "user", id: "ame-u2", at: minsAgo(5), text: "帮我给站点巡检加个通知回调密钥，另外把告警中继缺的配置也补齐启动起来。" },
+        { kind: "card", id: "ame-c5", at: minsAgo(4), cardId: cEnvRunning.id },
+        { kind: "card", id: "ame-c6", at: minsAgo(3), cardId: cEnvStopped.id },
+      ];
+    } else if (filter === "env-states") {
+      items.hob = [
+        { kind: "card", id: "ame-c7", at: minsAgo(2), cardId: cEnvSaved.id },
+        { kind: "card", id: "ame-c8", at: minsAgo(1), cardId: cEnvExpired.id },
+      ];
+    } else {
+      items.hob = [
+        { kind: "user", id: "ame-u1", at: minsAgo(12), text: "帮我在市场里找个能转发 Webhook 的应用装上，轮询间隔先设 30 秒。" },
+        asst("ame-a1", minsAgo(11), "社区插件源里有「Webhook 转发器」（v1.3.0），我帮你预填了 30 秒间隔，令牌你在下方卡片加密填一下，确认来源后点「确认安装」。"),
+        { kind: "card", id: "ame-c1", at: minsAgo(11), cardId: cInstallOpen.id },
+        { kind: "card", id: "ame-c2", at: minsAgo(9), cardId: cInstallDone.id },
+        { kind: "card", id: "ame-c3", at: minsAgo(8), cardId: cInstallCancel.id },
+        { kind: "card", id: "ame-c4", at: minsAgo(7), cardId: cInstallExpired.id },
+        { kind: "user", id: "ame-u2", at: minsAgo(5), text: "再帮我配置一下站点巡检的回调密钥，顺便把告警中继缺的必填配置补齐启动。" },
+        { kind: "card", id: "ame-c5", at: minsAgo(4), cardId: cEnvRunning.id },
+        { kind: "card", id: "ame-c6", at: minsAgo(3), cardId: cEnvStopped.id },
+        { kind: "card", id: "ame-c7", at: minsAgo(2), cardId: cEnvSaved.id },
+        { kind: "card", id: "ame-c8", at: minsAgo(1), cardId: cEnvExpired.id },
+      ];
+    }
   }
 
   if (scene === "read-receipt-chat") {
@@ -3526,6 +4304,79 @@ cp now.txt "$seen"`,
       },
     ];
     if (scene === "inline-cards-streaming" && hob) hob.busy = true;
+  }
+
+  if (scene === "mermaid" || scene === "mermaid-dark") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.activity = undefined;
+      hob.last = { text: L("把借阅预约到还书验收的流程画出来了，点图能放大看细节。", "Here is the borrowing and return flow—click the diagram to zoom in."), at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "mmd-u1", at: minsAgo(4), text: L("帮我画一下社区图书角的预约、借出和还书流转流程。", "Draw the reservation, checkout, and return flow for our community library.") },
+      asst(
+        "mmd-a1",
+        minsAgo(1),
+        [
+          L("按现有借阅规则整理了一版流程图，预约保留 3 天，归还后先检查品相再重新上架：", "Here is the current circulation flow—holds stay active for 3 days, and returned books go through a quick check before reshelving:"),
+          "",
+          "```mermaid",
+          "flowchart TD",
+          L("  A[读者预约] --> B{书在架上?}", "  A[Reserve] --> B{On Shelf?}"),
+          L("  B -- 是 --> C[锁书通知取书]", "  B -- Yes --> C[Hold & Notify]"),
+          L("  B -- 否 --> D[进入等候队列]", "  B -- No --> D[Join Waitlist]"),
+          L("  D --> C", "  D --> C"),
+          L("  C --> E[扫码借出 · 14天]", "  C --> E[Checkout · 14d]"),
+          L("  E --> F[还书验收上架]", "  E --> F[Return & Reshelve]"),
+          "```",
+          "",
+          L("如果后面要加续借或逾期提醒，我可以顺着「扫码借出」这一步再补一条分支。", "If you want to add renewals or overdue reminders later, I can branch them off the checkout step."),
+        ].join("\n"),
+      ),
+    ];
+  }
+
+  if (scene === "card-icons") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.activity = undefined;
+      hob.last = { text: L("周末市集布展清单整理好了，8 项物料和现场布置都列在卡里。", "Here is the weekend craft market setup checklist with all 8 items."), at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "icons-u1", at: minsAgo(3), text: L("把周末市集的布展物料和现场准备项整理成一张清单卡片。", "Put together a checklist card for our weekend craft market booth setup.") },
+      asst(
+        "icons-a1",
+        minsAgo(1),
+        [
+          L("按摊位 B-12 的进度整理了一张清点卡，涵盖基础图标、新增图标、别名和未收录图标：", "Here is the booth B-12 setup checklist covering known icons, new icons, aliases, and fallback dots:"),
+          "",
+          '<card title="周末市集布展清单" subtitle="摊位 B-12 · 混合图标名验收" badge="筹备中" tone="info">',
+          "<stats>",
+          '<stat label="物料清点" value="64 件" icon="tag" />',
+          '<stat label="备选点位" value="3 处" icon="compass-pin" />',
+          "</stats>",
+          '<item icon="check" title="摊位供电与照明" sub="已有图标 check · 物业已接通电源" badge="就绪" tone="success" />',
+          '<item icon="spark" title="主视觉招牌灯箱" sub="新增图标 spark · Hob 图标集覆盖" badge="就绪" tone="success" />',
+          '<item icon="search" title="现场导览检索牌" sub="新增图标 search · Hob 图标集覆盖" badge="已核对" tone="info" />',
+          '<item icon="tag" title="手作价签与分类卡" sub="新增图标 tag · 由 SIU 绘制" value="64 张" />',
+          '<item icon="apps" title="展架分层陈列方案" sub="别名 apps → layers · 三层阶梯陈列" badge="已定稿" tone="info" />',
+          '<item icon="fa-info-circle" title="入场动线与须知" sub="前缀别名 fa-info-circle → info" value="2 页" />',
+          '<item icon="lantern" title="夜场氛围灯串" sub="编造图标名 lantern · 圆点占位" badge="待领用" tone="warning" />',
+          '<item icon="wrench" title="便携折叠桌备件" sub="编造图标名 wrench · 圆点占位" badge="待确认" tone="neutral" />',
+          "</card>",
+        ].join("\n"),
+      ),
+    ];
   }
 
   const chartsEntry = CHARTS_SCENES[scene];
@@ -4090,6 +4941,7 @@ cp now.txt "$seen"`,
     groupItems: { "g-home": homeItems, "g-dev": devItems, ...readmeTopicItems, ...topicItems },
     items,
     jobs,
+    turns,
     delegations,
     approvals,
     drafts: { "d-bird": draft },
@@ -4716,8 +5568,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       ]
     : [];
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
-  // 337：首页空状态要是真的什么都没有：一个应用也没有
-  const appList = scene === "home-empty" ? [] : demoApps(at, minsAgo, scene, L);
+  // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
+  const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
+  const appConfigMap = demoAppConfigs(scene, L);
+  let mockAppUpdates = demoAppUpdates(scene, L);
   // 图标（票 359）：打卡页自带图标，小店订单用的是预设、家庭账本是用户上传的照片；其余和服务端一样，是通用的「应用」预设
   const defaultIcon = (app: AppSummary): AppSummary["icon"] => ({ kind: "preset", name: DEFAULT_APP_ICON, color: appIconTint(app.id) });
   for (const app of appList) app.icon ??= defaultIcon(app);
@@ -4730,7 +5584,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -4742,8 +5596,21 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ];
   }
   for (const app of appList) app.last = demoAppLog(app.id, at, minsAgo, L).at(-1);
+  const feedMode = typeof location !== "undefined" ? new URLSearchParams(location.search).get("feed") : null;
+  if (feedMode === "off") {
+    db.settings.settings.general.feed = { enabled: false, dailyLimit: 5, searchBudget: 30 };
+  }
   // 首页的动态：几个助手按聊过的事找来的东西，有链接、有图；一条标了不感兴趣，一条收藏了；README 和空状态里没有
-  const feedPosts: FeedPost[] = scene === "home-empty" || scene.startsWith("readme") ? [] : [
+  const feedPosts: FeedPost[] = scene === "home-empty" || scene.startsWith("readme") || feedMode === "empty" ? [] : [
+    ...(scene === "home-idle" || scene === "home-idle-day" || scene === "home-feed-only" || scene === "home-one-ask"
+      ? [{
+          id: "feed-hidden-book",
+          assistantId: "book",
+          at: minsAgo(15),
+          unread: true,
+          text: L("一本新出的读书方法论整理好了，按章节列了要点。", "Organized notes on a new reading methodology book, grouped by chapter."),
+        }]
+      : []),
     {
       id: "feed-hike", assistantId: "travel", at: minsAgo(40), unread: true, reaction: "less",
       text: L("周末两天都是晴，山里白天 18 度，早上有雾。带上外套就不用赶早，十点出发正好。", "Both weekend days are sunny, 18°C in the hills with fog in the morning. Bring a jacket and there's no need to leave early; 10 am works."),
@@ -4770,8 +5637,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       link: { site: L("基金公告", "Fund notice"), title: L("申购费率调整公告", "Notice of fee changes"), url: "https://funds.example.test/notice/fee" },
     },
   ];
-  if (scene === "home-empty") {
-    // 337：刚装好、还没有活干过：没有任务、问题、定时，也没有应用；对话和群都还没说过话
+  if (scene === "home-empty" || scene === "home-feed-only") {
+    // 337：刚装好、还没有活干过（或仅留动态无历史）：没有任务、问题、定时，也没有应用；对话和群都还没说过话
     db.jobs = {};
     db.approvals = {};
     db.delegations = {};
@@ -4779,6 +5646,137 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     db.assistants = db.assistants.map((a) => ({ ...a, busy: false, unread: 0, last: undefined, suggestions: undefined }));
     db.groups = db.groups.map((g) => ({ ...g, busy: [], unread: 0, last: undefined, activity: undefined }));
     db.items = {};
+  }
+  if (scene === "home-idle" || scene === "home-idle-day" || scene === "home-one-ask") {
+    const homeGroup = db.groups.find((g) => g.id === "g-home");
+    const idleTopic: GroupSummary | null = homeGroup
+      ? {
+          ...homeGroup,
+          id: "t-idle-expand",
+          parentId: homeGroup.id,
+          name: L("周末扩容方案", "Weekend storage expansion"),
+          createdAt: at(2, 11, 0),
+          createdBy: "user",
+          unread: 0,
+          busy: [],
+          last: { at: at(1, 19, 20), speaker: "server", text: L("先做整盘校验，再挂载新盘迁移冷数据。", "Verify the array first, then mount the new drive and move cold data.") },
+        }
+      : null;
+    const closedTopic: GroupSummary | null = homeGroup
+      ? {
+          ...homeGroup,
+          id: "t-idle-closed",
+          parentId: homeGroup.id,
+          name: L("清理旧镜像", "Prune old container images"),
+          createdAt: at(4, 15, 0),
+          createdBy: "hob",
+          closedAt: at(1, 14, 0),
+          closeNote: L("已清理完毕", "Finished cleaning"),
+          unread: 0,
+          busy: [],
+          last: { at: at(1, 14, 0), speaker: "server", text: L("已释放 9 GB", "Freed 9 GB") },
+        }
+      : null;
+    db.jobs = {
+      "t-idle-report": {
+        id: "t-idle-report",
+        assistantId: "page",
+        title: L("整理季度复盘提纲", "Quarterly review outline"),
+        instruction: L("汇总三份纪要，整理成结构化季度复盘提纲。", "Combine the three notes into a structured quarterly review outline."),
+        status: "done",
+        createdAt: at(1, 17, 30),
+        startedAt: at(1, 17, 30),
+        endedAt: at(1, 18, 10),
+        durationMs: 2400_000,
+        stats: { reads: 12, commands: 2, edits: 3 },
+        summary: L("已完成季度复盘提纲，分为目标达成、瓶颈分析与下季度重点三节。", "Drafted the quarterly review outline covering goals, bottlenecks, and next quarter priorities."),
+        files: ["/srv/example/private/q2-outline.md"],
+        activity: [{ at: at(1, 18, 9), verb: "读", text: "/srv/example/private/secret-notes.md" }],
+      },
+      "t-idle-backup": {
+        id: "t-idle-backup",
+        assistantId: "server",
+        groupId: homeGroup?.id,
+        title: L("核对机房备份日志", "Verify server backup logs"),
+        instruction: L("检查过去一周的定时备份校验结果。", "Verify the past week's scheduled backup checksums."),
+        status: "done",
+        createdAt: at(1, 15, 10),
+        startedAt: at(1, 15, 10),
+        endedAt: at(1, 15, 40),
+        durationMs: 1800_000,
+        stats: { reads: 9, commands: 4, edits: 0 },
+        summary: L("全部 7 份快照校验通过，磁盘剩余空间充足。", "All 7 snapshots verified cleanly with healthy disk headroom."),
+        activity: [{ at: at(1, 15, 39), verb: "$", text: "sha256sum /var/backups/internal.tar" }],
+      },
+      "t-idle-hidden": {
+        id: "t-idle-hidden",
+        assistantId: "book",
+        title: L("整理本月书摘索引", "Index monthly reading notes"),
+        instruction: L("汇总本月书摘。", "Index this month's reading highlights."),
+        status: "done",
+        createdAt: at(1, 19, 50),
+        startedAt: at(1, 19, 50),
+        endedAt: at(1, 20, 5),
+        durationMs: 900_000,
+        stats: { reads: 4, commands: 0, edits: 1 },
+        summary: L("已整理完 14 条本月书摘索引，按主题归类好了。", "Indexed 14 monthly reading highlights grouped by topic."),
+        activity: [],
+      },
+    };
+    db.approvals = scene === "home-one-ask"
+      ? {
+          "ap-publish": {
+            id: "ap-publish",
+            assistantId: "page",
+            title: L("发到公众号吗？", "Publish it to the blog?"),
+            options: [
+              { key: "A", label: L("发布", "Publish") },
+              { key: "B", label: L("暂不发布", "Not now") },
+            ],
+            status: "pending",
+            source: "router",
+            createdAt: at(0, 9, 30),
+          },
+        }
+      : {};
+    db.delegations = {};
+    if (scene === "home-idle") {
+      db.routines = [];
+    } else {
+      db.routines = db.routines
+        .filter((r) => ["r-pr-watch", "r-issue-watch", "r-weekly"].includes(r.id))
+        .map((r) => ({ ...r, active: true }));
+    }
+    const yesterdayAt: Record<string, { at: string; text: string }> = {
+      hob: { at: at(2, 10, 15), text: L("上周的几项安排都已经确认好了。", "Last week's arrangements are all confirmed.") },
+      page: { at: at(1, 18, 12), text: L("季度复盘提纲已整理好，需要调整告诉我。", "The quarterly review outline is ready if you want changes.") },
+      coin: { at: at(1, 16, 30), text: L("本月账单明细核对完毕，餐饮比上月低 12%。", "Monthly expenses checked; dining is down 12% from last month.") },
+      server: { at: at(1, 15, 42), text: L("过去一周的备份快照全部校验通过。", "All backup snapshots from the past week verified cleanly.") },
+    };
+    db.assistants = db.assistants.map((a) => ({
+      ...a,
+      busy: false,
+      unread: 0,
+      last: yesterdayAt[a.id],
+      suggestions: undefined,
+    }));
+    db.groups = [
+      ...db.groups.filter((g) => !g.parentId).map((g) => ({
+        ...g,
+        busy: [],
+        unread: 0,
+        activity: undefined,
+        last: g.id === "g-home" ? { at: at(1, 15, 45), speaker: "server", text: L("备份快照核对完成，剩余空间充足。", "Backup check complete with healthy free space.") } : undefined,
+      })),
+      ...(idleTopic ? [idleTopic] : []),
+      ...(closedTopic ? [closedTopic] : []),
+    ];
+    if (idleTopic) {
+      db.groupItems[idleTopic.id] = [
+        { kind: "user", id: "gi-idle-1", at: at(1, 19, 10), speaker: "user", text: L("周末给主盘扩容需要准备哪些步骤？", "What steps do we need for the weekend storage expansion?") },
+        { kind: "assistant", id: "gi-idle-2", at: at(1, 19, 20), speaker: "server", text: L("先做整盘校验，再挂载新盘迁移冷数据。", "Verify the array first, then mount the new drive and move cold data.") },
+      ];
+    }
   }
   if (scene === "plugin-demo") {
     db.assistants = db.assistants.filter(a => ["hob", "page", "bird"].includes(a.id)).map(a => ({ ...a, name: a.id === "hob" ? "Hob" : a.id === "page" ? "写作" : "研究", duty: a.id === "hob" ? "主助手" : a.id === "page" ? "整理文章" : "收集资料", last: undefined, unread: 0, busy: false }));
@@ -4879,7 +5877,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "vault-books", name: "二手书市", username: "lin@example.com", uris: ["https://books.example.com"], folder: "论坛账号", hasPassword: true, hasTotp: false },
     { id: "vault-shop", name: "Example 商城", username: "lin@example.com", uris: ["https://shop.example.com"], folder: "购物", hasPassword: true, hasTotp: false },
     { id: "vault-water", name: "水电缴费", username: "13800000000", uris: ["https://pay.example.cn"], folder: "生活", hasPassword: true, hasTotp: false },
-    { id: "vault-router", name: "家里路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "家里", hasPassword: true, hasTotp: false },
+    { id: "vault-router", name: "办公室路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "网络", hasPassword: true, hasTotp: false },
   ];
   const mockVaultTotps = new Map<string, string>(scene === "vault-empty" ? [] : [["vault-forum", "JBSWY3DPEHPK3PXP"]]);
   // 399：一个外部凭据插件（Bitwarden），和自带密码库一样有「代填两步验证码」开关（这里演示打开的样子）；400：两个都声明了能存取通行密钥，有「使用通行密钥」开关
@@ -5618,7 +6616,23 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           sourceName: "Hob 官方",
           official: true,
           installedAssistants: [],
-          manifest: { id: "uptime-watch", version: "1.1.0", name: L("站点巡检", "Uptime Watch"), description: L("周期探测接口可用性与证书到期日，异常时立刻转交助手排查。", "Monitors endpoint availability and TLS expiry, handing off outages immediately."), run: "node server.mjs", web: true, autostart: true, license: "Apache-2.0" },
+          manifest: {
+            id: "uptime-watch",
+            version: "1.1.0",
+            name: L("站点巡检", "Uptime Watch"),
+            description: L("周期探测接口可用性与证书到期日，异常时立刻转交助手排查。", "Monitors endpoint availability and TLS expiry, handing off outages immediately."),
+            run: "node server.mjs",
+            web: true,
+            autostart: true,
+            license: "Apache-2.0",
+            config: {
+              TARGET_URLS: { type: "string", title: L("巡检地址", "Target URLs"), description: L("多个接口用逗号分隔", "Comma-separated endpoint URLs"), required: true },
+              API_TOKEN: { type: "string", title: L("探测令牌", "Probe token"), description: L("用于访问受保护健康检查接口的 Bearer 令牌", "Bearer token for protected health endpoints"), required: true, sensitive: true },
+              CHECK_INTERVAL: { type: "number", title: L("巡检间隔（秒）", "Interval (sec)"), description: L("两次探测之间的等待秒数", "Seconds between probe runs"), default: 60, min: 10, max: 3600 },
+              NOTIFY_LEVEL: { type: "string", title: L("告警级别", "Alert level"), options: ["all", "errors-only", "silent"], default: "errors-only" },
+              VERIFY_TLS: { type: "boolean", title: L("校验 TLS 证书", "Verify TLS certificate"), description: L("开启后会在证书临近过期时提前提醒", "Warn before certificates expire"), default: true },
+            },
+          },
         },
         {
           id: "oncall-roster",
@@ -5627,7 +6641,20 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           sourceName: L("社区插件源", "Community source"),
           official: false,
           installedAssistants: [],
-          manifest: { id: "oncall-roster", version: "1.0.1", name: L("值班排班表", "On-call Roster"), description: L("团队轮值日历与交接清单，支持一键换班和临近提醒。", "Team rotation calendar and handoff checklist with quick shift swaps."), run: "node server.mjs", web: true, autostart: false, license: "MIT" },
+          manifest: {
+            id: "oncall-roster",
+            version: "1.0.1",
+            name: L("值班排班表", "On-call Roster"),
+            description: L("团队轮值日历与交接清单，支持一键换班和临近提醒。", "Team rotation calendar and handoff checklist with quick shift swaps."),
+            run: "node server.mjs",
+            web: true,
+            autostart: false,
+            license: "MIT",
+            config: {
+              ROTATION_DAYS: { type: "number", title: L("轮值周期（天）", "Rotation days"), default: 7, min: 1, max: 30 },
+              SHIFT_START_HOUR: { type: "number", title: L("交班时间（小时）", "Shift start hour"), default: 9, min: 0, max: 23 },
+            },
+          },
         },
         {
           id: "pantry-inventory",
@@ -6440,7 +7467,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "stars" });
       return { ok: true };
     },
-    feed: async () => ({ posts: clone(feedPosts) }),
+    feed: async () => {
+      if (feedMode === "error") throw new ApiError(503, "模拟动态服务暂不可用");
+      return { posts: clone(feedPosts) };
+    },
     feedWatch: async () => ({ groups: clone(watchGroups) }),
     unwatchFeed: async (assistantId, itemId) => {
       const groupIndex = watchGroups.findIndex((g) => g.assistantId === assistantId);
@@ -6489,9 +7519,67 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     appsSettings: async () => mockAppsSettings(),
     appLog: async (id) => ({ lines: demoAppLog(id, at, minsAgo, L) }),
     appStats: async (id) => clone(demoAppStats(id, minsAgo)),
+    appConfig: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      const existing = appConfigMap[id];
+      return clone(existing ?? { appId: id, fields: [], missing: [], customEnv: [] });
+    },
+    saveAppConfig: async (id, body) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      const current = appConfigMap[id] ?? { appId: id, fields: [], missing: [], customEnv: [] };
+      const nextFields = current.fields.map((field) => {
+        if (!body.config || !Object.hasOwn(body.config, field.key)) return { ...field };
+        const incoming = body.config[field.key];
+        if (incoming === null || incoming === undefined || incoming === "") {
+          if (field.sensitive) return { ...field, configured: false };
+          const copy = { ...field };
+          delete copy.value;
+          return copy;
+        }
+        if (field.sensitive) return { ...field, configured: true };
+        return { ...field, value: incoming };
+      });
+      const nextMissing = nextFields
+        .filter((field) => {
+          if (!field.required) return false;
+          if (field.sensitive) return !field.configured;
+          const eff = field.value ?? field.default;
+          return eff === undefined || eff === null || eff === "" || (Array.isArray(eff) && eff.length === 0);
+        })
+        .map((field) => field.key);
+      if (nextMissing.length > 0) {
+        throw new ApiError(400, `缺少必填配置项：${nextMissing.join("、")}`, { missing: nextMissing });
+      }
+      const nextCustom = body.customEnv
+        ? body.customEnv.map((item) => {
+            const sensitive = item.sensitive === true;
+            return sensitive
+              ? { key: item.key.trim(), sensitive: true, configured: true }
+              : { key: item.key.trim(), sensitive: false, value: item.value ?? "" };
+          }).sort((a, b) => a.key.localeCompare(b.key))
+        : current.customEnv;
+      const updatedView = { ...current, fields: nextFields, missing: nextMissing, customEnv: nextCustom };
+      appConfigMap[id] = updatedView;
+      if (nextMissing.length > 0) app.missingConfig = nextMissing;
+      else delete app.missingConfig;
+      const wasRunning = app.status === "running";
+      const restarted = Boolean(wasRunning && body.restart !== false);
+      if (restarted) app.since = new Date().toISOString();
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app), config: clone(updatedView), restarted };
+    },
     controlApp: async (id, action) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app) throw new ApiError(404, "没有这个应用");
+      if ((action === "start" || action === "restart") && app.missingConfig?.length) {
+        throw new ApiError(
+          400,
+          `缺少必填配置项：${app.missingConfig.join("、")}，请在「环境变量」中补齐后启动。`,
+          { missing: [...app.missingConfig] },
+        );
+      }
       app.status = action === "stop" ? "stopped" : "running";
       app.since = new Date().toISOString();
       emit({ type: "app", app: clone(app) });
@@ -6551,9 +7639,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },
-    updateMarketApp: async (id) => {
+    updateMarketApp: async (id, body) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app) throw new ApiError(404, "没有这个应用");
+      const pending = mockAppUpdates.find((u) => u.id === id);
+      if (pending?.missingConfig) {
+        const vals = body?.values ?? {};
+        const missing = Object.entries(pending.missingConfig)
+          .filter(([k, f]) => f.required && (vals[k] === undefined || vals[k] === null || vals[k] === ""))
+          .map(([k]) => k);
+        if (missing.length > 0) throw new ApiError(400, `缺少必填配置项：${missing.join("、")}`);
+        const curCfg = appConfigMap[id] ?? { appId: id, fields: [], missing: [], customEnv: [] };
+        const addedFields = Object.entries(pending.missingConfig).map(([key, field]) =>
+          field.sensitive
+            ? { ...field, key, configured: true }
+            : { ...field, key, value: vals[key] as import("../../shared/types.ts").AppConfigValue },
+        );
+        appConfigMap[id] = { ...curCfg, fields: [...curCfg.fields, ...addedFields] };
+      }
+      if (pending && app.source) {
+        app.source = { ...app.source, previousVersion: app.source.version, version: pending.latest };
+        mockAppUpdates = mockAppUpdates.filter((u) => u.id !== id);
+        emit({ type: "app-updates", updates: clone(mockAppUpdates) });
+      }
+      app.since = new Date().toISOString();
+      emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },
     rollbackMarketApp: async (id) => {
@@ -6702,7 +7812,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       homeSuggestions: clone(homeSuggestions),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
-      appUpdates: [],
+      appUpdates: clone(mockAppUpdates),
       avatars: clone(db.avatars),
       faces: clone(db.faces),
       feedUnreadCount: feedPosts.filter((post) => post.unread).length,
@@ -8978,7 +10088,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     saveCardValues: async (cardId, values) => {
       const card = db.cards[cardId];
       if (!card) throw new ApiError(404, "卡片不存在");
-      if (card.owner.type !== "assistant" || card.secret) throw new ApiError(400, "这张卡片不支持保存字段值");
+      if (card.owner.type !== "assistant" || card.secret || card.appInstall || card.appEnv) throw new ApiError(400, "这张卡片不支持保存字段值");
       if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (saveFail === "1" || (saveFail === "once" && !saveFailedOnce.has(cardId))) {
         saveFailedOnce.add(cardId);
@@ -8998,6 +10108,155 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!card) throw new ApiError(404, "卡片不存在");
       if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (cardId.includes("processing")) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      if (card.appInstall) {
+        const spec = card.appInstall;
+        const kind = typeof action.action?.kind === "string" ? action.action.kind : "";
+        const now = new Date().toISOString();
+        if (kind === "cancel") {
+          card.version = (card.version ?? 1) + 1;
+          card.status = "done";
+          card.updatedAt = now;
+          card.appInstall = { ...spec, outcome: "cancelled" };
+          delete card.feedback;
+          emit({ type: "card", card: clone(card) });
+          return { card: clone(card) };
+        }
+        const form = (action.form_value && typeof action.form_value === "object" ? action.form_value : {}) as {
+          config?: Record<string, unknown>;
+          start?: boolean;
+        };
+        const cfg = form.config && typeof form.config === "object" ? form.config : {};
+        const errors: Record<string, string> = {};
+        for (const { key, field } of spec.fields) {
+          const val = cfg[key] ?? (!field.sensitive ? field.default : undefined);
+          if (field.required && (val === undefined || val === null || val === "")) {
+            errors[key] = "此项为必填";
+          }
+        }
+        if (Object.keys(errors).length) {
+          card.version = (card.version ?? 1) + 1;
+          card.feedback = { errors };
+          card.updatedAt = now;
+          emit({ type: "card", card: clone(card) });
+          return { card: clone(card) };
+        }
+        const start = typeof form.start === "boolean" ? form.start : spec.defaultStart;
+        const frozenFields: import("../../shared/types.ts").AppInstallFrozenField[] = spec.fields.map(({ key, field }) => {
+          const hasVal = cfg[key] !== undefined && cfg[key] !== null && cfg[key] !== "";
+          const title = field.title?.trim() || key;
+          if (field.sensitive) return { key, title, sensitive: true, configured: hasVal };
+          return { key, title, sensitive: false, ...(hasVal ? { displayValue: String(cfg[key]) } : {}) };
+        });
+        card.version = (card.version ?? 1) + 1;
+        card.status = "done";
+        card.updatedAt = now;
+        delete card.feedback;
+        card.appInstall = {
+          ...spec,
+          outcome: "installed",
+          installedAppId: spec.appId,
+          startedAfterInstall: start,
+          resultSummary: start ? "已安装并运行" : "已安装（未启动）",
+          frozenFields,
+        };
+        if (!appList.some((a) => a.id === spec.appId)) {
+          const newApp: AppSummary = {
+            id: spec.appId,
+            name: spec.appName,
+            summary: spec.description,
+            assistantId: spec.assistantId,
+            status: start ? "running" : "stopped",
+            since: now,
+            autostart: spec.autostart,
+            ...(spec.web ? { web: { access: "private" as const }, url: `${MOCK_APPS_BASE}/${spec.appId}/` } : {}),
+            source: { sourceId: spec.sourceId, sourceName: spec.sourceName, appId: spec.appId, version: spec.version, ...(spec.run ? { run: spec.run } : {}), ...(spec.setup ? { setup: spec.setup } : {}) },
+          };
+          appList.push(newApp);
+          emit({ type: "app", app: clone(newApp) });
+        }
+        emit({ type: "card", card: clone(card) });
+        return { card: clone(card) };
+      }
+      if (card.appEnv) {
+        const spec = card.appEnv;
+        const kind = typeof action.action?.kind === "string" ? action.action.kind : "";
+        const now = new Date().toISOString();
+        if (kind === "cancel") {
+          card.version = (card.version ?? 1) + 1;
+          card.status = "done";
+          card.updatedAt = now;
+          card.appEnv = { ...spec, outcome: "cancelled" };
+          delete card.feedback;
+          emit({ type: "card", card: clone(card) });
+          return { card: clone(card) };
+        }
+        const form = (action.form_value && typeof action.form_value === "object" ? action.form_value : {}) as {
+          values?: Record<string, unknown>;
+          cleared?: string[];
+          startAfterSave?: boolean;
+        };
+        const vals = form.values && typeof form.values === "object" ? form.values : {};
+        const cleared = new Set(Array.isArray(form.cleared) ? form.cleared : []);
+        const targetApp = appList.find((a) => a.id === spec.appId);
+        const liveRunning = targetApp ? targetApp.status === "running" : spec.wasRunning;
+        const startAfterSave = !liveRunning && form.startAfterSave === true;
+        const errors: Record<string, string> = {};
+        const frozenFields: import("../../shared/types.ts").AppEnvFrozenField[] = [];
+        for (const item of spec.fields) {
+          const isCleared = cleared.has(item.key);
+          const rawVal = vals[item.key];
+          const hasVal = rawVal !== undefined && rawVal !== null && rawVal !== "";
+          if (isCleared) {
+            if (item.kind === "declared" && item.field.required && (liveRunning || startAfterSave)) {
+              errors[item.key] = "此项为必填";
+            } else {
+              frozenFields.push({ kind: item.kind, key: item.key, title: item.title, sensitive: Boolean(item.field.sensitive), state: "cleared" });
+            }
+          } else if (hasVal) {
+            frozenFields.push({
+              kind: item.kind,
+              key: item.key,
+              title: item.title,
+              sensitive: Boolean(item.field.sensitive),
+              state: "saved",
+              ...(!item.field.sensitive ? { displayValue: String(rawVal) } : {}),
+            });
+          } else if (item.field.sensitive && item.configured) {
+            frozenFields.push({ kind: item.kind, key: item.key, title: item.title, sensitive: true, state: "kept" });
+          } else if (item.field.required) {
+            errors[item.key] = "此项为必填";
+          } else {
+            frozenFields.push({ kind: item.kind, key: item.key, title: item.title, sensitive: Boolean(item.field.sensitive), state: "unchanged_empty" });
+          }
+        }
+        if (Object.keys(errors).length) {
+          card.version = (card.version ?? 1) + 1;
+          card.feedback = { errors };
+          card.updatedAt = now;
+          emit({ type: "card", card: clone(card) });
+          return { card: clone(card) };
+        }
+        if (targetApp && startAfterSave) {
+          targetApp.status = "running";
+          delete targetApp.missingConfig;
+          targetApp.since = now;
+          emit({ type: "app", app: clone(targetApp) });
+        }
+        card.version = (card.version ?? 1) + 1;
+        card.status = "done";
+        card.updatedAt = now;
+        delete card.feedback;
+        card.appEnv = {
+          ...spec,
+          outcome: "saved",
+          restarted: liveRunning,
+          started: startAfterSave,
+          resultSummary: liveRunning ? "配置已保存并重启" : startAfterSave ? "配置已保存并启动" : "配置已保存",
+          frozenFields,
+        };
+        emit({ type: "card", card: clone(card) });
+        return { card: clone(card) };
+      }
       if (card.owner.type === "assistant" && !card.secret) {
         const tag = typeof action.action?.tag === "string" ? action.action.tag : "";
         if (tag !== "button" && !(tag === "select_static" && cardIsQuickChoice(card.card))) {
@@ -9223,6 +10482,16 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const job = db.jobs[jobId];
       if (!job) throw new Error(`没有这个任务：${jobId}`);
       return { job: clone(job), steps: stepsOf(job) };
+    },
+    turnTranscript: async (assistantId, itemId, place) => {
+      const key = place?.groupId
+        ? `group:${place.groupId}:${assistantId}:${itemId}`
+        : `${assistantId}:${place?.topicId ?? ""}:${itemId}`;
+      const found = db.turns[key] ?? (place?.groupId && !assistantId
+        ? Object.entries(db.turns).find(([k]) => k.startsWith(`group:${place.groupId}:`) && k.endsWith(`:${itemId}`))?.[1]
+        : undefined);
+      if (!found) throw new Error("找不到这一轮的记录");
+      return clone(found);
     },
     jobs: async (query = {}) => {
       let list = Object.values(db.jobs).sort((a, b) => b.createdAt.localeCompare(a.createdAt));

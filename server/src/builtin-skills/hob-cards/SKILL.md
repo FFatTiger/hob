@@ -9,7 +9,13 @@ metadata:
   # 2026-12-14 核过：包内导入改成 .js 扩展名以便编译发布，卡片写法没变
   # 2026-12-14 核过：卡片包改由 npm 安装（simple-intelligent-ui），正文仍由测试锁定与包内 CARD_GUIDE_ZH 一致
   # 438 核过：助手卡按字段存值和提交，计算结果由字段快照推导。正文与 simple-intelligent-ui 0.2.2 一致。
-  checked: 2026-12-14
+  # 442 核过：actions.ts 仅在归档助手时解绑渠道线路，不影响卡片写法或交互语义。
+  # 2026-12-16 核过：cards.ts / actions.ts 新增应用安装确认卡（appInstall）与环境变量安全卡（appEnv）分派，不影响回复正文内联卡片写法。
+  # 462 核过：actions.ts 仅改动新建助手随机 id 与按名字判重，不影响卡片写法或交互语义。
+  # 2026-12-16 核过：459 升级 simple-intelligent-ui 0.4.0，actions.ts 改用 SIU 生命周期函数，正文同步包内 CARD_GUIDE_ZH（新增「图示」一节及 references/mermaid*.md）。
+  # 463 核过：actions.ts 移除归档助手时的渠道解绑调用，不影响卡片写法或交互语义。
+  # 2026-12-16 核过：473 升级 simple-intelligent-ui 0.4.3，正文同步包内 CARD_GUIDE_ZH（新增 spark/search/tag 图标，未知图标改画圆点占位）。
+  checked: 2026-12-16
   sources: server/src/cards.ts server/src/actions.ts
 ---
 
@@ -103,7 +109,7 @@ metadata:
 
 **右侧只能放一样：`badge`、`value`、子 `<button>`、`rating` 四选一。** 两样都写时只显示第一样。
 
-可用 `icon`：速查里的 8 个最常用：`check`、`alert`、`clock`、`user`、`doc`、`file`、`star`、`info`；其余：`folder`、`table`、`code`、`globe`、`mail`、`cal`、`bell`、`lock`、`key`、`server`、`chart`、`tasks`、`image`、`dl`、`retry`、`book`、`term`、`bulb`、`layers`、`archive`、`storage`、`backup`。不在表里的名字会被忽略。
+可用 `icon`：速查里的 8 个最常用：`check`、`alert`、`clock`、`user`、`doc`、`file`、`star`、`info`；其余：`folder`、`table`、`code`、`globe`、`mail`、`cal`、`bell`、`lock`、`key`、`server`、`chart`、`tasks`、`image`、`dl`、`retry`、`book`、`term`、`bulb`、`layers`、`archive`、`storage`、`backup`、`spark`、`search`、`tag`。不在表里的名字会显示为圆点占位。
 
 ### 阶段进度 `<progress>`
 
@@ -495,6 +501,10 @@ carousel 放 2–10 个 slide。title 和 cover 必填，alt 默认标题。sour
 支持算术、比较（`== != < > <= >=`，不能连写，区间写成 `1 < x && x < 10`）、`and`、`or`、`not`、`条件 ? 是 : 否` 及函数 `min max round floor ceil abs sqrt pow exp ln log10 sum avg if`。`round(x, 位数)` 的位数取 −10 到 10 的整数。单式最多 500 码元，全卡最多 200 个公式槽。曲线横轴用滑块、评分或数字框，端点须合法，1–3 条系列，每条 2–100 个样点。只在本地计算，不接脚本、网络和外部钩子。
 
 `when` 和 `steps` 都放在根级。每组 2–10 步，每步有标题。每步或条件块放 1–24 个纯展示组件，字段、动作、链接、图片、开关和其他容器放在外面。题干、控件、回执标题和地址保持静态。行内徽标也可写成 `<badge text="就绪" />`。
+
+## 图示
+
+要表达流程、先后、状态、结构这类关系，卡片组件表达不出来时，可以写 `mermaid` 代码块，它会渲染成一张图；首次画图或画不常见的类型时先读 `references/mermaid-zh.md`。
 
 ## 什么时候写卡片
 

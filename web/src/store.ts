@@ -10,12 +10,16 @@ import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
 import { setCustomFaces } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { feedSettings } from "../../shared/feed.ts";
 import { localMemoryIssueText } from "../../shared/local-memory.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
 import { closeReadShownNotifications, closeShownNotificationsOf } from "./push.ts";
 import type {
   AppAccess,
+  AppConfigUpdateRequest,
+  AppConfigUpdateResponse,
+  AppConfigView,
   AppLogLine,
   AppStats,
   AppSummary,
@@ -88,6 +92,7 @@ import type {
   ThinkingLevelMapSetting,
   TokenPrice,
   TopicConfigView,
+  TurnTranscript,
   UpdateCheck,
   UsageModelPrice,
   UsageRange,
@@ -105,6 +110,7 @@ import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage 
 import { isImagePath } from "../../shared/media.ts";
 import { collectImages, fileImage, isPreviewImage, type ImageGroup } from "./image-group.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
+import { preloadMermaid } from "simple-intelligent-ui";
 import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
 import { mergeStep, mergeSteps } from "./steps.ts";
@@ -223,6 +229,8 @@ export interface State {
   feedWatchError: string | null;
   feedWatchOpen: boolean; // 动态页下面打开了完整关注清单
   feedFromTab: boolean; // 手机从底部「动态」标签打开关注清单，返回回到标签页
+  /** 从首页点某条动态预览跳到动态页时定位到这一条；滚到后清掉 */
+  feedFocusId: string | null;
   apps: AppSummary[];
   appsLoaded: boolean;
   appsLoading: boolean;
@@ -238,6 +246,9 @@ export interface State {
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
   /** 打开着的应用的访问和运行数据；null 是还没取到 */
   appStats: AppStats | null;
+  /** 打开着的应用的配置与自定义环境变量；null 是还没取到 */
+  appConfig: AppConfigView | null;
+  appConfigError: string | null;
   appKey: AppKeyInfo | null; // 打开着的应用的访问密钥和带密钥的链接（只有「有密钥的人」档位才取）；null 是还没取到
   /** 设置 → 应用：现在的方式、端口和地址（只读） */
   appsSettings: AppsSettings | null;
@@ -308,8 +319,12 @@ export interface State {
   sideHome: boolean;
   panelStack: PanelPage[];
   viewer: ImageGroup | null; // 全屏看图
+  textReader: TextReaderState | null; // 手机长按「选择文字」全屏阅读页
   livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
+  turns: Record<string, TurnTranscript>; // 打开了过程面板的回复轮次
+  turnLoading: Record<string, boolean>;
+  turnErrors: Record<string, string | null>;
   worklog: WorklogState | null;
   collapsed: boolean;
   sideCollapsed: boolean;
@@ -522,6 +537,7 @@ function initial(): State {
     feedWatchError: null,
     feedWatchOpen: false,
     feedFromTab: false,
+    feedFocusId: null,
     apps: [],
     appsLoaded: false,
     appsLoading: false,
@@ -536,6 +552,8 @@ function initial(): State {
     hasAssistantReply: false,
     appLog: null,
     appStats: null,
+    appConfig: null,
+    appConfigError: null,
     appKey: null,
     appsSettings: null,
     appsSettingsLoading: false,
@@ -577,8 +595,12 @@ function initial(): State {
     sideHome: true,
     panelStack: [],
     viewer: null,
+    textReader: null,
     livePages: {},
     steps: {},
+    turns: {},
+    turnLoading: {},
+    turnErrors: {},
     worklog: null,
     collapsed: false,
     sideCollapsed: loadSideCollapsed(),
@@ -1733,6 +1755,24 @@ async function loadGroups() {
 }
 
 let initialWebVersion: string | null = null;
+let mermaidPreloadScheduled = false;
+
+/** 已登录并进入主界面后，在浏览器空闲时预热图示引擎（mock 演示与截图模式不预加载，避免影响稳定性）。 */
+function scheduleMermaidPreload() {
+  if (MOCK || mermaidPreloadScheduled) return;
+  mermaidPreloadScheduled = true;
+  const run = () => {
+    if (state.phase === "ready") void preloadMermaid();
+  };
+  if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(run, { timeout: 5000 });
+  } else {
+    const timer = setTimeout(run, 3000);
+    if (typeof timer === "object" && timer !== null && "unref" in timer) {
+      (timer as { unref?: () => void }).unref?.();
+    }
+  }
+}
 
 async function loadBootstrap(reconnect = false) {
   try {
@@ -1829,12 +1869,14 @@ async function loadBootstrap(reconnect = false) {
       }
     }
     if (state.page === "knowledge") void loadKnowledge();
-    if (state.page === "apps") { void loadApps(); if (state.openAppId) { void loadAppLog(state.openAppId); void loadAppStats(state.openAppId); } }
+    if (state.page === "apps") { void loadApps(); if (state.openAppId) { void loadAppLog(state.openAppId); void loadAppStats(state.openAppId); void loadAppConfig(state.openAppId); } }
     // 刷新前开着的任务页：内容要自己拉
     const top = state.panelStack.at(-1);
     if (top?.kind === "job") void loadTranscript(top.id);
+    if (top?.kind === "turn") void loadTurnTranscript(top.assistantId, top.itemId, { topicId: top.topicId, groupId: top.groupId });
     if (top?.kind === "jobs" && !state.worklog) void loadWorklog();
     if (top?.kind === "watch") void loadFeedWatch();
+    scheduleMermaidPreload();
   } catch (e) {
     set({ phase: "error", error: errText(e) });
   }
@@ -1860,7 +1902,7 @@ function applyEventState(ev: HobEvent) {
       break;
     case "feed":
       if (typeof ev.unreadCount === "number") set({ feedUnreadCount: ev.unreadCount });
-      if (isViewingFeed()) void loadFeed();
+      if (isViewingFeed() || (isViewingHome() && state.feedLoaded && feedSettings(state.settings?.settings?.general ?? {}).enabled)) void loadFeed();
       break;
     case "feed-watch":
       if (isViewingFeed() || state.panelStack.some((p) => p.kind === "watch")) void loadFeedWatch();
@@ -1922,7 +1964,7 @@ function applyEventState(ev: HobEvent) {
       set((s) => ({ assistantTopics: upsert(s.assistantTopics, topic) }));
       break;
     }
-    case "router-activity":
+    case "router-activity": {
       if (ev.topicId) {
         set((s) => ({
           assistantTopics: s.assistantTopics.map((topic) => (topic.id === ev.topicId ? { ...topic, activity: ev.activity } : topic)),
@@ -1930,7 +1972,12 @@ function applyEventState(ev: HobEvent) {
       } else {
         set((s) => ({ assistants: s.assistants.map((a) => a.id === ev.assistantId ? { ...a, activity: ev.activity } : a) }));
       }
+      const openRunning = state.panelStack.some(
+        (page) => page.kind === "turn" && !page.groupId && page.assistantId === ev.assistantId && (page.topicId ?? undefined) === ev.topicId && !page.itemId,
+      );
+      if (openRunning) void loadTurnTranscript(ev.assistantId, undefined, { topicId: ev.topicId });
       break;
+    }
     case "assistant_removed":
       for (const key of [...assistantTopicConfigRequests.keys()]) {
         if (key.startsWith(`${ev.id}@`)) assistantTopicConfigRequests.delete(key);
@@ -2111,14 +2158,19 @@ function applyEventState(ev: HobEvent) {
       }
       break;
     }
-    case "group-activity":
+    case "group-activity": {
       set((s) => {
         const current = { ...(s.groupActivity[ev.groupId] ?? {}) };
         if (ev.activity) current[ev.speaker] = ev.activity;
         else delete current[ev.speaker];
         return { groupActivity: { ...s.groupActivity, [ev.groupId]: current } };
       });
+      const openRunning = state.panelStack.some(
+        (page) => page.kind === "turn" && page.groupId === ev.groupId && page.assistantId === ev.speaker && !page.itemId,
+      );
+      if (openRunning) void loadTurnTranscript(ev.speaker, undefined, { groupId: ev.groupId });
       break;
+    }
     case "knowledge":
       collectionsVersion++;
       set((s) => ({ knowledge: { ...s.knowledge, collectionsLoaded: false } }));
@@ -2653,12 +2705,13 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, focusComposerNonce: 0, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, textReader: null, mobile: "list", scrollTarget: null, settingsAnchor: null, focusComposerNonce: 0, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
   if (!panel) return;
   if (panel.kind === "job") void loadTranscript(panel.id);
+  else if (panel.kind === "turn") void loadTurnTranscript(panel.assistantId, panel.itemId, { topicId: panel.topicId, groupId: panel.groupId });
   else if (panel.kind === "jobs" && (!state.worklog || state.worklog.assistantId !== assistantId)) void loadWorklog({ assistantId, status: null });
   else if (panel.kind === "member") void loadProfile(panel.id);
   else if (panel.kind === "watch") void loadFeedWatch();
@@ -2678,6 +2731,7 @@ export function applyRoute(hash: string) {
       panelStack: [],
       sheet: false,
       viewer: null,
+      textReader: null,
       scrollTarget: null,
       newTopic: null,
       newTopicBusy: false,
@@ -2689,17 +2743,17 @@ export function applyRoute(hash: string) {
     return;
   }
   if (route.stars) {
-    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+    set({ viewer: null, textReader: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     openStars();
     return;
   }
   if (route.knowledge) {
-    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+    set({ viewer: null, textReader: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     openKnowledge();
     return;
   }
   if (route.apps) {
-    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null, settingsReturn: null });
+    set({ viewer: null, textReader: null, newTopic: null, newTopicBusy: false, newTopicError: null, settingsReturn: null });
     if (route.appId && (!appsLoaded || state.apps.some((entry) => entry.id === route.appId))) {
       openApp(route.appId);
     } else {
@@ -2715,7 +2769,7 @@ export function applyRoute(hash: string) {
   }
   if (route.settings) {
     const panelStack = route.panel ? [route.panel] : [];
-    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), settingsAnchor: route.settingsAnchor ?? null, sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
+    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), settingsAnchor: route.settingsAnchor ?? null, sheet: false, panelStack, viewer: null, textReader: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -2725,13 +2779,13 @@ export function applyRoute(hash: string) {
       const panelStack = route.panel ? [route.panel] : [];
       const alreadyHere = state.gsel === route.group && state.groupItems[route.group] !== undefined;
       if (alreadyHere) {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: false, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, sideHome: false, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         if (group.unread > 0) {
           set((s) => ({ groups: s.groups.map((x) => (x.id === route.group ? { ...x, unread: 0 } : x)) }));
           void api.markGroupRead(route.group).catch(() => {});
         }
       } else {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         void selectGroup(route.group, true, true, true);
       }
       loadRoutePanelData(route.panel, null);
@@ -2747,11 +2801,11 @@ export function applyRoute(hash: string) {
       const panelStack = route.panel ? [route.panel] : [];
       const alreadyHere = state.gsel === null && state.sel === route.sel && (state.tsel ?? null) === topicId && !state.newTopic && state.items[key] !== undefined;
       if (alreadyHere) {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics, ...CLEAR_APP_STATE, settingsReturn: null });
         if (topic && (topic.unread > 0 || hasUnseenSessionEnd(route.sel, topic.id, topic.readAt))) markAssistantTopicRead(route.sel, topic.id);
         else if (!topic && (assistant.unread > 0 || hasUnseenSessionEnd(route.sel, undefined, assistant.readAt))) markAssistantRead(route.sel);
       } else {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         if (topic) void openAssistantTopic(route.sel, topic.id, true, true);
         else void select(route.sel, true, true, true);
       }
@@ -2760,7 +2814,7 @@ export function applyRoute(hash: string) {
     }
   }
   if (!route.group && !route.sel && route.panel) {
-    set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [route.panel], sheet: false, viewer: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
+    set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [route.panel], sheet: false, viewer: null, textReader: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -4459,6 +4513,51 @@ export async function resetAssistantTopicRule(assistantId: string, topicId: stri
 /* ---------------- 任务详情 / 任务记录 ---------------- */
 
 /** 详情页要全文时拉 transcript（从任务会话推导，长输出已落盘）。minWaitMs 用于避开抽屉滑入动画帧，防止回包恰好撞在动画中段。 */
+export function turnKey(assistantId: string, itemId?: string, place?: { topicId?: string; groupId?: string }): string {
+  if (place?.groupId) return `group:${place.groupId}:${assistantId}:${itemId ?? "current"}`;
+  return `${assistantId}:${place?.topicId ?? ""}:${itemId ?? "current"}`;
+}
+
+export async function loadTurnTranscript(assistantId: string, itemId?: string, place?: { topicId?: string; groupId?: string }, minWaitMs = 0) {
+  const key = turnKey(assistantId, itemId, place);
+  const started = minWaitMs > 0 ? performance.now() : 0;
+  set((s) => ({
+    turnLoading: { ...s.turnLoading, [key]: true },
+    turnErrors: { ...s.turnErrors, [key]: null },
+  }));
+  try {
+    const turn = await api.turnTranscript(assistantId, itemId ?? "current", place);
+    if (minWaitMs > 0) {
+      const remain = minWaitMs - (performance.now() - started);
+      if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
+    }
+    set((s) => ({
+      turns: { ...s.turns, [key]: turn },
+      turnLoading: { ...s.turnLoading, [key]: false },
+      turnErrors: { ...s.turnErrors, [key]: null },
+    }));
+  } catch (e) {
+    set((s) => ({
+      turnLoading: { ...s.turnLoading, [key]: false },
+      turnErrors: { ...s.turnErrors, [key]: errText(e) },
+    }));
+  }
+}
+
+export function openTurn(assistantId: string, itemId?: string, place?: { topicId?: string; groupId?: string }) {
+  set((s) => ({
+    panelStack: pushPage(s.panelStack, {
+      kind: "turn",
+      assistantId,
+      ...(place?.groupId ? { groupId: place.groupId } : {}),
+      ...(place?.topicId ? { topicId: place.topicId } : {}),
+      ...(itemId ? { itemId } : {}),
+    }),
+  }));
+  const animate = typeof window !== "undefined" && typeof window.matchMedia === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  void loadTurnTranscript(assistantId, itemId, place, animate ? 250 : 0);
+}
+
 export async function loadTranscript(jobId: string, minWaitMs = 0) {
   const started = minWaitMs > 0 ? performance.now() : 0;
   try {
@@ -4578,6 +4677,7 @@ export function askPrimaryToAdjustSettings(options?: { section?: SettingsSection
     settingsOrigin: null,
     panelStack: [],
     viewer: null,
+    textReader: null,
   });
   void openAssistantMain(primary.id);
   setText(prompt);
@@ -4773,6 +4873,12 @@ function isViewingFeed(s = state): boolean {
   return s.page === "feed" || (isNarrow() && s.mtab === "feed");
 }
 
+function isViewingHome(s = state): boolean {
+  if (s.page !== "main") return false;
+  if (isNarrow()) return s.mobile === "list" && s.mtab === "home";
+  return !s.sel && !s.gsel;
+}
+
 async function loadConversationStars(conversation: ConversationRef) {
   try {
     const { stars } = await api.stars(conversation);
@@ -4884,19 +4990,40 @@ export type AppsProbe = { ok: boolean; at: string; error?: string };
 /** 一个应用的访问密钥和带密钥的链接（GET /api/apps/:id/key）：只存在 store 里给应用页用，不进别的地方。 */
 export type AppKeyInfo = { id: string; key: string; url?: string };
 
-/** 首页的动态。拉不到不藏起来：把原因放在首页那一块，不用空列表冒充没有内容。 */
+let feedSeq = 0;
+let feedInFlight: Promise<void> | null = null;
+
+/** 首页的动态。拉不到不藏起来：把原因放在动态页那一块，不用空列表冒充没有内容。带序号防乱序覆盖。 */
 export async function loadFeed() {
+  const seq = ++feedSeq;
   set((s) => ({ feedLoading: !s.feedLoaded, feedError: null }));
-  try {
-    const { posts } = await api.feed();
-    set({
-      feed: posts,
-      feedLoaded: true,
-      feedLoading: false,
-      feedError: null,
-      feedUnreadCount: posts.filter((post) => post.unread).length,
-    });
-  } catch (error) { set({ feedLoading: false, feedError: errText(error) }); }
+  const work = (async () => {
+    try {
+      const { posts } = await api.feed();
+      if (seq !== feedSeq) return;
+      set({
+        feed: posts,
+        feedLoaded: true,
+        feedLoading: false,
+        feedError: null,
+        feedUnreadCount: posts.filter((post) => post.unread).length,
+      });
+    } catch (error) {
+      if (seq !== feedSeq) return;
+      set({ feedLoading: false, feedError: errText(error) });
+    }
+  })();
+  feedInFlight = work;
+  void work.finally(() => { if (feedInFlight === work) feedInFlight = null; });
+  return work;
+}
+
+/** 闲时首页按需轻量拉一次动态：复用 state.feed，冷启动没开过动态页也能看到；不轮询、不重复拉、出错后不死循环。 */
+export function ensureHomeFeed(): void {
+  if (state.phase !== "ready") return;
+  if (state.feedLoaded || state.feedLoading || state.feedError || feedInFlight) return;
+  if (!feedSettings(state.settings?.settings?.general ?? {}).enabled) return;
+  void loadFeed();
 }
 
 /** 动态页和右栏共用的只读关注清单。 */
@@ -5057,12 +5184,15 @@ const CLEAR_APP_STATE = {
   appFromTab: false,
   appLog: null,
   appStats: null,
+  appConfig: null,
+  appConfigError: null,
   appKey: null,
 } as const;
 
 const CLEAR_FEED_STATE = {
   feedWatchOpen: false,
   feedFromTab: false,
+  feedFocusId: null,
 } as const;
 
 let appsLoaded = false;
@@ -5211,10 +5341,11 @@ export function openApp(id: string, fromChat = false) {
   const appReturn = fromMainChat ? state.panelStack : null;
   const appReturnSheet = fromMainChat ? state.sheet : false;
   const appFromTab = !fromChat && state.page === "main" && state.mobile === "list" && isNarrow() && state.mtab === "apps";
-  set({ page: "apps", openAppId: id, appReturn, appReturnSheet, appFromTab, ...CLEAR_FEED_STATE, settingsReturn: null, appLog: null, appStats: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", openAppId: id, appReturn, appReturnSheet, appFromTab, ...CLEAR_FEED_STATE, settingsReturn: null, appLog: null, appStats: null, appConfig: null, appConfigError: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
   if (!state.apps.length) void loadApps();
   void loadAppLog(id);
   void loadAppStats(id);
+  void loadAppConfig(id);
 }
 
 /** 从打开的应用返回：从对话里进来的回到对话（右栏照原样），从手机底部应用标签进来的回标签页，否则回到列表。 */
@@ -5228,7 +5359,7 @@ export function closeApp() {
     set({ page: "main", ...CLEAR_APP_STATE, settingsReturn: null });
     return;
   }
-  set({ openAppId: null, appLog: null, appStats: null, appKey: null });
+  set({ openAppId: null, appLog: null, appStats: null, appConfig: null, appConfigError: null, appKey: null });
 }
 
 export function setAppsFilter(assistantId: string | null) {
@@ -5251,11 +5382,42 @@ export async function loadAppStats(id: string) {
   } catch (error) { set({ notice: t("没能取到访问数据：{error}", { error: errText(error) }) }); }
 }
 
+/** 打开的应用的配置与自定义环境变量（不含敏感明文）。 */
+export async function loadAppConfig(id: string) {
+  try {
+    const config = await api.appConfig(id);
+    if (state.openAppId === id) set({ appConfig: config, appConfigError: null });
+  } catch (error) {
+    if (state.openAppId === id) set({ appConfigError: errText(error) });
+  }
+}
+
+/** 保存应用声明配置与自定义环境变量；运行中默认重启并同步刷新应用状态与日志。 */
+export async function saveAppConfig(id: string, body: AppConfigUpdateRequest): Promise<AppConfigUpdateResponse> {
+  const res = await api.saveAppConfig(id, body);
+  putApp(res.app);
+  if (state.openAppId === id) set({ appConfig: res.config, appConfigError: null });
+  void loadAppLog(id);
+  void loadAppStats(id);
+  return res;
+}
+
 function putApp(app: AppSummary) { set((s) => ({ apps: s.apps.map((entry) => (entry.id === app.id ? app : entry)) })); }
 
-export async function controlApp(id: string, action: "start" | "stop" | "restart") {
-  try { putApp((await api.controlApp(id, action)).app); void loadAppLog(id); void loadAppStats(id); }
-  catch (error) { set({ notice: t("操作失败：{error}", { error: errText(error) }) }); }
+export async function controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ ok: true } | { ok: false; error: string; missing?: string[] }> {
+  try {
+    putApp((await api.controlApp(id, action)).app);
+    void loadAppLog(id);
+    void loadAppStats(id);
+    return { ok: true };
+  } catch (error) {
+    const msg = errText(error);
+    const missing = error instanceof ApiError && Array.isArray(error.body?.missing)
+      ? error.body.missing.filter((k): k is string => typeof k === "string")
+      : undefined;
+    set({ notice: t("操作失败：{error}", { error: msg }) });
+    return { ok: false, error: msg, ...(missing?.length ? { missing } : {}) };
+  }
 }
 
 export async function setAppAccess(id: string, access: AppAccess) {
@@ -5299,7 +5461,7 @@ export async function deleteApp(id: string) {
   } catch (error) { set({ notice: t("没能删除应用：{error}", { error: errText(error) }) }); }
 }
 
-export async function installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }) {
+export async function installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean; expectedVersion?: string; expectedSnapshot?: string }) {
   const res = await api.installMarketApp(body);
   set((s) => ({
     apps: [...s.apps.filter((entry) => entry.id !== res.app.id), res.app],
@@ -5307,12 +5469,13 @@ export async function installMarketApp(body: { appId: string; source?: string; a
   return res;
 }
 
-export async function updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }) {
+export async function updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown>; expectedVersion?: string; expectedSnapshot?: string }) {
   const res = await api.updateMarketApp(id, body);
   putApp(res.app);
   set((s) => ({ appUpdates: s.appUpdates.filter((u) => u.id !== id) }));
   void loadAppLog(id);
   void loadAppStats(id);
+  void loadAppConfig(id);
   return res.app;
 }
 
@@ -5321,6 +5484,7 @@ export async function rollbackMarketApp(id: string) {
   putApp(res.app);
   void loadAppLog(id);
   void loadAppStats(id);
+  void loadAppConfig(id);
   return res.app;
 }
 
@@ -5332,6 +5496,8 @@ export async function publishApp(id: string, body: { sourceId: string; note?: st
     openAppId: null,
     appLog: null,
     appStats: null,
+    appConfig: null,
+    appConfigError: null,
     appKey: null,
   }));
   if (job.groupId && state.groups.some((group) => group.id === job.groupId)) {
@@ -5496,6 +5662,7 @@ export function setSection(section: SettingsSection | null) {
       if (back.openAppId) {
         void loadAppLog(back.openAppId);
         void loadAppStats(back.openAppId);
+        void loadAppConfig(back.openAppId);
       }
     }
     return;
@@ -5601,13 +5768,18 @@ export function leaveTopicList() {
   set({ mobile: "list", gsel: null, sel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, focusComposerNonce: 0 });
 }
 
-/** 电脑竖栏「动态」：整页（像应用页那样不带对话列表）。手机上动态是底部标签里的一页，不进 page。 */
-export function openFeed() {
+/** 电脑竖栏「动态」：整页（像应用页那样不带对话列表）。手机上动态是底部标签里的一页，不进 page。传 focusId 时滚到对应那一条。 */
+export function openFeed(focusId?: string) {
   goHome();
-  if (isNarrow()) set({ mtab: "feed" });
-  else set({ page: "feed", ...CLEAR_FEED_STATE });
+  const nextFocus = focusId ?? null;
+  if (isNarrow()) set({ mtab: "feed", feedFocusId: nextFocus });
+  else set({ page: "feed", ...CLEAR_FEED_STATE, feedFocusId: nextFocus });
   void loadFeed();
   void loadFeedWatch();
+}
+
+export function clearFeedFocus() {
+  if (state.feedFocusId !== null) set({ feedFocusId: null });
 }
 
 /** 打开动态页下面的关注清单层；手机上从底部动态标签或设置进来时都标上 feedFromTab，返回回到手机动态标签页。 */
@@ -5746,6 +5918,20 @@ export function closeImageViewer() {
   set({ viewer: null });
 }
 
+export interface TextReaderState {
+  kind: "user" | "assistant";
+  text: string;
+  mentions?: string[];
+}
+
+export function openTextReader(reader: TextReaderState) {
+  set({ textReader: reader });
+}
+
+export function closeTextReader() {
+  set({ textReader: null });
+}
+
 export function openLivePreview(callId: string) {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "file", path: "", full: false, liveId: callId }) }));
 }
@@ -5754,6 +5940,6 @@ export function openLivePreview(callId: string) {
 export function togglePreviewFull() {
   set((s) => {
     const top = s.panelStack.at(-1);
-    return top?.kind === "file" || top?.kind === "job" ? { panelStack: replacePage(s.panelStack, { ...top, full: !top.full }) } : {};
+    return top?.kind === "file" || top?.kind === "job" || top?.kind === "turn" ? { panelStack: replacePage(s.panelStack, { ...top, full: !top.full }) } : {};
   });
 }

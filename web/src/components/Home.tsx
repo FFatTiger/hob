@@ -5,23 +5,26 @@
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
-import { hasConfiguredChatModel, homeFeed, homeSuggestions, type HomeLayout, type HomeModuleId, type HomeSuggestion } from "../home.ts";
+import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeFeedPreview, homeResume, homeStarters, homeSuggestions, idleSlotPosition, isHomeFeedEnabled, RESUME_LIMIT, RESUME_WITH_FEED_LIMIT, type HomeLayout, type HomeModuleId, type HomeStarter, type HomeSuggestion } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { loadHomeLayout, openRoutine, saveHomeLayout, select, send, shallow, useAppSelect, type State } from "../store.ts";
+import { ensureHomeFeed, loadHomeLayout, openRoutine, saveHomeLayout, select, send, setNotice, shallow, useAppSelect, type State } from "../store.ts";
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
 import { HomeModelCard, HomeTiles, type HomeTile } from "./HomeBits.tsx";
+import { HomeScene } from "./HomeScene.tsx";
 import { Select } from "./Select.tsx";
 
 const pickHomePage = (s: State) => ({
   assistants: s.assistants,
+  assistantTopics: s.assistantTopics,
   groups: s.groups,
   jobs: s.jobs,
   approvals: s.approvals,
   routines: s.routines,
   apps: s.apps,
+  feed: s.feed,
   query: s.query,
   homeSuggestions: s.homeSuggestions,
   settings: s.settings,
@@ -72,7 +75,8 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
   const { now, data } = useMemo(() => {
     const ts = Date.now();
     return { now: ts, data: homeFeed(s, ts) };
-  }, [s.assistants, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
+  }, [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
+  const hour = new Date(now).getHours();
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   // 一句话发出去：换成那个助手、进它的主对话（和输入框回车同一条路）
   const ask = (assistantId: string, body: string) => {
@@ -87,19 +91,27 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     setDraft("");
     input.current?.focus();
   };
-  // 数字方块点了滚到下面那个模块（0 件的格子不能点；不喜欢动画的人直接跳过去）
+  // 首次上手建议：只预填输入框，不自动发送，输入框已有草稿时绝不覆盖
+  const pickStarter = (starter: HomeStarter) => {
+    if (text.trim()) {
+      setNotice(t("输入框已有内容，未覆盖草稿"));
+      input.current?.focus();
+      return;
+    }
+    setDraft(starter.prompt);
+    input.current?.focus();
+  };
+  // 摘要里每项点了滚到对应模块或打开下一个定时
   const reveal = (id: HomeModuleId) => page.current?.querySelector(`[data-module="${id}"]`)?.scrollIntoView({
     block: "start",
     behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
   });
   const next = data.routines[0];
   const tiles: HomeTile[] = [
-    { n: data.asks.length, label: t("等你处理"), hot: data.asks.length > 0, ...(data.asks.length ? { onClick: () => reveal("asks") } : {}) },
-    { n: data.live.length, label: t("进行中"), ...(data.live.length ? { onClick: () => reveal("live") } : {}) },
-    { n: data.done.length, label: t("今天做完"), ...(data.done.length ? { onClick: () => reveal("today") } : {}) },
-    next
-      ? { n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }
-      : { n: "—", label: t("下一个定时") },
+    ...(data.asks.length ? [{ n: data.asks.length, label: t("等你处理"), hot: true, onClick: () => reveal("asks") }] : []),
+    ...(data.live.length ? [{ n: data.live.length, label: t("进行中"), onClick: () => reveal("live") }] : []),
+    ...(data.done.length ? [{ n: data.done.length, label: t("今天做完"), onClick: () => reveal("today") }] : []),
+    ...(next ? [{ n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }] : []),
   ];
   // 输入框平时一行高，空文本直接清内联高度跳过 scrollHeight，避免挂载时同步强制回流；打字后再按内容长高到 6 行
   useLayoutEffect(() => {
@@ -128,21 +140,63 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     today: data.done.length > 0 || data.routines.length > 0,
     apps: data.apps.length > 0,
   };
+  const todayVisible = (layout.main.includes("today") || layout.side.includes("today")) && hasModule.today;
+  const excludeTodayDone = useMemo(
+    () => (todayVisible ? new Set(data.done.slice(0, 5).map((job) => job.id)) : undefined),
+    [todayVisible, data.done],
+  );
+  const isIdle = ready && !editing && !hasModule.asks && !hasModule.live;
+  const idleSlot = isIdle ? idleSlotPosition(layout) : null;
+  const feedEnabled = isHomeFeedEnabled(s.settings?.settings?.general);
+  const needHomeFeed = Boolean(!covered && isIdle && idleSlot && feedEnabled);
+  useEffect(() => {
+    if (needHomeFeed) ensureHomeFeed();
+  }, [needHomeFeed]);
+  const feedPreview = useMemo(
+    () => (isIdle && idleSlot ? homeFeedPreview({ feed: s.feed, assistants: s.assistants, feedEnabled }) : []),
+    [isIdle, idleSlot, s.feed, s.assistants, feedEnabled],
+  );
+  const resumeLimit = feedPreview.length > 0 ? RESUME_WITH_FEED_LIMIT : RESUME_LIMIT;
+  const resume = useMemo(
+    () => (isIdle && idleSlot ? homeResume(s, excludeTodayDone, resumeLimit) : []),
+    [isIdle, idleSlot, s.assistants, s.assistantTopics, s.groups, s.jobs, excludeTodayDone, resumeLimit],
+  );
+  const hasHistory = useMemo(
+    () => hasHomeHistory(s),
+    [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
+  );
+  const starters = useMemo(
+    () => (isIdle && idleSlot && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters() : []),
+    [isIdle, idleSlot, resume.length, feedPreview.length, hasHistory],
+  );
+  const showStarters = starters.length > 0;
+  const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)
+    ? t("暂无待处理")
+    : undefined;
+  const hasIdleContent = Boolean(idleSlot && (resume.length > 0 || feedPreview.length > 0 || showStarters));
   const shownCols = editing
     ? 2
-    : (["main", "side"] as const).filter((col) => layout[col].some((id) => hasModule[id])).length;
+    : (["main", "side"] as const).filter(
+        (col) => layout[col].some((id) => hasModule[id]) || (hasIdleContent && idleSlot?.column === col),
+      ).length;
+  const hasVisibleModule = (["main", "side"] as const).some((col) => layout[col].some((id) => hasModule[id]));
+  const isWelcome = showStarters && !hasVisibleModule;
 
   return (
     <main className={`home${editing ? " editing" : ""}`} inert={covered} aria-hidden={covered || undefined}>
-      <div className={`home-in${shownCols === 0 ? " home-empty" : shownCols === 1 ? " home-single" : ""}`} ref={page}>
+      <div className={`home-in${shownCols === 0 ? " home-empty" : shownCols === 1 ? " home-single" : ""}${isWelcome ? " home-welcome" : ""}`} ref={page}>
         <div className="home-head">
           <div className="home-hi">
-            <h1>{greeting()}</h1>
+            <h1>{greeting(hour)}</h1>
             <p className="home-date">{date}</p>
+            {ready ? <HomeTiles tiles={tiles} calm={summaryCalm} /> : null}
           </div>
-          <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
-            {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
-          </button>
+          <div className="home-art">
+            <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
+              {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
+            </button>
+            <HomeScene assistant={primary} hour={hour} busy={data.live.length > 0} />
+          </div>
         </div>
         {ready ? (
           <>
@@ -176,11 +230,24 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
                 </button>
               </div>
             </div>
-            <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />
-            <HomeTiles tiles={tiles} />
+            {showStarters ? null : <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />}
           </>
         ) : <HomeModelCard />}
-        {boardReady ? <HomeBoard editing={editing} feed={data} now={now} layout={layout} onChangeLayout={changeLayout} animateIn /> : null}
+        {boardReady ? (
+          <HomeBoard
+            editing={editing}
+            feed={data}
+            assistants={s.assistants}
+            resume={resume}
+            feedPreview={feedPreview}
+            starters={starters}
+            onPickStarter={pickStarter}
+            now={now}
+            layout={layout}
+            onChangeLayout={changeLayout}
+            animateIn
+          />
+        ) : null}
       </div>
     </main>
   );

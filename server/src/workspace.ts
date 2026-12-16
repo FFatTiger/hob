@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Place } from "../../shared/types.ts";
 import { assistantWorkDir } from "./config.ts";
+import { nodeOf, resolveCwd } from "./ownership.ts";
 import type { Store } from "./store.ts";
 
 /** 自动加载项目 AGENTS.md / CLAUDE.md 的字符上限。 */
@@ -140,30 +141,16 @@ export function resolveWorkspaceCwd(
   assistantId: string,
   place?: Place,
 ): ResolvedWorkspace {
-  if (place?.groupId) {
-    const group = store.group(place.groupId);
-    if (group?.parentId) {
-      const parent = store.group(group.parentId);
-      if (parent?.cwd) {
-        return { bound: parent.cwd, source: "group", sessionCwd: parent.cwd };
-      }
-      if (group.cwd) {
-        return { bound: group.cwd, source: "topic", sessionCwd: group.cwd };
-      }
-    } else if (group?.cwd) {
-      return { bound: group.cwd, source: "group", sessionCwd: group.cwd };
-    }
-    return { source: "default", sessionCwd: assistantWorkDir(home, assistantId) };
-  }
-  const assistant = store.assistant(assistantId);
-  if (assistant && !assistant.primary && assistant.cwd) {
-    return { bound: assistant.cwd, source: "assistant", sessionCwd: assistant.cwd };
-  }
-  if (place?.topicId) {
-    const topic = store.assistantTopic(assistantId, place.topicId);
-    if (topic?.cwd) {
-      return { bound: topic.cwd, source: "topic", sessionCwd: topic.cwd };
-    }
+  const node = nodeOf(assistantId, place, store);
+  const resolved = resolveCwd(node, store);
+  if (resolved.value && resolved.source !== "default" && resolved.source !== "global") {
+    const source: WorkspaceSource =
+      resolved.source.kind === "group"
+        ? "group"
+        : resolved.source.kind === "assistant"
+          ? "assistant"
+          : "topic";
+    return { bound: resolved.value, source, sessionCwd: resolved.value };
   }
   return { source: "default", sessionCwd: assistantWorkDir(home, assistantId) };
 }

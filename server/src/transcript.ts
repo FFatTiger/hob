@@ -5,7 +5,8 @@ import { t } from "../../shared/i18n.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { commandSummary } from "../../shared/command.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
-import type { JobStep } from "../../shared/types.ts";
+import { stripNoReply } from "../../shared/no-reply.ts";
+import type { JobStep, TurnTranscript } from "../../shared/types.ts";
 import { showPath } from "./text.ts";
 import { desktopActionLabel, desktopScreenshotLabel, desktopWindowLabel } from "./desktop-windows.ts";
 
@@ -116,7 +117,7 @@ export function toolArgs(name: string, raw: Record<string, unknown>, cwd = "", r
   }
 }
 
-function shellWords(command: string): string[] {
+export function shellWords(command: string): string[] {
   const words: string[] = [];
   let word = "";
   let quote = "";
@@ -171,7 +172,7 @@ export function browserCommandLabel(command: string): string | undefined {
 }
 
 /** MCP 工具（mcp__<服务>__<工具）显示成「服务名 · 工具名」，不露原始名。 */
-function mcpToolDisplay(name: string, mcpServers: Record<string, string> | undefined): string | undefined {
+export function mcpToolDisplay(name: string, mcpServers: Record<string, string> | undefined): string | undefined {
   if (!name.startsWith("mcp__")) {
     if (mcpServers?.[name]) return mcpServers[name];
     const prefix = Object.keys(mcpServers ?? {}).filter(key => key.startsWith("plugin:") && name.startsWith(key.slice(7))).sort((a, b) => b.length - a.length)[0];
@@ -397,22 +398,45 @@ export interface DeriveOptions {
   memory?: MemoryRegistry;
 }
 
-/** 从任务会话文件推导整个过程：说明文字、思考摘要、工具调用（含结果）。 */
-export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[] {
+export interface TurnDeriveOptions extends DeriveOptions {
+  assistantId: string;
+  groupId?: string;
+  topicId?: string;
+  /** 这一轮助手消息的 item id（如 "a-12"），或 "current" 表示正在跑/最近一轮 */
+  itemId: string;
+  /** 群聊场景下对外返回的条目 id（如 "g-12"）；缺省时返回会话内的 "a-N" */
+  displayItemId?: string;
+  /** 旧群消息没有 sessionItemId 时的兜底定位条件（正文与时间） */
+  match?: { text?: string; at?: string };
+  running?: boolean;
+  runningStartedAt?: string;
+  runningLastStepAt?: string;
+  runningThinking?: string;
+}
+
+/** 读取会话 JSONL 文件里的条目，跳过损坏的半行。 */
+export function readTranscriptEntries(file: string): any[] {
   if (!existsSync(file)) return [];
+  const entries: any[] = [];
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      entries.push(JSON.parse(line));
+    } catch {
+      continue; // 半行（进程被杀）跳过
+    }
+  }
+  return entries;
+}
+
+/** 从一组会话条目推导过程步骤：说明文字、思考摘要、工具调用（含结果）。 */
+export function deriveStepsFromEntries(entries: readonly any[], options: DeriveOptions = {}): JobStep[] {
   const limit = options.limit ?? STEP_OUTPUT_LIMIT;
   const steps: JobStep[] = [];
   const toolIndex = new Map<string, number>();
   let seenUser = false;
 
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    let entry: any;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue; // 半行（进程被杀）跳过
-    }
+  for (const entry of entries) {
     if (entry?.type !== "message" || !entry.message) continue;
     // 抄过来的那段（沉淀会话开头是任务会话）不算，只记下任务说明已经出现过
     if (options.since && String(entry.timestamp ?? "") < options.since) {
@@ -483,4 +507,153 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
     }
   }
   return steps;
+}
+
+/** 从任务会话文件推导整个过程：说明文字、思考摘要、工具调用（含结果）。 */
+export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[] {
+  return deriveStepsFromEntries(readTranscriptEntries(file), options);
+}
+
+/**
+ * 从主会话（或话题、群成员会话）的条目里按「一轮」切出步骤，复用 deriveStepsFromEntries。
+ * 一轮 = 从触发消息（用户消息或 hob.event）开始，到下一条触发消息之前结束。
+ */
+export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriveOptions): TurnTranscript | null {
+  type TurnSlice = { triggerAt?: string; entries: any[]; assistantIds: string[]; assistantTexts: string[]; lastEntryAt?: string };
+  const turns: TurnSlice[] = [];
+  let current: TurnSlice | null = null;
+  let assistantIndex = 0;
+
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const isUserTrigger = entry.type === "message" && entry.message?.role === "user";
+    const isEventTrigger = entry.type === "custom_message" && entry.customType === "hob.event";
+    if (isUserTrigger || isEventTrigger) {
+      const at = stamp(entry.message?.timestamp, entry.timestamp);
+      current = { triggerAt: at, entries: [entry], assistantIds: [], assistantTexts: [], lastEntryAt: at };
+      turns.push(current);
+      continue;
+    }
+    if (entry.type === "message" && entry.message?.role === "assistant") {
+      assistantIndex += 1;
+      const at = stamp(entry.message.timestamp, entry.timestamp);
+      if (!current) {
+        current = { triggerAt: at, entries: [], assistantIds: [], assistantTexts: [], lastEntryAt: at };
+        turns.push(current);
+      }
+      current.entries.push(entry);
+      current.assistantIds.push(`a-${assistantIndex}`);
+      const visible = stripNoReply(redactWebhookSecrets(textOfContent(entry.message.content).trim())).trim();
+      if (visible) current.assistantTexts.push(visible);
+      current.lastEntryAt = at;
+      continue;
+    }
+    if (entry.type === "message" && entry.message?.role === "toolResult") {
+      if (current) {
+        current.entries.push(entry);
+        current.lastEntryAt = stamp(entry.message.timestamp, entry.timestamp);
+      }
+    }
+  }
+
+  let target: TurnSlice | undefined;
+  const isCurrentQuery = options.itemId === "current";
+  if (isCurrentQuery) {
+    const last = turns.at(-1);
+    const runningStartMs = options.runningStartedAt ? Date.parse(options.runningStartedAt) : NaN;
+    const lastEntryMs = last?.lastEntryAt ? Date.parse(last.lastEntryAt) : NaN;
+    const waitingForNewTurn =
+      Boolean(options.running) &&
+      (!last || (last.assistantIds.length > 0 && Number.isFinite(runningStartMs) && Number.isFinite(lastEntryMs) && runningStartMs - lastEntryMs > 2000));
+    if (waitingForNewTurn) {
+      const startedAt = options.runningStartedAt ?? new Date().toISOString();
+      target = { triggerAt: startedAt, entries: [], assistantIds: [], assistantTexts: [], lastEntryAt: startedAt };
+    } else {
+      target = last;
+    }
+  } else {
+    target = turns.find((turn) => turn.assistantIds.includes(options.itemId));
+    if (!target && options.match) {
+      const needle = options.match.text?.trim();
+      const targetMs = options.match.at ? Date.parse(options.match.at) : NaN;
+      const closest = (list: TurnSlice[], maxDiffMs = Number.POSITIVE_INFINITY): TurnSlice | undefined => {
+        if (!list.length) return undefined;
+        if (!Number.isFinite(targetMs)) return list.at(-1);
+        let best: TurnSlice | undefined;
+        let bestDiff = Number.POSITIVE_INFINITY;
+        for (const turn of list) {
+          const ms = turn.lastEntryAt ? Date.parse(turn.lastEntryAt) : NaN;
+          if (!Number.isFinite(ms)) continue;
+          const diff = Math.abs(ms - targetMs);
+          if (diff <= maxDiffMs && diff < bestDiff) {
+            best = turn;
+            bestDiff = diff;
+          }
+        }
+        return best;
+      };
+      if (needle) {
+        const byText = turns.filter((turn) => turn.assistantTexts.includes(needle));
+        target = closest(byText);
+      }
+      if (!target && Number.isFinite(targetMs)) {
+        target = closest(turns.filter((turn) => turn.assistantIds.length > 0), 60_000);
+      }
+    }
+  }
+
+  if (!target) return null;
+
+  const isRunning = Boolean(options.running) && target === turns.at(-1) ? true : isCurrentQuery && Boolean(options.running);
+  const steps = deriveStepsFromEntries(target.entries, options);
+
+  if (!isRunning) {
+    for (let i = 0; i < steps.length; i += 1) {
+      if (steps[i]!.running) {
+        const { running: _drop, ...rest } = steps[i]!;
+        steps[i] = rest;
+      }
+    }
+  } else if (options.runningThinking?.trim()) {
+    const safeThinking = redactWebhookSecrets(options.runningThinking.trim());
+    const lastStep = steps.at(-1);
+    if (!(lastStep?.kind === "thinking" && lastStep.text === safeThinking)) {
+      steps.push({
+        id: "live-thinking",
+        kind: "thinking",
+        at: options.runningLastStepAt ?? new Date().toISOString(),
+        text: safeThinking,
+      });
+    }
+  }
+
+  const toolCount = steps.filter((step) => step.kind === "tool").length;
+  const startedAt = target.triggerAt ?? steps[0]?.at ?? options.runningStartedAt ?? new Date().toISOString();
+  const endedAt = isRunning ? undefined : (target.lastEntryAt ?? steps.at(-1)?.at ?? startedAt);
+  const durationMs = !isRunning && endedAt ? Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)) : undefined;
+  const stepLastAt = steps.at(-1)?.at;
+  const lastStepAt = isRunning
+    ? [stepLastAt, options.runningLastStepAt, startedAt]
+      .filter((v): v is string => Boolean(v))
+      .sort()
+      .at(-1)
+    : (stepLastAt ?? endedAt ?? startedAt);
+  const resolvedItemId = isRunning
+    ? undefined
+    : (options.displayItemId ?? target.assistantIds.at(-1) ?? (isCurrentQuery ? undefined : options.itemId));
+
+  return {
+    assistantId: options.assistantId,
+    ...(options.groupId ? { groupId: options.groupId } : {}),
+    ...(options.topicId ? { topicId: options.topicId } : {}),
+    ...(resolvedItemId ? { itemId: resolvedItemId } : {}),
+    running: isRunning,
+    startedAt,
+    ...(endedAt ? { endedAt } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    toolCount,
+    ...(lastStepAt ? { lastStepAt } : {}),
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    steps,
+  };
 }

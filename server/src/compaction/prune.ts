@@ -613,8 +613,9 @@ export function planContextPrune(
       }
     }
 
-    // Wave 4：最后才动最新一条/未读轮（未读轮走头尾摘录，A13）。
+    // Wave 4：最后才动最新一条或超限未读轮（受豁免的未读轮仍保留；超限未读轮走头尾摘录，A09/A13）。
     for (let i = protectedTailStart; i < boundaryEnd && tailTokens > resolved.tailSoftCeiling; i++) {
+      if (inSparedPending(i)) continue;
       demoteOne(working[i]!);
     }
   }
@@ -757,12 +758,8 @@ export class ContextPruneController {
     this.coldReclaimCredit = 0;
   }
 
-  observeAssistantMessage(message: AssistantMessage): void {
-    const ts =
-      typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
-        ? message.timestamp
-        : this.now();
-    this.lastAssistantAtMs = ts;
+  observeAssistantMessage(_message?: AssistantMessage): void {
+    this.lastAssistantAtMs = this.now();
   }
 
   onCompactionCommitted(): void {

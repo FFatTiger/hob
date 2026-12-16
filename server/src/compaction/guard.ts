@@ -28,6 +28,7 @@ import {
   type CompactionPreparation,
   type HobCompactionPreparation,
 } from "./tail.ts";
+import { ContextPruneController, planContextPrune } from "./prune.ts";
 
 /** 连续无效压缩达到此次数后，断路器跳闸暂停自动压缩（A38）。 */
 export const MAX_INEFFECTIVE_COMPACTIONS = 2;
@@ -685,23 +686,27 @@ export async function runCompactWithTimeout(
 
 export interface CompactionExtensionDeps {
   guard: CompactionGuard;
+  pruneController?: ContextPruneController;
   getStreamFn: () => StreamFn | undefined;
   getRetrySettings?: () => RetryPolicy | undefined;
   sessionManager?: SessionManager;
+  refreshContext?: () => void;
   compactFn?: typeof compact;
 }
 
 /**
- * Hob 统一的压缩扩展钩子：
- * 取代旧的 compactionThresholdGuardExtension，集中处理门禁/断路器、尾部切点与未读工具轮、
- * 带空闲与总上限的超时摘要、反缩水拒绝以及下一次真实输入 token 核验。
+ * Hob 统一的压缩与瘦身扩展钩子：
+ * 取代旧的 compactionThresholdGuardExtension，集中处理无 LLM 瘦身（turn_end / before_agent_start / session_compact）、
+ * 门禁/断路器、尾部切点与未读工具轮、带空闲与总上限的超时摘要、反缩水拒绝以及下一次真实输入 token 核验。
  */
 export function createCompactionExtension(deps: CompactionExtensionDeps): ExtensionFactory {
-  const { guard, getStreamFn, getRetrySettings, sessionManager, compactFn } = deps;
+  const { guard, pruneController, getStreamFn, getRetrySettings, sessionManager, refreshContext, compactFn } = deps;
 
   return (pi) => {
     pi.on("model_select", async (event) => {
-      guard.onModelChange(modelKeyOf(event.model));
+      const key = modelKeyOf(event.model);
+      guard.onModelChange(key);
+      pruneController?.onModelChange(key);
     });
 
     pi.on("agent_settled", async () => {
@@ -711,6 +716,74 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     pi.on("message_end", async (event, ctx) => {
       if (event.message.role !== "assistant") return;
       guard.observeAssistantMessage(event.message, ctx.model, sessionManager);
+      pruneController?.observeAssistantMessage(event.message);
+    });
+
+    // A08 冷缓存路径：会话闲置超过提示缓存 TTL 后再发消息时，在请求发给模型之前先持久化瘦身。
+    pi.on("before_agent_start", async (_event, ctx) => {
+      if (!pruneController || !sessionManager || !ctx.model) return;
+      const projection = sessionManager.buildSessionProjection();
+      const decision = pruneController.evaluate({
+        projectedEntries: projection.entries,
+        branchEntries: sessionManager.getBranch(),
+        model: ctx.model,
+        coldOnly: true,
+      });
+      if (!decision.shouldCommit || decision.plan.edits.length === 0) return;
+      let applied = 0;
+      for (const edit of decision.plan.edits) {
+        try {
+          sessionManager.appendContextEdit(edit.targetId, edit.replacement);
+          applied += 1;
+        } catch {
+          // 目标条目不在当前分支时跳过
+        }
+      }
+      if (applied > 0) {
+        refreshContext?.();
+        pruneController.recordCommitted(decision);
+      }
+    });
+
+    // A08–A13 主动瘦身：每轮完成后、进入下轮多工具循环或 _checkCompaction 前落盘 context_edit，
+    // 瘦身后若已降到阈值以下，pi 会直接跳过调模型的压缩。
+    pi.on("turn_end", async (event, ctx) => {
+      if (!pruneController || !sessionManager || !ctx.model) return;
+      if (event.outcome !== "completed") return;
+      const decision = pruneController.evaluate({
+        projectedEntries: event.context.contextEntries,
+        branchEntries: sessionManager.getBranch(),
+        model: ctx.model,
+      });
+      if (!decision.shouldCommit || decision.plan.edits.length === 0) return;
+      pruneController.recordCommitted(decision);
+      return {
+        entries: [...event.entries, ...decision.plan.edits],
+      };
+    });
+
+    pi.on("session_compact", async (_event, ctx) => {
+      if (!pruneController) return;
+      pruneController.onCompactionCommitted();
+      if (!sessionManager || !ctx.model || !pruneController.enabled) return;
+      // A14：压缩提交后，对保留尾部中早于最近 N 个工具轮的旧大结果做一次降级，避免尾部臃肿。
+      const projection = sessionManager.buildSessionProjection();
+      const tailPlan = planContextPrune(
+        projection.entries,
+        { contextWindow: ctx.model.contextWindow, maxTokens: ctx.model.maxTokens },
+        { ...pruneController.options, demoteStaleTailRounds: true },
+      );
+      if (tailPlan.edits.length === 0) return;
+      let applied = 0;
+      for (const edit of tailPlan.edits) {
+        try {
+          sessionManager.appendContextEdit(edit.targetId, edit.replacement);
+          applied += 1;
+        } catch {
+          // 忽略不可编辑目标
+        }
+      }
+      if (applied > 0) refreshContext?.();
     });
 
     pi.on("session_before_compact", async (event, ctx) => {

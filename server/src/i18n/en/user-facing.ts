@@ -495,6 +495,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "桌面 · 关闭屏幕": "Desktop · Close screen",
   "桌面 · 屏幕管理": "Desktop · Manage screens",
   "搜索可用工具：{query}": "Search available tools: {query}",
+  "查看工具完整输出": "View full tool output",
   "列出 MCP 资源": "List MCP resources",
   "列出 MCP 资源模板": "List MCP resource templates",
   "读取 MCP 资源：{uri}": "Read MCP resource: {uri}",

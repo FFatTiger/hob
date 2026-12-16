@@ -248,6 +248,7 @@ export function toolTitle(
   switch (name) {
     case "bash": return browserCommandLabel(String(args.command ?? "")) ?? `${t("运行")} ${tick(commandSummary(String(args.command ?? "")))}`;
     case "read": return `${t("读取")} ${path}${readRange(args)}`;
+    case "read_tool_output": return t("查看工具完整输出");
     case "edit": return `${t("修改")} ${path}`;
     case "write": return `${t("写入")} ${path}`;
     case "grep": return `${t("搜索")} ${tick(String(args.pattern ?? ""))}`;

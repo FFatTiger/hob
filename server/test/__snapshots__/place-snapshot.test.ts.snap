@@ -162,6 +162,7 @@ You are powered by the model faux-1 (provider: hob-faux).
       "request_app_secrets",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "groupOwner": {
@@ -341,6 +342,7 @@ You are powered by the model faux-1 (provider: hob-faux).
       "open_topic",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "singleHob": {
@@ -539,6 +541,7 @@ You are powered by the model faux-1 (provider: hob-faux).
       "message_group",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "singleOps": {
@@ -732,6 +735,7 @@ You are powered by the model faux-1 (provider: hob-faux).
       "report_back",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "topicMember": {
@@ -898,6 +902,7 @@ You are powered by the model faux-1 (provider: hob-faux).
       "request_app_secrets",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
   "topicOwner": {
@@ -1077,6 +1082,7 @@ You are powered by the model faux-1 (provider: hob-faux).
       "report_back",
       "update_todos",
       "find_knowledge",
+      "read_tool_output",
     ],
   },
 }

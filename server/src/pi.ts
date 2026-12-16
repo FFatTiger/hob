@@ -1552,7 +1552,7 @@ export class PiHost {
     const compactionGuard = new CompactionGuard(compactionOptions);
     compactionGuard.restoreFromEntries(manager.getEntries(), modelKeyOf(model));
     const pruneController = new ContextPruneController(pruneOptions);
-    pruneController.restoreFromEntries(manager.getEntries(), modelKeyOf(model));
+    pruneController.restoreFromEntries(manager.getBranch(), modelKeyOf(model));
     let activeSession: AgentSession | undefined;
     const compactionExtension = createCompactionExtension({
       guard: compactionGuard,

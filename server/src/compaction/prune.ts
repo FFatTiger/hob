@@ -192,7 +192,6 @@ function collectToolCallMetadata(
   endIndex: number,
 ): Map<string, ToolCallMeta> {
   const map = new Map<string, ToolCallMeta>();
-  let callIndex = 0;
   for (let i = startIndex; i < endIndex; i++) {
     const entry = entries[i]!;
     for (const message of entry.messages) {
@@ -200,13 +199,11 @@ function collectToolCallMetadata(
       for (const block of message.content) {
         if (!block || typeof block !== "object" || block.type !== "toolCall") continue;
         if (typeof block.id !== "string") continue;
-        callIndex += 1;
         const args =
           block.arguments && typeof block.arguments === "object" && !Array.isArray(block.arguments)
             ? (block.arguments as Record<string, unknown>)
             : {};
         map.set(block.id, {
-          callIndex,
           callId: block.id,
           toolName: typeof block.name === "string" ? block.name : "tool",
           args,
@@ -351,7 +348,7 @@ export function planContextPrune(
     });
   }
 
-  // 找未读工具轮（A13）及豁免资格（不超过有效窗口的 20%）。
+  // 找未读工具轮（A13）及文本豁免资格（不超过有效窗口的 20%）；未读轮里的图片始终保留。
   const pendingStart = findPendingToolRoundStart(projectedEntries, boundaryStart, boundaryEnd);
   let pendingTokens = 0;
   if (pendingStart !== undefined) {
@@ -361,7 +358,8 @@ export function planContextPrune(
   }
   const pendingBudgetCap = Math.floor(resolved.effectiveWindow * PENDING_SPARE_MAX_WINDOW_FRACTION);
   const isPendingSpared = pendingStart !== undefined && pendingTokens <= pendingBudgetCap;
-  const inSparedPending = (idx: number): boolean => isPendingSpared && pendingStart !== undefined && idx >= pendingStart;
+  const inPendingRound = (idx: number): boolean => pendingStart !== undefined && idx >= pendingStart;
+  const inSparedPending = (idx: number): boolean => isPendingSpared && inPendingRound(idx);
 
   // 复用 478 的尾部切点，决定保留尾部边界。
   const cutPoint = findTailCutPoint(projectedEntries, boundaryStart, boundaryEnd, {
@@ -372,13 +370,10 @@ export function planContextPrune(
   const protectedTailStart = cutPoint ? cutPoint.firstKeptEntryIndex : boundaryStart;
 
   const callMetaById = collectToolCallMetadata(projectedEntries, boundaryStart, boundaryEnd);
-  let fallbackCallIndex = callMetaById.size;
   const metaForToolResult = (msg: ToolResultMessage): ToolCallMeta => {
     const existing = callMetaById.get(msg.toolCallId);
     if (existing) return existing;
-    fallbackCallIndex += 1;
     const created: ToolCallMeta = {
-      callIndex: fallbackCallIndex,
       callId: msg.toolCallId,
       toolName: msg.toolName,
       args: {},
@@ -408,7 +403,7 @@ export function planContextPrune(
   const stats: PrunePlanStats = { ...emptyStats };
 
   // =========================================================================
-  // Pass 1：去重（A10）—— 全范围无损去重，保留最新一份，旧的指向第 N 次调用
+  // Pass 1：去重（A10）—— 全范围无损去重，保留最新一份（isError 不同的不算重复）
   // =========================================================================
   const hashBuckets = new Map<string, WorkingEntry[]>();
   for (let i = boundaryStart; i < boundaryEnd; i++) {
@@ -417,7 +412,7 @@ export function planContextPrune(
     if (hasImages(item.content)) continue;
     const text = extractTextFromBlocks(item.content);
     if (text.length < PRUNE_DEDUPE_MIN_CHARS || isAlreadyPrunedText(text)) continue;
-    const key = contentHash(text);
+    const key = `${item.message.isError ? "1" : "0"}:${contentHash(text)}`;
     const bucket = hashBuckets.get(key);
     if (bucket) bucket.push(item);
     else hashBuckets.set(key, [item]);
@@ -431,7 +426,6 @@ export function planContextPrune(
       const older = bucket[k]!;
       const olderText = extractTextFromBlocks(older.content as ToolResultMessage["content"]);
       const stub = buildDedupedToolStub(
-        newestMeta.callIndex,
         newestMeta.callId,
         newestMeta.toolName,
         olderText.length,
@@ -478,7 +472,7 @@ export function planContextPrune(
       const block = item.content[b]!;
       if (block.type !== "image") continue;
       if (item.message.role === "toolResult") {
-        toolImageRefs.push({ item, blockIndex: b, inPending: inSparedPending(i) });
+        toolImageRefs.push({ item, blockIndex: b, inPending: inPendingRound(i) });
       } else if (item.message.role === "user") {
         userImageRefs.push({ item, blockIndex: b, inTail: i >= protectedTailStart });
       }
@@ -597,13 +591,13 @@ export function planContextPrune(
       demoteOne(working[i]!);
     }
 
-    // Wave 3：仍超限时退役尾部里的较旧图片（至少留最新 1 张）。
+    // Wave 3：仍超限时退役尾部里的较旧图片（未读轮图片全保留，其余至少留最新 1 张）。
     if (tailTokens > resolved.tailSoftCeiling) {
       const remainingTailToolImages: Array<{ item: WorkingEntry; blockIndex: number }> = [];
       for (let i = protectedTailStart; i < boundaryEnd; i++) {
         const item = working[i]!;
         if (!item.message || item.message.role !== "toolResult" || !Array.isArray(item.content)) continue;
-        if (inSparedPending(i)) continue;
+        if (inPendingRound(i)) continue;
         for (let b = 0; b < item.content.length; b++) {
           if (item.content[b]!.type === "image") remainingTailToolImages.push({ item, blockIndex: b });
         }
@@ -699,6 +693,7 @@ export class ContextPruneController {
   private modelKey?: string;
   private lastAssistantAtMs?: number;
   private lastPruneOrCompactAtMs?: number;
+  private cacheColdAfterCompaction = false;
   private rearmTokens = 0;
   private coldReclaimCredit = 0;
 
@@ -734,15 +729,16 @@ export class ContextPruneController {
     };
   }
 
-  /** 启动/恢复会话时从已有条目恢复最近助手回复与瘦身/压缩时间戳，支持跨重启冷缓存判定。 */
-  restoreFromEntries(entries: readonly SessionEntry[], currentModelKey?: string): void {
+  /** 启动/恢复会话时只扫描当前分支条目恢复冷热状态，忽略其他分支的历史。 */
+  restoreFromEntries(branchEntries: readonly SessionEntry[], currentModelKey?: string): void {
     this.modelKey = currentModelKey;
     this.rearmTokens = 0;
     this.coldReclaimCredit = 0;
     this.lastAssistantAtMs = undefined;
     this.lastPruneOrCompactAtMs = undefined;
+    this.cacheColdAfterCompaction = false;
 
-    for (const entry of entries) {
+    for (const entry of branchEntries) {
       const ts = Date.parse(entry.timestamp);
       if (entry.type === "message" && entry.message.role === "assistant") {
         const msgTs =
@@ -750,8 +746,13 @@ export class ContextPruneController {
             ? entry.message.timestamp
             : ts;
         if (Number.isFinite(msgTs)) this.lastAssistantAtMs = msgTs;
-      } else if (entry.type === "context_edit" || entry.type === "compaction") {
+        this.cacheColdAfterCompaction = false;
+      } else if (entry.type === "compaction") {
+        // 模型压缩刚改写过前缀，之后的第一次瘦身视为缓存已冷（免费）。
+        this.cacheColdAfterCompaction = true;
+      } else if (entry.type === "context_edit") {
         if (Number.isFinite(ts)) this.lastPruneOrCompactAtMs = ts;
+        this.cacheColdAfterCompaction = false;
       }
     }
   }
@@ -761,26 +762,37 @@ export class ContextPruneController {
     this.modelKey = modelKey;
     this.rearmTokens = 0;
     this.coldReclaimCredit = 0;
+    this.cacheColdAfterCompaction = false;
   }
 
   observeAssistantMessage(_message?: AssistantMessage): void {
     this.lastAssistantAtMs = this.now();
+    this.cacheColdAfterCompaction = false;
   }
 
   onCompactionCommitted(): void {
     this.rearmTokens = 0;
     this.coldReclaimCredit = 0;
+    this.cacheColdAfterCompaction = true;
+  }
+
+  /** 压缩后若已顺带写入尾部降级 context_edit，记一次已瘦身以免紧接着再触发免费冷瘦身。 */
+  notePostCompactionPruned(): void {
     this.lastPruneOrCompactAtMs = this.now();
+    this.cacheColdAfterCompaction = false;
   }
 
   /**
    * 判断服务商的提示缓存是否已明确冷却（A08）：
-   * - 无历史助手回复，或上次操作是瘦身/压缩而非模型请求：视为暖（未知不轻易改前缀）。
+   * - 模型压缩刚改写过前缀后的第一次瘦身直接视为冷（免费）。
+   * - 无历史助手回复，或上次操作已是瘦身而非模型请求：视为暖（未知不轻易改前缀）。
    * - 模型声明了 promptCache TTL（如 Claude short 5m / long 1h）：超过 TTL 即为冷。
    * - 模型未声明 promptCache TTL：仅在超过保守兜底闲置时长（默认 1 小时）时视为冷。
    */
   isPromptCacheCold(model: Model<any> | undefined): boolean {
-    if (!model || this.lastAssistantAtMs === undefined) return false;
+    if (!model) return false;
+    if (this.cacheColdAfterCompaction) return true;
+    if (this.lastAssistantAtMs === undefined) return false;
     if (
       this.lastPruneOrCompactAtMs !== undefined &&
       this.lastPruneOrCompactAtMs >= this.lastAssistantAtMs
@@ -845,10 +857,11 @@ export class ContextPruneController {
     const isEmergency = !coldOnly && currentTokens > resolved.thresholdTokens;
     const warmTrigger = this.resolveWarmTriggerTokens(resolved.thresholdTokens);
 
-    if (!cold && !isEmergency) {
-      if (currentTokens < warmTrigger) {
+    if (!cold) {
+      if (!isEmergency && currentTokens < warmTrigger) {
         return { shouldCommit: false, mode: "skip", skipReason: "below_trigger", plan: emptyPlan, currentTokens };
       }
+      // 紧急路径同样遵守 rearm 水位，避免处于阈值以上时每一轮反复改写历史打破缓存。
       const effectiveRearm = Math.max(0, this.rearmTokens - this.coldReclaimCredit);
       if (effectiveRearm > 0 && currentTokens < effectiveRearm) {
         return { shouldCommit: false, mode: "skip", skipReason: "rearm_waiting", plan: emptyPlan, currentTokens };
@@ -893,6 +906,7 @@ export class ContextPruneController {
     if (!decision.shouldCommit || decision.plan.reclaimedTokens <= 0) return;
     const afterTokens = Math.max(0, decision.currentTokens - decision.plan.reclaimedTokens);
     this.lastPruneOrCompactAtMs = this.now();
+    this.cacheColdAfterCompaction = false;
 
     if (decision.mode === "cold") {
       this.coldReclaimCredit += decision.plan.reclaimedTokens;

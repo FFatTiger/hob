@@ -37,7 +37,6 @@ export interface SpillInfo {
 }
 
 export interface ToolCallMeta {
-  callIndex: number;
   callId: string;
   toolName: string;
   args: Record<string, unknown>;
@@ -312,14 +311,13 @@ export function buildPrunedToolStub(input: PruneStubInput): string {
   return `${PRUNED_TOOL_PREFIX} | ${summary} | ${recoverPart}${extra}]`;
 }
 
-/** 生成去重替换句（A10），指向最新的同内容调用。 */
+/** 生成去重替换句（A10），指向最新的同内容调用（仅写工具名和 callId）。 */
 export function buildDedupedToolStub(
-  newerCallIndex: number,
   newerCallId: string,
   toolName: string,
   originalChars: number,
 ): string {
-  return `${DEDUPED_TOOL_PREFIX} — 同上，见第 ${newerCallIndex} 次调用（${toolName}, callId="${newerCallId}"）的结果，已省略 ${originalChars} 字]`;
+  return `${DEDUPED_TOOL_PREFIX} — 同上，见 ${toolName}（callId="${newerCallId}"）的结果，已省略 ${originalChars} 字]`;
 }
 
 /**
@@ -387,6 +385,6 @@ export function buildRetiredImagePlaceholder(params: {
   const hint = params.hintText ? `（相关说明：${oneLine(params.hintText, 50)}）` : "";
   return {
     type: "text",
-    text: `${RETIRED_IMAGE_PREFIX}用户发送的 ${mime}，约 ${kb}KB${hint}；原图仍保留在会话记录中]`,
+    text: `${RETIRED_IMAGE_PREFIX}用户发送的 ${mime}，约 ${kb}KB${hint}；较早的用户图片已移出上下文]`,
   };
 }

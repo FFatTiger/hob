@@ -783,7 +783,10 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           // 忽略不可编辑目标
         }
       }
-      if (applied > 0) refreshContext?.();
+      if (applied > 0) {
+        refreshContext?.();
+        pruneController.notePostCompactionPruned();
+      }
     });
 
     pi.on("session_before_compact", async (event, ctx) => {

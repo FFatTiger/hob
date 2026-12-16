@@ -467,6 +467,38 @@ export function installMarketAppTool(
 // 卡片提交处理 1：answerAppInstallCard
 // ============================================================================
 
+/** 统一处理应用安装/配置卡的取消与过期分支，写盘、广播并向关联会话投递结果。 */
+async function finishAppCardOutcome(
+  runtime: HobRuntime,
+  record: CardRecord,
+  outcome: "cancelled" | "expired",
+  opts: {
+    jobId?: string;
+    modelReply: string;
+    action?: Record<string, unknown>;
+    buttonText?: string;
+    uiReason?: string;
+  },
+): Promise<AppCardActionResult> {
+  const cleanRecord = { ...record };
+  delete cleanRecord.processing;
+  if (outcome === "cancelled") delete cleanRecord.feedback;
+  const specPatch = record.appInstall
+    ? { appInstall: { ...record.appInstall, outcome, ...(opts.uiReason ? { resultSummary: opts.uiReason } : {}) } }
+    : { appEnv: { ...record.appEnv!, outcome, ...(opts.uiReason ? { resultSummary: opts.uiReason } : {}) } };
+  const next: CardRecord = {
+    ...cleanRecord,
+    version: nextCardVersion(record),
+    status: "done",
+    ...(outcome === "cancelled" ? { result: { action: opts.action ?? {}, buttonText: opts.buttonText ?? t("取消") } } : {}),
+    ...(outcome === "expired" && opts.uiReason ? { feedback: { unavailable: opts.uiReason } } : {}),
+    ...specPatch,
+    updatedAt: new Date().toISOString(),
+  };
+  const pub = await finishCardAndDeliver(runtime, next, opts.jobId, opts.modelReply);
+  return { status: 200, body: { card: pub } };
+}
+
 export async function answerAppInstallCard(
   runtime: HobRuntime,
   record: CardRecord,
@@ -485,20 +517,12 @@ export async function answerAppInstallCard(
     // 取消分支
     if (kind === "cancel") {
       const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || t("取消");
-      const cleanRecord = { ...record };
-      delete cleanRecord.feedback;
-      delete cleanRecord.processing;
-      const answered: CardRecord = {
-        ...cleanRecord,
-        version: nextCardVersion(record),
-        status: "done",
-        result: { action, buttonText },
-        appInstall: { ...spec, outcome: "cancelled" },
-        updatedAt: new Date().toISOString(),
-      };
-      const reply = `用户取消了安装市场应用「${spec.appName}」（${spec.appId} v${spec.version}）。`;
-      const pub = await finishCardAndDeliver(runtime, answered, spec.jobId, reply);
-      return { status: 200, body: { card: pub } };
+      return await finishAppCardOutcome(runtime, record, "cancelled", {
+        jobId: spec.jobId,
+        action,
+        buttonText,
+        modelReply: `用户取消了安装市场应用「${spec.appName}」（${spec.appId} v${spec.version}）。`,
+      });
     }
 
     if (kind !== "install") {
@@ -513,20 +537,8 @@ export async function answerAppInstallCard(
     }
 
     // 防 TOCTOU 复核
-    const expireWithNotice = async (uiReason: string, modelReply: string): Promise<AppCardActionResult> => {
-      const cleanRecord = { ...record };
-      delete cleanRecord.processing;
-      const expiredRecord: CardRecord = {
-        ...cleanRecord,
-        version: nextCardVersion(record),
-        status: "done",
-        feedback: { unavailable: uiReason },
-        appInstall: { ...spec, outcome: "expired", resultSummary: uiReason },
-        updatedAt: new Date().toISOString(),
-      };
-      const pub = await finishCardAndDeliver(runtime, expiredRecord, spec.jobId, modelReply);
-      return { status: 200, body: { card: pub } };
-    };
+    const expireWithNotice = (uiReason: string, modelReply: string): Promise<AppCardActionResult> =>
+      finishAppCardOutcome(runtime, record, "expired", { jobId: spec.jobId, uiReason, modelReply });
 
     const sourcesApi = runtime.plugins.store.sources;
     let currentManifest;
@@ -1183,20 +1195,12 @@ export async function answerAppEnvCard(
     // 取消分支
     if (kind === "cancel") {
       const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || t("取消");
-      const cleanRecord = { ...record };
-      delete cleanRecord.feedback;
-      delete cleanRecord.processing;
-      const answered: CardRecord = {
-        ...cleanRecord,
-        version: nextCardVersion(record),
-        status: "done",
-        result: { action, buttonText },
-        appEnv: { ...spec, outcome: "cancelled" },
-        updatedAt: new Date().toISOString(),
-      };
-      const reply = `用户取消了配置应用「${spec.appName}」（${spec.appId}）的环境变量。`;
-      const pub = await finishCardAndDeliver(runtime, answered, spec.jobId, reply);
-      return { status: 200, body: { card: pub } };
+      return await finishAppCardOutcome(runtime, record, "cancelled", {
+        jobId: spec.jobId,
+        action,
+        buttonText,
+        modelReply: `用户取消了配置应用「${spec.appName}」（${spec.appId}）的环境变量。`,
+      });
     }
 
     if (kind !== "save") {
@@ -1213,24 +1217,11 @@ export async function answerAppEnvCard(
     // 目标应用存在检查
     const rec = runtime.apps.get(spec.appId);
     if (!rec) {
-      const reason = t("应用已不存在");
-      const cleanRecord = { ...record };
-      delete cleanRecord.processing;
-      const expiredRecord: CardRecord = {
-        ...cleanRecord,
-        version: nextCardVersion(record),
-        status: "done",
-        feedback: { unavailable: reason },
-        appEnv: { ...spec, outcome: "expired", resultSummary: reason },
-        updatedAt: new Date().toISOString(),
-      };
-      const pub = await finishCardAndDeliver(
-        runtime,
-        expiredRecord,
-        spec.jobId,
-        `应用「${spec.appName}」（${spec.appId}）已不存在，本次环境变量配置卡片已作废。`,
-      );
-      return { status: 200, body: { card: pub } };
+      return await finishAppCardOutcome(runtime, record, "expired", {
+        jobId: spec.jobId,
+        uiReason: t("应用已不存在"),
+        modelReply: `应用「${spec.appName}」（${spec.appId}）已不存在，本次环境变量配置卡片已作废。`,
+      });
     }
 
     // 解析 form_value（只接受卡片白名单字段，防止越界注入）

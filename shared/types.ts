@@ -549,29 +549,20 @@ export interface RosterEntry {
   thinking?: ThinkingLevel; // 这个模型的默认思考档
 }
 
-/** 能单独选模型的后台功能键名（含为 480 预留的压缩摘要）。 */
-export type BackgroundModelFeature =
-  | "followUp"
-  | "homeSuggestions"
-  | "topicName"
-  | "lookEmblem"
-  | "avatarDesign"
-  | "cardRepair"
-  | "feed"
-  | "feedJudge"
-  | "compaction";
+/** 能单独选模型的后台功能分类：辅助、动态、整理。 */
+export type BackgroundModelCategory = "assist" | "feed" | "upkeep";
 
-/** 各后台功能单独选的模型：未设或 ref 为空则跟随对话模型。 */
-export type BackgroundModelSettings = Partial<Record<BackgroundModelFeature, ModelPick>>;
+/** 各后台分类单独选的模型：未设或 ref 为空则跟随默认模型（辅助/整理跟随对话模型，动态跟随任务执行模型）。 */
+export type BackgroundModelSettings = Partial<Record<BackgroundModelCategory, ModelPick>>;
 
 /** 设置 → 模型。 */
 export interface ModelSettings {
   roster: RosterEntry[]; // Hob 能用的模型
   conversation: ModelPick; // 对话（助手本身）
   work: ModelPick; // 任务执行（分派任务不指定就用它）
-  /** 旧版推荐提问模型字段：并入 background.followUp，保留兼容旧设置文件 */
+  /** 旧版推荐提问模型字段：并入 background.assist，保留兼容旧设置文件 */
   suggest?: ModelPick;
-  /** 各后台功能单独选的模型：没设就跟随对话模型 */
+  /** 各后台分类单独选的模型：未设时辅助/整理跟随对话模型，动态跟随任务执行模型 */
   background?: BackgroundModelSettings;
   thinkingChoice?: "auto" | "fixed"; // 缺省 auto：助手按任务选择；fixed：使用模型默认档
   /** 每个模型的自定义思考档，键是模型 ref（"服务商/模型"）；没存就用 Hob 的默认规则 */

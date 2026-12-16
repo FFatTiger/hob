@@ -34,11 +34,11 @@ import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeSto
 import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import {
-  BACKGROUND_MODEL_FEATURES,
+  BACKGROUND_MODEL_CATEGORIES,
   BACKGROUND_SWITCHES,
   DEFAULT_BACKGROUND,
   backgroundSettings,
-  isBackgroundModelFeature,
+  isBackgroundModelCategory,
   mergeBackgroundModels,
   savedBackgroundModel,
 } from "../../shared/background.ts";
@@ -202,41 +202,44 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
       thinking: isThinkingLevel(raw.thinking) ? raw.thinking : fallback.thinking,
     };
   };
-  const normalizeBgPick = (value: unknown): ModelPick | undefined => {
+  const conversation = pick(input.conversation, base.conversation);
+  const work = pick(input.work, base.work);
+  const normalizeBgPick = (value: unknown, fallbackThinking: ThinkingLevel): ModelPick | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     const raw = value as Partial<ModelPick>;
     const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
     if (!ref || !roster.some((entry) => entry.ref === ref)) return undefined;
     return {
       ref,
-      thinking: isThinkingLevel(raw.thinking) ? raw.thinking : "off",
+      thinking: isThinkingLevel(raw.thinking) ? raw.thinking : fallbackThinking,
     };
   };
   const hasRawBg = input.background !== undefined && input.background !== null && typeof input.background === "object" && !Array.isArray(input.background);
   const rawBg = hasRawBg ? (input.background as Record<string, unknown>) : undefined;
   const background: BackgroundModelSettings = {};
-  for (const feature of BACKGROUND_MODEL_FEATURES) {
+  for (const category of BACKGROUND_MODEL_CATEGORIES) {
+    const fallbackThinking: ThinkingLevel = category === "feed" ? work.thinking : "off";
     let chosen: ModelPick | undefined;
     if (rawBg) {
-      if (Object.prototype.hasOwnProperty.call(rawBg, feature)) {
-        chosen = normalizeBgPick(rawBg[feature]);
-      } else if (feature === "followUp" && input.suggest !== undefined) {
-        chosen = normalizeBgPick(input.suggest);
+      if (Object.prototype.hasOwnProperty.call(rawBg, category)) {
+        chosen = normalizeBgPick(rawBg[category], fallbackThinking);
+      } else if (category === "assist" && input.suggest !== undefined) {
+        chosen = normalizeBgPick(input.suggest, "off");
       }
-    } else if (feature === "followUp" && input.suggest !== undefined) {
-      chosen = normalizeBgPick(input.suggest);
+    } else if (category === "assist" && input.suggest !== undefined) {
+      chosen = normalizeBgPick(input.suggest, "off");
     } else {
-      const prev = savedBackgroundModel(base, feature);
+      const prev = savedBackgroundModel(base, category);
       chosen = prev && roster.some((entry) => entry.ref === prev.ref) ? prev : undefined;
     }
-    if (chosen) background[feature] = chosen;
+    if (chosen) background[category] = chosen;
   }
-  const suggest = background.followUp;
+  const suggest = background.assist;
   const thinking = input.thinking === undefined ? undefined : normalizeThinking(input.thinking);
   return {
     roster,
-    conversation: pick(input.conversation, base.conversation),
-    work: pick(input.work, base.work),
+    conversation,
+    work,
     ...(suggest !== undefined ? { suggest } : {}),
     ...(Object.keys(background).length ? { background } : {}),
     ...(input.thinkingChoice === "auto" || input.thinkingChoice === "fixed" ? { thinkingChoice: input.thinkingChoice } : {}),
@@ -620,8 +623,8 @@ export class SettingsStore {
         throw new Error("后台功能模型配置格式无效。");
       }
       for (const key of Object.keys(models.background)) {
-        if (!isBackgroundModelFeature(key)) {
-          throw new Error(`后台功能模型不支持字段 ${key}。可选：${BACKGROUND_MODEL_FEATURES.join("、")}。`);
+        if (!isBackgroundModelCategory(key)) {
+          throw new Error(`后台功能模型不支持字段 ${key}。可选：${BACKGROUND_MODEL_CATEGORIES.join("、")}。`);
         }
       }
     }

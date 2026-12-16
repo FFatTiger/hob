@@ -846,7 +846,7 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
       roster: models.roster ?? base.models.roster,
       conversation: models.conversation ?? base.models.conversation,
       work: models.work ?? base.models.work,
-      ...(nextBackground?.followUp ? { suggest: nextBackground.followUp } : {}),
+      ...(nextBackground?.assist ? { suggest: nextBackground.assist } : {}),
       ...(nextBackground ? { background: nextBackground } : {}),
       thinkingChoice: models.thinkingChoice ?? base.models.thinkingChoice,
       ...(models.thinking ?? base.models.thinking ? { thinking: models.thinking ?? base.models.thinking } : {}),

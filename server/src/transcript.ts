@@ -171,7 +171,7 @@ export function browserCommandLabel(command: string): string | undefined {
 }
 
 /** MCP 工具（mcp__<服务>__<工具）显示成「服务名 · 工具名」，不露原始名。 */
-function mcpToolDisplay(name: string, mcpServers: Record<string, string> | undefined): string | undefined {
+export function mcpToolDisplay(name: string, mcpServers: Record<string, string> | undefined): string | undefined {
   if (!name.startsWith("mcp__")) {
     if (mcpServers?.[name]) return mcpServers[name];
     const prefix = Object.keys(mcpServers ?? {}).filter(key => key.startsWith("plugin:") && name.startsWith(key.slice(7))).sort((a, b) => b.length - a.length)[0];

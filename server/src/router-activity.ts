@@ -3,7 +3,7 @@ import { commandSummary } from "../../shared/command.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
 import { basename } from "node:path";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
-import { browserCommandLabel, desktopFilesLabel, desktopScreenLabel } from "./transcript.ts";
+import { browserCommandLabel, desktopFilesLabel, desktopScreenLabel, mcpToolDisplay } from "./transcript.ts";
 import { desktopActionLabel, desktopScreenshotLabel, desktopWindowLabel } from "./desktop-windows.ts";
 
 /** 把 Router 工具和流式参数压成界面上的一句话。 */
@@ -12,6 +12,7 @@ export function activityLabel(
   args: Record<string, unknown> = {},
   assistantName?: (id: string) => string | undefined,
   memory: MemoryRegistry = memoryRegistry,
+  mcpServers?: Record<string, string>,
 ): string {
   const value = (key: string) => typeof args[key] === "string" ? (args[key] as string).trim() : "";
   const withValue = (label: string, text: string) => text ? t("{label}：{text}", { label, text }) : label;
@@ -22,6 +23,9 @@ export function activityLabel(
     case "desktop_exec": labelText = withValue(t("云桌面运行"), commandSummary(value("command")).split(/\r?\n/, 1)[0]?.trim() ?? ""); break;
     case "edit": labelText = withValue(t("正在修改"), basename(value("path"))); break;
     case "write": labelText = withValue(t("正在写入"), basename(value("path"))); break;
+    case "grep": labelText = withValue(t("正在查找"), value("pattern")); break;
+    case "find": labelText = withValue(t("正在找文件"), value("pattern")); break;
+    case "ls": { const dir = basename(value("path")); labelText = withValue(t("正在翻看"), dir === "." ? "" : dir); break; }
     case "start_job": labelText = withValue(t("分派任务"), value("title")); break;
     case "check_job": labelText = t("查看任务"); break;
     case "save_skill": labelText = t("改技能"); break;
@@ -81,6 +85,8 @@ export function activityLabel(
     case "read_skill": labelText = withValue(t("查看技能"), value("name")); break;
     case "review_job": labelText = t("沉淀技能"); break;
     default: {
+      const mcp = mcpToolDisplay(name, mcpServers);
+      if (mcp) { labelText = mcp; break; }
       const mem = memory.classifyTool(name);
       labelText = mem ? mem.activityLabel() : t("调用工具");
       break;

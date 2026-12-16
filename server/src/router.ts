@@ -1,4 +1,4 @@
-import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
+import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant } from "./plugin-host.ts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -352,6 +352,7 @@ interface RouterState {
   desktop?: DesktopToolSession;
   /** 这个会话装的工具在界面上叫什么名字（只盯 Hob 自己装的那批） */
   toolLabels?: Map<string, string>;
+  mcpServers?: Record<string, string>;
   /** 工具调用的对象（toolCallId → 「工具 + 对象」），有副作用的才记 */
   callSubjects?: Map<string, string>;
   /** 这一轮有副作用、还没办成的调用：对象 → 提示行要写的名字和原因 */
@@ -1463,6 +1464,7 @@ export class RouterManager {
       },
     });
     state.toolLabels = new Map(tools.map((tool) => [tool.name, tool.label]));
+    state.mcpServers = pluginToolDisplayNames(this.runtime.plugins);
     const agent = opened.session.agent;
     const prevBeforeToolCall = agent.beforeToolCall;
     agent.beforeToolCall = async (context, signal) => {
@@ -1850,7 +1852,7 @@ export class RouterManager {
         if (update.type === "toolcall_delta") state.activityJson = (state.activityJson ?? "") + update.delta;
         if (update.type !== "toolcall_delta" || Date.now() - (state.activityLast ?? 0) >= 200) {
           const args = Object.keys(part.arguments).length ? part.arguments : parseStreamingJson(state.activityJson);
-          this.setActivity(state, { state: "tool", label: activityLabel(part.name, args, (id) => this.store.assistant(id)?.name, this.runtime.memory) });
+          this.setActivity(state, { state: "tool", label: activityLabel(part.name, args, (id) => this.store.assistant(id)?.name, this.runtime.memory, state.mcpServers) });
           state.activityLast = Date.now();
         }
       }

@@ -10,7 +10,6 @@ const DEFAULT_READ_LIMIT = 8_000;
 const MIN_READ_LIMIT = 200;
 const MAX_READ_LIMIT = 24_000;
 const MAX_LIST_CALLS = 20;
-const QUERY_CONTEXT_LINES = 2;
 
 export interface OriginalToolOutput {
   callId: string;
@@ -184,55 +183,10 @@ function formatPrunedToolCallList(listed: { items: ListedToolCall[]; total: numb
   return `${header}\n${lines.join("\n")}`;
 }
 
-function formatQueryMatches(
-  fullText: string,
-  query: string,
-  limit: number,
-  headerPrefix: string,
-): string {
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-  const lines = fullText.split(/\r?\n/);
-  const matchedLineNumbers = new Set<number>();
-
-  for (let i = 0; i < lines.length; i++) {
-    const lower = lines[i]!.toLocaleLowerCase();
-    if (terms.every((term) => lower.includes(term))) {
-      const start = Math.max(0, i - QUERY_CONTEXT_LINES);
-      const end = Math.min(lines.length - 1, i + QUERY_CONTEXT_LINES);
-      for (let j = start; j <= end; j++) matchedLineNumbers.add(j);
-    }
-  }
-
-  if (matchedLineNumbers.size === 0) {
-    return `${headerPrefix} 未在 ${fullText.length} 字原文中找到包含「${query.trim()}」的行。可去掉 query 并传 offset/limit 分段查看。`;
-  }
-
-  const sorted = [...matchedLineNumbers].sort((a, b) => a - b);
-  const chunks: string[] = [];
-  let usedChars = 0;
-  let prev = -2;
-  let truncated = false;
-
-  for (const idx of sorted) {
-    const sep = prev >= 0 && idx > prev + 1 ? "...\n" : "";
-    const formatted = `${sep}${idx + 1}: ${lines[idx]!}`;
-    if (usedChars + formatted.length > limit) {
-      truncated = true;
-      break;
-    }
-    chunks.push(formatted);
-    usedChars += formatted.length + 1;
-    prev = idx;
-  }
-
-  const tailNote = truncated ? `\n（匹配内容超出 ${limit} 字上限，换更具体的 query 或用 offset/limit 分段读取）` : "";
-  return `${headerPrefix} 关键词「${query.trim()}」命中：\n${chunks.join("\n")}${tailNote}`;
-}
-
-/** 按 offset/limit 或 query 格式化取回的工具原文片段。 */
+/** 按 offset/limit 格式化取回的工具原文片段。 */
 export function formatOriginalToolOutput(
   original: OriginalToolOutput,
-  params: { offset?: number; limit?: number; query?: string; includeImages?: boolean },
+  params: { offset?: number; limit?: number; includeImages?: boolean },
 ): { content: (TextContent | ImageContent)[]; text: string } {
   const offset =
     typeof params.offset === "number" && Number.isFinite(params.offset) && params.offset > 0
@@ -243,7 +197,6 @@ export function formatOriginalToolOutput(
       ? Math.floor(params.limit)
       : DEFAULT_READ_LIMIT;
   const limit = Math.min(MAX_READ_LIMIT, Math.max(MIN_READ_LIMIT, rawLimit));
-  const query = typeof params.query === "string" ? params.query.trim() : "";
   const imageNote =
     original.images.length > 0 && !params.includeImages
       ? `；另含 ${original.images.length} 张原图（传 includeImages=true 可取回）`
@@ -254,21 +207,17 @@ export function formatOriginalToolOutput(
     : "";
   const headerPrefix = `[工具原文 | ${original.toolName}, callId="${original.callId}"${statusNote}${imageNote}${missingNote}]`;
 
+  const total = original.text.length;
   let bodyText: string;
-  if (query) {
-    bodyText = formatQueryMatches(original.text, query, limit, headerPrefix);
+  if (offset >= total && total > 0) {
+    const limitLabel = original.spillMissing ? `仅存前 ${total} 字` : `共 ${total} 字`;
+    bodyText = `${headerPrefix} offset=${offset} 已超出可用长度（${limitLabel}）。请传更小的 offset。`;
   } else {
-    const total = original.text.length;
-    if (offset >= total && total > 0) {
-      const limitLabel = original.spillMissing ? `仅存前 ${total} 字` : `共 ${total} 字`;
-      bodyText = `${headerPrefix} offset=${offset} 已超出可用长度（${limitLabel}）。请传更小的 offset。`;
-    } else {
-      const end = Math.min(total, offset + limit);
-      const slice = original.text.slice(offset, end);
-      const more = end < total ? `；继续读取请传 offset=${end}` : "（已到末尾）";
-      const totalLabel = original.spillMissing ? `仅存前 ${total} 字` : `共 ${total} 字`;
-      bodyText = `${headerPrefix} 字符 ${offset}–${end} / ${totalLabel}${more}\n${slice}`;
-    }
+    const end = Math.min(total, offset + limit);
+    const slice = original.text.slice(offset, end);
+    const more = end < total ? `；继续读取请传 offset=${end}` : "（已到末尾）";
+    const totalLabel = original.spillMissing ? `仅存前 ${total} 字` : `共 ${total} 字`;
+    bodyText = `${headerPrefix} 字符 ${offset}–${end} / ${totalLabel}${more}\n${slice}`;
   }
 
   const content: (TextContent | ImageContent)[] = [{ type: "text", text: bodyText }];
@@ -288,19 +237,18 @@ export function createReadToolOutputTool(
     name: READ_TOOL_OUTPUT_TOOL_NAME,
     label: "查看工具完整输出",
     description:
-      "按调用 id（callId）取回当前会话里已被缩略、省略或压缩的原始工具输出（文本或原图）。当历史里的工具结果被换成一行说明或经摘要压缩后需要核对原文细节时调用；不传 callId 时列出当前分支上可取回的工具调用清单（含 callId、工具名和一行说明）；支持 offset/limit 分页。",
+      "按调用 id（callId）取回当前会话里已被缩略、省略或压缩的原始工具输出（文本或原图）；支持 offset/limit 分页。不传 callId 时列出当前分支上可取回的工具调用清单（含 callId、工具名和一行说明）。",
     parameters: Type.Object({
       callId: Type.Optional(
         Type.String({ description: "要取回的工具调用 id（callId）。不传时返回当前分支上被缩略或压缩过的调用清单。" }),
       ),
       offset: Type.Optional(Type.Number({ description: "从第几个字符开始读，默认 0。" })),
       limit: Type.Optional(Type.Number({ description: "本次最多返回多少字，默认 8000，上限 24000。" })),
-      query: Type.Optional(Type.String({ description: "可选关键词（空格分隔），只返回命中的行及前后上下文。" })),
       includeImages: Type.Optional(Type.Boolean({ description: "填 true 一并返回该次调用原本带有的图片，默认 false。" })),
     }),
     execute: async (
       _toolCallId,
-      params: { callId?: string; offset?: number; limit?: number; query?: string; includeImages?: boolean },
+      params: { callId?: string; offset?: number; limit?: number; includeImages?: boolean },
     ) => {
       const branch = sessionManager.getBranch();
       const callId = typeof params.callId === "string" ? params.callId.trim() : "";

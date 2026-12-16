@@ -156,11 +156,20 @@ describe("prune-summary: per-tool one-line summaries and stubs", () => {
       callId: "c-web",
       toolName: "web_fetch",
       args: { url: "https://example.test/guide" },
-      text: "# Spring Travel Schedule\nLots of details here...",
+      text: "<html><head><title>Spring Travel Schedule</title></head><body>Lots of details here...</body></html>",
       isError: false,
     });
     expect(webStub).toContain("web_fetch https://example.test/guide");
     expect(webStub).toContain("标题「Spring Travel Schedule」");
+
+    const plainWebStub = buildPrunedToolStub({
+      callId: "c-web-plain",
+      toolName: "web_fetch",
+      args: { url: "https://example.test/plain" },
+      text: "https://example.test/plain\nFirst Content Line\nMore body",
+      isError: false,
+    });
+    expect(plainWebStub).toContain("标题「First Content Line」");
 
     const grepStub = buildPrunedToolStub({
       callId: "c-grep",
@@ -347,11 +356,7 @@ describe("planContextPrune: four-pass context pruning", () => {
     );
 
     const projection = buildSessionProjection(manager.getBranch());
-    const plan = planContextPrune(
-      projection.entries,
-      { contextWindow: 128_000, maxTokens: 16_000 },
-      { maxKeepToolImages: 3 },
-    );
+    const plan = planContextPrune(projection.entries, { contextWindow: 128_000, maxTokens: 16_000 });
 
     // 5 completed tool images -> oldest 2 retired, newest 3 + 1 pending kept!
     expect(plan.stats.imagesRetired).toBe(2);
@@ -388,11 +393,7 @@ describe("planContextPrune: four-pass context pruning", () => {
     manager.appendMessage(makeAssistantText("看到了最新参考图"));
 
     const projection = buildSessionProjection(manager.getBranch());
-    const plan = planContextPrune(
-      projection.entries,
-      { contextWindow: 64_000, maxTokens: 8_000 },
-      { maxKeepUserImages: 1 },
-    );
+    const plan = planContextPrune(projection.entries, { contextWindow: 64_000, maxTokens: 8_000 });
 
     const oldEdit = plan.edits.find((e) => e.targetId === oldUserId);
     const midEdit = plan.edits.find((e) => e.targetId === midUserId);
@@ -450,7 +451,7 @@ describe("planContextPrune: four-pass context pruning", () => {
     const plan = planContextPrune(
       projection.entries,
       { contextWindow: 512_000, maxTokens: 32_000 },
-      { demoteStaleTailRounds: true, tailKeepToolRounds: 6, staleTailMinChars: 1_500 },
+      { demoteStaleTailRounds: true },
     );
 
     expect(plan.stats.staleTailDemoted).toBe(2);
@@ -479,18 +480,18 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
 
   it("no-ops when below trigger or below min_reclaim, then enforces rearm runway after warm commit", () => {
     let now = 100_000;
+    // 64K window -> effectiveWindow 56K, threshold 47.6K (85% cap), warmTrigger (60%) = 28.56K
     const model = makeModel({
-      contextWindow: 128_000,
-      maxTokens: 16_000,
+      contextWindow: 64_000,
+      maxTokens: 8_000,
       promptCache: { short: 300, long: 3600 },
     });
     const controller = new ContextPruneController({
-      proactivePruneTokens: 20_000,
       warmMinReclaimTokens: 4_096,
       now: () => now,
     });
 
-    // Small session (< 20K tokens) -> skip below_trigger.
+    // Small session (< 28.56K tokens) -> skip below_trigger.
     const smallMgr = buildHeavySession(2, 4_000, now - 10_000);
     controller.observeAssistantMessage(makeAssistantText("ok", now - 5_000));
     const smallDecision = controller.decide({
@@ -501,8 +502,8 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     expect(smallDecision.shouldCommit).toBe(false);
     expect(smallDecision.skipReason).toBe("below_trigger");
 
-    // Heavy session (~32K tokens) with warm cache (elapsed 10s < 300s) -> commits!
-    const mgr = buildHeavySession(8, 16_000, now - 10_000);
+    // Heavy session (~40K tokens: > 28.56K warmTrigger, < 47.6K threshold) with warm cache -> commits!
+    const mgr = buildHeavySession(10, 16_000, now - 10_000);
     controller.observeAssistantMessage(makeAssistantText("ok", now - 10_000));
     const first = controller.decide({
       projectedEntries: buildSessionProjection(mgr.getBranch()).entries,
@@ -513,22 +514,20 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     expect(first.mode).toBe("warm");
     expect(first.plan.reclaimedTokens).toBeGreaterThanOrEqual(4_096);
 
-    // Commit those edits into the session manager & advance controller rearm.
+    // Commit those edits into the session manager & advance controller rearm (~40K).
     for (const edit of first.plan.edits) {
       mgr.appendContextEdit(edit.targetId, edit.replacement);
     }
     controller.recordCommitted(first);
-    const snap = controller.snapshot();
-    expect(snap.rearmTokens).toBeGreaterThan(first.plan.afterTokens);
 
-    // Add enough new content to cross warmTrigger (20K) while remaining below rearmTokens (~32K) -> rearm_waiting!
+    // Add enough new content (~20K tokens -> total ~31K) to cross warmTrigger (28.56K) while staying below rearm (~40K) -> rearm_waiting!
     now += 20_000;
-    for (let j = 1; j <= 3; j++) {
+    for (let j = 1; j <= 5; j++) {
       mgr.appendMessage(makeUser(`继续 ${j}`, [], now + j * 10));
       mgr.appendMessage(
         makeAssistantToolCall([{ id: `call-extra-${j}`, name: "read", arguments: { path: `extra-${j}.md` } }], now + j * 10 + 1),
       );
-      mgr.appendMessage(makeToolResult(`call-extra-${j}`, "read", bigText(`EXTRA_${j}`, 14_000), { ts: now + j * 10 + 2 }));
+      mgr.appendMessage(makeToolResult(`call-extra-${j}`, "read", bigText(`EXTRA_${j}`, 16_000), { ts: now + j * 10 + 2 }));
       const aMsg = makeAssistantText(`好的 ${j}`, now + j * 10 + 3);
       mgr.appendMessage(aMsg);
       controller.observeAssistantMessage(aMsg);
@@ -542,13 +541,13 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     expect(second.shouldCommit).toBe(false);
     expect(second.skipReason).toBe("rearm_waiting");
 
-    // Grow past rearmTokens -> commits again!
-    for (let j = 4; j <= 8; j++) {
+    // Grow past rearmTokens (~40K -> ~46K, still < 47.6K threshold) -> warm commits again!
+    for (let j = 6; j <= 8; j++) {
       mgr.appendMessage(makeUser(`继续 ${j}`, [], now + j * 10));
       mgr.appendMessage(
         makeAssistantToolCall([{ id: `call-extra-${j}`, name: "read", arguments: { path: `extra-${j}.md` } }], now + j * 10 + 1),
       );
-      mgr.appendMessage(makeToolResult(`call-extra-${j}`, "read", bigText(`EXTRA_${j}`, 14_000), { ts: now + j * 10 + 2 }));
+      mgr.appendMessage(makeToolResult(`call-extra-${j}`, "read", bigText(`EXTRA_${j}`, 16_000), { ts: now + j * 10 + 2 }));
       const aMsg = makeAssistantText(`好的 ${j}`, now + j * 10 + 3);
       mgr.appendMessage(aMsg);
       controller.observeAssistantMessage(aMsg);
@@ -564,21 +563,21 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
 
   it("no-ops when above warm trigger but reclaimable savings are below min_reclaim", () => {
     const now = 200_000;
-    const model = makeModel({ contextWindow: 128_000, maxTokens: 16_000 });
+    // 64K window -> warmTrigger = 25.2K
+    const model = makeModel({ contextWindow: 64_000, maxTokens: 8_000 });
     const controller = new ContextPruneController({
-      proactivePruneTokens: 10_000,
       warmMinReclaimTokens: 8_000,
       now: () => now,
     });
 
-    // Mostly normal conversation text with only one small old tool output (~1K tokens reclaimable < 8K min).
+    // Mostly normal conversation text (~30K tokens > 25.2K trigger) with only one small old tool output (~1K reclaimable < 8K min).
     const mgr = SessionManager.inMemory("/tmp");
     mgr.appendMessage(makeUser("查一个小文件", [], now - 5000));
     mgr.appendMessage(makeAssistantToolCall([{ id: "c-small", name: "read", arguments: { path: "small.txt" } }], now - 4000));
     mgr.appendMessage(makeToolResult("c-small", "read", bigText("SMALL", 4_000), { ts: now - 3000 }));
-    mgr.appendMessage(makeAssistantText(bigText("CHAT_A", 20_000), now - 2000));
-    mgr.appendMessage(makeUser(bigText("USER_B", 20_000), [], now - 1500));
-    const lastA = makeAssistantText(bigText("CHAT_B", 20_000), now - 1000);
+    mgr.appendMessage(makeAssistantText(bigText("CHAT_A", 40_000), now - 2000));
+    mgr.appendMessage(makeUser(bigText("USER_B", 40_000), [], now - 1500));
+    const lastA = makeAssistantText(bigText("CHAT_B", 40_000), now - 1000);
     mgr.appendMessage(lastA);
     controller.observeAssistantMessage(lastA);
 
@@ -593,22 +592,21 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     expect(decision.plan.reclaimedTokens).toBeLessThan(8_000);
   });
 
-  it("allows cold-cache prune once TTL expires without waiting for warm trigger or rearm", () => {
+  it("allows cold-cache prune once TTL expires and resets rearm watermark after cold commit", () => {
     let now = 1_000_000;
+    // 512K window -> threshold 240K, warmTrigger (60%) = 144K
     const model = makeModel({
       contextWindow: 512_000,
       maxTokens: 32_000,
       promptCache: { short: 300, long: 3600 },
     });
     const controller = new ContextPruneController({
-      // Warm trigger is very high (200K), cold min reclaim 8K for test clarity.
-      proactivePruneTokens: 200_000,
       coldMinReclaimTokens: 8_000,
       warmMinReclaimTokens: 4_096,
       now: () => now,
     });
 
-    // Build ~50K token session (well below 200K warm trigger).
+    // Build ~50K token session (well below 144K warm trigger).
     const mgr = buildHeavySession(12, 16_000, now - 60_000);
     controller.restoreFromEntries(mgr.getBranch(), "anthropic/test-model");
 
@@ -638,7 +636,6 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     // After committing cold prune, cache is no longer treated as cold until next assistant turn + TTL.
     controller.recordCommitted(coldAttempt);
     expect(controller.isPromptCacheCold(model)).toBe(false);
-    expect(controller.snapshot().coldReclaimCredit).toBe(coldAttempt.plan.reclaimedTokens);
   });
 
   it("keeps images inside an oversized unread tool round (>20% window cap) while excerpting its text", () => {
@@ -680,7 +677,6 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
     const model = makeModel({ contextWindow: 64_000, maxTokens: 8_000 });
     // effectiveWindow = 56K, threshold = 42K
     const controller = new ContextPruneController({
-      proactivePruneTokens: 30_000,
       warmMinReclaimTokens: 4_096,
       now: () => now,
     });
@@ -733,7 +729,6 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
 
     // 1. Right after model compaction, cache is treated as cold even without waiting for TTL.
     const controller = new ContextPruneController({
-      proactivePruneTokens: 200_000,
       coldMinReclaimTokens: 8_000,
       warmMinReclaimTokens: 4_096,
       now: () => now,
@@ -772,7 +767,7 @@ describe("ContextPruneController: prompt-cache gating (A08)", () => {
 });
 
 describe("read_tool_output: recovering original pruned tool results", () => {
-  it("recovers full original text, query matches, spill file, and retired images after context_edit", async () => {
+  it("recovers full original text via offset/limit, spill file, and retired images after context_edit", async () => {
     const manager = SessionManager.inMemory("/tmp");
     const img: ImageContent = { type: "image", data: FAKE_PNG_B64, mimeType: "image/png" };
     const originalReport = [
@@ -802,12 +797,12 @@ describe("read_tool_output: recovering original pruned tool results", () => {
 
     const tool = createReadToolOutputTool(manager);
 
-    // 1. Keyword search finds exact detail from original entry.
-    const queried = await tool.execute("t1", { callId: "c-lab", query: "Vitamin D" }, undefined, undefined, {} as any);
-    const queryText = (queried.content[0] as { text: string }).text;
-    expect(queryText).toContain("31.8 ng/mL");
-    expect(queryText).toContain("5.42 mmol/L");
-    expect(queryText).toContain("另含 1 张原图");
+    // 1. Full text recovery finds exact detail from original entry.
+    const full = await tool.execute("t1", { callId: "c-lab" }, undefined, undefined, {} as any);
+    const fullText = (full.content[0] as { text: string }).text;
+    expect(fullText).toContain("31.8 ng/mL");
+    expect(fullText).toContain("5.42 mmol/L");
+    expect(fullText).toContain("另含 1 张原图");
 
     // 2. Offset/limit paging works cleanly.
     const page1 = await tool.execute("t2", { callId: "c-lab", offset: 0, limit: 250 }, undefined, undefined, {} as any);
@@ -844,7 +839,7 @@ describe("read_tool_output: recovering original pruned tool results", () => {
 
       const spillHit = await spillTool.execute(
         "t4",
-        { callId: "c-spill", query: "SECRET_CODE" },
+        { callId: "c-spill", offset: 4100, limit: 500 },
         undefined,
         undefined,
         {} as any,

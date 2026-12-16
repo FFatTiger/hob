@@ -327,7 +327,6 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     const env = makeTempPiHost({
       models: [modelSpec],
       prune: {
-        proactivePruneTokens: 24_000,
         warmMinReclaimTokens: 4_096,
       },
     });
@@ -404,7 +403,6 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     const env = makeTempPiHost({
       models: [modelSpec],
       prune: {
-        proactivePruneTokens: 20_000,
         warmMinReclaimTokens: 3_000,
       },
     });
@@ -455,7 +453,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
       await opened.session.prompt("先看看浴室翻新报价单");
 
       // 后面连续几轮读取其他分项，把浴室报价单推到保留尾部之外并触发主动瘦身
-      for (const sec of ["kitchen", "living", "bedroom", "balcony"]) {
+      for (const sec of ["kitchen", "living", "bedroom", "balcony", "study"]) {
         env.faux.setResponses([
           () => fauxAssistantMessage([fauxToolCall("read_quote", { section: sec })], { stopReason: "toolUse" }),
           () => fauxAssistantMessage(`分项 ${sec} 已核对。`),
@@ -481,7 +479,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
             !allTexts.includes("42,680") &&
             allTexts.includes('read_tool_output(callId="call_quote_bath")');
           return fauxAssistantMessage(
-            [fauxToolCall(READ_TOOL_OUTPUT_TOOL_NAME, { callId: "call_quote_bath", query: "浴室防水" })],
+            [fauxToolCall(READ_TOOL_OUTPUT_TOOL_NAME, { callId: "call_quote_bath", offset: 18_000, limit: 8_000 })],
             { stopReason: "toolUse" },
           );
         },
@@ -515,8 +513,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
     const env = makeTempPiHost({
       models: [modelSpec],
       prune: {
-        // 暖触发线设很高（120K），验证暖态不动、冷态由 before_agent_start 触发
-        proactivePruneTokens: 120_000,
+        // 256K 窗口默认暖触发线 ~108K，验证暖态不动、冷态由 before_agent_start 触发
         coldMinReclaimTokens: 8_000,
         warmMinReclaimTokens: 4_096,
         now: () => clock,

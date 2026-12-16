@@ -105,11 +105,6 @@ export function isAlreadyPrunedText(text: string): boolean {
   );
 }
 
-/** 判断文本是否为已退役图片占位。 */
-export function isRetiredImageText(text: string): boolean {
-  return text.trimStart().startsWith(RETIRED_IMAGE_PREFIX);
-}
-
 /**
  * 从工具结果文本末尾提取并校验 Hob spillDir 落盘信息（如有）。
  * 仅接受文本末尾的合法 trailer，且路径必须在当前会话的 spillDir 内并匹配对应 callId。
@@ -178,10 +173,6 @@ function formatReadRange(args: Record<string, unknown> | undefined): string {
 function extractWebTitle(body: string): string {
   const htmlTitle = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(body)?.[1];
   if (htmlTitle?.trim()) return oneLine(htmlTitle, 60);
-  const heading = /^#{1,3}\s+(.+)$/m.exec(body)?.[1];
-  if (heading?.trim()) return oneLine(heading, 60);
-  const labeled = /^(?:title|标题)[：:]\s*(.+)$/im.exec(body)?.[1];
-  if (labeled?.trim()) return oneLine(labeled, 60);
   const first = nonEmptyLines(body).find((line) => !/^https?:\/\//i.test(line));
   return first ? oneLine(first, 60) : "";
 }
@@ -213,16 +204,6 @@ function summarizeReadTool(input: PruneStubInput, body: string, totalChars: numb
   return `read ${path || "文件"}${range} — ${status}，${lineCount} 行 / ${totalChars} 字`;
 }
 
-function summarizeSearchOrListTool(input: PruneStubInput, body: string, totalChars: number): string {
-  const pattern = oneLine(pickStringArg(input.args, ["pattern", "query"]), 60);
-  const path = oneLine(pickStringArg(input.args, ["path", "dir"]), 60);
-  const lines = nonEmptyLines(body);
-  const status = input.isError ? "失败" : `约 ${lines.length} 条`;
-  const targetParts = [pattern ? `「${pattern}」` : "", path ? `@ ${path}` : ""].filter(Boolean).join(" ");
-  const firstHit = lines[0] ? `，首条：${oneLine(lines[0], 80)}` : "";
-  return `${input.toolName}${targetParts ? ` ${targetParts}` : ""} — ${status}，${totalChars} 字${firstHit}`;
-}
-
 function summarizeWebTool(input: PruneStubInput, body: string, totalChars: number): string {
   const url =
     oneLine(pickStringArg(input.args, ["url", "uri"]), 90) ||
@@ -233,28 +214,55 @@ function summarizeWebTool(input: PruneStubInput, body: string, totalChars: numbe
   return `${input.toolName}${url ? ` ${url}` : ""} — ${status}${titlePart}，${totalChars} 字`;
 }
 
-function summarizeJobTool(input: PruneStubInput, body: string, totalChars: number): string {
-  const jobId = oneLine(pickStringArg(input.args, ["jobId", "id"]), 48);
-  const first = nonEmptyLines(body)[0];
-  const status = input.isError ? "失败" : first ? oneLine(first, 80) : "成功";
-  return `${input.toolName}${jobId ? ` ${jobId}` : ""} — ${status}，${totalChars} 字`;
-}
+/** 各工具提炼目标对象所用的参数名表（通用与 edit/write/check_job/检索类合并）。 */
+const TOOL_TARGET_ARGS: Record<string, readonly string[]> = {
+  ls: ["path", "dir"],
+  web_search: ["query", "pattern"],
+  search_knowledge: ["query", "pattern"],
+  find_knowledge: ["query", "pattern"],
+  search_history: ["query", "pattern"],
+  check_job: ["jobId", "id"],
+  edit: ["path", "file", "filePath"],
+  write: ["path", "file", "filePath"],
+};
+const DEFAULT_TARGET_ARGS = [
+  "path",
+  "file",
+  "url",
+  "uri",
+  "query",
+  "pattern",
+  "command",
+  "name",
+  "id",
+  "action",
+  "title",
+] as const;
+const LIST_RESULT_TOOLS = new Set([
+  "grep",
+  "find",
+  "ls",
+  "web_search",
+  "search_knowledge",
+  "find_knowledge",
+  "search_history",
+]);
 
-function summarizeWriteTool(input: PruneStubInput, totalChars: number): string {
-  const path = oneLine(pickStringArg(input.args, ["path", "file"]), 90);
-  const status = input.isError ? "失败" : "成功";
-  return `${input.toolName}${path ? ` ${path}` : ""} — ${status}，${totalChars} 字`;
-}
-
-function summarizeGenericTool(input: PruneStubInput, body: string, totalChars: number): string {
-  const target = oneLine(
-    pickStringArg(input.args, ["path", "url", "uri", "query", "command", "name", "id", "action", "title"]),
-    72,
-  );
+function summarizeTableTool(input: PruneStubInput, body: string, totalChars: number): string {
+  let target: string;
+  if (input.toolName === "grep" || input.toolName === "find") {
+    const pattern = oneLine(pickStringArg(input.args, ["pattern", "query"]), 60);
+    const path = oneLine(pickStringArg(input.args, ["path", "dir"]), 60);
+    target = [pattern ? `「${pattern}」` : "", path ? `@ ${path}` : ""].filter(Boolean).join(" ");
+  } else {
+    target = oneLine(pickStringArg(input.args, TOOL_TARGET_ARGS[input.toolName] ?? DEFAULT_TARGET_ARGS), 80);
+  }
   const lines = nonEmptyLines(body);
-  const status = input.isError ? "失败" : "成功";
-  const snippet = lines[0] ? `，摘要：${oneLine(lines[0], 90)}` : "";
-  return `${input.toolName}${target ? ` ${target}` : ""} — ${status}，${countLines(body)} 行 / ${totalChars} 字${snippet}`;
+  const isList = LIST_RESULT_TOOLS.has(input.toolName);
+  const status = input.isError ? "失败" : isList ? `约 ${lines.length} 条` : "成功";
+  const sizePart = isList ? `${totalChars} 字` : `${countLines(body)} 行 / ${totalChars} 字`;
+  const snippet = lines[0] ? `，${isList ? "首条" : "摘要"}：${oneLine(lines[0], 85)}` : "";
+  return `${input.toolName}${target ? ` ${target}` : ""} — ${status}，${sizePart}${snippet}`;
 }
 
 /** 按工具类型生成结构化一行要点（A11）。 */
@@ -268,25 +276,12 @@ export function summarizeToolResultOneLine(input: PruneStubInput): string {
       return summarizeShellTool(input, body, totalChars);
     case "read":
       return summarizeReadTool(input, body, totalChars);
-    case "grep":
-    case "find":
-    case "ls":
-    case "web_search":
-    case "search_knowledge":
-    case "find_knowledge":
-    case "search_history":
-      return summarizeSearchOrListTool(input, body, totalChars);
     case "web_fetch":
     case "browser_open":
     case "browser_snapshot":
       return summarizeWebTool(input, body, totalChars);
-    case "check_job":
-      return summarizeJobTool(input, body, totalChars);
-    case "edit":
-    case "write":
-      return summarizeWriteTool(input, totalChars);
     default:
-      return summarizeGenericTool(input, body, totalChars);
+      return summarizeTableTool(input, body, totalChars);
   }
 }
 
@@ -351,8 +346,7 @@ export function buildUnreadExcerptStub(
   ].join("\n");
 }
 
-/** 估算 base64 图片的近似字节大小（KB）。 */
-export function estimateImageKb(image: ImageContent): number {
+function estimateImageKb(image: ImageContent): number {
   const bytes = Math.floor((image.data.length * 3) / 4);
   return Math.max(1, Math.round(bytes / 1024));
 }

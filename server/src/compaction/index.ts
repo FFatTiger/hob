@@ -59,48 +59,16 @@ export {
 } from "./guard.ts";
 
 export {
-  buildDedupedToolStub,
-  buildPrunedToolStub,
-  buildRetiredImagePlaceholder,
-  buildUnreadExcerptStub,
-  DEDUPED_TOOL_PREFIX,
-  estimateImageKb,
-  extractSpillInfo,
   formatSpillTrailer,
-  isAlreadyPrunedText,
-  isRetiredImageText,
   PRUNED_TOOL_PREFIX,
-  RETIRED_IMAGE_PREFIX,
   SPILL_PREVIEW_CHARS,
   spillFilePath,
-  summarizeToolResultOneLine,
-  UNREAD_EXCERPT_PREFIX,
-  UNREAD_STUB_EXCERPT_CHARS,
-  type PruneStubInput,
-  type SpillInfo,
-  type ToolCallMeta,
 } from "./prune-summary.ts";
 
 export {
   ContextPruneController,
-  DEFAULT_COLD_CACHE_FALLBACK_MS,
-  DEFAULT_COLD_MIN_RECLAIM_TOKENS,
-  DEFAULT_EMERGENCY_MIN_RECLAIM_TOKENS,
-  DEFAULT_MAX_KEEP_TOOL_IMAGES,
-  DEFAULT_MAX_KEEP_USER_IMAGES,
-  DEFAULT_PROACTIVE_PRUNE_THRESHOLD_RATIO,
-  DEFAULT_PRUNE_MIN_RESULT_CHARS,
-  DEFAULT_STALE_TAIL_MIN_CHARS,
-  DEFAULT_TAIL_KEEP_TOOL_ROUNDS,
-  DEFAULT_WARM_MIN_RECLAIM_TOKENS,
-  estimateProjectedTokens,
-  PENDING_SPARE_MAX_WINDOW_FRACTION,
   planContextPrune,
-  PRESSURE_KEEP_RECENT_MESSAGES,
-  PRUNE_DEDUPE_MIN_CHARS,
-  PRUNE_MIN_RESULT_CHARS_FLOOR,
   type ContextPruneOptions,
-  type PruneControllerSnapshot,
   type PruneDecision,
   type PrunePlanOptions,
   type PrunePlanResult,
@@ -109,8 +77,5 @@ export {
 
 export {
   createReadToolOutputTool,
-  findOriginalToolResult,
-  formatOriginalToolOutput,
   READ_TOOL_OUTPUT_TOOL_NAME,
-  type OriginalToolOutput,
 } from "./tool-output.ts";

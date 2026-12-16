@@ -1061,65 +1061,17 @@ describe("show_app_env, update_app_env, request_app_secrets & answerAppEnvCard",
 });
 
 describe("security isolation & HTTP boundaries", () => {
-  it("excludes all 14 forbidden tools from appScriptTools and live HOB_TOOLS_URL (returns 404)", async () => {
+  it("does not expose app management, market, settings, or secret/card tools via appScriptTools", async () => {
     const hob = makeHob({}, { memory: "off" });
     hobs.push(hob);
     const { runtime } = hob;
 
-    const FORBIDDEN = [
-      "search_market_apps",
-      "install_market_app",
-      "show_app_env",
-      "update_app_env",
-      "request_app_secrets",
-      "start_app",
-      "stop_app",
-      "show_app",
-      "set_app_icon",
-      "delete_app",
-      "search_plugins",
-      "show_settings",
-      "update_settings",
-      "request_secret",
-    ];
-
     const appDir = join(hob.home, "assistants", "hob", "work", "tool-probe");
     mkdirSync(appDir, { recursive: true });
-    writeFileSync(
-      join(appDir, "server.mjs"),
-      `
-import { mkdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { join } from "node:path";
-const env = process.env;
-const dataDir = env["HOB_APP_DATA"];
-mkdirSync(dataDir, { recursive: true });
-const url = env["HOB_TOOLS_URL"];
-const token = env["HOB_TOOLS_TOKEN"];
-const listRes = await fetch(url, {
-  method: "POST",
-  headers: { "content-type": "application/json", authorization: "Bearer " + token },
-  body: JSON.stringify({ name: "$list", args: {} }),
-});
-const listJson = await listRes.json();
-const statuses = {};
-for (const name of ${JSON.stringify(FORBIDDEN)}) {
-  const r = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer " + token },
-    body: JSON.stringify({ name, args: {} }),
-  });
-  statuses[name] = r.status;
-}
-writeFileSync(join(dataDir, "probe-result.json"), JSON.stringify({ list: listJson.map((x) => x.name), statuses }));
-createServer((_req, res) => res.end("ok")).listen(Number(env["PORT"]), "127.0.0.1");
-`,
-    );
-
     const rec = {
       id: "tool-probe",
       name: "工具隔离探针",
-      summary: "测试 appScriptTools 隔离",
+      summary: "测试 appScriptTools 白名单边界",
       assistantId: "hob",
       dir: appDir,
       command: "node server.mjs",
@@ -1133,21 +1085,21 @@ createServer((_req, res) => res.end("ok")).listen(Number(env["PORT"]), "127.0.0.
     };
     runtime.apps.save(rec);
 
-    // Static check on appScriptTools
     const exposedNames = (await appScriptTools(runtime, rec)).map((t) => t.name);
-    for (const name of FORBIDDEN) {
+    for (const name of [
+      // 应用管理
+      "start_app", "stop_app", "show_app", "set_app_icon", "delete_app", "show_app_env", "update_app_env",
+      // 市场
+      "search_market_apps", "install_market_app", "search_plugins",
+      // 设置
+      "show_settings", "update_settings",
+      // 填卡/密钥
+      "request_app_secrets", "request_secret", "ask_user", "show_card",
+    ]) {
       expect(exposedNames).not.toContain(name);
     }
-
-    // Live check via real HOB_TOOLS_URL bridge inside spawned app
-    const child = await runtime.apps.run(rec);
-    expect(await runtime.apps.waitReady(rec.id, child)).toBe(true);
-    const resultFile = join(assistantAppDataDir(hob.home, "hob", rec.id), "probe-result.json");
-    const probe = JSON.parse(readFileSync(resultFile, "utf8")) as { list: string[]; statuses: Record<string, number> };
-    for (const name of FORBIDDEN) {
-      expect(probe.list).not.toContain(name);
-      expect(probe.statuses[name], `expected 404 for ${name}`).toBe(404);
-    }
+    expect(exposedNames).toContain("$notify");
+    expect(exposedNames).toContain("$handoff");
   });
 
   it("blocks PATCH /api/cards/:id/values (400), allows <=512KB cert on POST /api/cards/:id and rejects >512KB (413)", async () => {

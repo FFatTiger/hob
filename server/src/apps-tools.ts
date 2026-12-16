@@ -372,26 +372,8 @@ async function askAccess(runtime: HobRuntime, rec: AppRecord, assistantId: strin
   runtime.bus.emit({ type: "approval", approval });
 }
 
-/** 严禁暴露给应用进程内 tools.* / HOB_TOOLS_URL 的管理、搜索、配置与发卡工具集合（纵深防线）。 */
-export const FORBIDDEN_APP_SCRIPT_TOOLS = new Set([
-  "search_market_apps",
-  "install_market_app",
-  "show_app_env",
-  "update_app_env",
-  "request_app_secrets",
-  "start_app",
-  "stop_app",
-  "show_app",
-  "set_app_icon",
-  "delete_app",
-  "search_plugins",
-  "show_settings",
-  "update_settings",
-  "request_secret",
-]);
-
 /**
- * 应用里 tools.xxx() 能调的工具：和定时检查脚本一样的一批（助手能用的），加上 $notify 和 $handoff。
+ * 应用里 tools.xxx() 能调的工具：和定时检查脚本一样的一批（scriptToolList 白名单），加上 $notify 和 $handoff。
  * 应用停掉或删掉，令牌作废（AppHost 负责）。
  */
 export async function appScriptTools(runtime: HobRuntime, app: AppRecord): Promise<ScriptTool[]> {
@@ -411,7 +393,5 @@ export async function appScriptTools(runtime: HobRuntime, app: AppRecord): Promi
       return ok("已收到");
     },
   }) as unknown as ScriptTool;
-  const allowed = scriptToolList(builtin, knowledge, plugins, commands)
-    .filter((tool) => !FORBIDDEN_APP_SCRIPT_TOOLS.has(tool.name));
-  return [...allowed, relay("$notify", false), relay("$handoff", true)];
+  return [...scriptToolList(builtin, knowledge, plugins, commands), relay("$notify", false), relay("$handoff", true)];
 }

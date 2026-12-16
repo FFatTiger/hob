@@ -1,17 +1,18 @@
 // 票 153：主助手管理助手、群和话题。工具级测试，不走真实模型。
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { Store } from "../src/store.ts";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { Assistant, Group } from "../../shared/types.ts";
+import { setLocale } from "../../shared/i18n.ts";
+import type { Assistant, Draft, Group } from "../../shared/types.ts";
 import { assistantSkillsDir, saveSkill } from "../src/assistant-skills.ts";
 
 const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
   saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 import { buildRouterTools } from "../src/router-tools.ts";
 import { ADMIN_LINE, MEMBER_ADMIN_LINE, buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
-import { updateAssistant } from "../src/actions.ts";
+import { archiveAssistant, createFromDraft, updateAssistant } from "../src/actions.ts";
 import { makeHob, text, type TestHob } from "./helpers.ts";
 
 interface Result {
@@ -398,7 +399,7 @@ ${instructions}
 });
 
 describe("create_assistant", () => {
-  it("直接建好，卡片是已创建，返回不结束这一轮；建失败说清原因", async () => {
+  it("直接建好，卡片是已创建，返回不结束这一轮；id 随机生成，同名按名字判重且校验不过不落草稿卡", async () => {
     const { hob } = setup();
     try {
       const result = await run(hob, "hob", "create_assistant", {
@@ -406,14 +407,152 @@ describe("create_assistant", () => {
       });
       const draft = hob.runtime.store.drafts().find((item) => item.name === "记账管家")!;
       expect(draft.status).toBe("created");
+      expect(draft.createdAssistantId).toMatch(/^a-[a-z0-9]{4}$/);
       expect(result.terminate).toBeUndefined();
       expect(said(result)).toBe(`已创建助手「记账管家」（${draft.createdAssistantId}）。`);
       expect(hob.runtime.store.assistant(draft.createdAssistantId!)?.dutyLong).toBe("记流水，月底出报表。");
-      // 同名的已经有了（id 撞上）：把原因返回，草稿留着让用户在卡上点
-      const dup = await run(hob, "hob", "create_assistant", { name: "ops", duty: "周报", dutyLong: "写周报。", sprite: "page" });
+
+      const draftsBeforeFail = hob.runtime.store.drafts().length;
+      const draftItemsBeforeFail = hob.runtime.router.items("hob").items.filter((item) => item.kind === "draft").length;
+      // 真同名（与已有助手「写作」同名）：直接拒绝，提示换名字，不落草稿、不落卡
+      const dup = await run(hob, "hob", "create_assistant", { name: "写作", duty: "周报", dutyLong: "写周报。", sprite: "page" });
       expect(dup.isError).toBe(true);
-      expect(said(dup)).toBe("创建失败：已存在名称为「ops」的助手。草稿卡还在，可以在卡上点「创建」。");
-      expect(hob.runtime.store.drafts().find((item) => item.name === "ops")).toMatchObject({ status: "pending" });
+      expect(said(dup)).toContain("已经有叫「写作」的助手了");
+      expect(said(dup)).toContain("换个名字");
+      expect(hob.runtime.store.drafts()).toHaveLength(draftsBeforeFail);
+      expect(hob.runtime.router.items("hob").items.filter((item) => item.kind === "draft")).toHaveLength(draftItemsBeforeFail);
+      const draftsFile = join(hob.home, "assistants", "hob", "drafts.json");
+      const persistedDrafts = JSON.parse(readFileSync(draftsFile, "utf8")) as Draft[];
+      expect(persistedDrafts.some((item) => item.name === "写作")).toBe(false);
+    } finally { hob.close(); }
+  });
+
+  it("英文前缀撞主助手 id、全英文名、英文部分相同的多个名字都能建成且 id 为随机", async () => {
+    const { hob } = setup();
+    try {
+      // 1. 名字带英文且英文部分等于主助手 id（hob）
+      const hobLike = await run(hob, "hob", "create_assistant", {
+        name: "Hob 研报", duty: "研报整理", dutyLong: "整理行业研报。", sprite: "page",
+      });
+      expect(hobLike.isError).toBeUndefined();
+      const hobLikeDraft = hob.runtime.store.drafts().find((item) => item.name === "Hob 研报")!;
+      expect(hobLikeDraft.status).toBe("created");
+      expect(hobLikeDraft.createdAssistantId).toMatch(/^a-[a-z0-9]{4}$/);
+      expect(hobLikeDraft.createdAssistantId).not.toBe("hob");
+      expect(hob.runtime.store.assistant(hobLikeDraft.createdAssistantId!)?.name).toBe("Hob 研报");
+
+      // 2. 全英文名字（含与已有助手 id "ops" 相同但名字不同的情况）
+      const eng = await run(hob, "hob", "create_assistant", {
+        name: "Release Bot", duty: "发布跟进", dutyLong: "跟进版本发布。", sprite: "page",
+      });
+      expect(eng.isError).toBeUndefined();
+      const engDraft = hob.runtime.store.drafts().find((item) => item.name === "Release Bot")!;
+      expect(engDraft.status).toBe("created");
+      expect(engDraft.createdAssistantId).toMatch(/^a-[a-z0-9]{4}$/);
+
+      const sameAsId = await run(hob, "hob", "create_assistant", {
+        name: "ops", duty: "值班记录", dutyLong: "记录值班日志。", sprite: "page",
+      });
+      expect(sameAsId.isError).toBeUndefined();
+      const sameAsIdDraft = hob.runtime.store.drafts().find((item) => item.name === "ops")!;
+      expect(sameAsIdDraft.status).toBe("created");
+      expect(sameAsIdDraft.createdAssistantId).toMatch(/^a-[a-z0-9]{4}$/);
+      expect(sameAsIdDraft.createdAssistantId).not.toBe("ops");
+
+      // 3. 两个英文部分相同的名字都能建成，且 id 互不相同
+      const ai1 = await run(hob, "hob", "create_assistant", {
+        name: "AI 写手", duty: "撰写文章", dutyLong: "撰写技术文章。", sprite: "page",
+      });
+      const ai2 = await run(hob, "hob", "create_assistant", {
+        name: "AI 助理", duty: "日常协助", dutyLong: "处理日常事务。", sprite: "notes",
+      });
+      expect(ai1.isError).toBeUndefined();
+      expect(ai2.isError).toBeUndefined();
+      const ai1Id = hob.runtime.store.drafts().find((item) => item.name === "AI 写手")!.createdAssistantId!;
+      const ai2Id = hob.runtime.store.drafts().find((item) => item.name === "AI 助理")!.createdAssistantId!;
+      expect(ai1Id).toMatch(/^a-[a-z0-9]{4}$/);
+      expect(ai2Id).toMatch(/^a-[a-z0-9]{4}$/);
+      expect(ai1Id).not.toBe(ai2Id);
+    } finally { hob.close(); }
+  });
+
+  it("含归档助手的真同名和非法定时均在落卡前拦截，不留草稿和自定义头像", async () => {
+    const { hob } = setup();
+    try {
+      const archived = await archiveAssistant(hob.runtime, "write");
+      expect(archived.status).toBe(200);
+      const facesBefore = hob.runtime.faces.list().length;
+      const draftsFile = join(hob.home, "assistants", "hob", "drafts.json");
+
+      // 1. 与已归档助手「写作」同名（并传合法 prop_art，验证不泄漏自定义头像）
+      const dupArchived = await run(hob, "hob", "create_assistant", {
+        name: "写作",
+        duty: "新写作",
+        dutyLong: "写文章。",
+        sprite: "custom",
+        prop_art: { art: ["....kkkk........", "...khhhhk.......", "....kkkk........"], pal: { h: "#ffc21a" }, dx: 2 },
+      });
+      expect(dupArchived.isError).toBe(true);
+      expect(said(dupArchived)).toContain("已经有叫「写作」的助手了");
+      expect(said(dupArchived)).toContain("换个名字");
+      expect(hob.runtime.faces.list()).toHaveLength(facesBefore);
+
+      // 2. 与主助手「Hob」同名（不区分大小写）
+      const dupPrimary = await run(hob, "hob", "create_assistant", {
+        name: "hob", duty: "协调", dutyLong: "协调事务。", sprite: "page",
+      });
+      expect(dupPrimary.isError).toBe(true);
+      expect(said(dupPrimary)).toContain("已经有叫「hob」的助手了");
+      expect(said(dupPrimary)).toContain("换个名字");
+
+      // 3. 定时表达式非法
+      const badRoutine = await run(hob, "hob", "create_assistant", {
+        name: "巡检助手",
+        duty: "巡检",
+        dutyLong: "定时巡检。",
+        sprite: "page",
+        routines: [{ name: "早检", instruction: "检查状态", schedule: "not a cron" }],
+      });
+      expect(badRoutine.isError).toBe(true);
+      expect(said(badRoutine)).toContain("早检");
+
+      // 失败的调用不存草稿、不在对话里落草稿卡
+      expect(hob.runtime.store.drafts()).toHaveLength(0);
+      expect(existsSync(draftsFile)).toBe(false);
+      expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "draft")).toBe(false);
+    } finally { hob.close(); }
+  });
+
+  it("createFromDraft 按名字拦重名并支持中英文错误提示", async () => {
+    const { hob } = setup();
+    try {
+      const pending: Draft = {
+        id: "d-dup-name",
+        assistantId: "hob",
+        status: "pending",
+        name: "写作",
+        sprite: "page",
+        duty: "写作",
+        dutyLong: "写文章。",
+        routines: [],
+        routinesText: "",
+        askFirst: [],
+        createdAt: new Date().toISOString(),
+      };
+      hob.runtime.store.saveDraft(pending);
+
+      const zh = await createFromDraft(hob.runtime, pending.id);
+      expect(zh.status).toBe(409);
+      expect(zh.body).toEqual({ error: "已经有叫「写作」的助手了" });
+
+      setLocale("en");
+      try {
+        const en = await createFromDraft(hob.runtime, pending.id);
+        expect(en.status).toBe(409);
+        expect(en.body).toEqual({ error: "An assistant named “写作” already exists." });
+      } finally {
+        setLocale("zh-CN");
+      }
     } finally { hob.close(); }
   });
 });

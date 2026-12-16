@@ -150,13 +150,11 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
       isManualFocus: true,
     });
     for (const heading of [
-      "## 目标与当前状态",
-      "## 已完成动作",
-      "## 关键决定与用户纠正",
-      "## 已回答的问题",
+      "## 当前状态与已取消事项",
+      "## 已完成动作与已答问题",
+      "## 用户纠正、关键决定与未落盘细节",
       "## 报错与解决",
       "## 未证实判断",
-      "## 关键细节",
     ]) {
       expect(sys).toContain(heading);
     }
@@ -168,22 +166,22 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
 
     const iterUser = buildSummaryUserInstruction({
       budgetTokens: 1_200,
-      previousBody: "## 目标与当前状态\n旧目标",
+      previousBody: "## 当前状态与已取消事项\n旧目标",
       latestUserSample: "按新口径整理发布脚本",
       hasUserTurn: true,
     });
     expect(iterUser).toContain("<previous-summary>");
-    expect(iterUser).toContain("改写成一份新的、更新后的完整摘要");
+    expect(iterUser).toContain("改写成一份新的、更紧凑的完整摘要");
     expect(iterUser).not.toContain("In Progress");
     expect(iterUser).toContain("按新口径整理发布脚本");
   });
 
   it("摘要预算按被压内容比例计算并受上下文窗口与上下限约束（A16、A45）", () => {
     expect(computeSummaryBudget(1_000, 128_000)).toBe(MIN_SUMMARY_BUDGET_TOKENS);
-    expect(computeSummaryBudget(10_000, 128_000)).toBe(1_400);
+    expect(computeSummaryBudget(10_000, 128_000)).toBe(800);
     expect(computeSummaryBudget(100_000, 1_000_000)).toBe(MAX_SUMMARY_BUDGET_TOKENS);
-    // 小窗口（32K）上限按 3% 约 960 token，不超过窗口比例
-    expect(computeSummaryBudget(30_000, 32_000)).toBe(960);
+    // 小窗口（32K）上限按 2% 约 640 token，不超过窗口比例
+    expect(computeSummaryBudget(30_000, 32_000)).toBe(640);
 
     // 摘要模型窗口较小时，输入字符上限自动收紧到窗口能放下
     const smallCap = computeSummaryInputMaxChars({ contextWindow: 16_000, maxTokens: 4_000 }, 2_000);

@@ -565,6 +565,7 @@ describe("background model call sites", () => {
 
       hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "tavily", enabled: true }]);
       const assistant = hob.runtime.store.assistant("hob")!;
+      const noon = new Date("2026-12-16T12:00:00+08:00");
       const candidate = (id: string) => ({
         id,
         assistantId: "hob",
@@ -573,24 +574,24 @@ describe("background model call sites", () => {
         target: "https://example.com/rss",
         why: "关注更新",
         title: `新文章-${id}`,
-        foundAt: new Date().toISOString(),
+        foundAt: noon.toISOString(),
       });
 
       // 1. 单独选了 feed（high）：生成用 feed-m / high，判断用 feed-m / low
-      await hob.runtime.feed.runRound(assistant, new Date());
+      await hob.runtime.feed.runRound(assistant, noon);
       expect(opened.at(-1)).toEqual({ model: "hob-faux/feed-m", thinking: "high" });
 
-      await hob.runtime.feed.runJudge(assistant, [candidate("c1")], new Date());
+      await hob.runtime.feed.runJudge(assistant, [candidate("c1")], noon);
       expect(opened.at(-1)).toEqual({ model: "hob-faux/feed-m", thinking: "low" });
 
       // 2. 清掉 feed -> 生成和判断都跟随 work（不受 assist/suggest 影响），判断思考档收至 low
       hob.runtime.settings.patch(hob.runtime.settings.get().revision, {
         models: { background: { feed: { ref: "", thinking: "off" } } },
       });
-      await hob.runtime.feed.runRound(assistant, new Date());
+      await hob.runtime.feed.runRound(assistant, noon);
       expect(opened.at(-1)).toEqual({ model: "hob-faux/work", thinking: "high" });
 
-      await hob.runtime.feed.runJudge(assistant, [candidate("c2")], new Date());
+      await hob.runtime.feed.runJudge(assistant, [candidate("c2")], noon);
       expect(opened.at(-1)).toEqual({ model: "hob-faux/work", thinking: "low" });
 
       // 3. feed 指向不可用模型 -> 退回任务执行模型并打告警日志
@@ -598,7 +599,7 @@ describe("background model call sites", () => {
       hob.runtime.settings.patch(hob.runtime.settings.get().revision, {
         models: { background: { feed: { ref: "gone/missing", thinking: "medium" } } },
       });
-      await hob.runtime.feed.runRound(assistant, new Date());
+      await hob.runtime.feed.runRound(assistant, noon);
       expect(opened.at(-1)).toEqual({ model: "hob-faux/work", thinking: "high" });
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("任务执行模型"));
       warnSpy.mockRestore();

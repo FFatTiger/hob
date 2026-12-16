@@ -6447,6 +6447,27 @@ a.lbl-aside {
 .mline .k {
   flex: none;
 }
+.mline.bg-model-row {
+  padding: var(--sp-5) 0;
+  gap: var(--sp-6);
+}
+.mline.bg-model-row .rmain {
+  min-width: 0;
+}
+.mline.bg-model-row .vals {
+  flex: none;
+}
+@media (max-width: 600px) {
+  .mline.bg-model-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-3);
+  }
+  .mline.bg-model-row .vals {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
 /* 可用模型的一行：整行可点进详情。名称、默认角色、能力图标、箭头；下面是用途说明 */
 .model-row { flex-direction: column; align-items: stretch; gap: var(--sp-1); padding-left: 0; padding-right: 0; }
 .mtop {

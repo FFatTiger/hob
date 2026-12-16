@@ -13,6 +13,7 @@ import { useMenu } from "./use-menu.ts";
 import { appUrl } from "../base-url.ts";
 import type {
   AboutInfo,
+  BackgroundModelCategory,
   BackgroundSettings,
   ClaudeCodeSettings,
   ClaudeCodeView,
@@ -55,7 +56,13 @@ import {
 import type { Palette } from "../palette.ts";
 import { proactiveSettings } from "../../../shared/proactive.ts";
 import { FEED_SEARCH_BUDGETS, feedSettings } from "../../../shared/feed.ts";
-import { backgroundSettings } from "../../../shared/background.ts";
+import {
+  BACKGROUND_MODEL_CATEGORIES,
+  BACKGROUND_MODEL_FALLBACK,
+  backgroundSettings,
+  configuredBackgroundModels,
+  savedBackgroundModel,
+} from "../../../shared/background.ts";
 import type { Layout } from "../layout.ts";
 import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
@@ -2336,7 +2343,10 @@ function ProviderForm({
     const open = expandedModel === model.id;
     const summary = [model.contextWindow ? t("上下文 {size}", { size: contextText(model.contextWindow) }) : "", model.input?.includes("image") ? t("能看图") : "", model.reasoning ? t("会推理") : "", model.reasoning && info ? t("{n} 档思考", { n: info.levels.length }) : ""].filter(Boolean).join(" · ");
     const ref = `${draft.id}/${model.id}`;
-    const isDefault = s.settings.settings.models.conversation.ref === ref || s.settings.settings.models.work.ref === ref || s.settings.settings.models.suggest?.ref === ref;
+    const isDefault =
+      s.settings.settings.models.conversation.ref === ref ||
+      s.settings.settings.models.work.ref === ref ||
+      Object.values(configuredBackgroundModels(s.settings.settings.models)).some((pick) => pick.ref === ref);
     return <div className={`provider-model${open ? " open" : ""}`} key={model.id}>
       {/* 一整行：点名字那块就地展开；右边是加不加入可用模型的开关（默认模型写「默认模型」） */}
       <div className="provider-model-head">
@@ -2919,7 +2929,33 @@ function ModelUseEditor({ entry, info, update, collapsible = false }: { entry: R
   return collapsible ? <Disclosure className="model-use-disclosure" label={t("用途说明")} count={scoreSummary(entry.scores ?? scores)} open onToggle={() => setExpanded(false)}>{content}</Disclosure> : content;
 }
 
-/** 模型设置的读写：名单（可用模型）和两个默认角色。 */
+function backgroundCategoryLabel(category: BackgroundModelCategory): string {
+  switch (category) {
+    case "assist":
+      return t("辅助");
+    case "feed":
+      return t("动态");
+    case "upkeep":
+      return t("整理");
+  }
+}
+
+function backgroundCategoryDesc(category: BackgroundModelCategory): string {
+  switch (category) {
+    case "assist":
+      return t("推荐提问、首页推荐、话题自动起名、头像标志物、头像构思");
+    case "feed":
+      return t("动态生成与挑选判断");
+    case "upkeep":
+      return t("长对话压缩摘要、修复卡片");
+  }
+}
+
+function backgroundCategoryFollowLabel(category: BackgroundModelCategory): string {
+  return BACKGROUND_MODEL_FALLBACK[category] === "work" ? t("跟随任务执行模型") : t("跟随对话模型");
+}
+
+/** 模型设置的读写：名单（可用模型）、默认角色和后台功能分类模型。 */
 function useModelSettings() {
   const s = useApp();
   const models = s.settings.settings.models;
@@ -2930,14 +2966,14 @@ function useModelSettings() {
     void feedback.save((current) => ({ models: { roster: current.models.roster.map((entry) => entry.ref === ref ? { ...entry, ...patch } : entry) } }));
   /** 这个模型当前担任的默认角色。 */
   const roles = (ref: string) =>
-    [models.conversation.ref === ref ? t("对话") : null, models.work.ref === ref ? t("任务执行") : null, models.suggest?.ref === ref ? t("推荐提问") : null].filter(
-      (role): role is string => role !== null,
-    );
+    [
+      models.conversation.ref === ref ? t("对话") : null,
+      models.work.ref === ref ? t("任务执行") : null,
+      ...BACKGROUND_MODEL_CATEGORIES.map((category) =>
+        savedBackgroundModel(models, category)?.ref === ref ? backgroundCategoryLabel(category) : null,
+      ),
+    ].filter((role): role is string => role !== null);
   return { models, save, setRoster, update, roles, feedback };
-}
-
-function roleLabel(key: "conversation" | "work" | "suggest"): string {
-  return key === "conversation" ? t("对话") : key === "work" ? t("任务执行") : t("推荐提问");
 }
 
 function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNames?: Record<string, string> }) {
@@ -2977,11 +3013,49 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
       </span>
     </div>
   );
-  const suggestRef = models.suggest?.ref ?? "";
-  const suggestOptions = [
-    { value: "", text: t("跟随对话模型") },
-    ...pickOptions(models.suggest?.ref ?? ""),
-  ];
+  const defaultThinkingFor = (category: BackgroundModelCategory, ref: string): ThinkingLevel => {
+    if (category === "assist") return "off";
+    const info = byRef.get(ref);
+    const entry = models.roster.find((item) => item.ref === ref);
+    const preferred = category === "feed" ? (entry?.thinking ?? models.work.thinking) : "off";
+    return fitThinking(info, preferred);
+  };
+  const backgroundRow = (category: BackgroundModelCategory) => {
+    const saved = savedBackgroundModel(models, category);
+    const currentRef = saved?.ref ?? "";
+    const info = currentRef ? byRef.get(currentRef) : undefined;
+    const label = backgroundCategoryLabel(category);
+    const options = [{ value: "", text: backgroundCategoryFollowLabel(category) }, ...pickOptions(currentRef)];
+    return (
+      <div className="mline bg-model-row" key={category}>
+        <span className="rmain">
+          <span className="rname">{label}</span>
+          <span className="rprov">{backgroundCategoryDesc(category)}</span>
+        </span>
+        <span className="vals">
+          <ValuePick
+            value={currentRef}
+            label={t("{name}模型", { name: label })}
+            options={options}
+            onChange={(ref) =>
+              save({
+                background: {
+                  [category]: ref ? { ref, thinking: defaultThinkingFor(category, ref) } : { ref: "", thinking: "off" },
+                },
+              })
+            }
+          />
+          {category !== "assist" && currentRef ? (
+            <ThinkingPicker
+              value={fitThinking(info, saved?.thinking ?? "off")}
+              model={info}
+              onChange={(thinking) => save({ background: { [category]: { ref: currentRef, thinking } } })}
+            />
+          ) : null}
+        </span>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -2993,23 +3067,19 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
         <div className="group-card settings-card">
           {role("conversation", t("对话"), t("对话模型"))}
           {role("work", t("任务执行"), t("默认任务模型"))}
-          <div className="mline">
-            <span className="k">{t("推荐提问模型")}</span>
-            <span className="vals">
-              <ValuePick
-                value={suggestRef}
-                label={t("推荐提问模型")}
-                options={suggestOptions}
-                onChange={(ref) => save({ suggest: ref ? { ref, thinking: "off" } : { ref: "", thinking: "off" } })}
-              />
-            </span>
-          </div>
         </div>
-        <div className="note">{t("助手每轮做完后，用这个模型在输入框上方推荐你接下来可能说的话。选便宜的模型就行。")}</div>
         <div className="note">{t("助手分派任务时未指定模型，使用任务执行的模型。")}</div>
         <div className="lbl">{t("任务的思考档")}</div>
         <Seg items={[{ key: "auto", label: t("助手按任务选择") }, { key: "fixed", label: t("固定使用默认档") }]} value={models.thinkingChoice ?? "auto"} disabled={feedback.busy} onChange={(thinkingChoice) => save({ thinkingChoice })} />
         <div className="note">{t("按任务选择时，助手会给简单的活用低档、复杂的活用高档；固定时一律使用上面设置的默认档。")}</div>
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("后台功能")}</div>
+        <div className="group-card settings-card">
+          {BACKGROUND_MODEL_CATEGORIES.map((category) => backgroundRow(category))}
+        </div>
+        <div className="note">{t("未单独指定时，辅助和整理跟随对话模型，动态跟随任务执行模型；所选模型不可用时自动退回默认模型。")}</div>
       </Group>
 
       <Group>
@@ -3035,7 +3105,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
                 <span className="mprev">
                   {roles(entry.ref).map((label) => (
                     <span className="mrole" key={label}>
-                      {roleLabel(label === t("对话") ? "conversation" : label === t("任务执行") ? "work" : "suggest")}
+                      {label}
                     </span>
                   ))}
                   {info?.provider.startsWith("plugin-") ? `${providerLabel(info.provider)} · ` : ""}

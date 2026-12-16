@@ -186,6 +186,7 @@ describe("应用运行页右侧环境变量与更新补填", () => {
 
     await page.locator(".app-update-card button", { hasText: "更新" }).click();
     await page.waitForSelector(".app-update-dialog");
+    expect(await page.locator(".app-update-dialog").textContent()).toContain("更新后会清理新版本不再使用的敏感配置项");
 
     // 直接提交触发必填拦截
     await page.locator(".app-update-dialog button[type='submit']").click();

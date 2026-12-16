@@ -261,6 +261,7 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "更新应用": "Update app",
   "确认更新": "Update",
   "新版本需要以下配置，填写后将继续更新：": "The new version needs the following settings before updating:",
+  "更新后会清理新版本不再使用的敏感配置项；如果以后回退到旧版本，这些密钥需要重新填写。": "Secret settings no longer declared by the new version are removed after updating; if you roll back later, you will need to enter them again.",
   "网络断了，请稍后重试": "Network disconnected. Please try again shortly.",
   "提交失败，请稍后重试": "Couldn't submit. Please try again shortly.",
   "请先补齐或修正标红的配置项": "Fill in or fix the highlighted settings first.",

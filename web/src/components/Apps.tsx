@@ -731,6 +731,7 @@ function UpdateAppDialog({
       </>}
     >
       {app.source?.modified ? <p className="app-dialog-note">{t("本地改动会被新版本覆盖")}</p> : null}
+      <p className="app-dialog-note">{t("更新后会清理新版本不再使用的敏感配置项；如果以后回退到旧版本，这些密钥需要重新填写。")}</p>
       {entries.length > 0 ? (
         <>
           <p className="app-dialog-note">{t("新版本需要以下配置，填写后将继续更新：")}</p>

@@ -9,7 +9,7 @@ vi.mock("../src/store.ts", () => ({
   subscribe: () => () => undefined,
   leaveChat: () => { app.mobile = "list"; },
   backPanel: () => undefined, closeApp: () => undefined, closeFeedWatch: () => undefined, leaveTopicList: () => undefined, goHome: () => undefined,
-  closeImageViewer: () => undefined, closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined, closeSettings: () => undefined, closeSheet: () => undefined, closeSub: () => undefined, setMobile: () => undefined, setSection: () => undefined,
+  closeImageViewer: () => undefined, closeTextReader: () => undefined, closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined, closeSettings: () => undefined, closeSheet: () => undefined, closeSub: () => undefined, setMobile: () => undefined, setSection: () => undefined,
 }));
 
 const entries: { state: { hobDepth: number }; url: string }[] = [];

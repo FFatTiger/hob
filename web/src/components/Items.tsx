@@ -47,6 +47,7 @@ import {
   openLivePreview,
   openNoteGroup,
   openJob,
+  openTextReader,
   replyJob,
   retryDelegation,
   saveLoginCapture,
@@ -1544,7 +1545,7 @@ export function itemCopyText(item: Item | GroupItem): string {
  * 消息上的指针手势：触屏长按出菜单、左滑回复（桌面上没有这两样，悬停就有工具行）。
  * 单聊的列表和群里的时间线共用这一份。
  */
-function useItemGestures() {
+function useItemGestures(mentions?: string[]) {
   const touch = useNoHover();
   const [popup, setPopup] = useState<Popup | null>(null);
   const popupRef = useRef(popup);
@@ -1653,16 +1654,18 @@ function useItemGestures() {
   }, [selected]);
   const selectText = () => {
     if (!popup) return;
-    const el = popup.anchor;
-    close();
-    window.setTimeout(() => {
-      el.classList.add("message-selecting");
-      const range = document.createRange();
-      range.selectNodeContents(el.querySelector(".u-text, .markdown") ?? el);
-      const selection = window.getSelection();
-      selection?.removeAllRanges(); selection?.addRange(range);
-      setSelected(el);
-    }, 200);
+    const target = popup.item;
+    window.clearTimeout(closeTimer.current);
+    suppressClick.current = false;
+    setClosing(false);
+    setPopup(null);
+    if (target.kind === "user" || target.kind === "assistant") {
+      openTextReader({
+        kind: target.kind,
+        text: itemCopyText(target),
+        ...(mentions?.length ? { mentions } : {}),
+      });
+    }
   };
   return { touch, swipe, onTouchStartItem: touch ? startTouch : undefined, popup: popup ? <MessagePopup popup={popup} close={close} selectText={selectText} closing={closing} /> : null };
 }
@@ -1834,9 +1837,9 @@ export const GroupItemList = memo(function GroupItemList({
 }: { g: GroupSummary; items: GroupItem[] } & VirtualViewportProps) {
   const assistants = useAppSelect((s) => s.assistants, sameAssistantsMeta);
   const items = useMemo(() => visibleItems(all), [all]);
-  const { touch, swipe, onTouchStartItem, popup } = useItemGestures();
   const members = useMemo(() => membersOf(g, assistants), [g, assistants]);
   const names = useMemo(() => members.map((m) => m.name), [members]);
+  const { touch, swipe, onTouchStartItem, popup } = useItemGestures(names);
   const quoteNames = useMemo(() => {
     const byId = new Map<string, string | "user">();
     for (const entry of items) byId.set(entry.id, entry.speaker);

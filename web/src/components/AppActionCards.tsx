@@ -11,10 +11,8 @@ import type {
 } from "../../../shared/types.ts";
 import { ApiError } from "../api.ts";
 import { Icon } from "../icons.tsx";
-import { Avatar } from "../sprites.tsx";
 import { answerCard, openApp, useAppSelect } from "../store.ts";
 import {
-  AppConfigFieldInput,
   isConfigValueEmpty,
   normalizeFieldValue,
   validateConfigFieldDraft,
@@ -666,7 +664,6 @@ export function AppEnvCard({
 }: AppActionCardProps) {
   const spec: AppEnvCardSpec = record.appEnv!;
   const liveApp = useAppSelect((s) => s.apps.find((a) => a.id === spec.appId));
-  const assistant = useAppSelect((s) => s.assistants.find((a) => a.id === spec.assistantId));
 
   const liveRunning = liveApp ? liveApp.status === "running" : spec.wasRunning;
   const liveStatus = liveApp?.status ?? (spec.wasRunning ? "running" : "stopped");
@@ -706,6 +703,7 @@ export function AppEnvCard({
   const isDone = record.status !== "open";
   const isDisabledCard = isDone && (spec.outcome === "cancelled" || spec.outcome === "expired");
   const busy = Boolean(record.processing || submitting);
+  const hasSecretField = spec.fields.some((item) => Boolean(item.field.sensitive));
   const serverErrors = record.feedback?.errors ?? {};
   const serverToast = record.feedback?.toast?.content;
   const unavailableText = record.feedback?.unavailable || (spec.outcome === "expired" ? spec.resultSummary : undefined);
@@ -798,210 +796,196 @@ export function AppEnvCard({
       ? t("出错")
       : t("已停止");
 
+  const changedCount = (spec.frozenFields ?? []).filter(
+    (item) => item.state === "saved" || item.state === "cleared",
+  ).length;
+
+  const savedSummaryText = (() => {
+    if (spec.restartError) {
+      return changedCount > 0
+        ? t("已保存 {name}（改了 {n} 项），但重启未成功", { name: spec.appName, n: changedCount })
+        : t("{name}：{reason}", { name: spec.appName, reason: spec.resultSummary || t("配置已保存，但重启未成功") });
+    }
+    if (spec.restarted) {
+      return changedCount > 0
+        ? t("已保存并重启 {name} · 改了 {n} 项", { name: spec.appName, n: changedCount })
+        : t("已保存并重启 {name}", { name: spec.appName });
+    }
+    if (spec.started) {
+      return changedCount > 0
+        ? t("已保存并启动 {name} · 改了 {n} 项", { name: spec.appName, n: changedCount })
+        : t("已保存并启动 {name}", { name: spec.appName });
+    }
+    return changedCount > 0
+      ? t("已保存 {name} · 改了 {n} 项", { name: spec.appName, n: changedCount })
+      : t("已保存 {name}", { name: spec.appName });
+  })();
+
   const mergedClassName = [
     "b",
     "q",
     "hob-card",
     "hc",
     "app-action-card",
+    "aac-card",
+    isDone ? "aac-done" : "",
     isDisabledCard ? "hc-disabled" : "",
     bare && fresh ? "enter" : "",
     className,
   ].filter(Boolean).join(" ");
 
-  const cardBody = (
+  const cardBody = isDone ? (
     <div className={mergedClassName} data-app-card="env" data-card-status={record.status} data-card-outcome={spec.outcome ?? ""}>
-      <div className="hc-source">
-        <Icon name="key" size={16} />
-        <span>{t("Hob · 应用环境变量")}</span>
-        <span className="hc-lock">
-          <Icon name="lock" size={14} />
-          {t("内容仅存本机，助手看不到")}
+      {spec.outcome === "saved" ? (
+        <>
+          <div className="aac-compact">
+            <span className={`aac-compact-main ${spec.restartError ? "warn" : "ok"}`}>
+              <Icon name={spec.restartError ? "alert" : "check"} size={15} />
+              <span>{savedSummaryText}</span>
+            </span>
+            {liveApp ? (
+              <button
+                type="button"
+                className="aac-link"
+                onClick={() => openApp(liveApp.id, true)}
+              >
+                {tIn("应用", "打开")}
+              </button>
+            ) : null}
+          </div>
+          {spec.restartError ? (
+            <div className="aac-compact-sub" role="alert">{spec.restartError}</div>
+          ) : null}
+        </>
+      ) : spec.outcome === "cancelled" ? (
+        <div className="aac-compact">
+          <span className="aac-compact-main muted">
+            <span>{t("已取消配置 {name}", { name: spec.appName })}</span>
+          </span>
+        </div>
+      ) : (
+        <div className="aac-compact" role="status">
+          <span className="aac-compact-main muted">
+            <Icon name="alert" size={14} />
+            <span>{t("{name} · {reason}", { name: spec.appName, reason: unavailableText || t("本次配置已失效，请重新发起。") })}</span>
+          </span>
+        </div>
+      )}
+    </div>
+  ) : (
+    <div className={mergedClassName} data-app-card="env" data-card-status={record.status} data-card-outcome={spec.outcome ?? ""}>
+      <div className="hc-head">
+        <div className="qt">{t("{name} · 环境变量", { name: spec.appName })}</div>
+        <span className={`app-status aac-head-status ${liveStatus}`}>
+          <i aria-hidden="true" />
+          {statusText}
         </span>
       </div>
 
-      {spec.reason ? <div className="aac-reason">{spec.reason}</div> : null}
+      {spec.reason ? <div className="qs">{spec.reason}</div> : null}
 
-      <div className="aac-app-bar">
-        <div className="aac-app-bar-main">
-          <span className="aac-app-name">{spec.appName}</span>
-          <code className="app-env-code">{spec.appId}</code>
+      <div className="hc-elements">
+        <div className="hc-form">
+          {spec.fields.map((item) => {
+            const isCleared = cleared.has(item.key);
+            const isCustom = item.kind === "custom";
+            return (
+              <CardConfigField
+                key={item.key}
+                idPrefix={record.id}
+                envKey={item.key}
+                field={item.field}
+                value={values[item.key] ?? (item.field.sensitive ? "" : item.currentValue ?? item.field.default ?? "")}
+                configured={item.configured}
+                clearing={isCleared}
+                onToggleClear={
+                  item.field.sensitive && item.configured
+                    ? () => {
+                        setCleared((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(item.key)) next.delete(item.key);
+                          else {
+                            next.add(item.key);
+                            setValues((cur) => ({ ...cur, [item.key]: "" }));
+                          }
+                          return next;
+                        });
+                        setLocalError(null);
+                      }
+                    : undefined
+                }
+                clearActionLabel={
+                  isCustom
+                    ? { clear: t("删除"), undo: t("取消删除"), pending: t("保存后删除") }
+                    : undefined
+                }
+                showKeyInHint
+                extraNote={item.upgradingFromPlain ? t("保存后将转为加密保存并替换原明文值") : undefined}
+                mode="edit"
+                disabled={busy || readOnly}
+                error={(showValidation ? localFieldErrors[item.key] : undefined) ?? serverErrors[item.key]}
+                onChange={(next) => {
+                  setValues((prev) => ({ ...prev, [item.key]: next }));
+                  if (isCleared && !isConfigValueEmpty(next)) {
+                    setCleared((prev) => {
+                      const copy = new Set(prev);
+                      copy.delete(item.key);
+                      return copy;
+                    });
+                  }
+                  setLocalError(null);
+                }}
+              />
+            );
+          })}
         </div>
-        <div className="aac-app-bar-meta">
-          <span className="aac-owner">
-            <Avatar assistantId={spec.assistantId} sprite={assistant?.sprite ?? "hob"} size={16} />
-            <span>{assistant?.name ?? spec.assistantName}</span>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className={`app-status ${liveStatus}`}>
-            <i aria-hidden="true" />
-            {statusText}
-          </span>
+
+        {!liveRunning || hasSecretField ? (
+          <div className="aac-meta-row">
+            {!liveRunning ? (
+              <label className="aac-check-inline">
+                <input
+                  type="checkbox"
+                  checked={startAfterSave}
+                  disabled={busy || readOnly}
+                  onChange={(e) => setStartAfterSave(e.target.checked)}
+                />
+                <span>{t("保存后启动")}</span>
+              </label>
+            ) : null}
+            {hasSecretField ? (
+              <span className="aac-secret-note">{t("敏感项仅存本机，助手看不到")}</span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {(localError || serverToast) ? (
+          <div className="hc-error" role="alert">
+            <Icon name="alert" size={14} />
+            <span>{localError ?? serverToast}</span>
+          </div>
+        ) : null}
+
+        <div className="hc-actions">
+          <button
+            type="button"
+            className="hob-btn"
+            disabled={busy || readOnly}
+            onClick={handleCancel}
+          >
+            {t("取消")}
+          </button>
+          <button
+            type="button"
+            className="hob-btn hob-btn-primary"
+            disabled={busy || readOnly}
+            onClick={handleSave}
+          >
+            {busy && submitting !== "cancel" ? <Icon name="spin" size={14} className="spin" /> : null}
+            {primaryLabel}
+          </button>
         </div>
       </div>
-
-      {!isDone ? (
-        <>
-          <div className="aac-form">
-            {spec.fields.map((item) => {
-              const isCleared = cleared.has(item.key);
-              const isCustom = item.kind === "custom";
-              return (
-                <AppConfigFieldInput
-                  key={item.key}
-                  envKey={item.key}
-                  field={item.field}
-                  value={values[item.key] ?? (item.field.sensitive ? "" : item.currentValue ?? item.field.default ?? "")}
-                  configured={item.configured}
-                  clearing={isCleared}
-                  onToggleClear={
-                    item.field.sensitive && item.configured
-                      ? () => {
-                          setCleared((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(item.key)) next.delete(item.key);
-                            else {
-                              next.add(item.key);
-                              setValues((cur) => ({ ...cur, [item.key]: "" }));
-                            }
-                            return next;
-                          });
-                          setLocalError(null);
-                        }
-                      : undefined
-                  }
-                  clearActionLabel={
-                    isCustom
-                      ? { clear: t("删除"), undo: t("取消删除"), pending: t("保存后删除") }
-                      : undefined
-                  }
-                  extraNote={item.upgradingFromPlain ? t("保存后将转为加密保存并替换原明文值") : undefined}
-                  mode="edit"
-                  disabled={busy || readOnly}
-                  error={(showValidation ? localFieldErrors[item.key] : undefined) ?? serverErrors[item.key]}
-                  onChange={(next) => {
-                    setValues((prev) => ({ ...prev, [item.key]: next }));
-                    if (isCleared && !isConfigValueEmpty(next)) {
-                      setCleared((prev) => {
-                        const copy = new Set(prev);
-                        copy.delete(item.key);
-                        return copy;
-                      });
-                    }
-                    setLocalError(null);
-                  }}
-                />
-              );
-            })}
-          </div>
-
-          {!liveRunning ? (
-            <div className="aac-toggle-row">
-              <span>{t("保存后启动应用")}</span>
-              <button
-                type="button"
-                role="switch"
-                aria-label={t("保存后启动应用")}
-                aria-checked={startAfterSave}
-                disabled={busy || readOnly}
-                className={`tog${startAfterSave ? "" : " off"}`}
-                onClick={() => setStartAfterSave((v) => !v)}
-              />
-            </div>
-          ) : null}
-
-          {(localError || serverToast) ? (
-            <div className="badline aac-err" role="alert">{localError ?? serverToast}</div>
-          ) : null}
-
-          <div className="aac-actions">
-            <button
-              type="button"
-              className="hob-btn"
-              disabled={busy || readOnly}
-              onClick={handleCancel}
-            >
-              {t("取消")}
-            </button>
-            <button
-              type="button"
-              className="hob-btn hob-btn-primary"
-              disabled={busy || readOnly}
-              onClick={handleSave}
-            >
-              {busy && submitting !== "cancel" ? <Icon name="spin" size={14} className="spin" /> : null}
-              {primaryLabel}
-            </button>
-          </div>
-        </>
-      ) : (
-        <>
-          {spec.frozenFields?.length ? (
-            <div className="aac-frozen">
-              {spec.frozenFields.map((item) => (
-                <div className="aac-frozen-row" key={item.key}>
-                  <span className="aac-frozen-k">
-                    <span className="aac-frozen-title">{item.title}</span>
-                    {item.title !== item.key ? <code className="app-env-code">{item.key}</code> : null}
-                  </span>
-                  <span className={`aac-frozen-v${item.sensitive ? " secret" : ""}`}>
-                    {item.sensitive ? (
-                      item.state === "saved" ? (
-                        <><Icon name="lock" size={12} /><span>•••••• · {t("已保存")}</span></>
-                      ) : item.state === "kept" ? (
-                        <><Icon name="lock" size={12} /><span>•••••• · {t("保持不变")}</span></>
-                      ) : item.state === "cleared" ? (
-                        <span className="muted">{item.kind === "custom" ? t("已删除") : t("已清空")}</span>
-                      ) : (
-                        <span className="muted">{t("未填写")}</span>
-                      )
-                    ) : item.state === "saved" ? (
-                      <span>{item.displayValue ?? ""}</span>
-                    ) : item.state === "cleared" ? (
-                      <span className="muted">{t("已清空")}</span>
-                    ) : (
-                      <span className="muted">{t("未填写")}</span>
-                    )}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {spec.outcome === "saved" ? (
-            <>
-              <div className={`aac-result ${spec.restartError ? "warn" : "ok"}`}>
-                <span className="aac-result-main">
-                  <Icon name={spec.restartError ? "alert" : "check"} size={15} />
-                  <span>{spec.resultSummary || t("配置已保存")}</span>
-                </span>
-                {liveApp ? (
-                  <button
-                    type="button"
-                    className="aac-link-btn"
-                    onClick={() => openApp(liveApp.id, true)}
-                  >
-                    {t("查看应用")}
-                  </button>
-                ) : null}
-              </div>
-              {spec.restartError ? (
-                <div className="aac-warn-err" role="alert">
-                  <Icon name="alert" size={15} />
-                  <span>{spec.restartError}</span>
-                </div>
-              ) : null}
-            </>
-          ) : spec.outcome === "cancelled" ? (
-            <div className="aac-result muted">{t("已取消")}</div>
-          ) : (
-            <div className="aac-expired" role="status">
-              <Icon name="alert" size={15} />
-              <span>{unavailableText || t("本次配置已失效，请重新发起。")}</span>
-            </div>
-          )}
-        </>
-      )}
     </div>
   );
 

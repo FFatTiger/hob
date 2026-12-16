@@ -12599,6 +12599,11 @@ main.home { align-items: flex-start; }
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
+.aac-head-status {
+  margin-left: auto;
+  flex: none;
+  padding-top: 3px;
+}
 .aac-reason-line {
   color: var(--text);
   font-size: var(--fs-md);

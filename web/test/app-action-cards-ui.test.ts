@@ -84,66 +84,63 @@ describe("市场应用安装确认卡与安全配置卡交互", () => {
     expect(await officialCard.textContent()).not.toContain("以 Hob 的权限运行");
   });
 
-  it("应用环境变量安全配置卡：留空保留、清空/取消清空、开关与主按钮文案联动、零明文定格", async () => {
+  it("应用环境变量安全配置卡：留空保留、清空/取消清空、勾选与主按钮文案联动、收成一行零明文", async () => {
     await visit("/?mock=1&lang=zh-CN&scene=app-market-env-cards", 1440, 900);
 
-    // 1. 运行中应用配置卡（站点巡检）：验证清空 / 取消清空 与 留空保留 + 保存并重启
-    const runningCard = page.locator(".app-action-card", { hasText: "需要轮换探测令牌" });
+    // 1. 运行中应用配置卡（站点巡检）：标题含状态，验证清空 / 取消清空 与 留空保留 + 保存并重启
+    const runningCard = page.locator("[data-item-id='ame-c5'] .app-action-card");
     await runningCard.waitFor({ state: "visible" });
-    expect(await runningCard.locator(".aac-actions .hob-btn-primary").textContent()).toContain("保存并重启");
+    expect(await runningCard.locator(".qt").textContent()).toContain("站点巡检 · 环境变量");
+    expect(await runningCard.locator(".app-status").textContent()).toContain("运行中");
+    expect(await runningCard.locator(".hc-actions .hob-btn-primary").textContent()).toContain("保存并重启");
 
-    const apiField = runningCard.locator(".app-env-field", { hasText: "API_TOKEN" });
-    expect(await apiField.textContent()).toContain("已设置");
+    const apiField = runningCard.locator("[data-env-key='API_TOKEN']");
+    expect(await apiField.locator("input").getAttribute("placeholder")).toBe("已设置，留空不改");
     const clearBtn = apiField.locator("button", { hasText: "清空" });
     await clearBtn.click();
     await apiField.locator("button", { hasText: "取消清空" }).waitFor({ state: "visible" });
     await apiField.locator("button", { hasText: "取消清空" }).click();
     await apiField.locator("button", { hasText: "清空" }).waitFor({ state: "visible" });
 
-    // 留空 API_TOKEN（保持不变），填写必填自定义敏感项 SLACK_WEBHOOK，提交保存并重启
+    // 留空 API_TOKEN（保持不变），填写必填自定义敏感项 SLACK_WEBHOOK，提交保存并重启 → 收成一行写清改了 1 项
     const ENV_SECRET = "ui-slack-secret-665544";
-    await runningCard.locator(".app-env-field", { hasText: "SLACK_WEBHOOK" }).locator("input").fill(ENV_SECRET);
-    await runningCard.locator(".aac-actions .hob-btn-primary").click();
+    await runningCard.locator("[data-env-key='SLACK_WEBHOOK'] input").fill(ENV_SECRET);
+    await runningCard.locator(".hc-actions .hob-btn-primary").click();
 
-    await runningCard.locator(".aac-result", { hasText: "配置已保存并重启" }).waitFor({ state: "visible" });
-    const runningFrozen = await runningCard.textContent();
-    expect(runningFrozen).toContain("•••••• · 保持不变");
-    expect(runningFrozen).toContain("•••••• · 已保存");
+    await runningCard.locator(".aac-compact", { hasText: "已保存并重启 站点巡检 · 改了 1 项" }).waitFor({ state: "visible" });
+    expect(await runningCard.locator(".hc-actions").count()).toBe(0);
     expect(await page.evaluate(() => document.body.innerHTML)).not.toContain(ENV_SECRET);
 
-    // 2. 停机缺必填应用配置卡（告警中继）：验证「保存后启动应用」开关联动「保存并启动」↔「保存」
-    const stoppedCard = page.locator(".app-action-card", { hasText: "告警中继" }).first();
+    // 2. 停机缺必填应用配置卡（告警中继）：验证「保存后启动」勾选联动「保存并启动」↔「保存」
+    const stoppedCard = page.locator("[data-item-id='ame-c6'] .app-action-card");
     await stoppedCard.waitFor({ state: "visible" });
-    const primaryBtn = stoppedCard.locator(".aac-actions .hob-btn-primary");
-    const startToggle = stoppedCard.locator(".aac-toggle-row button[role='switch']");
+    expect(await stoppedCard.locator(".app-status").textContent()).toContain("已停止");
+    const primaryBtn = stoppedCard.locator(".hc-actions .hob-btn-primary");
+    const startCheck = stoppedCard.locator(".aac-check-inline input[type='checkbox']");
 
-    expect(await startToggle.getAttribute("aria-checked")).toBe("true");
+    expect(await startCheck.isChecked()).toBe(true);
     expect(await primaryBtn.textContent()).toContain("保存并启动");
 
-    await startToggle.click();
-    expect(await startToggle.getAttribute("aria-checked")).toBe("false");
+    await startCheck.uncheck();
+    expect(await startCheck.isChecked()).toBe(false);
     expect(await primaryBtn.textContent()).toBe("保存");
 
-    await startToggle.click();
-    expect(await startToggle.getAttribute("aria-checked")).toBe("true");
+    await startCheck.check();
+    expect(await startCheck.isChecked()).toBe(true);
     expect(await primaryBtn.textContent()).toContain("保存并启动");
 
-    // 填写必填项并提交
+    // 填写必填项并提交 → 收成一行写清改了 2 项
     const RELAY_SECRET = "ui-relay-secret-332211";
-    await stoppedCard.locator(".app-env-field", { hasText: "API_TOKEN" }).locator("input").fill(RELAY_SECRET);
-    await stoppedCard.locator(".app-env-field", { hasText: "WEBHOOK_URL" }).locator("input").fill("https://hooks.example.test/alerts");
+    await stoppedCard.locator("[data-env-key='API_TOKEN'] input").fill(RELAY_SECRET);
+    await stoppedCard.locator("[data-env-key='WEBHOOK_URL'] input").fill("https://hooks.example.test/alerts");
     await primaryBtn.click();
 
-    await stoppedCard.locator(".aac-result", { hasText: "配置已保存并启动" }).waitFor({ state: "visible" });
-    expect(await stoppedCard.textContent()).toContain("•••••• · 已保存");
-    expect(await stoppedCard.textContent()).toContain("https://hooks.example.test/alerts");
+    await stoppedCard.locator(".aac-compact", { hasText: "已保存并启动 告警中继 · 改了 2 项" }).waitFor({ state: "visible" });
     expect(await page.evaluate(() => document.body.innerHTML)).not.toContain(RELAY_SECRET);
 
-    // 3. 验证已保存含 restartError 定格态
-    const savedWithErrCard = page.locator(".app-action-card", { hasText: "配置已保存，但重启未成功" });
-    expect(await savedWithErrCard.textContent()).toContain("•••••• · 保持不变");
-    expect(await savedWithErrCard.textContent()).toContain("•••••• · 已保存");
-    expect(await savedWithErrCard.textContent()).toContain("已删除");
+    // 3. 验证已保存含 restartError 定格态（写清改了 2 项并保留报错原因）
+    const savedWithErrCard = page.locator(".app-action-card", { hasText: "但重启未成功" });
+    expect(await savedWithErrCard.textContent()).toContain("改了 2 项");
     expect(await savedWithErrCard.textContent()).toContain("15 秒内未就绪");
   });
 

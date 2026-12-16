@@ -295,4 +295,26 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "已取消安装 {name} v{version}": "Canceled installing {name} v{version}",
   "{name}：{reason}": "{name}: {reason}",
   "{name} · {reason}": "{name} · {reason}",
+  "{name} · 环境变量": "{name} · Environment variables",
+  "保存后启动": "Start after saving",
+  "已保存 {name}（改了 {n} 项），但重启未成功": {
+    one: "Saved {name} ({n} change), but restart failed",
+    other: "Saved {name} ({n} changes), but restart failed",
+  },
+  "已保存并重启 {name} · 改了 {n} 项": {
+    one: "Saved and restarted {name} · {n} change",
+    other: "Saved and restarted {name} · {n} changes",
+  },
+  "已保存并重启 {name}": "Saved and restarted {name}",
+  "已保存并启动 {name} · 改了 {n} 项": {
+    one: "Saved and started {name} · {n} change",
+    other: "Saved and started {name} · {n} changes",
+  },
+  "已保存并启动 {name}": "Saved and started {name}",
+  "已保存 {name} · 改了 {n} 项": {
+    one: "Saved {name} · {n} change",
+    other: "Saved {name} · {n} changes",
+  },
+  "已保存 {name}": "Saved {name}",
+  "已取消配置 {name}": "Canceled updating {name}",
 };

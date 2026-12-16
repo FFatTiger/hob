@@ -456,6 +456,8 @@ export interface CatalogAppItem {
   sourceSubtitle?: string;
   official: boolean;
   installedAssistants: string[];
+  /** 目录与清单的防 TOCTOU 快照摘要（与 install_market_app 确认卡复用同一快照函数） */
+  snapshot?: string;
   error?: string;
 }
 export interface PluginCatalogView {
@@ -2767,6 +2769,8 @@ export interface AppUpdate {
   setup?: string;
   runChanged?: boolean;
   setupChanged?: boolean;
+  /** 新版本目录与清单的防 TOCTOU 快照摘要 */
+  snapshot?: string;
   /** 升级到新版本前必须补填或重填的配置项定义（仅公开 schema，不含任何现有值或密钥） */
   missingConfig?: Record<string, AppConfigFieldView>;
 }

@@ -325,8 +325,8 @@ export interface HobApi {
   setAppAutostart(id: string, on: boolean): Promise<{ app: AppSummary }>;
   /** 换图标：表单里 kind 是 emoji（text）、image（file）或 default（用默认） */
   setAppIcon(id: string, form: FormData): Promise<{ app: AppSummary }>;
-  installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }): Promise<{ app: AppSummary; error?: string }>;
-  updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }): Promise<{ app: AppSummary }>;
+  installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean; expectedVersion?: string; expectedSnapshot?: string }): Promise<{ app: AppSummary; error?: string }>;
+  updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown>; expectedVersion?: string; expectedSnapshot?: string }): Promise<{ app: AppSummary }>;
   rollbackMarketApp(id: string): Promise<{ app: AppSummary }>;
   publishApp(id: string, body: { sourceId: string; note?: string }): Promise<{ job: Job }>;
   deleteApp(id: string): Promise<{ ok: true }>;

@@ -371,7 +371,11 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
     setUpdating(true);
     setMarketErr(null);
     try {
-      await updateMarketApp(app.id, { confirmOverwrite, ...(values && Object.keys(values).length ? { values } : {}) });
+      await updateMarketApp(app.id, {
+        confirmOverwrite,
+        ...(values && Object.keys(values).length ? { values } : {}),
+        ...(update ? { expectedVersion: update.latest, expectedSnapshot: update.snapshot } : {}),
+      });
       setFrameTick((n) => n + 1);
       setUpdateDialogOpen(false);
     } catch (error) {

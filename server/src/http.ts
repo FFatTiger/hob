@@ -39,7 +39,7 @@ import { answerApproval, answerCard, archiveAssistant, retirePluginCards, create
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
 import { AppMissingConfigError } from "./app-env.ts";
-import { installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
+import { AppSnapshotMismatchError, computeAppSnapshotDigest, installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
 import { startAppPublishJob } from "./app-publish.ts";
 import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
@@ -1295,14 +1295,28 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       await store.sources.open();
       const installed = store.list();
       const installedApps = runtime.apps.list();
-      const apps = store.sources.appCatalog().map(({ path: _path, ...entry }) => ({
-        ...entry,
-        official: entry.source === OFFICIAL_SOURCE,
-        installedAssistants: installedApps
-          .filter((rec) => rec.source?.appId === entry.id || rec.id === entry.id)
-          .map((rec) => rec.assistantId),
-        ...(entry.error ? { error: userError(entry.error) } : {}),
-      }));
+      const apps = store.sources.appCatalog().map((item) => {
+        const { path: _path, ...entry } = item;
+        let snapshot: string | undefined;
+        let snapshotError: string | undefined;
+        if (!item.error) {
+          try {
+            snapshot = computeAppSnapshotDigest(store.sources, item, item.manifest);
+          } catch (error) {
+            snapshotError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        const err = item.error ?? snapshotError;
+        return {
+          ...entry,
+          official: entry.source === OFFICIAL_SOURCE,
+          installedAssistants: installedApps
+            .filter((rec) => rec.source?.appId === entry.id || rec.id === entry.id)
+            .map((rec) => rec.assistantId),
+          ...(snapshot ? { snapshot } : {}),
+          ...(err ? { error: userError(err) } : {}),
+        };
+      });
       return c.json({
         sources: store.sources.list().map(source => ({
           ...source,
@@ -3627,29 +3641,41 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ key: rec.key!, url: runtime.apps.keyUrl(rec) });
   });
   app.post("/api/apps/install", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { appId?: unknown; source?: unknown; assistantId?: unknown; values?: unknown; start?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { appId?: unknown; source?: unknown; assistantId?: unknown; values?: unknown; start?: unknown; expectedVersion?: unknown; expectedSnapshot?: unknown } | null;
     try {
       const appId = typeof body?.appId === "string" ? body.appId.trim() : "";
       const assistantId = typeof body?.assistantId === "string" ? body.assistantId.trim() : "";
       if (!appId) throw new Error("缺少 appId");
       if (!assistantId) throw new Error("请选择要装到哪个助手下");
+      const expectedVersion = typeof body?.expectedVersion === "string" ? body.expectedVersion.trim() : "";
+      const expectedSnapshot = typeof body?.expectedSnapshot === "string" ? body.expectedSnapshot.trim() : "";
+      if (!expectedVersion || !expectedSnapshot) {
+        return c.json({ error: userError("缺少市场应用版本或快照信息，请刷新页面后重试。") }, 400);
+      }
       const source = typeof body?.source === "string" && body.source.trim() ? body.source.trim() : undefined;
       const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
       const start = typeof body?.start === "boolean" ? body.start : undefined;
-      return c.json(await installMarketApp(runtime, { appId, source, assistantId, values, start }));
+      return c.json(await installMarketApp(runtime, { appId, source, assistantId, values, start, expectedVersion, expectedSnapshot }));
     } catch (error) {
-      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+      const status = error instanceof AppSnapshotMismatchError ? 409 : 400;
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, status);
     }
   });
   app.post("/api/apps/:id/update", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { confirmOverwrite?: unknown; values?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { confirmOverwrite?: unknown; values?: unknown; expectedVersion?: unknown; expectedSnapshot?: unknown };
     try {
+      const expectedVersion = typeof body?.expectedVersion === "string" ? body.expectedVersion.trim() : "";
+      const expectedSnapshot = typeof body?.expectedSnapshot === "string" ? body.expectedSnapshot.trim() : "";
+      if (!expectedVersion || !expectedSnapshot) {
+        return c.json({ error: userError("缺少市场应用版本或快照信息，请刷新页面后重试。") }, 400);
+      }
       const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
-      return c.json(await updateMarketApp(runtime, rec.id, { confirmOverwrite: body?.confirmOverwrite === true, values }));
+      return c.json(await updateMarketApp(runtime, rec.id, { confirmOverwrite: body?.confirmOverwrite === true, values, expectedVersion, expectedSnapshot }));
     } catch (error) {
-      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+      const status = error instanceof AppSnapshotMismatchError ? 409 : 400;
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, status);
     }
   });
   app.post("/api/apps/:id/rollback", async (c) => {

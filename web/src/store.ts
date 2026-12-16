@@ -5373,7 +5373,7 @@ export async function deleteApp(id: string) {
   } catch (error) { set({ notice: t("没能删除应用：{error}", { error: errText(error) }) }); }
 }
 
-export async function installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }) {
+export async function installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean; expectedVersion?: string; expectedSnapshot?: string }) {
   const res = await api.installMarketApp(body);
   set((s) => ({
     apps: [...s.apps.filter((entry) => entry.id !== res.app.id), res.app],
@@ -5381,7 +5381,7 @@ export async function installMarketApp(body: { appId: string; source?: string; a
   return res;
 }
 
-export async function updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }) {
+export async function updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown>; expectedVersion?: string; expectedSnapshot?: string }) {
   const res = await api.updateMarketApp(id, body);
   putApp(res.app);
   set((s) => ({ appUpdates: s.appUpdates.filter((u) => u.id !== id) }));

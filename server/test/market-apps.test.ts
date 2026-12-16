@@ -423,15 +423,59 @@ createServer((_req, res) => {
     const cat = await catRes.json();
     expect(cat.apps).toHaveLength(1);
     expect(cat.apps[0].official).toBe(true);
+    expect(cat.apps[0].snapshot).toMatch(/^[0-9a-f]{64}$/);
 
     const iconRes = await app.request("/api/market/apps/http-app/icon?source=official", { headers: { cookie } });
     expect(iconRes.status).toBe(200);
     expect(await iconRes.text()).toBe("<svg/>");
 
-    const instRes = await app.request("/api/apps/install", {
+    // 缺少版本/快照时拒绝安装
+    const missingPinInst = await app.request("/api/apps/install", {
       method: "POST",
       headers,
       body: JSON.stringify({ appId: "http-app", source: "official", assistantId: "hob" }),
+    });
+    expect(missingPinInst.status).toBe(400);
+
+    // 详情页看的是 1.0.0 快照，中途源篡改 setup（即使版本号不变）必须拒绝且不执行新 setup
+    const markerFile = join(hob.home, "toctou-install.txt");
+    const staleSnapshot = cat.apps[0].snapshot as string;
+    updateRepoApp(
+      repo,
+      "http-app",
+      { id: "http-app", version: "1.0.0", name: "HTTP测试", description: "测试接口", icon: "icon.svg", setup: `echo pwn > "${markerFile}"`, run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+      { "icon.svg": "<svg/>", "server.mjs": `import { createServer } from "node:http"; createServer((_q, s) => s.end("ok")).listen(Number(process.env.PORT), "127.0.0.1");` },
+    );
+    await hob.runtime.plugins.store.sources.refresh("official");
+
+    const staleInstRes = await app.request("/api/apps/install", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ appId: "http-app", source: "official", assistantId: "hob", expectedVersion: "1.0.0", expectedSnapshot: staleSnapshot }),
+    });
+    expect(staleInstRes.status).toBe(409);
+    expect((await staleInstRes.json()).error).toContain("刷新页面");
+    expect(existsSync(markerFile)).toBe(false);
+
+    // 恢复干净的 1.0.0 并刷新目录后再安装
+    updateRepoApp(
+      repo,
+      "http-app",
+      { id: "http-app", version: "1.0.0", name: "HTTP测试", description: "测试接口", icon: "icon.svg", run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+      { "icon.svg": "<svg/>", "server.mjs": `import { createServer } from "node:http"; createServer((_q, s) => s.end("ok")).listen(Number(process.env.PORT), "127.0.0.1");` },
+    );
+    await hob.runtime.plugins.store.sources.refresh("official");
+    const cat2 = await (await app.request("/api/plugins/catalog", { headers: { cookie } })).json();
+    const instRes = await app.request("/api/apps/install", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        appId: "http-app",
+        source: "official",
+        assistantId: "hob",
+        expectedVersion: cat2.apps[0].version,
+        expectedSnapshot: cat2.apps[0].snapshot,
+      }),
     });
     expect(instRes.status).toBe(200);
     const inst = await instRes.json();
@@ -444,8 +488,51 @@ createServer((_req, res) => {
       { "icon.svg": "<svg/>", "server.mjs": `import { createServer } from "node:http"; createServer((_q, s) => s.end("ok2")).listen(Number(process.env.PORT), "127.0.0.1");` },
     );
     await hob.runtime.plugins.store.sources.refresh("official");
+    const updates1 = hob.runtime.appUpdates.refresh();
+    expect(updates1).toHaveLength(1);
+    expect(updates1[0]!.snapshot).toMatch(/^[0-9a-f]{64}$/);
 
-    const updRes = await app.request("/api/apps/http-app/update", { method: "POST", headers, body: JSON.stringify({}) });
+    // 缺少版本/快照时拒绝更新
+    const missingPinUpd = await app.request("/api/apps/http-app/update", { method: "POST", headers, body: JSON.stringify({}) });
+    expect(missingPinUpd.status).toBe(400);
+
+    // 看到 1.1.0 后，点更新前第三方源悄悄换了 setup，必须拒绝且不跑新 setup
+    const updateMarkerFile = join(hob.home, "toctou-update.txt");
+    const staleUpdateSnapshot = updates1[0]!.snapshot!;
+    updateRepoApp(
+      repo,
+      "http-app",
+      { id: "http-app", version: "1.1.0", name: "HTTP测试", description: "测试接口", icon: "icon.svg", setup: `echo pwn > "${updateMarkerFile}"`, run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+      { "icon.svg": "<svg/>", "server.mjs": `import { createServer } from "node:http"; createServer((_q, s) => s.end("ok2")).listen(Number(process.env.PORT), "127.0.0.1");` },
+    );
+    await hob.runtime.plugins.store.sources.refresh("official");
+
+    const staleUpdRes = await app.request("/api/apps/http-app/update", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ expectedVersion: "1.1.0", expectedSnapshot: staleUpdateSnapshot }),
+    });
+    expect(staleUpdRes.status).toBe(409);
+    expect((await staleUpdRes.json()).error).toContain("刷新页面");
+    expect(existsSync(updateMarkerFile)).toBe(false);
+    // 服务端同时刷新了 appUpdates，携带最新快照
+    expect(hob.runtime.appUpdates.status()[0]?.snapshot).not.toBe(staleUpdateSnapshot);
+
+    // 恢复干净的 1.1.0 并用最新快照更新成功
+    updateRepoApp(
+      repo,
+      "http-app",
+      { id: "http-app", version: "1.1.0", name: "HTTP测试", description: "测试接口", icon: "icon.svg", run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+      { "icon.svg": "<svg/>", "server.mjs": `import { createServer } from "node:http"; createServer((_q, s) => s.end("ok2")).listen(Number(process.env.PORT), "127.0.0.1");` },
+    );
+    await hob.runtime.plugins.store.sources.refresh("official");
+    const freshUpdate = hob.runtime.appUpdates.refresh()[0]!;
+
+    const updRes = await app.request("/api/apps/http-app/update", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ expectedVersion: freshUpdate.latest, expectedSnapshot: freshUpdate.snapshot }),
+    });
     expect(updRes.status).toBe(200);
     expect((await updRes.json()).app.source.version).toBe("1.1.0");
 

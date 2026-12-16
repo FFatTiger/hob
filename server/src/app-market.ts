@@ -344,6 +344,29 @@ export function computeAppDirSnapshot(
   };
 }
 
+/** 计算市场应用快照对象的确定性摘要，供网页安装/更新接口钉住版本与目录内容。 */
+export function appSnapshotDigest(snapshot: AppInstallSnapshot): string {
+  return createHash("sha256")
+    .update(JSON.stringify(stableJsonValue(snapshot)))
+    .digest("hex");
+}
+
+export function computeAppSnapshotDigest(
+  sources: PluginSources,
+  entry: Pick<SourceAppEntry, "path" | "source">,
+  manifest: AppManifest,
+): string {
+  const sourceUrl = sources.list().find((s) => s.id === entry.source)?.url ?? "";
+  return appSnapshotDigest(computeAppDirSnapshot(entry, sourceUrl, manifest));
+}
+
+export class AppSnapshotMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AppSnapshotMismatchError";
+  }
+}
+
 export interface InstallMarketAppOptions {
   appId: string;
   source?: string;
@@ -351,6 +374,8 @@ export interface InstallMarketAppOptions {
   values?: Record<string, unknown>;
   start?: boolean;
   place?: Place;
+  expectedVersion?: string;
+  expectedSnapshot?: string;
 }
 
 /** 从市场安装一个应用到指定助手下。 */
@@ -363,6 +388,12 @@ export async function installMarketApp(
 
   const { entry, manifest } = resolveCatalogEntry(runtime.plugins.store.sources, options.appId, options.source);
   checkMinHobVersion(manifest);
+  if (options.expectedVersion !== undefined || options.expectedSnapshot !== undefined) {
+    const currentDigest = computeAppSnapshotDigest(runtime.plugins.store.sources, entry, manifest);
+    if (manifest.version !== options.expectedVersion || currentDigest !== options.expectedSnapshot) {
+      throw new AppSnapshotMismatchError("市场应用版本或文件已变动，请刷新页面重新查看后再安装。");
+    }
+  }
 
   const duplicate = runtime.apps
     .list(assistant.id)
@@ -471,6 +502,8 @@ function pruneOldVersions(codeRoot: string, keepVersions: Set<string>): void {
 export interface UpdateMarketAppOptions {
   confirmOverwrite?: boolean;
   values?: Record<string, unknown>;
+  expectedVersion?: string;
+  expectedSnapshot?: string;
 }
 
 /** 更新从市场安装的应用：保留数据目录，setup 或启动失败时自动切回旧版本并重新拉起。 */
@@ -488,6 +521,13 @@ export async function updateMarketApp(
 
   const { entry, manifest } = resolveCatalogEntry(runtime.plugins.store.sources, rec.source.appId, rec.source.sourceId);
   checkMinHobVersion(manifest);
+  if (options.expectedVersion !== undefined || options.expectedSnapshot !== undefined) {
+    const currentDigest = computeAppSnapshotDigest(runtime.plugins.store.sources, entry, manifest);
+    if (manifest.version !== options.expectedVersion || currentDigest !== options.expectedSnapshot) {
+      runtime.appUpdates.refresh();
+      throw new AppSnapshotMismatchError("市场应用的新版本内容已变动，请刷新页面重新查看后再更新。");
+    }
+  }
   if (!newerPluginVersion(manifest.version, rec.source.version)) {
     throw new Error(`应用「${rec.name}」已经是最新版本（${rec.source.version}）`);
   }
@@ -673,6 +713,7 @@ function sameAppUpdates(a: AppUpdate[], b: AppUpdate[]): boolean {
       item.setup === other.setup &&
       item.runChanged === other.runChanged &&
       item.setupChanged === other.setupChanged &&
+      item.snapshot === other.snapshot &&
       JSON.stringify(item.missingConfig ?? null) === JSON.stringify(other.missingConfig ?? null)
     );
   });
@@ -696,6 +737,12 @@ export function findAppUpdates(apps: AppHost, sources: PluginSources): AppUpdate
     const runChanged = (match.manifest.run ?? undefined) !== (rec.source.run ?? undefined);
     const setupChanged = (match.manifest.setup ?? undefined) !== (rec.source.setup ?? undefined);
     const missingConfig = apps.missingForUpdate(rec, match.manifest.config);
+    let snapshot: string | undefined;
+    try {
+      snapshot = computeAppSnapshotDigest(sources, match, match.manifest);
+    } catch {
+      snapshot = undefined;
+    }
     updates.push({
       id: rec.id,
       appId: rec.source.appId,
@@ -706,6 +753,7 @@ export function findAppUpdates(apps: AppHost, sources: PluginSources): AppUpdate
       ...(match.manifest.setup ? { setup: match.manifest.setup } : {}),
       ...(runChanged ? { runChanged: true } : {}),
       ...(setupChanged ? { setupChanged: true } : {}),
+      ...(snapshot ? { snapshot } : {}),
       ...(missingConfig ? { missingConfig } : {}),
     });
   }

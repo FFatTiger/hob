@@ -454,7 +454,15 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     setInstallBusy(true);
     try {
       setError("");
-      const res = await installMarketApp({ appId: item.id, source: item.source, assistantId: opts.assistantId, values: opts.values, start: opts.start });
+      const res = await installMarketApp({
+        appId: item.id,
+        source: item.source,
+        assistantId: opts.assistantId,
+        values: opts.values,
+        start: opts.start,
+        expectedVersion: item.version,
+        expectedSnapshot: item.snapshot,
+      });
       await refresh();
       setMarketAppDetail(null);
       openApp(res.app.id);

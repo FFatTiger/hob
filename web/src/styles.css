@@ -11499,7 +11499,8 @@ main.home { align-items: flex-start; }
 .hc-card-menu,
 .hc-sheet-mask,
 .hc-badge,
-.hc-skeleton-title {
+.hc-skeleton-title,
+.siu-mmd-viewer {
   --siu-bg: var(--bg);
   --siu-panel: var(--panel);
   --siu-card: var(--card);

@@ -7,11 +7,9 @@ import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import type { AppInstallSnapshot, AppSourceRef, AppSummary, AppUpdate, Place } from "../../shared/types.ts";
 import {
   AppMissingConfigError,
-  appConfigSecretKey,
   applySecretChanges,
-  assertAllowedAppConfigKeys,
-  assertAllowedAppEnvKey,
   buildAppProcessEnv,
+  computeAppConfigUpdate,
   redactSecrets,
   type SecretChange,
 } from "./app-env.ts";
@@ -19,10 +17,10 @@ import { currentHobVersion, parseAppManifest, type AppManifest } from "./app-man
 import type { AppHost, AppRecord } from "./apps.ts";
 import { assistantAppCodeDir, assistantAppDataDir } from "./config.ts";
 import { listSubdirs } from "./fs-scan.ts";
-import { validatePluginValues, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
+import type { PluginConfig, PluginConfigValue } from "./plugin-config.ts";
 import type { PluginSources, SourceAppEntry } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { readSecrets, writeSecret } from "./secrets.ts";
+import { writeSecret } from "./secrets.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
 
 const SETUP_TIMEOUT_MS = 5 * 60_000;
@@ -68,78 +66,6 @@ function copyCodeDir(src: string, dest: string): void {
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
-}
-
-function applyAppConfig(
-  home: string,
-  appId: string,
-  schema: PluginConfig | undefined,
-  existingConfig: Record<string, PluginConfigValue> | undefined,
-  supplied: Record<string, unknown> | undefined,
-  requireMissing: boolean,
-): { config: Record<string, PluginConfigValue>; secretChanges: SecretChange[] } {
-  const defs = schema ?? {};
-  assertAllowedAppConfigKeys(defs);
-  if (supplied) {
-    for (const key of Object.keys(supplied)) {
-      assertAllowedAppEnvKey(key);
-      if (!Object.hasOwn(defs, key)) throw new Error(`未声明的配置项 ${key}`);
-    }
-  }
-  const secrets = readSecrets(home);
-  const merged: Record<string, unknown> = {};
-  for (const [key, field] of Object.entries(defs)) {
-    if (supplied && Object.hasOwn(supplied, key)) {
-      if (supplied[key] !== undefined && supplied[key] !== null) merged[key] = supplied[key];
-      continue;
-    }
-    if (field.sensitive) {
-      const sKey = appConfigSecretKey(appId, key);
-      if (secrets[sKey] !== undefined) {
-        try { merged[key] = JSON.parse(secrets[sKey]); } catch { merged[key] = secrets[sKey]; }
-        continue;
-      }
-    }
-    if (existingConfig && Object.hasOwn(existingConfig, key)) {
-      merged[key] = existingConfig[key];
-    }
-  }
-
-  const missing = validatePluginValues(defs, merged);
-  if (requireMissing && missing.length > 0) {
-    throw new Error(`缺少必填配置项：${missing.join("、")}`);
-  }
-
-  const config: Record<string, PluginConfigValue> = {};
-  const secretChanges: SecretChange[] = [];
-  for (const [key, field] of Object.entries(defs)) {
-    const sKey = appConfigSecretKey(appId, key);
-    if (Object.hasOwn(merged, key)) {
-      const value = merged[key] as PluginConfigValue;
-      if (field.sensitive) {
-        const after = JSON.stringify(value);
-        if (secrets[sKey] !== after) {
-          secretChanges.push({ key: sKey, before: secrets[sKey], after });
-        }
-      } else {
-        config[key] = value;
-        if (secrets[sKey] !== undefined) secretChanges.push({ key: sKey, before: secrets[sKey], after: "" });
-      }
-    } else if (secrets[sKey] !== undefined) {
-      secretChanges.push({ key: sKey, before: secrets[sKey], after: "" });
-    }
-  }
-
-  // 清理新版本 schema 已废弃的声明密钥；若升级失败自动回滚，会随 secretChanges 恢复 before
-  const configPrefix = `app:${appId}:config:`;
-  for (const sKey of Object.keys(secrets)) {
-    if (!sKey.startsWith(configPrefix)) continue;
-    const key = sKey.slice(configPrefix.length);
-    if (!Object.hasOwn(defs, key)) {
-      secretChanges.push({ key: sKey, before: secrets[sKey], after: "" });
-    }
-  }
-  return { config, secretChanges };
 }
 
 function runSetupCommand(
@@ -403,7 +329,12 @@ export async function installMarketApp(
   }
 
   const recId = runtime.apps.uniqueId(manifest.id);
-  const { config, secretChanges } = applyAppConfig(runtime.home, recId, manifest.config, undefined, options.values, true);
+  const { nextConfig: config, secretChanges } = computeAppConfigUpdate(
+    runtime.home,
+    { id: recId, dir: entry.path },
+    { config: options.values ?? {} },
+    { schema: manifest.config ?? {} },
+  );
 
   const codeRoot = assistantAppCodeDir(runtime.home, assistant.id, recId);
   const codeDir = join(codeRoot, manifest.version);
@@ -532,13 +463,11 @@ export async function updateMarketApp(
     throw new Error(`应用「${rec.name}」已经是最新版本（${rec.source.version}）`);
   }
 
-  const { config: nextConfig, secretChanges } = applyAppConfig(
+  const { nextConfig, secretChanges } = computeAppConfigUpdate(
     runtime.home,
-    rec.id,
-    manifest.config,
-    rec.config,
-    options.values,
-    true,
+    rec,
+    { config: options.values ?? {} },
+    { schema: manifest.config ?? {} },
   );
 
   const codeRoot = assistantAppCodeDir(runtime.home, rec.assistantId, rec.id);

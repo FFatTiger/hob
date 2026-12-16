@@ -8,6 +8,7 @@ import {
   isForbiddenAppEnvKey,
   isValidAppEnvKey,
 } from "../../shared/app-env.ts";
+import { t } from "../../shared/i18n.ts";
 import type {
   AppConfigFieldState,
   AppConfigFieldView,
@@ -95,25 +96,76 @@ export function isEmptyConfigValue(value: unknown): boolean {
   return value === undefined || value === null || value === "" || (Array.isArray(value) && value.length === 0);
 }
 
-/** 校验单个声明配置项的值是否满足字段定义（type / min / max / options / multiple / NUL / 64KB）。 */
-export function isValidFieldValue(field: PluginConfigField, value: unknown): boolean {
-  if (isEmptyConfigValue(value)) return !field.required;
-  const items = field.multiple ? value : [value];
-  if (!Array.isArray(items) || (!field.multiple && Array.isArray(value))) return false;
+/** 校验并按需归一化单个声明配置项的值（app-env 校验与卡片表单共用同一套规则）。 */
+export function normalizeAndValidateFieldValue(
+  key: string,
+  field: AppConfigFieldView | PluginConfigField,
+  raw: unknown,
+  opts: { allowMissing?: boolean; coerceString?: boolean; useDefault?: boolean } = {},
+): { ok: true; value?: PluginConfigValue } | { ok: false; error: string } {
+  const defaultFallback = (): { ok: true; value?: PluginConfigValue } | { ok: false; error: string } => {
+    if (opts.useDefault && !field.sensitive && field.default !== undefined && !isEmptyConfigValue(field.default)) {
+      return { ok: true, value: field.default };
+    }
+    if (field.required && !opts.allowMissing) {
+      return { ok: false, error: t("此项为必填") };
+    }
+    return { ok: true, value: undefined };
+  };
+
+  if (isEmptyConfigValue(raw)) return defaultFallback();
+
+  let normalized: unknown = raw;
+  if (opts.coerceString) {
+    if (field.type === "number" && !field.multiple && typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (!trimmed) return defaultFallback();
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) return { ok: false, error: t("请填写有效数字") };
+      normalized = parsed;
+    } else if (field.multiple && typeof raw === "string") {
+      const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+      if (!parts.length) return defaultFallback();
+      if (field.type === "number") {
+        const nums = parts.map(Number);
+        if (nums.some((n) => !Number.isFinite(n))) return { ok: false, error: t("请填写有效数字") };
+        normalized = nums;
+      } else if (field.type === "boolean") {
+        normalized = parts.map((p) => p === "true");
+      } else {
+        normalized = parts;
+      }
+    }
+  }
+
+  const items = field.multiple ? normalized : [normalized];
+  if (!Array.isArray(items) || (!field.multiple && Array.isArray(normalized))) {
+    return { ok: false, error: t("配置项 {key} 的值格式或范围无效", { key }) };
+  }
   const expectedType = field.type === "number" ? "number" : field.type === "boolean" ? "boolean" : "string";
   for (const item of items) {
-    if (typeof item !== expectedType) return false;
+    if (typeof item !== expectedType) {
+      return { ok: false, error: t("配置项 {key} 的值格式或范围无效", { key }) };
+    }
     if (typeof item === "number") {
-      if (!Number.isFinite(item)) return false;
-      if (field.min !== undefined && item < field.min) return false;
-      if (field.max !== undefined && item > field.max) return false;
+      if (!Number.isFinite(item)) return { ok: false, error: t("请填写有效数字") };
+      if (field.min !== undefined && item < field.min) return { ok: false, error: t("不能小于 {min}", { min: field.min }) };
+      if (field.max !== undefined && item > field.max) return { ok: false, error: t("不能大于 {max}", { max: field.max }) };
     }
     if (typeof item === "string") {
-      if (item.includes("\0") || Buffer.byteLength(item, "utf8") > MAX_ENV_VALUE_BYTES) return false;
+      if (item.includes("\0")) return { ok: false, error: t("不能包含空字符") };
+      if (Buffer.byteLength(item, "utf8") > MAX_ENV_VALUE_BYTES) return { ok: false, error: t("不能超过 64 KB") };
     }
-    if (field.options && !field.options.includes(item as string | number | boolean)) return false;
+    if (field.options && !field.options.includes(item as string | number | boolean)) {
+      return { ok: false, error: t("配置项 {key} 的值格式或范围无效", { key }) };
+    }
   }
-  return true;
+  return { ok: true, value: normalized as PluginConfigValue };
+}
+
+/** 校验单个声明配置项的值是否满足字段定义（type / min / max / options / multiple / NUL / 64KB）。 */
+export function isValidFieldValue(field: PluginConfigField, value: unknown): boolean {
+  return normalizeAndValidateFieldValue("", field, value).ok;
 }
 
 export function formatConfigEnvValue(value: unknown): string | undefined {
@@ -405,18 +457,27 @@ export function buildAppConfigView(home: string, rec: AppEnvRecord): AppConfigVi
   };
 }
 
-/** 校验并计算 PUT /api/apps/:id/config 的目标落盘数据与 secrets.json 变更（纯计算，不直接写盘）。 */
+/** 校验并计算应用配置/环境变量的目标落盘数据与 secrets.json 变更（纯计算，不直接写盘；安装、更新与配置页共用）。 */
 export function computeAppConfigUpdate(
   home: string,
-  rec: AppEnvRecord,
-  req: AppConfigUpdateRequest,
-  options?: { allowMissingRequired?: boolean },
+  rec: Pick<AppEnvRecord, "id" | "dir" | "config" | "env">,
+  req: Omit<AppConfigUpdateRequest, "config"> & { config?: Record<string, unknown> },
+  options?: { allowMissingRequired?: boolean; schema?: PluginConfig },
 ): {
   nextConfig: Record<string, PluginConfigValue>;
   nextEnv: Record<string, string>;
   secretChanges: SecretChange[];
 } {
-  const { schema, schemaError } = loadAppConfigSchema(rec.dir);
+  let schema: PluginConfig;
+  let schemaError: string | undefined;
+  if (options?.schema !== undefined) {
+    schema = options.schema;
+    assertAllowedAppConfigKeys(schema);
+  } else {
+    const loaded = loadAppConfigSchema(rec.dir);
+    schema = loaded.schema;
+    schemaError = loaded.schemaError;
+  }
   const secrets = readSecrets(home);
   const secretChanges: SecretChange[] = [];
 
@@ -452,6 +513,9 @@ export function computeAppConfigUpdate(
         const sKey = appConfigSecretKey(rec.id, key);
         if (secrets[sKey] !== undefined) {
           merged[key] = parseStoredConfigSecret(secrets[sKey]);
+        } else if (rec.config && Object.hasOwn(rec.config, key)) {
+          // 旧版非敏感、新版改敏感时沿用原值迁移
+          merged[key] = rec.config[key];
         }
       } else if (rec.config && Object.hasOwn(rec.config, key)) {
         merged[key] = rec.config[key];

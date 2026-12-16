@@ -4,7 +4,6 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
 import type {
-  AppConfigFieldView,
   AppConfigValue,
   AppCustomEnvInput,
   AppEnvCardField,
@@ -27,8 +26,8 @@ import {
   collectSecretFragments,
   formatConfigEnvValue,
   isEmptyConfigValue,
-  isValidFieldValue,
   loadAppConfigSchema,
+  normalizeAndValidateFieldValue,
   publicFieldView,
   redactSecrets,
 } from "./app-env.ts";
@@ -43,7 +42,6 @@ import type { AppRecord } from "./apps.ts";
 import { publicCardRecord } from "./cards.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
-import type { PluginConfigField } from "./plugin-config.ts";
 import { OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readSecrets } from "./secrets.ts";
@@ -107,80 +105,6 @@ function sameSnapshot(a: AppInstallSnapshot, b: AppInstallSnapshot): boolean {
     a.configDigest === b.configDigest &&
     a.treeSha256 === b.treeSha256
   );
-}
-
-function validateAndNormalizeField(
-  key: string,
-  field: AppConfigFieldView,
-  raw: unknown,
-  opts: { allowMissing?: boolean } = {},
-): { ok: true; value?: AppConfigValue } | { ok: false; error: string } {
-  if (raw === undefined || raw === null || raw === "") {
-    if (!field.sensitive && field.default !== undefined && !isEmptyConfigValue(field.default)) {
-      return { ok: true, value: field.default };
-    }
-    if (field.required && !opts.allowMissing) {
-      return { ok: false, error: t("此项为必填") };
-    }
-    return { ok: true, value: undefined };
-  }
-
-  let normalized: unknown = raw;
-  if (field.type === "number" && !field.multiple && typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      if (!field.sensitive && field.default !== undefined) return { ok: true, value: field.default };
-      if (field.required && !opts.allowMissing) return { ok: false, error: t("此项为必填") };
-      return { ok: true, value: undefined };
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) return { ok: false, error: t("请填写有效数字") };
-    normalized = parsed;
-  } else if (field.multiple && typeof raw === "string") {
-    const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
-    if (!parts.length) {
-      if (!field.sensitive && field.default !== undefined) return { ok: true, value: field.default };
-      if (field.required && !opts.allowMissing) return { ok: false, error: t("此项为必填") };
-      return { ok: true, value: undefined };
-    }
-    if (field.type === "number") {
-      const nums = parts.map(Number);
-      if (nums.some((n) => !Number.isFinite(n))) return { ok: false, error: t("请填写有效数字") };
-      normalized = nums;
-    } else if (field.type === "boolean") {
-      normalized = parts.map((p) => p === "true");
-    } else {
-      normalized = parts;
-    }
-  } else if (field.multiple && Array.isArray(raw)) {
-    if (!raw.length) {
-      if (!field.sensitive && field.default !== undefined) return { ok: true, value: field.default };
-      if (field.required && !opts.allowMissing) return { ok: false, error: t("此项为必填") };
-      return { ok: true, value: undefined };
-    }
-  }
-
-  if (typeof normalized === "string") {
-    if (normalized.includes("\0")) return { ok: false, error: t("不能包含空字符") };
-    if (byteLength(normalized) > MAX_ENV_VALUE_BYTES) return { ok: false, error: t("不能超过 64 KB") };
-  } else if (Array.isArray(normalized)) {
-    for (const item of normalized) {
-      if (typeof item === "string") {
-        if (item.includes("\0")) return { ok: false, error: t("不能包含空字符") };
-        if (byteLength(item) > MAX_ENV_VALUE_BYTES) return { ok: false, error: t("不能超过 64 KB") };
-      }
-    }
-  }
-
-  if (!isValidFieldValue(field as PluginConfigField, normalized)) {
-    if (field.type === "number" && typeof normalized === "number") {
-      if (field.min !== undefined && normalized < field.min) return { ok: false, error: t("不能小于 {min}", { min: field.min }) };
-      if (field.max !== undefined && normalized > field.max) return { ok: false, error: t("不能大于 {max}", { max: field.max }) };
-    }
-    return { ok: false, error: t("配置项 {key} 的值格式或范围无效", { key }) };
-  }
-
-  return { ok: true, value: normalized as AppConfigValue };
 }
 
 function buildInstallSummaryCard(spec: AppInstallCardSpec): Card {
@@ -469,7 +393,7 @@ export function installMarketAppTool(
               return fail(`配置项 ${key} 是文件类型，需由用户在安装确认卡中亲自选择上传，不能通过工具参数传递。`);
             }
             if (rawVal === undefined || rawVal === null || rawVal === "") continue;
-            const checked = validateAndNormalizeField(key, publicFieldView(field), rawVal, { allowMissing: true });
+            const checked = normalizeAndValidateFieldValue(key, publicFieldView(field), rawVal, { allowMissing: true, coerceString: true, useDefault: true });
             if (!checked.ok) {
               return fail(`配置项 ${key} 预填值无效：${checked.error}`);
             }
@@ -677,7 +601,7 @@ export async function answerAppInstallCard(
         const formatted = formatConfigEnvValue(rawVal);
         if (formatted) submittedSecrets.push(formatted);
       }
-      const checked = validateAndNormalizeField(key, publicFieldView(field), rawVal);
+      const checked = normalizeAndValidateFieldValue(key, publicFieldView(field), rawVal, { coerceString: true, useDefault: true });
       if (!checked.ok) {
         fieldErrors[key] = checked.error;
       } else if (checked.value !== undefined) {
@@ -1374,7 +1298,7 @@ export async function answerAppEnvCard(
           } else if (rawVal !== undefined && rawVal !== null && rawVal !== "") {
             const formatted = formatConfigEnvValue(rawVal);
             if (formatted) submittedSecrets.push(formatted);
-            const checked = validateAndNormalizeField(key, liveField, rawVal);
+            const checked = normalizeAndValidateFieldValue(key, liveField, rawVal, { coerceString: true, useDefault: true });
             if (!checked.ok) {
               fieldErrors[key] = checked.error;
               continue;
@@ -1403,7 +1327,7 @@ export async function answerAppEnvCard(
             frozenFields.push({ kind: "declared", key, title: item.title, sensitive: false, state: "cleared" });
           } else {
             const effectiveRaw = rawVal !== undefined ? rawVal : item.currentValue;
-            const checked = validateAndNormalizeField(key, liveField, effectiveRaw);
+            const checked = normalizeAndValidateFieldValue(key, liveField, effectiveRaw, { coerceString: true, useDefault: true });
             if (!checked.ok) {
               fieldErrors[key] = checked.error;
               continue;

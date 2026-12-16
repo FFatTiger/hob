@@ -47,6 +47,7 @@ import {
   openLivePreview,
   openNoteGroup,
   openJob,
+  openTextReader,
   replyJob,
   retryDelegation,
   saveLoginCapture,
@@ -237,8 +238,8 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     el.before(placeholder);
     el.classList.add("message-lifted");
     el.setAttribute("popover", "manual");
-    Object.assign(el.style, { position: "fixed", left: `${box.left}px`, top: `${pos.bubbleTop}px`, width: `${box.width}px`, maxWidth: `${box.width}px`, margin: "0", padding, backgroundColor, border, maxHeight: pos.maxHeight === undefined ? "none" : `${pos.maxHeight}px`, overflow: pos.maxHeight === undefined ? "visible" : "hidden" });
-    if (pos.maxHeight !== undefined) el.classList.add("message-clipped");
+    Object.assign(el.style, { position: "fixed", left: `${box.left}px`, top: `${pos.bubbleTop}px`, width: `${box.width}px`, maxWidth: `${box.width}px`, margin: "0", padding, backgroundColor, border, maxHeight: pos.maxHeight === undefined ? "none" : `${pos.maxHeight}px`, overflow: pos.maxHeight === undefined ? "visible" : "auto" });
+    if (pos.maxHeight !== undefined) el.classList.add("message-scrollable");
     el.showPopover();
     el.style.removeProperty("transform");
     el.style.removeProperty("transition");
@@ -253,7 +254,9 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
       el.removeEventListener("pointerdown", backdrop);
       if (el.matches(":popover-open")) el.hidePopover();
       el.removeAttribute("popover");
-      el.classList.remove("message-lifted", "message-clipped", "message-closing");
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+      el.classList.remove("message-lifted", "message-scrollable", "message-closing");
       if (oldStyle === null) el.removeAttribute("style"); else el.setAttribute("style", oldStyle);
       placeholder.remove();
     };
@@ -1310,8 +1313,8 @@ const ItemView = memo(function ItemView({
   const [albumOpen, setAlbumOpen] = useState(false);
   // 带附件的不收：照片是定宽的，按文字收会把照片裁掉
   const bubble = useFit<HTMLDivElement>(item.kind === "user" && !item.files?.length ? item.text : undefined);
-  // 手机上长按不弹系统菜单；浮起来或在选字的那条放行，系统才能选文字
-  const preventMenu = touch ? (event: React.MouseEvent) => { if (!(event.target as Element).closest(".message-lifted, .message-selecting")) event.preventDefault(); } : undefined;
+  // 手机上长按不弹系统菜单；浮起来的那条放行，系统才能选文字
+  const preventMenu = touch ? (event: React.MouseEvent) => { if (!(event.target as Element).closest(".message-lifted")) event.preventDefault(); } : undefined;
   const startTouch = onTouchStartItem ? (event: React.PointerEvent) => onTouchStartItem(item, event) : undefined;
   // 左滑回复：64px 之前 1:1 跟手，过了用橡皮筋越拖越沉；减弱动效时气泡不动，只看得到右边的回复图标
   const swipeStyle = swipeDistance && !prefersReducedMotion() ? { transform: `translateX(-${swipeOffset(swipeDistance, document.documentElement.clientWidth)}px)`, transition: "none" } : undefined;
@@ -1542,14 +1545,13 @@ export function itemCopyText(item: Item | GroupItem): string {
  * 消息上的指针手势：触屏长按出菜单、左滑回复（桌面上没有这两样，悬停就有工具行）。
  * 单聊的列表和群里的时间线共用这一份。
  */
-function useItemGestures() {
+function useItemGestures(mentions?: string[]) {
   const touch = useNoHover();
   const [popup, setPopup] = useState<Popup | null>(null);
   const popupRef = useRef(popup);
   popupRef.current = popup;
   const [closing, setClosing] = useState(false);
   const closeTimer = useRef(0);
-  const [selected, setSelected] = useState<HTMLElement | null>(null);
   const press = useRef<{ timer: number; pointerId: number; item: Item; text: string; anchor: HTMLElement; part: number; top?: number; swipe: SwipeState; ready: boolean } | null>(null);
   const suppressClick = useRef(false);
   const [swipe, setSwipe] = useState<{ id: string; part: number; top?: number; distance: number; ready: boolean } | null>(null);
@@ -1571,7 +1573,6 @@ function useItemGestures() {
         window.setTimeout(() => { suppressClick.current = false; }, 1000);
         close();
       }
-      if (selected && event.target instanceof Node && !selected.contains(event.target)) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); }
     };
     const move = (event: PointerEvent) => {
       const p = press.current;
@@ -1595,8 +1596,21 @@ function useItemGestures() {
       if (swipeReply(p.swipe)) { setQuote({ itemId: p.item.id, text: (partText || plain(p.text)).slice(0, 60) }); focusComposer(); }
       cancel();
     };
-    const scroll = () => { cancel(); if (popupRef.current) close(); if (selected) { selected.classList.remove("message-selecting"); window.getSelection()?.removeAllRanges(); setSelected(null); } };
-    const click = (event: MouseEvent) => { if (suppressClick.current && event.target instanceof Element && !event.target.closest(".message-popup-menu")) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false; } };
+    const scroll = (event: Event) => {
+      cancel();
+      if (popupRef.current) {
+        if (event.target instanceof Node && popupRef.current.anchor.contains(event.target)) return;
+        close();
+      }
+    };
+    const click = (event: MouseEvent) => {
+      if (!suppressClick.current) return;
+      suppressClick.current = false;
+      if (event.target instanceof Element && !event.target.closest(".message-popup-menu")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointermove", move, true);
     document.addEventListener("pointerup", up, true);
@@ -1612,7 +1626,7 @@ function useItemGestures() {
       document.removeEventListener("scroll", scroll, true);
       document.removeEventListener("click", click, true);
     };
-  }, [close, selected]);
+  }, [close]);
   const startTouch = useCallback((item: Item | GroupItem, event: React.PointerEvent) => {
     if (event.pointerType !== "touch" || !actionsFor(item.kind).length) return;
     const target = event.target as Element;
@@ -1624,7 +1638,7 @@ function useItemGestures() {
     const row = event.currentTarget as HTMLElement;
     const anchor = target.closest<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video") ?? row.querySelector<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video");
     // 已经浮起来的那条再长按：交给系统选文字，不再弹我们的菜单
-    if (!anchor || selected === anchor || popupRef.current?.anchor === anchor) return;
+    if (!anchor || popupRef.current?.anchor === anchor) return;
     if (press.current) { window.clearTimeout(press.current.timer); press.current.anchor.classList.remove("message-press"); }
     anchor.classList.add("message-press");
     const text = itemCopyText(item);
@@ -1641,19 +1655,21 @@ function useItemGestures() {
     const part = Number(anchor.dataset.part ?? 0);
     const top = part ? anchor.getBoundingClientRect().top - row.getBoundingClientRect().top : undefined;
     press.current = { timer, pointerId, item, text, anchor, part, top, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
-  }, [selected]);
+  }, []);
   const selectText = () => {
     if (!popup) return;
-    const el = popup.anchor;
-    close();
-    window.setTimeout(() => {
-      el.classList.add("message-selecting");
-      const range = document.createRange();
-      range.selectNodeContents(el.querySelector(".u-text, .markdown") ?? el);
-      const selection = window.getSelection();
-      selection?.removeAllRanges(); selection?.addRange(range);
-      setSelected(el);
-    }, 200);
+    const target = popup.item;
+    window.clearTimeout(closeTimer.current);
+    suppressClick.current = false;
+    setClosing(false);
+    setPopup(null);
+    if (target.kind === "user" || target.kind === "assistant") {
+      openTextReader({
+        kind: target.kind,
+        text: itemCopyText(target),
+        ...(mentions?.length ? { mentions } : {}),
+      });
+    }
   };
   return { touch, swipe, onTouchStartItem: touch ? startTouch : undefined, popup: popup ? <MessagePopup popup={popup} close={close} selectText={selectText} closing={closing} /> : null };
 }
@@ -1825,9 +1841,9 @@ export const GroupItemList = memo(function GroupItemList({
 }: { g: GroupSummary; items: GroupItem[] } & VirtualViewportProps) {
   const assistants = useAppSelect((s) => s.assistants, sameAssistantsMeta);
   const items = useMemo(() => visibleItems(all), [all]);
-  const { touch, swipe, onTouchStartItem, popup } = useItemGestures();
   const members = useMemo(() => membersOf(g, assistants), [g, assistants]);
   const names = useMemo(() => members.map((m) => m.name), [members]);
+  const { touch, swipe, onTouchStartItem, popup } = useItemGestures(names);
   const quoteNames = useMemo(() => {
     const byId = new Map<string, string | "user">();
     for (const entry of items) byId.set(entry.id, entry.speaker);

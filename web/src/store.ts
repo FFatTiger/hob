@@ -317,6 +317,7 @@ export interface State {
   sideHome: boolean;
   panelStack: PanelPage[];
   viewer: ImageGroup | null; // 全屏看图
+  textReader: TextReaderState | null; // 手机长按「选择文字」全屏阅读页
   livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
   worklog: WorklogState | null;
@@ -589,6 +590,7 @@ function initial(): State {
     sideHome: true,
     panelStack: [],
     viewer: null,
+    textReader: null,
     livePages: {},
     steps: {},
     worklog: null,
@@ -2665,7 +2667,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, focusComposerNonce: 0, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, textReader: null, mobile: "list", scrollTarget: null, settingsAnchor: null, focusComposerNonce: 0, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -2690,6 +2692,7 @@ export function applyRoute(hash: string) {
       panelStack: [],
       sheet: false,
       viewer: null,
+      textReader: null,
       scrollTarget: null,
       newTopic: null,
       newTopicBusy: false,
@@ -2701,17 +2704,17 @@ export function applyRoute(hash: string) {
     return;
   }
   if (route.stars) {
-    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+    set({ viewer: null, textReader: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     openStars();
     return;
   }
   if (route.knowledge) {
-    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+    set({ viewer: null, textReader: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     openKnowledge();
     return;
   }
   if (route.apps) {
-    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null, settingsReturn: null });
+    set({ viewer: null, textReader: null, newTopic: null, newTopicBusy: false, newTopicError: null, settingsReturn: null });
     if (route.appId && (!appsLoaded || state.apps.some((entry) => entry.id === route.appId))) {
       openApp(route.appId);
     } else {
@@ -2727,7 +2730,7 @@ export function applyRoute(hash: string) {
   }
   if (route.settings) {
     const panelStack = route.panel ? [route.panel] : [];
-    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), settingsAnchor: route.settingsAnchor ?? null, sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
+    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), settingsAnchor: route.settingsAnchor ?? null, sheet: false, panelStack, viewer: null, textReader: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -2737,13 +2740,13 @@ export function applyRoute(hash: string) {
       const panelStack = route.panel ? [route.panel] : [];
       const alreadyHere = state.gsel === route.group && state.groupItems[route.group] !== undefined;
       if (alreadyHere) {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: false, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, sideHome: false, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         if (group.unread > 0) {
           set((s) => ({ groups: s.groups.map((x) => (x.id === route.group ? { ...x, unread: 0 } : x)) }));
           void api.markGroupRead(route.group).catch(() => {});
         }
       } else {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         void selectGroup(route.group, true, true, true);
       }
       loadRoutePanelData(route.panel, null);
@@ -2759,11 +2762,11 @@ export function applyRoute(hash: string) {
       const panelStack = route.panel ? [route.panel] : [];
       const alreadyHere = state.gsel === null && state.sel === route.sel && (state.tsel ?? null) === topicId && !state.newTopic && state.items[key] !== undefined;
       if (alreadyHere) {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics, ...CLEAR_APP_STATE, settingsReturn: null });
         if (topic && (topic.unread > 0 || hasUnseenSessionEnd(route.sel, topic.id, topic.readAt))) markAssistantTopicRead(route.sel, topic.id);
         else if (!topic && (assistant.unread > 0 || hasUnseenSessionEnd(route.sel, undefined, assistant.readAt))) markAssistantRead(route.sel);
       } else {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
+        set({ page: "main", viewer: null, textReader: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         if (topic) void openAssistantTopic(route.sel, topic.id, true, true);
         else void select(route.sel, true, true, true);
       }
@@ -2772,7 +2775,7 @@ export function applyRoute(hash: string) {
     }
   }
   if (!route.group && !route.sel && route.panel) {
-    set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [route.panel], sheet: false, viewer: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
+    set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [route.panel], sheet: false, viewer: null, textReader: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -4590,6 +4593,7 @@ export function askPrimaryToAdjustSettings(options?: { section?: SettingsSection
     settingsOrigin: null,
     panelStack: [],
     viewer: null,
+    textReader: null,
   });
   void openAssistantMain(primary.id);
   setText(prompt);
@@ -5828,6 +5832,20 @@ export function openEmbeddedImage(img: HTMLImageElement) {
 
 export function closeImageViewer() {
   set({ viewer: null });
+}
+
+export interface TextReaderState {
+  kind: "user" | "assistant";
+  text: string;
+  mentions?: string[];
+}
+
+export function openTextReader(reader: TextReaderState) {
+  set({ textReader: reader });
+}
+
+export function closeTextReader() {
+  set({ textReader: null });
 }
 
 export function openLivePreview(callId: string) {

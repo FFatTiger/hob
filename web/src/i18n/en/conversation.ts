@@ -122,6 +122,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "回复": "Reply",
   "已复制": "Copied",
   "复制": "Copy",
+  "复制全部": "Copy all",
   "选择文字": "Select text",
   "查看任务详情": "View job details",
   "补充要求": "Add instructions",

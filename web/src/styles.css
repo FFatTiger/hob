@@ -4854,8 +4854,7 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   .message-lifted::backdrop { background: var(--jump-shadow); backdrop-filter: blur(8px); animation: enter-fade 200ms ease; }
   .message-lifted.message-closing:popover-open { animation: message-lift-out 180ms ease forwards; }
   .message-lifted.message-closing::backdrop { animation: message-fade-out 180ms ease forwards; }
-  .message-lifted.message-clipped { mask-image: linear-gradient(to bottom, black calc(100% - 36px), transparent); }
-  .hov.msg > .message-selecting, .message-selecting, .message-selecting * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+  .message-lifted.message-scrollable { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   /* 浮起来的消息可以直接长按选文字（系统的选择手柄），菜单留着 */
   .hov.msg > .message-lifted, .message-lifted, .message-lifted * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
   .message-popup-menu:popover-open {
@@ -7706,6 +7705,60 @@ button.screen,
   .iv-bar button:not(:disabled):hover {
     background: rgba(255, 255, 255, 0.14);
   }
+}
+
+/* 全屏消息阅读页（手机长按「选择文字」）：只放单条消息全文，自由滚动、系统原生选字 */
+.tr {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+.tr.leaving {
+  pointer-events: none;
+}
+.tr-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  min-height: calc(54px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) var(--sp-6) 0 var(--sp-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.tr-copy {
+  gap: var(--sp-2);
+}
+.tr-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--sp-8) var(--sp-8) calc(var(--sp-10) + env(safe-area-inset-bottom, 0px));
+  font-size: var(--fs-lg);
+  line-height: 1.68;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+.tr-plain,
+.tr-md {
+  max-width: 680px;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.tr-plain {
+  white-space: pre-wrap;
+}
+.tr-md img {
+  max-width: 100%;
+  height: auto;
 }
 .fp-img img {
   display: block;

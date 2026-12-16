@@ -170,6 +170,7 @@ function pickAppShell(s: State) {
     theme: s.theme,
     sheet: s.sheet,
     viewer: s.viewer,
+    textReader: s.textReader,
     desktopLogin: s.desktopLogin,
     deskTake: s.deskTake,
     feedWatchOpen: s.feedWatchOpen,
@@ -300,7 +301,7 @@ function AppShell() {
       const action = resolveDesktopShortcut(event, {
         inChat: s.page === "main" && Boolean(s.sel || s.gsel),
         inEditable: isEditableElement(event.target),
-        hasModal: Boolean(document.querySelector('[aria-modal="true"], [role="dialog"]')) || Boolean(s.viewer) || Boolean(s.desktopLogin),
+        hasModal: Boolean(document.querySelector('[aria-modal="true"], [role="dialog"]')) || Boolean(s.viewer) || Boolean(s.textReader) || Boolean(s.desktopLogin),
       });
       if (!action) return;
       if (action.kind === "toggle-side") {
@@ -324,7 +325,7 @@ function AppShell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [s.phase, s.page, s.sel, s.gsel, s.viewer, s.desktopLogin, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, narrow]);
+  }, [s.phase, s.page, s.sel, s.gsel, s.viewer, s.textReader, s.desktopLogin, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, narrow]);
 
   // 桌面左栏与云桌面右栏都支持拖拽调宽，双击拖拽线恢复默认
   const sidestack = useRef<HTMLDivElement>(null);

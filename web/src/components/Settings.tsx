@@ -60,6 +60,7 @@ import {
   BACKGROUND_MODEL_CATEGORIES,
   BACKGROUND_MODEL_FALLBACK,
   backgroundSettings,
+  compactionModeOf,
   configuredBackgroundModels,
   savedBackgroundModel,
 } from "../../../shared/background.ts";
@@ -2940,14 +2941,17 @@ function backgroundCategoryLabel(category: BackgroundModelCategory): string {
   }
 }
 
-function backgroundCategoryDesc(category: BackgroundModelCategory): string {
+function backgroundCategoryDesc(category: BackgroundModelCategory, compactionBasic = false): string {
   switch (category) {
     case "assist":
       return t("推荐提问、首页推荐、话题自动起名、头像标志物、头像构思");
     case "feed":
       return t("动态生成与挑选判断");
     case "upkeep":
-      return t("长对话压缩摘要、修复卡片");
+      // 基础压缩的摘要由引擎用当前会话模型生成，整理模型只剩修复卡片一项用途
+      return compactionBasic
+        ? t("修复卡片；基础压缩的摘要跟随当前会话模型")
+        : t("长对话压缩摘要、修复卡片");
   }
 }
 
@@ -2982,6 +2986,8 @@ function useModelSettings() {
 function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNames?: Record<string, string> }) {
   const providers = useApp().settings.settings.providers;
   const { models, save, roles, feedback } = useModelSettings();
+  const compactionMode = compactionModeOf(models);
+  const compactionBasic = compactionMode === "basic";
   const byRef = new Map(view.models.map((model) => [model.ref, model]));
   const providerLabel = (providerId?: string) => (providerId ? providerNames[providerId] ?? providerId : "");
   const pickOptions = (current: string) => [
@@ -3023,7 +3029,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
     const preferred = category === "feed" ? (entry?.thinking ?? models.work.thinking) : "off";
     return fitThinking(info, preferred);
   };
-  const backgroundRow = (category: BackgroundModelCategory) => {
+  const backgroundRow = (category: BackgroundModelCategory, compactionBasic = false) => {
     const saved = savedBackgroundModel(models, category);
     const currentRef = saved?.ref ?? "";
     const info = currentRef ? byRef.get(currentRef) : undefined;
@@ -3033,7 +3039,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
       <div className="mline bg-model-row" key={category}>
         <span className="rmain">
           <span className="rname">{label}</span>
-          <span className="rprov">{backgroundCategoryDesc(category)}</span>
+          <span className="rprov">{backgroundCategoryDesc(category, compactionBasic)}</span>
         </span>
         <span className="vals">
           <ValuePick
@@ -3080,9 +3086,21 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
       <Group>
         <div className="lbl">{t("后台功能")}</div>
         <div className="group-card settings-card">
-          {BACKGROUND_MODEL_CATEGORIES.map((category) => backgroundRow(category))}
+          {BACKGROUND_MODEL_CATEGORIES.map((category) => backgroundRow(category, compactionBasic))}
         </div>
-        <div className="note">{t("未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；所选模型不可用或整理模型窗口放不下时自动退回对应模型。")}</div>
+        <div className="note">{compactionBasic
+          ? t("未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；压缩方式为基础压缩时，压缩摘要不单独使用整理模型。")
+          : t("未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；所选模型不可用或整理模型窗口放不下时自动退回对应模型。")}</div>
+        <div className="lbl">{t("压缩方式")}</div>
+        <Seg
+          items={[{ key: "smart", label: t("智能压缩") }, { key: "basic", label: t("基础压缩") }]}
+          value={compactionMode}
+          disabled={feedback.busy}
+          onChange={(compaction) => save({ compaction })}
+        />
+        <div className="note">{compactionMode === "basic"
+          ? t("上下文快满时才压缩，保留最近一段对话，用系统内置的写法生成摘要；不提前精简旧内容，也不做闲置整理，行为简单可预期。")
+          : t("提前压缩长对话：先把旧的工具结果缩成要点，再由「整理」模型写摘要，摘要失败时留一份简版小结；会话闲置时也会自动整理。记得更全，发出去的上下文更少。")}</div>
       </Group>
 
       <Group>

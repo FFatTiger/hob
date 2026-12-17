@@ -840,4 +840,11 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "跟随当前会话模型": "Follow the current session model",
   "{name}模型": "{name} model",
   "未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；所选模型不可用或整理模型窗口放不下时自动退回对应模型。": "When unset, Assist follows the chat model, Feed follows the job model, and Upkeep follows the current session model. Unavailable picks—or an Upkeep model whose context window cannot fit the summary input—automatically fall back to that model.",
+  "修复卡片；基础压缩的摘要跟随当前会话模型": "Card repair; with Basic compaction, summaries follow the current session model",
+  "未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；压缩方式为基础压缩时，压缩摘要不单独使用整理模型。": "When unset, Assist follows the chat model, Feed follows the job model, and Upkeep follows the current session model. With Basic compaction, compaction summaries do not use a separate Upkeep model.",
+  "压缩方式": "Compaction",
+  "智能压缩": "Smart compaction",
+  "基础压缩": "Basic compaction",
+  "提前压缩长对话：先把旧的工具结果缩成要点，再由「整理」模型写摘要，摘要失败时留一份简版小结；会话闲置时也会自动整理。记得更全，发出去的上下文更少。": "Compacts long chats early: old tool results are condensed to brief notes first, then the Upkeep model writes the summary, with a short fallback summary if that fails. Idle sessions are tidied too. It remembers more and sends less context.",
+  "上下文快满时才压缩，保留最近一段对话，用系统内置的写法生成摘要；不提前精简旧内容，也不做闲置整理，行为简单可预期。": "Compacts only when the context is nearly full, keeps the most recent stretch of the conversation, and writes the summary with the built-in format. Nothing is condensed early and idle sessions are not tidied; the behavior is simple and predictable.",
 };

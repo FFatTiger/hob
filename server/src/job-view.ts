@@ -9,6 +9,11 @@ export interface JobSkillTitle { name: string; title?: string; version?: number 
 
 const statusText: Record<JobStatus, string> = { queued: "排队中", running: "进行中", waiting: "等你回复", done: "已完成", stuck: "受阻", failed: "失败", stopped: "已停止" };
 
+/** 任务状态给模型和用户看的一句话。 */
+export function jobStatusText(status: JobStatus): string {
+  return statusText[status] ?? status;
+}
+
 export function duration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 60) return `${seconds} 秒`;

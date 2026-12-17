@@ -368,6 +368,9 @@ async function askAccess(runtime: HobRuntime, rec: AppRecord, assistantId: strin
     ...(place?.topicId ? { topicId: place.topicId } : {}),
   };
   runtime.store.saveApproval(approval);
+  // 转交回合里提的卡要登记到这次转交上，答完才好回到发起转交的助手
+  const delegationId = runtime.router.currentDelegation(assistantId, place);
+  if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
   await runtime.router.addItem(assistantId, { kind: "question", approvalId: approval.id }, place);
   runtime.bus.emit({ type: "approval", approval });
 }

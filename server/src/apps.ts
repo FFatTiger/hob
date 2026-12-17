@@ -28,6 +28,7 @@ import type { PluginConfig, PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { deliverApprovalAnswer, resumeApprovalDelegation } from "./approval-answer.ts";
 import type { ScriptTool } from "./script-tools.ts";
 
 export { APP_ID_RE };
@@ -45,6 +46,9 @@ const COOKIE_TTL_MS = 30 * 24 * 3600_000;
 /** 填错访问密钥的限速：同一个 IP 对同一个应用，10 分钟内错 10 次就回 429。 */
 export const KEY_WRONG_WINDOW_MS = 10 * 60_000;
 export const KEY_WRONG_MAX = 10;
+
+/** 谁能打开：给模型看的一句话（事件和工具返回共用同一种说法）。 */
+const WHO_CAN_OPEN: Record<AppAccess, string> = { private: "只有登录 Hob 的用户能打开", key: "有访问密钥的人能打开", public: "任何拿到地址的人都能打开，不用登录" };
 
 /** 应用的元数据和运行意图，存在 assistants/<id>/apps.json。运行时的进程和输出只在内存里。 */
 export interface AppRecord {
@@ -904,18 +908,51 @@ export class AppHost {
     return createHmac("sha256", this.runtime.config.cookieSecret).update(`app:${appId}:${expires}`).digest("hex");
   }
 
-  /** 谁能打开的确认卡的答复：A 照卡上写的改（没写 access 是公开），B 先不改；答完卡片关掉。 */
-  answerAccess(approval: Approval, key: ApprovalOption["key"] | undefined): { status: number; body: Record<string, unknown> } {
+  /**
+   * 谁能打开的确认卡的答复：A 照卡上写的改（没写 access 是公开），B 先不改；答完卡片关掉。
+   * 答完把「用户选了什么、Hob 实际把访问方式改成了什么、带密钥的链接去哪拿」当作回答交给提卡的助手，叫醒它接着做。
+   * 密钥本身不进这条事件（和工具返回、卡片一样，只说在应用页复制）。
+   */
+  async answerAccess(approval: Approval, key: ApprovalOption["key"] | undefined): Promise<{ status: number; body: Record<string, unknown> }> {
     if (key !== "A" && key !== "B") return { status: 400, body: { error: "没有这个选项" } };
     const id = approval.app!.id;
+    const wanted = approval.app!.access ?? "public";
     const rec = this.records.get(id);
+    const label = approval.options.find((option) => option.key === key)?.label ?? "";
+    const head = `用户选择了 ${key}：${label}（确认卡「${approval.title}」）`;
     const answered: Approval = { ...approval, status: "answered", chosen: key, answeredAt: new Date().toISOString() };
     this.runtime.store.saveApproval(answered);
+    if (answered.groupId) this.runtime.groups.publish(answered.groupId);
+    const delegationId = resumeApprovalDelegation(this.runtime, approval);
     this.runtime.bus.emit({ type: "approval", approval: answered });
-    if (key === "A") {
-      if (!rec) return { status: 404, body: { error: "应用已删除" } };
-      this.setAccess(rec, approval.app!.access ?? "public");
+
+    // 应用已经被删了：访问方式没得改，但用户答了这一下要交代清楚
+    if (!rec) {
+      const reply = [head, `Hob 没有改：应用「${id}」已经不在了（可能已被删除）。`].join("\n");
+      await deliverApprovalAnswer(this.runtime, approval, answered, reply, delegationId ? { delegationId } : {});
+      return { status: 404, body: { error: "应用已删除" } };
     }
+
+    let reply: string;
+    if (key === "A") {
+      this.setAccess(rec, wanted);
+      const address = this.address(rec).url;
+      reply = wanted === "public"
+        ? [
+            head,
+            `Hob 已把应用「${rec.name}」（${rec.id}）改成任何拿到地址的人都能打开，不用登录。`,
+            ...(address ? [`地址：${address}`] : []),
+          ].join("\n")
+        : [
+            head,
+            `Hob 已把应用「${rec.name}」（${rec.id}）改成有访问密钥的人能打开，访问密钥已经生成。`,
+            "带密钥的链接在 Hob 的应用页复制，发给要用的人；没有链接里的密钥打不开，应用里不要放不想给他们看的东西。",
+            ...(address ? [`不带密钥的应用地址：${address}（打开要登录 Hob）`] : []),
+          ].join("\n");
+    } else {
+      reply = [head, `应用「${rec.name}」（${rec.id}）的访问方式没有改，还是${WHO_CAN_OPEN[rec.access]}。`].join("\n");
+    }
+    await deliverApprovalAnswer(this.runtime, approval, answered, reply, delegationId ? { delegationId } : {});
     return { status: 200, body: { ok: true } };
   }
 }

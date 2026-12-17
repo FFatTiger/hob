@@ -2114,16 +2114,20 @@ export class JobManager {
     return true;
   }
 
-  /** Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）；严格核对 approvalId 避免过期审批误唤醒新等待点。 */
-  resolveAsk(approval: Approval, answer: string): void {
-    if (!approval.jobId) return;
+  /**
+   * Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）；严格核对 approvalId 避免过期审批误唤醒新等待点。
+   * 返回是否真的交给了等着的任务：任务已经不在了（Hob 重启后任务不会自己接着跑、已经停下）就返回 false，由调用方把答复交给助手。
+   */
+  resolveAsk(approval: Approval, answer: string): boolean {
+    if (!approval.jobId) return false;
     const worker = this.workers.get(approval.jobId);
-    if (!worker?.ask || worker.stopped || this.isStoppingOrEnded(approval.jobId)) return;
-    if (worker.askApprovalId && worker.askApprovalId !== approval.id && (approval.login || approval.status !== "pending")) return;
+    if (!worker?.ask || worker.stopped || this.isStoppingOrEnded(approval.jobId)) return false;
+    if (worker.askApprovalId && worker.askApprovalId !== approval.id && (approval.login || approval.status !== "pending")) return false;
     worker.ask(answer);
     worker.ask = undefined;
     worker.askApprovalId = undefined;
     this.endWait(worker);
+    return true;
   }
 
   /**

@@ -1986,7 +1986,7 @@ export class RouterManager {
       for (const [id, live] of this.livePages.get(sessionKey(assistantId, state.place)) ?? []) if (live.page.state === "writing") this.liveFinish(assistantId, id, undefined, reason || "页面生成中断", state.place);
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-      this.setActivity(state, null);
+      this.setActivity(state, null, true);
       if (state.place.groupId) {
         this.runtime.groups?.delta(state.place.groupId, state.assistantId, event.assistantMessageEvent.delta);
         return;
@@ -2162,11 +2162,14 @@ export class RouterManager {
     return this.ensureSessionHead(assistantId, place, true).assistantCount ?? 0;
   }
 
-  private setActivity(state: RouterState, activity: RouterActivity | null): void {
+  /** keepTurn：这一轮还没结束（比如助手中途先回了一段话），只收起状态行，不清这一轮的开始时间和步数。 */
+  private setActivity(state: RouterState, activity: RouterActivity | null, keepTurn = false): void {
     if (!activity) {
-      state.turnStartedAt = undefined;
-      state.turnStepCount = undefined;
-      state.turnLastStepAt = undefined;
+      if (!keepTurn) {
+        state.turnStartedAt = undefined;
+        state.turnStepCount = undefined;
+        state.turnLastStepAt = undefined;
+      }
       if (!state.activity) return;
       state.activity = null;
       if (state.place.groupId) this.bus.emit({ type: "group-activity", groupId: state.place.groupId, speaker: state.assistantId, activity: null });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Assistant, HobEvent, TurnTranscript } from "../../shared/types.ts";
 import { deriveTurnTranscript } from "../src/transcript.ts";
@@ -142,6 +143,35 @@ describe("单轮执行过程切片与接口", () => {
     // 分页只拿最后 2 条也能还原出同样的 turn 摘要
     const tail = readSessionWindowFromEntries(entries, { limit: 2 }).items;
     expect(tail).toEqual(full.slice(-2));
+  });
+
+  it("助手一轮里先回一段话再接着干活，状态行的开始时间不重置", async () => {
+    const hob = makeHob();
+    const events: HobEvent[] = [];
+    hob.runtime.bus.subscribe((event) => events.push(event));
+    try {
+      hob.faux.setResponses([
+        fauxAssistantMessage([fauxText("先记一下。"), fauxToolCall("set_rule", { text: "开始时间测试规则" })], { stopReason: "toolUse" }),
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return fauxAssistantMessage([fauxText("再记一条。"), fauxToolCall("set_rule", { text: "开始时间测试规则二" })], { stopReason: "toolUse" });
+        },
+        text("都记下了。"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "记两条规则" });
+      await hob.runtime.router.waitIdle("hob");
+      const acts = events.flatMap((e) => (e.type === "router-activity" ? [e.activity] : []));
+      // 第一段话出来时状态行收起（null），之后接着用工具，开始时间仍是这一轮开头那个
+      const firstGap = acts.indexOf(null);
+      expect(firstGap).toBeGreaterThan(0);
+      const turnStart = acts[firstGap - 1]?.startedAt;
+      expect(turnStart).toBeTruthy();
+      const later = acts.slice(firstGap).flatMap((a) => (a ? [a.startedAt] : []));
+      expect(later.length).toBeGreaterThan(0);
+      expect(new Set(later)).toEqual(new Set([turnStart]));
+    } finally {
+      hob.close();
+    }
   });
 
   it("HTTP 接口可按 item id 与 current 查询单轮步骤，RouterActivity 带开始时间与步数", async () => {

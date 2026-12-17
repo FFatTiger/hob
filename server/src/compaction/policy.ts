@@ -26,10 +26,11 @@ export const TAIL_MAX_THRESHOLD_FRACTION = 0.5;
 export const TAIL_SOFT_CEILING_MULTIPLIER = 1.5;
 export const DEFAULT_MIN_TAIL_USER_MESSAGES = 1;
 
-/** 压缩期间无流式进展时的空闲超时（毫秒）。 */
+/**
+ * 压缩期间无流式进展时的空闲超时（毫秒）。不设总时长上限：慢模型只要还在出字就让它写完
+ * （输出长度有请求自身的上限兜底），长时间没有任何输出时由这条空闲超时取消。
+ */
 export const DEFAULT_COMPACTION_IDLE_TIMEOUT_MS = 120_000;
-/** 压缩总时长硬上限（毫秒），防止慢速滴流拖死会话。 */
-export const DEFAULT_COMPACTION_TOTAL_TIMEOUT_MS = 600_000;
 
 const MIN_SUMMARY_TOKENS = 2_000;
 

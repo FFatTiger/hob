@@ -213,7 +213,7 @@ describe("压缩端到端集成（假模型 + 真实 AgentSession）", () => {
   it("压缩超时时不修改会话条目，并记录超时原因", async () => {
     const env = makeTempPiHost({
       models: [{ id: "m-64k", contextWindow: 64_000, maxTokens: 8_192 }],
-      compaction: { idleTimeoutMs: 40, totalTimeoutMs: 200 },
+      compaction: { idleTimeoutMs: 40 },
     });
     try {
       const opened = await env.host.open({

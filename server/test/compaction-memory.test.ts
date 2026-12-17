@@ -408,7 +408,7 @@ describe("压缩前通知记忆插件", () => {
     }
   });
 
-  it("压缩前钩子受超时上限约束（超时跳过不阻塞压缩）并计入压缩总时限", async () => {
+  it("压缩前钩子受超时上限约束（超时跳过不阻塞压缩），之后摘要卡住仍按空闲超时取消", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hob-compact-hook-timeout-"));
     try {
       const faux = fauxProvider({
@@ -423,7 +423,7 @@ describe("压缩前通知记忆插件", () => {
         engineDir: join(dir, "engine-1"),
         nativeProviders: [faux.provider],
         retry: { maxRetries: 0, baseDelayMs: 1 },
-        compaction: { preCompactTimeoutMs: 50, idleTimeoutMs: 2_000, totalTimeoutMs: 5_000 },
+        compaction: { preCompactTimeoutMs: 50, idleTimeoutMs: 2_000 },
       });
       let hookAborted = false;
       const opened1 = await hostSkip.open({
@@ -455,13 +455,13 @@ describe("压缩前通知记忆插件", () => {
       expect(res1.summary).toContain("钩子超时跳过后仍正常压缩");
       opened1.session.dispose();
 
-      // 场景 2：钩子消耗的时间计入压缩总时限（钩子占去 90ms + 后续滴流超过剩余总时限 -> 触发总超时）
+      // 场景 2：钩子跑完以后摘要请求卡住不出字，照样按空闲超时取消（钩子 90ms + 空闲超时 120ms）
       const hostBudget = new PiHost({
         home: dir,
         engineDir: join(dir, "engine-2"),
         nativeProviders: [faux.provider],
         retry: { maxRetries: 0, baseDelayMs: 1 },
-        compaction: { preCompactTimeoutMs: 500, idleTimeoutMs: 120, totalTimeoutMs: 130 },
+        compaction: { preCompactTimeoutMs: 500, idleTimeoutMs: 120 },
       });
       const opened2 = await hostBudget.open({
         file: join(dir, "s2.jsonl"),
@@ -488,8 +488,7 @@ describe("压缩前通知记忆插件", () => {
       };
       const t1 = Date.now();
       await expect(opened2.session.compact()).rejects.toThrow(/cancelled/i);
-      // 90ms 钩子 + 剩余约 40ms 总超时，绝不会再额外等完整 120ms/130ms
-      expect(Date.now() - t1).toBeLessThan(210);
+      expect(Date.now() - t1).toBeLessThan(1_000);
       expect(opened2.compactionGuard.consumeFailure("manual")?.kind).toBe("timeout");
       opened2.session.dispose();
     } finally {

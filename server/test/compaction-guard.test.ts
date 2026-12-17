@@ -236,7 +236,6 @@ describe("压缩超时控制（A41）", () => {
       signal: controller.signal,
       streamFn: hungStream,
       idleTimeoutMs: 40,
-      totalTimeoutMs: 500,
     });
 
     expect(outcome.timedOut).toBe("idle");
@@ -245,13 +244,12 @@ describe("压缩超时控制（A41）", () => {
     expect(manager.getEntries().length).toBe(entriesBefore);
   });
 
-  it("持续慢速滴流不断刷新空闲超时，但到达总时长上限时仍会中止且不改会话", async () => {
+  it("持续慢速滴流不断刷新空闲超时，写得再久也不中止，写完正常返回摘要", async () => {
     const manager = buildLongBranch(6);
-    const entriesBefore = manager.getEntries().length;
     const model = makeModel();
     const hobPrep = prepareHobCompaction(manager.getBranch(), model)!;
 
-    // 每 25ms 滴一个字符（永远小于 idleTimeoutMs = 80ms），但超过 totalTimeoutMs = 150ms
+    // 每 25ms 滴一段（永远小于 idleTimeoutMs = 80ms），总共滴 16 次（约 400ms，是空闲超时的 5 倍）后写完
     const timers: Array<ReturnType<typeof setInterval>> = [];
     const trickleStream: StreamFn = (reqModel, _ctx, options) => {
       const stream = createAssistantMessageEventStream();
@@ -260,12 +258,22 @@ describe("压缩超时控制（A41）", () => {
       partial.provider = reqModel.provider;
       stream.push({ type: "start", partial });
       stream.push({ type: "text_start", contentIndex: 0, partial });
+      let ticks = 0;
       const timer = setInterval(() => {
         if (options?.signal?.aborted) {
           clearInterval(timer);
           return;
         }
-        stream.push({ type: "text_delta", contentIndex: 0, delta: "a", partial });
+        if (++ticks < 16) {
+          stream.push({ type: "text_delta", contentIndex: 0, delta: "进展", partial });
+          return;
+        }
+        clearInterval(timer);
+        const msg = fauxAssistantMessage("## 当前状态与已取消事项\n慢模型写完的摘要");
+        msg.model = reqModel.id;
+        msg.provider = reqModel.provider;
+        stream.push({ type: "done", reason: "stop", message: msg });
+        stream.end(msg);
       }, 25);
       timer.unref?.();
       timers.push(timer);
@@ -273,19 +281,19 @@ describe("压缩超时控制（A41）", () => {
     };
 
     try {
-      const controller = new AbortController();
+      const start = Date.now();
       const outcome = await runCompactWithTimeout({
         preparation: hobPrep.preparation,
         model,
-        signal: controller.signal,
+        signal: new AbortController().signal,
         streamFn: trickleStream,
         idleTimeoutMs: 80,
-        totalTimeoutMs: 160,
       });
 
-      expect(outcome.timedOut).toBe("total");
-      expect(outcome.result).toBeUndefined();
-      expect(manager.getEntries().length).toBe(entriesBefore);
+      expect(outcome.timedOut).toBeUndefined();
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.result?.summary).toContain("慢模型写完的摘要");
+      expect(Date.now() - start).toBeGreaterThan(300);
     } finally {
       for (const timer of timers) clearInterval(timer);
     }

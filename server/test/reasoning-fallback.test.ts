@@ -518,7 +518,7 @@ describe("溢出自动整理的兜底恢复与兜底也做不了时的用户提�
   it("溢出整理连兜底也做不了（如超时）时，告知用户上下文已满并建议更换模型或创建新话题，而不是提示重发", async () => {
     const hob = makeHob(
       {},
-      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40, totalTimeoutMs: 120 } },
+      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40 } },
     );
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

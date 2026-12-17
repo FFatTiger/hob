@@ -411,7 +411,7 @@ describe("Router 闲置会话整理", () => {
   it("闲置整理摘要超时失败后记下原因，不再每 10 分钟重复尝试，也不阻断后续发消息", async () => {
     const hob = makeHob(
       {},
-      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40, totalTimeoutMs: 120 } },
+      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40 } },
     );
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -470,7 +470,7 @@ describe("Router 闲置会话整理", () => {
   it("自动压缩超时失败时不虚增 compactEpoch，且同模型下一轮不重复白试阈值压缩", async () => {
     const hob = makeHob(
       {},
-      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40, totalTimeoutMs: 120 } },
+      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40 } },
     );
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

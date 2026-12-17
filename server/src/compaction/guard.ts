@@ -18,7 +18,6 @@ import {
 import {
   computeCompactionThreshold,
   DEFAULT_COMPACTION_IDLE_TIMEOUT_MS,
-  DEFAULT_COMPACTION_TOTAL_TIMEOUT_MS,
   type CompactionModelLimits,
   type CompactionPolicyOptions,
 } from "./policy.ts";
@@ -65,7 +64,7 @@ export const DEFAULT_MAX_ATTEMPTS_PER_TURN = 3;
 export const MIN_PROGRESS_REDUCTION_RATIO = 0.05;
 /** 持久化断路器截止时间的自定义会话条目类型（不进上下文、不显示在界面）。 */
 export const COMPACTION_BREAKER_ENTRY_TYPE = "hob.compaction.breaker";
-/** 压缩前钩子（通知记忆插件）最长等待时间（毫秒），计入压缩总时限，超时跳过不阻塞压缩。 */
+/** 压缩前钩子（通知记忆插件）最长等待时间（毫秒），超时跳过不阻塞压缩。 */
 export const DEFAULT_PRE_COMPACT_HOOK_TIMEOUT_MS = 2_000;
 
 export type CompactionReason = SessionBeforeCompactEvent["reason"];
@@ -75,9 +74,7 @@ export interface CompactionGuardOptions extends CompactionPolicyOptions {
   maxAttemptsPerTurn?: number;
   /** 压缩无流式进展时的空闲超时毫秒数（默认 120_000）。 */
   idleTimeoutMs?: number;
-  /** 压缩总时长上限毫秒数（默认 600_000，且不低于 idleTimeoutMs）。 */
-  totalTimeoutMs?: number;
-  /** 压缩前钩子（记忆通知）超时上限毫秒数（默认 2_000，计入总时限，超时跳过）。 */
+  /** 压缩前钩子（记忆通知）超时上限毫秒数（默认 2_000，超时跳过）。 */
   preCompactTimeoutMs?: number;
   /** 断路器冷却时长毫秒数（默认 300_000）。 */
   circuitCooldownMs?: number;
@@ -143,7 +140,6 @@ export class CompactionGuard {
   readonly policyOptions: CompactionPolicyOptions;
   readonly maxAttemptsPerTurn: number;
   readonly idleTimeoutMs: number;
-  readonly totalTimeoutMs: number;
   readonly preCompactTimeoutMs: number;
   readonly circuitCooldownMs: number;
   readonly structuralBackoffMs: number;
@@ -168,10 +164,6 @@ export class CompactionGuard {
     const rawMaxAttempts = options.maxAttemptsPerTurn ?? DEFAULT_MAX_ATTEMPTS_PER_TURN;
     this.maxAttemptsPerTurn = Math.max(1, Math.min(10, Math.floor(rawMaxAttempts)));
     this.idleTimeoutMs = Math.max(1, Math.floor(options.idleTimeoutMs ?? DEFAULT_COMPACTION_IDLE_TIMEOUT_MS));
-    this.totalTimeoutMs = Math.max(
-      this.idleTimeoutMs,
-      Math.floor(options.totalTimeoutMs ?? DEFAULT_COMPACTION_TOTAL_TIMEOUT_MS),
-    );
     this.preCompactTimeoutMs = Math.max(
       1,
       Math.floor(options.preCompactTimeoutMs ?? DEFAULT_PRE_COMPACT_HOOK_TIMEOUT_MS),
@@ -626,7 +618,6 @@ export interface RunCompactWithTimeoutParams {
   headers?: Record<string, string>;
   retry?: RetryPolicy;
   idleTimeoutMs: number;
-  totalTimeoutMs: number;
   /** 被替换区域的估算 token，用于摘要篇幅预算与小会话自适应上限。 */
   replacedEstimatedTokens?: number;
   /** 已知敏感值集合，用于摘要输入与输出两端脱敏。 */
@@ -649,14 +640,14 @@ export interface RunCompactWithTimeoutParams {
 
 export interface RunCompactWithTimeoutOutcome {
   result?: CompactionResult;
-  timedOut?: "idle" | "total";
+  timedOut?: "idle";
   abortedByCaller?: boolean;
   error?: Error;
 }
 
 /**
- * 带空闲超时与总时长上限执行压缩摘要（A41）：
- * 任一超时触发立即中止底层请求并返回超时结果，确保不会把半截或过期结果写入会话。
+ * 带空闲超时执行压缩摘要（A41）：连续 idleTimeoutMs 没有流式进展就中止底层请求并返回超时结果，
+ * 确保不会把半截结果写入会话。不设总时长上限，还在出字的慢模型可以写完。
  */
 export async function runCompactWithTimeout(
   params: RunCompactWithTimeoutParams,
@@ -671,7 +662,6 @@ export async function runCompactWithTimeout(
     headers,
     retry,
     idleTimeoutMs,
-    totalTimeoutMs,
     replacedEstimatedTokens,
     knownSecrets,
     timezone,
@@ -686,18 +676,15 @@ export async function runCompactWithTimeout(
   if (parentSignal.aborted) return { abortedByCaller: true };
 
   const controller = new AbortController();
-  let timedOut: "idle" | "total" | undefined;
+  let timedOut: "idle" | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  let totalTimer: ReturnType<typeof setTimeout> | undefined;
 
   const onParentAbort = () => controller.abort(parentSignal.reason);
   parentSignal.addEventListener("abort", onParentAbort, { once: true });
 
   const clearTimers = () => {
     if (idleTimer) clearTimeout(idleTimer);
-    if (totalTimer) clearTimeout(totalTimer);
     idleTimer = undefined;
-    totalTimer = undefined;
   };
 
   const resetIdleTimer = () => {
@@ -711,12 +698,6 @@ export async function runCompactWithTimeout(
     idleTimer.unref?.();
   };
 
-  totalTimer = setTimeout(() => {
-    if (controller.signal.aborted) return;
-    timedOut = "total";
-    controller.abort(new Error(`Compaction exceeded total timeout of ${totalTimeoutMs}ms`));
-  }, totalTimeoutMs);
-  totalTimer.unref?.();
   resetIdleTimer();
 
   const monitoredStreamFn = streamFn
@@ -763,11 +744,7 @@ export async function runCompactWithTimeout(
       if (timedOut) {
         return {
           timedOut,
-          error: new Error(
-            timedOut === "idle"
-              ? `Compaction timed out after ${idleTimeoutMs}ms without progress`
-              : `Compaction exceeded total timeout of ${totalTimeoutMs}ms`,
-          ),
+          error: new Error(`Compaction timed out after ${idleTimeoutMs}ms without progress`),
         };
       }
       return { abortedByCaller: true };
@@ -778,11 +755,7 @@ export async function runCompactWithTimeout(
     if (timedOut) {
       return {
         timedOut,
-        error: new Error(
-          timedOut === "idle"
-            ? `Compaction timed out after ${idleTimeoutMs}ms without progress`
-            : `Compaction exceeded total timeout of ${totalTimeoutMs}ms`,
-        ),
+        error: new Error(`Compaction timed out after ${idleTimeoutMs}ms without progress`),
       };
     }
     return { error: error instanceof Error ? error : new Error(String(error)) };
@@ -999,10 +972,9 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
       };
       const knownSecrets = getKnownSecrets ? [...getKnownSecrets(model.provider)] : undefined;
 
-      // 压缩前通知记忆插件：计入压缩总时限，单次上限约 2 秒；超时或报错都跳过，不阻塞压缩
+      // 压缩前通知记忆插件：单次上限约 2 秒；超时或报错都跳过，不阻塞压缩
       if (onBeforeCompact) {
-        const remainingForHook = Math.max(0, guard.totalTimeoutMs - (Date.now() - attemptStartedAt));
-        const hookBudgetMs = Math.min(guard.preCompactTimeoutMs, remainingForHook);
+        const hookBudgetMs = guard.preCompactTimeoutMs;
         if (hookBudgetMs > 0) {
           const messagesToCompact: AgentMessage[] = [
             ...hobPrep.preparation.messagesToSummarize,
@@ -1064,44 +1036,39 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         }
       }
 
-      // 先解析整理模型，再扣减总预算（resolveSummaryModel 的耗时同样计入总时限，不超出 totalTimeoutMs）
+      // 先解析整理模型：解析本身不出字，超过空闲超时还没结果就按超时处理
       let summaryModel = model;
       let resolveTimedOut = false;
       if (resolveSummaryModel) {
-        const remainingForResolve = guard.totalTimeoutMs - (Date.now() - attemptStartedAt);
-        if (remainingForResolve > 0) {
-          let resolveTimer: ReturnType<typeof setTimeout> | undefined;
-          let resolveAbortHandler: (() => void) | undefined;
-          try {
-            const picked = await Promise.race<Model<any> | undefined>([
-              Promise.resolve()
-                .then(() => resolveSummaryModel(model))
-                .catch(() => undefined),
-              new Promise<undefined>((resolve) => {
-                resolveTimer = setTimeout(() => {
-                  resolveTimedOut = true;
-                  resolve(undefined);
-                }, remainingForResolve);
-                resolveTimer.unref?.();
-              }),
-              new Promise<undefined>((resolve) => {
-                if (event.signal.aborted) {
-                  resolve(undefined);
-                  return;
-                }
-                resolveAbortHandler = () => resolve(undefined);
-                event.signal.addEventListener("abort", resolveAbortHandler, { once: true });
-              }),
-            ]);
-            if (picked) summaryModel = picked;
-          } catch {
-            summaryModel = model;
-          } finally {
-            if (resolveTimer) clearTimeout(resolveTimer);
-            if (resolveAbortHandler) event.signal.removeEventListener("abort", resolveAbortHandler);
-          }
-        } else {
-          resolveTimedOut = true;
+        let resolveTimer: ReturnType<typeof setTimeout> | undefined;
+        let resolveAbortHandler: (() => void) | undefined;
+        try {
+          const picked = await Promise.race<Model<any> | undefined>([
+            Promise.resolve()
+              .then(() => resolveSummaryModel(model))
+              .catch(() => undefined),
+            new Promise<undefined>((resolve) => {
+              resolveTimer = setTimeout(() => {
+                resolveTimedOut = true;
+                resolve(undefined);
+              }, guard.idleTimeoutMs);
+              resolveTimer.unref?.();
+            }),
+            new Promise<undefined>((resolve) => {
+              if (event.signal.aborted) {
+                resolve(undefined);
+                return;
+              }
+              resolveAbortHandler = () => resolve(undefined);
+              event.signal.addEventListener("abort", resolveAbortHandler, { once: true });
+            }),
+          ]);
+          if (picked) summaryModel = picked;
+        } catch {
+          summaryModel = model;
+        } finally {
+          if (resolveTimer) clearTimeout(resolveTimer);
+          if (resolveAbortHandler) event.signal.removeEventListener("abort", resolveAbortHandler);
         }
         if (isSessionClosed?.() || event.signal.aborted) {
           writeRecord({
@@ -1117,12 +1084,11 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         }
       }
 
-      const remainingTotalTimeoutMs = guard.totalTimeoutMs - (Date.now() - attemptStartedAt);
-      if (resolveTimedOut || remainingTotalTimeoutMs <= 0) {
+      if (resolveTimedOut) {
         guard.recordFailure(
           event.reason,
           key,
-          `Compaction exceeded total timeout of ${guard.totalTimeoutMs}ms`,
+          `Resolving the summary model timed out after ${guard.idleTimeoutMs}ms`,
           sessionManager,
           "timeout",
         );
@@ -1163,7 +1129,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         timezone,
       });
 
-      const runWithModel = (targetModel: Model<any>, remainingMs: number) =>
+      const runWithModel = (targetModel: Model<any>) =>
         runCompactWithTimeout({
           preparation: hobPrep.preparation,
           model: targetModel,
@@ -1171,8 +1137,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           signal: event.signal,
           streamFn,
           retry: getRetrySettings?.(),
-          idleTimeoutMs: Math.min(guard.idleTimeoutMs, remainingMs),
-          totalTimeoutMs: remainingMs,
+          idleTimeoutMs: guard.idleTimeoutMs,
           replacedEstimatedTokens: hobPrep.replacedEstimatedTokens,
           ...(allKnownSecrets ? { knownSecrets: allKnownSecrets } : {}),
           ...(timezone ? { timezone } : {}),
@@ -1212,7 +1177,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         }
       }
 
-      let outcome = await runWithModel(usedModel, remainingTotalTimeoutMs);
+      let outcome = await runWithModel(usedModel);
       let decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed, event.reason);
 
       // A21：单独选了整理模型且实际调用失败（非用户主动中止/会话关闭）时，退回当前会话模型重试一次
@@ -1222,14 +1187,11 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         decision.action !== "ok" &&
         !(decision.action === "abort" && (decision.reason === "user_aborted" || decision.reason === "session_closed"));
       if (shouldRetryOnSessionModel && !event.signal.aborted && !isSessionClosed?.()) {
-        const retryRemainingMs = guard.totalTimeoutMs - (Date.now() - attemptStartedAt);
-        if (retryRemainingMs > 0) {
-          usedModel = model;
-          fallbackFromUpkeep = true;
-          modelSwitchReason = "upkeep_failed";
-          outcome = await runWithModel(model, retryRemainingMs);
-          decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed, event.reason);
-        }
+        usedModel = model;
+        fallbackFromUpkeep = true;
+        modelSwitchReason = "upkeep_failed";
+        outcome = await runWithModel(model);
+        decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed, event.reason);
       }
 
       const usedModelKey = modelKeyOf(usedModel) || key;

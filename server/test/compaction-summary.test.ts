@@ -803,7 +803,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
     }
   });
 
-  it("端到端：整理模型与会话模型相同时失败不重试；resolveSummaryModel 耗时计入总超时预算", async () => {
+  it("端到端：整理模型与会话模型相同时失败不重试；resolveSummaryModel 超过空闲超时按超时处理", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hob-compact-same-"));
     try {
       const faux = fauxProvider({
@@ -816,7 +816,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         engineDir: join(dir, "engine"),
         nativeProviders: [faux.provider],
         retry: { maxRetries: 0, baseDelayMs: 1 },
-        compaction: { idleTimeoutMs: 120, totalTimeoutMs: 120 },
+        compaction: { idleTimeoutMs: 120 },
       });
 
       let resolveDelayMs = 0;
@@ -857,7 +857,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       expect(compactCallCount).toBe(1);
       expect(opened.manager.getEntries().filter((e) => e.type === "compaction")).toHaveLength(0);
 
-      // 2) resolveSummaryModel 耗时超过 totalTimeoutMs：直接判超时中止，不再调摘要模型
+      // 2) resolveSummaryModel 耗时超过 idleTimeoutMs：直接判超时中止，不再调摘要模型
       compactCallCount = 0;
       resolveDelayMs = 200;
       await expect(opened.session.compact()).rejects.toThrow(/cancelled/i);
@@ -886,7 +886,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         engineDir: join(dir, "engine"),
         nativeProviders: [faux.provider],
         retry: { maxRetries: 0, baseDelayMs: 1 },
-        compaction: { idleTimeoutMs: 120, totalTimeoutMs: 250 },
+        compaction: { idleTimeoutMs: 120 },
       });
       const upkeepModel = await host.model("hob-faux/upkeep-32k");
       const opened = await host.open({

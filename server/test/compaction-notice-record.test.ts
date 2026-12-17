@@ -201,7 +201,7 @@ describe("压缩结构化记录（A52）", () => {
       engineDir: join(dir, "engine"),
       nativeProviders: [faux.provider],
       retry: { maxRetries: 0, baseDelayMs: 1 },
-      compaction: { idleTimeoutMs: 40, totalTimeoutMs: 120 },
+      compaction: { idleTimeoutMs: 40 },
     });
     const sessionFile = join(dir, "router.jsonl");
 
@@ -354,7 +354,7 @@ describe("压缩结构化记录（A52）", () => {
   it("Router 端到端：兜底与失败在对话留一行提示，常规闲置成功不刷屏且状态行显示「正在整理对话…」", async () => {
     const hob = makeHob(
       {},
-      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40, totalTimeoutMs: 120 } },
+      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40 } },
     );
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

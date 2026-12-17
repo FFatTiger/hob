@@ -243,6 +243,7 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
     ...(suggest !== undefined ? { suggest } : {}),
     ...(Object.keys(background).length ? { background } : {}),
     ...(input.thinkingChoice === "auto" || input.thinkingChoice === "fixed" ? { thinkingChoice: input.thinkingChoice } : {}),
+    ...(input.compaction === "basic" ? { compaction: "basic" } : {}),
     ...(thinking ? { thinking } : {}),
   };
 }
@@ -612,6 +613,9 @@ export class SettingsStore {
     if (models.thinkingChoice !== undefined && models.thinkingChoice !== "auto" && models.thinkingChoice !== "fixed") {
       throw new Error("任务思考档选择方式无效：可选值为 auto 或 fixed。");
     }
+    if (models.compaction !== undefined && models.compaction !== "smart" && models.compaction !== "basic") {
+      throw new Error("压缩方式无效：可选值为 smart（智能压缩）或 basic（基础压缩）。");
+    }
     if (Array.isArray(models.roster)) {
       for (const entry of models.roster) {
         if (entry?.scores !== undefined && !validScores(entry.scores)) throw new Error("模型分数须为 0–100 的整数。");
@@ -642,6 +646,7 @@ export class SettingsStore {
           work: models.work ?? current.models.work,
           background: nextBackground ?? {},
           thinkingChoice: models.thinkingChoice ?? current.models.thinkingChoice,
+          compaction: models.compaction ?? current.models.compaction,
           ...((models.thinking ?? current.models.thinking) ? { thinking: models.thinking ?? current.models.thinking } : {}),
         },
         // image / providers 不在这份补丁里（各走自己的接口），别把它们冲回默认

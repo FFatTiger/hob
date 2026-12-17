@@ -1441,6 +1441,7 @@ const MODELS_AREA: SettingsArea = {
     },
     { name: "suggest", label: "推荐提问模型（旧字段）", type: "object", description: "旧字段，等同于 background.assist（辅助模型）；推荐改用 background" },
     { name: "thinkingChoice", label: "任务思考档选择", type: "enum", description: "auto（按任务选择）或 fixed（固定默认档）", options: ["auto", "fixed"] },
+    { name: "compaction", label: "压缩方式", type: "enum", description: "smart（智能压缩：提前压缩长对话，先精简旧工具结果，用整理模型写摘要，闲置时自动整理）或 basic（基础压缩：上下文快满时才压缩，保留最近对话，用内置写法写摘要，不提前精简也不闲置整理）；改动对所有会话立即生效", options: ["smart", "basic"] },
     { name: "roster", label: "可用模型名单", type: "array", description: "数组 [{ ref, note?, thinking?, scores?, scoresConfirmed? }]" },
     { name: "thinking", label: "自定义思考档", type: "object", description: "对象 { \"provider/modelId\": { off?: ..., low?: ..., ... } | null }，值为 null 表示恢复默认" },
   ],
@@ -1457,6 +1458,7 @@ const MODELS_AREA: SettingsArea = {
           upkeep: savedBackgroundModel(current, "upkeep") ?? { ref: "", thinking: "off" },
         },
         thinkingChoice: current.thinkingChoice ?? "auto",
+        compaction: current.compaction ?? "smart",
         roster: current.roster,
         ...(current.thinking ? { thinking: current.thinking } : {}),
       },
@@ -1484,6 +1486,7 @@ const MODELS_AREA: SettingsArea = {
       if ("background" in rest) modelPatch.background = rest.background as typeof current.background;
       if ("suggest" in rest) modelPatch.suggest = rest.suggest as typeof current.suggest;
       if ("thinkingChoice" in rest) modelPatch.thinkingChoice = rest.thinkingChoice as typeof current.thinkingChoice;
+      if ("compaction" in rest) modelPatch.compaction = rest.compaction as typeof current.compaction;
       if ("roster" in rest) modelPatch.roster = rest.roster as typeof current.roster;
       const next = await applySettingsPatch(
         ctx,
@@ -1521,6 +1524,10 @@ const MODELS_AREA: SettingsArea = {
       if ("thinkingChoice" in modelPatch && after.thinkingChoice !== current.thinkingChoice) {
         changed.push(labelOf("thinkingChoice"));
         details.push(`任务思考档：${after.thinkingChoice}`);
+      }
+      if ("compaction" in modelPatch && (after.compaction ?? "smart") !== (current.compaction ?? "smart")) {
+        changed.push(labelOf("compaction"));
+        details.push(`压缩方式：${after.compaction === "basic" ? "基础压缩" : "智能压缩"}`);
       }
       if ("roster" in modelPatch && JSON.stringify(after.roster) !== JSON.stringify(current.roster)) {
         changed.push(labelOf("roster"));

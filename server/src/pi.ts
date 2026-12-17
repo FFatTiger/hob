@@ -28,7 +28,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ClaudeCodeSettings, MemoryProvider, ProviderOAuthErrorCode } from "../../shared/types.ts";
+import type { ClaudeCodeSettings, CompactionMode, MemoryProvider, ProviderOAuthErrorCode } from "../../shared/types.ts";
 import { claudeStatus } from "./claude-status.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { isValidOAuthCredential } from "./imports.ts";
@@ -152,6 +152,8 @@ export interface OpenSessionOptions {
   onBeforeCompact?: (payload: CompactionPreHookPayload) => void | Promise<void>;
   /** 解析本次压缩使用的摘要模型（A21：「整理」upkeep 分类；返回 undefined 则用当前会话模型）。 */
   resolveSummaryModel?: (sessionModel: Model<any>) => Model<any> | undefined | Promise<Model<any> | undefined>;
+  /** 读取当前压缩方式（每次判断时现读）：基础压缩时回到引擎原生行为，切换对已打开的会话生效。 */
+  compactionMode?: () => CompactionMode;
   /** 读取当前用户时区，用于摘要时间锚定日期（A26）。 */
   getTimezone?: () => string | undefined;
 }
@@ -1557,7 +1559,7 @@ export class PiHost {
       ...(options.spillDir ? { spillDir: options.spillDir } : {}),
     };
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
-    applyCompactionPolicyToSettings(settingsManager, compactionOptions);
+    applyCompactionPolicyToSettings(settingsManager, compactionOptions, options.compactionMode);
     const compactionGuard = new CompactionGuard(compactionOptions);
     compactionGuard.restoreFromEntries(manager.getEntries(), modelKeyOf(model));
     const pruneController = new ContextPruneController(pruneOptions);
@@ -1584,6 +1586,7 @@ export class PiHost {
       ...(options.isSessionClosed ? { isSessionClosed: options.isSessionClosed } : {}),
       ...(options.onBeforeCompact ? { onBeforeCompact: options.onBeforeCompact } : {}),
       ...(options.resolveSummaryModel ? { resolveSummaryModel: options.resolveSummaryModel } : {}),
+      ...(options.compactionMode ? { getCompactionMode: options.compactionMode } : {}),
       ...(options.getTimezone ? { getTimezone: options.getTimezone } : {}),
     });
     const resourceLoader = await this.resourceLoader(options, settingsManager, compactionExtension);

@@ -1,4 +1,5 @@
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { CompactionMode } from "../../../shared/types.ts";
 
 /**
  * 触发与尾部预算常数。
@@ -169,15 +170,19 @@ export function shouldTriggerCompaction(
 /**
  * 把 Hob 的按比例触发与尾部缩放策略接入 pi 的内存 SettingsManager。
  * 每次 pi 按当前模型询问 `getCompactionSettings(model)` 时实时计算，切换模型自动重新推导。
+ * getMode 每次询问时现读当前压缩方式：基础压缩时原样返回 pi 自己的默认设置（窗口 − 16K 触发、
+ * 保留尾部 2 万 token），不套 Hob 的策略，切换对已打开的会话立即生效。
  */
 export function applyCompactionPolicyToSettings(
   settingsManager: SettingsManager,
   options?: CompactionPolicyOptions,
+  getMode?: () => CompactionMode,
 ): void {
   const baseGetCompactionSettings = settingsManager.getCompactionSettings.bind(settingsManager);
   settingsManager.getCompactionSettings = (model) => {
     const base = baseGetCompactionSettings(model);
     if (!base.enabled) return base;
+    if (getMode?.() === "basic") return base;
     const limits = model as Partial<CompactionModelLimits> | undefined;
     if (!limits || typeof limits.contextWindow !== "number" || !(limits.contextWindow > 0)) {
       return base;

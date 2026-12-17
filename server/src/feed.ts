@@ -10,7 +10,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Assistant, FeedLink, FeedPost, FeedSettings, FeedWatchGroup, FeedWatchItem, FeedWatchKind, FeedWatchView } from "../../shared/types.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { assistantDir } from "./config.ts";
-import { assistantForPlace, backgroundModelPick } from "./models.ts";
+import { assistantForPlace, backgroundModelPick, compactionSummaryOptions } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { WebSearch, searchTools, webFetchTool } from "./search.ts";
 import { agoText, nowText } from "./time.ts";
@@ -968,6 +968,7 @@ export class FeedService {
         thinking: picked.thinking,
         memory: "off",
         prune: { enabled: false },
+        ...compactionSummaryOptions(this.runtime),
         systemPrompt: () => this.judgeSystemPrompt(assistant, memory),
         tools: tools.map((tool) => tool.name),
         customTools: tools,
@@ -1334,6 +1335,7 @@ export class FeedService {
         thinking: picked.thinking,
         memory: "off",
         prune: { enabled: false },
+        ...compactionSummaryOptions(this.runtime),
         systemPrompt: () => this.systemPrompt(assistant, memory),
         tools: [...tools.map((tool) => tool.name), "post_feed", "set_watch"],
         customTools: [...tools, this.postFeedTool(assistant.id, { maxPosts: DAILY_ROUND_POSTS }), this.setWatchTool(assistant.id)],

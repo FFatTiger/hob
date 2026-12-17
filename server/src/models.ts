@@ -4,6 +4,7 @@ import type {
   Assistant,
   AssistantTopic,
   BackgroundModelCategory,
+  CompactionMode,
   Group,
   GroupDefaultModel,
   GroupMemberModel,
@@ -23,6 +24,7 @@ import {
   BACKGROUND_MODEL_CATEGORIES,
   BACKGROUND_MODEL_FALLBACK,
   BACKGROUND_MODEL_LABELS,
+  compactionModeOf,
   isBackgroundModelCategory,
   savedBackgroundModel,
 } from "../../shared/background.ts";
@@ -506,13 +508,14 @@ export function resolveUpkeepSummaryModelRef(
   return undefined;
 }
 
-/** 构造 PiHost.open 共用的压缩摘要选项（整理模型解析与会话时区），供 Router 与 Worker 复用。 */
+/** 构造 PiHost.open 共用的压缩摘要选项（整理模型解析、压缩方式与会话时区），供 Router 与 Worker 复用。 */
 export function compactionSummaryOptions<TModel>(runtime: {
   settings: { settings: { models: ModelSettings; general: { timezone?: string } } };
   models: ModelCatalog;
   pi: { model: (ref: string) => Promise<TModel> };
 }): {
   resolveSummaryModel: (sessionModel: TModel) => Promise<TModel>;
+  compactionMode: () => CompactionMode;
   getTimezone: () => string | undefined;
 } {
   return {
@@ -525,6 +528,7 @@ export function compactionSummaryOptions<TModel>(runtime: {
         return sessionModel;
       }
     },
+    compactionMode: () => compactionModeOf(runtime.settings.settings.models),
     getTimezone: () => runtime.settings.settings.general.timezone,
   };
 }

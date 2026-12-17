@@ -134,6 +134,7 @@ export {
   compactionLogPath,
   createCompactionRecordId,
   type CompactionEffectiveness,
+  type CompactionModelSwitchReason,
   type CompactionRecord,
   type CompactionRecordFailureKind,
   type CompactionRecordOutcome,

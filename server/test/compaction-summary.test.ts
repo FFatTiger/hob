@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ import {
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { PiHost } from "../src/pi.ts";
 import { resolveUpkeepSummaryModelRef } from "../src/models.ts";
+import { compactionLogPath } from "../src/compaction/record.ts";
 import {
   buildCompactionHandoffPrefix,
   buildFallbackCompactionResult,
@@ -600,7 +601,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         provider: "hob-faux",
         models: [
           { id: "session-128k", contextWindow: 128_000, maxTokens: 16_384 },
-          { id: "upkeep-32k", contextWindow: 32_000, maxTokens: 4_096 },
+          { id: "upkeep-64k", contextWindow: 64_000, maxTokens: 4_096 },
         ],
         tokensPerSecond: -1,
       });
@@ -611,9 +612,10 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         retry: { maxRetries: 0, baseDelayMs: 1 },
       });
 
-      const upkeepModel = await host.model("hob-faux/upkeep-32k");
+      const sessionFile = join(dir, "session.jsonl");
+      const upkeepModel = await host.model("hob-faux/upkeep-64k");
       const opened = await host.open({
-        file: join(dir, "session.jsonl"),
+        file: sessionFile,
         cwd: dir,
         model: "hob-faux/session-128k",
         thinking: "off",
@@ -643,14 +645,14 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       const noToolsPrefix = buildCompactionHandoffPrefix({ searchHistory: false, readToolOutput: false });
       faux.setResponses([() => fauxAssistantMessage("## 目标与当前状态\n由整理模型完成摘要")]);
       const first = await opened.session.compact();
-      expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k"]);
+      expect(seenCompactModels).toEqual(["hob-faux/upkeep-64k"]);
       expect(first.summary.startsWith(noToolsPrefix)).toBe(true);
       expect(first.summary).not.toContain("read_tool_output");
       expect(first.summary).not.toContain("search_history");
       expect(first.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
       expect((first.details as any)?.hobCompaction).toMatchObject({
         mode: "model",
-        summaryModel: "hob-faux/upkeep-32k",
+        summaryModel: "hob-faux/upkeep-64k",
       });
 
       // 再加几轮对话触发第二次压缩
@@ -659,19 +661,32 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         await opened.session.prompt(`问题 ${i}：` + "问".repeat(4_000));
       }
 
-      // 2) 整理模型失败（例如 500/截断）-> 自动退回当前会话模型重试一次并成功
+      // 2) 整理模型失败（例如 500/截断）-> 自动退回当前会话模型重试一次并成功，同时在压缩记录记下原因
       seenCompactModels.length = 0;
       faux.setResponses([
         () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "API error (400): upkeep failed" }),
         () => fauxAssistantMessage("## 目标与当前状态\n退回会话模型完成摘要"),
       ]);
       const second = await opened.session.compact();
-      expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k", "hob-faux/session-128k"]);
+      expect(seenCompactModels).toEqual(["hob-faux/upkeep-64k", "hob-faux/session-128k"]);
       expect(second.summary).toContain("退回会话模型完成摘要");
       expect((second.details as any)?.hobCompaction).toMatchObject({
         mode: "model",
         summaryModel: "hob-faux/session-128k",
         fallbackFromUpkeep: true,
+        switchReason: "upkeep_failed",
+      });
+
+      const logLinesAfterSecond = readFileSync(compactionLogPath(sessionFile), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(logLinesAfterSecond[logLinesAfterSecond.length - 1]).toMatchObject({
+        kind: "attempt",
+        model: "hob-faux/session-128k",
+        configuredModel: "hob-faux/upkeep-64k",
+        modelSwitchReason: "upkeep_failed",
+        outcome: "committed",
       });
 
       // 再加几轮对话触发第三次压缩
@@ -687,7 +702,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         () => fauxAssistantMessage("半截2", { stopReason: "length" }),
       ]);
       const third = await opened.session.compact();
-      expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k", "hob-faux/session-128k"]);
+      expect(seenCompactModels).toEqual(["hob-faux/upkeep-64k", "hob-faux/session-128k"]);
       expect(third.summary.startsWith(noToolsPrefix)).toBe(true);
       expect(third.summary).toContain(FALLBACK_SUMMARY_BANNER);
       expect(third.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
@@ -695,6 +710,91 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       expect((third.details as any)?.hobCompaction).toMatchObject({
         mode: "fallback",
         fallbackReason: "truncated",
+      });
+
+      opened.session.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("端到端：单独指定的整理模型有效窗口放不下未采样输入时，直接改用当前会话模型不采样，并记入压缩记录", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-compact-upkeep-window-"));
+    try {
+      const faux = fauxProvider({
+        provider: "hob-faux",
+        models: [
+          { id: "session-1m", contextWindow: 1_000_000, maxTokens: 64_000 },
+          { id: "upkeep-32k", contextWindow: 32_000, maxTokens: 4_096 },
+        ],
+        tokensPerSecond: -1,
+      });
+      const host = new PiHost({
+        home: dir,
+        engineDir: join(dir, "engine"),
+        nativeProviders: [faux.provider],
+        retry: { maxRetries: 0, baseDelayMs: 1 },
+      });
+
+      const sessionFile = join(dir, "session.jsonl");
+      const upkeepModel = await host.model("hob-faux/upkeep-32k");
+      const opened = await host.open({
+        file: sessionFile,
+        cwd: dir,
+        model: "hob-faux/session-1m",
+        thinking: "off",
+        systemPrompt: () => "你是测试助手。",
+        tools: [],
+        customTools: [],
+        resolveSummaryModel: () => upkeepModel,
+        getTimezone: () => "Asia/Shanghai",
+      });
+
+      const seenCompactModels: string[] = [];
+      let capturedInputText = "";
+      const origStream = opened.session.agent.streamFunction;
+      opened.session.agent.streamFunction = (reqModel, ctx, req) => {
+        if (opened.session.isCompacting) {
+          seenCompactModels.push(`${reqModel.provider}/${reqModel.id}`);
+          capturedInputText = JSON.stringify(ctx.messages);
+        }
+        return origStream(reqModel, ctx, req);
+      };
+
+      // 构造超 1M 尾部软上限（37.5K pi-token ≈ 150K 字）且被压区超 upkeep-32k 可用窗口的对话
+      for (let i = 0; i < 24; i++) {
+        faux.setResponses([
+          () => fauxAssistantMessage(`第 ${i} 轮答复（事实标记 FACT_ROUND_${i}）：` + "答".repeat(5_500)),
+        ]);
+        await opened.session.prompt(`第 ${i} 轮要求（需求标记 REQ_ROUND_${i}）：` + "问".repeat(3_500));
+      }
+
+      faux.setResponses([() => fauxAssistantMessage("## 当前状态与已取消事项\n已由 1M 会话模型完整整理")]);
+      const res = await opened.session.compact();
+
+      // 直接使用会话模型，不请求放不下的整理模型，也不采样丢内容
+      expect(seenCompactModels).toEqual(["hob-faux/session-1m"]);
+      expect(capturedInputText).not.toContain("已按段采样");
+      expect(capturedInputText).toContain("REQ_ROUND_0");
+      expect(capturedInputText).toContain("REQ_ROUND_4");
+      expect((res.details as any)?.hobCompaction).toMatchObject({
+        mode: "model",
+        summaryModel: "hob-faux/session-1m",
+        fallbackFromUpkeep: true,
+        switchReason: "upkeep_window_too_small",
+      });
+
+      // 481 压缩记录里写明实际模型、原整理模型和换用原因
+      const logLines = readFileSync(compactionLogPath(sessionFile), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(logLines[logLines.length - 1]).toMatchObject({
+        kind: "attempt",
+        model: "hob-faux/session-1m",
+        configuredModel: "hob-faux/upkeep-32k",
+        modelSwitchReason: "upkeep_window_too_small",
+        outcome: "committed",
       });
 
       opened.session.dispose();

@@ -2952,7 +2952,10 @@ function backgroundCategoryDesc(category: BackgroundModelCategory): string {
 }
 
 function backgroundCategoryFollowLabel(category: BackgroundModelCategory): string {
-  return BACKGROUND_MODEL_FALLBACK[category] === "work" ? t("跟随任务执行模型") : t("跟随对话模型");
+  const role = BACKGROUND_MODEL_FALLBACK[category];
+  if (role === "work") return t("跟随任务执行模型");
+  if (role === "session") return t("跟随当前会话模型");
+  return t("跟随对话模型");
 }
 
 /** 模型设置的读写：名单（可用模型）、默认角色和后台功能分类模型。 */
@@ -3079,7 +3082,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
         <div className="group-card settings-card">
           {BACKGROUND_MODEL_CATEGORIES.map((category) => backgroundRow(category))}
         </div>
-        <div className="note">{t("未单独指定时，辅助和整理跟随对话模型，动态跟随任务执行模型；所选模型不可用时自动退回默认模型。")}</div>
+        <div className="note">{t("未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；所选模型不可用或整理模型窗口放不下时自动退回对应模型。")}</div>
       </Group>
 
       <Group>

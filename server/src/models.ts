@@ -439,7 +439,7 @@ function capThinking(level: ThinkingLevel, max: ThinkingLevel | undefined): Thin
  * 后台功能统一模型解析：
  * 1. 该分类单独选了模型且当前可用 -> 使用它；
  * 2. 单独选了但不可用（服务商已删或未配置 Key）-> 记一条告警日志，退回该分类的默认模型；
- * 3. 未单独选 -> 辅助/整理跟随对话模型，动态跟随任务执行模型。
+ * 3. 未单独选 -> 辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型。
  * 默认模型同样未配置或不可用时返回 undefined。
  */
 export function backgroundModelPick(
@@ -460,7 +460,8 @@ export function backgroundModelPick(
         thinking: fitThinking(thinkingLevelsOf(info), wanted),
       };
     }
-    const fallbackLabel = fallbackRole === "work" ? "任务执行模型" : "对话模型";
+    const fallbackLabel =
+      fallbackRole === "work" ? "任务执行模型" : fallbackRole === "session" ? "当前会话模型" : "对话模型";
     warn(`[hob] 后台功能「${BACKGROUND_MODEL_LABELS[category]}」配置的模型 ${explicit.ref} 当前不可用，已退回${fallbackLabel}。`);
   }
 

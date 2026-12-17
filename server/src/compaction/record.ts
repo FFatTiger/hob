@@ -26,6 +26,9 @@ export type CompactionRecordFailureKind =
 /** 压缩有效性判定状态（由下一次服务商真实输入 token 回填，A36/A52）。 */
 export type CompactionEffectiveness = "pending" | "effective" | "ineffective" | "not_applicable";
 
+/** 单独配置的整理模型未采用、改用当前会话模型的原因闭集。 */
+export type CompactionModelSwitchReason = "upkeep_window_too_small" | "upkeep_failed";
+
 /**
  * 单次压缩的结构化记录（A52）：
  * 只保存数字、时间戳、模型标识和闭集分类标签，不含任何对话正文或敏感信息；
@@ -36,6 +39,10 @@ export interface CompactionRecord {
   at: string;
   reason: CompactionReason;
   model?: string;
+  /** 单独配置的整理模型 ref（仅当本次改用会话模型时记录，便于对照原本选的是谁）。 */
+  configuredModel?: string;
+  /** 改用会话模型的原因（整理模型有效窗口放不下未采样输入 / 整理模型调用失败）。 */
+  modelSwitchReason?: CompactionModelSwitchReason;
   tokensBefore: number;
   tokensAfter?: number;
   realInputTokensAfter?: number;

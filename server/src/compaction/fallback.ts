@@ -3,6 +3,7 @@ import type { CompactionResult, FileOperations } from "@earendil-works/pi-coding
 import { redactSensitiveText } from "../text.ts";
 import type { CompactionPreparation } from "./tail.ts";
 import type { CompactionReason } from "./guard.ts";
+import type { CompactionModelSwitchReason } from "./record.ts";
 
 /** 兜底摘要总字符上限（A30：8,000 字符，约 2,000 token）。 */
 export const FALLBACK_SUMMARY_MAX_CHARS = 8_000;
@@ -122,8 +123,10 @@ export interface HobCompactionMeta {
   errorMessage?: string;
   /** 实际产出摘要的模型 ref（provider/id），供用量记账与诊断。 */
   summaryModel?: string;
-  /** 单独配置的整理模型失败后已退回当前会话模型重试成功。 */
+  /** 单独配置的整理模型未采用（窗口放不下或调用失败），改用当前会话模型。 */
   fallbackFromUpkeep?: boolean;
+  /** 改用当前会话模型的原因（与 CompactionRecord.modelSwitchReason 一致）。 */
+  switchReason?: CompactionModelSwitchReason;
 }
 
 export interface CompactOutcomeLike {
@@ -248,7 +251,7 @@ export function classifyCompactOutcome(
 /** 给模型产出的 CompactionResult 标记 mode="model"（保留原 details 里的 readFiles/modifiedFiles）。 */
 export function tagModelCompactionResult(
   result: CompactionResult,
-  meta?: Pick<HobCompactionMeta, "summaryModel" | "fallbackFromUpkeep">,
+  meta?: Pick<HobCompactionMeta, "summaryModel" | "fallbackFromUpkeep" | "switchReason">,
 ): CompactionResult {
   const baseDetails =
     result.details && typeof result.details === "object"
@@ -267,6 +270,7 @@ export function tagModelCompactionResult(
         mode: "model",
         ...(meta?.summaryModel ? { summaryModel: meta.summaryModel } : {}),
         ...(meta?.fallbackFromUpkeep ? { fallbackFromUpkeep: true } : {}),
+        ...(meta?.switchReason ? { switchReason: meta.switchReason } : {}),
       } satisfies HobCompactionMeta,
     },
   };

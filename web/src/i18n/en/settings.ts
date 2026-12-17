@@ -837,6 +837,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "动态生成与挑选判断": "Feed generation and selection",
   "长对话压缩摘要、修复卡片": "Long-chat compaction summary, card repair",
   "跟随任务执行模型": "Follow the job model",
+  "跟随当前会话模型": "Follow the current session model",
   "{name}模型": "{name} model",
-  "未单独指定时，辅助和整理跟随对话模型，动态跟随任务执行模型；所选模型不可用时自动退回默认模型。": "When unset, Assist and Upkeep follow the chat model and Feed follows the job model. Unavailable picks automatically fall back to the default model.",
+  "未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；所选模型不可用或整理模型窗口放不下时自动退回对应模型。": "When unset, Assist follows the chat model, Feed follows the job model, and Upkeep follows the current session model. Unavailable picks—or an Upkeep model whose context window cannot fit the summary input—automatically fall back to that model.",
 };

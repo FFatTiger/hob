@@ -41,9 +41,11 @@ import {
   appendCompactionRecord,
   appendCompactionVerification,
   createCompactionRecordId,
+  type CompactionModelSwitchReason,
   type CompactionRecord,
 } from "./record.ts";
 import {
+  checkSummaryInputFitsModel,
   generateHobCompactionResult,
   prepareSummaryInput,
   type PreparedSummaryInput,
@@ -1182,15 +1184,41 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           compactFn,
         });
 
+      const upkeepModelKey = modelKeyOf(summaryModel);
+      const isDistinctUpkeep = upkeepModelKey !== key;
+
       let usedModel = summaryModel;
       let fallbackFromUpkeep = false;
-      let outcome = await runWithModel(summaryModel, remainingTotalTimeoutMs);
+      let modelSwitchReason: CompactionModelSwitchReason | undefined;
+
+      // 整理模型有效窗口放不下未采样的本次摘要输入时，这一次直接改用当前会话模型，不靠采样丢内容
+      if (isDistinctUpkeep) {
+        const upkeepFit = checkSummaryInputFitsModel(
+          summaryModel,
+          preparedInput.unsampledInputTokens,
+          preparedInput.previousSummaryTokens,
+        );
+        if (!upkeepFit.fits) {
+          const sessionFit = checkSummaryInputFitsModel(
+            model,
+            preparedInput.unsampledInputTokens,
+            preparedInput.previousSummaryTokens,
+          );
+          if (sessionFit.fits || sessionFit.availableTokens >= upkeepFit.availableTokens) {
+            usedModel = model;
+            fallbackFromUpkeep = true;
+            modelSwitchReason = "upkeep_window_too_small";
+          }
+        }
+      }
+
+      let outcome = await runWithModel(usedModel, remainingTotalTimeoutMs);
       let decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed, event.reason);
 
-      // A21：单独选了整理模型且失败（非用户主动中止/会话关闭）时，退回当前会话模型重试一次
-      const isDistinctUpkeep = modelKeyOf(summaryModel) !== key;
+      // A21：单独选了整理模型且实际调用失败（非用户主动中止/会话关闭）时，退回当前会话模型重试一次
       const shouldRetryOnSessionModel =
         isDistinctUpkeep &&
+        !fallbackFromUpkeep &&
         decision.action !== "ok" &&
         !(decision.action === "abort" && (decision.reason === "user_aborted" || decision.reason === "session_closed"));
       if (shouldRetryOnSessionModel && !event.signal.aborted && !isSessionClosed?.()) {
@@ -1198,12 +1226,19 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         if (retryRemainingMs > 0) {
           usedModel = model;
           fallbackFromUpkeep = true;
+          modelSwitchReason = "upkeep_failed";
           outcome = await runWithModel(model, retryRemainingMs);
           decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed, event.reason);
         }
       }
 
       const usedModelKey = modelKeyOf(usedModel) || key;
+      const switchRecordFields = modelSwitchReason
+        ? {
+            ...(upkeepModelKey ? { configuredModel: upkeepModelKey } : {}),
+            modelSwitchReason,
+          }
+        : {};
 
       if (decision.action === "abort") {
         if (decision.reason === "timeout" || decision.reason === "provider_error") {
@@ -1216,6 +1251,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           );
           writeRecord({
             model: usedModelKey || undefined,
+            ...switchRecordFields,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryKind: "none",
@@ -1226,6 +1262,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         } else {
           writeRecord({
             model: usedModelKey || undefined,
+            ...switchRecordFields,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryKind: "none",
@@ -1259,6 +1296,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           );
           writeRecord({
             model: usedModelKey || undefined,
+            ...switchRecordFields,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryKind: "fallback",
@@ -1282,6 +1320,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           );
           writeRecord({
             model: usedModelKey || undefined,
+            ...switchRecordFields,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryTokens: estimateSummaryTokens(wrappedModelSummary || decision.result.summary),
@@ -1297,6 +1336,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           {
             ...(usedModelKey ? { summaryModel: usedModelKey } : {}),
             ...(fallbackFromUpkeep ? { fallbackFromUpkeep: true } : {}),
+            ...(modelSwitchReason ? { switchReason: modelSwitchReason } : {}),
           },
         );
         summaryKind = "model";
@@ -1317,6 +1357,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
       );
       writeRecord({
         model: usedModelKey || undefined,
+        ...switchRecordFields,
         tokensBefore: hobPrep.preparation.tokensBefore,
         tokensAfter,
         replacedTokens: hobPrep.replacedEstimatedTokens,

@@ -6,7 +6,8 @@ metadata:
   requires: exec
   # 2026-12-16 核过：补齐保留环境变量清单、$notify/$handoff 脱敏、网页安装/更新快照钉住、scriptToolList 白名单与安装失败清理密钥
   # 2026-12-16 核过：844c24c5 仅在 app-market.ts 缓存市场目录快照摘要，不影响写应用规范。
-  checked: 2026-12-16
+  # 2026-12-17 核过：谁能打开的确认卡答完，Hob 会把用户选了什么、访问方式改成了什么交回来。
+  checked: 2026-12-17
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 
@@ -48,6 +49,8 @@ metadata:
 ## 谁能打开
 
 应用默认只有登录 Hob 的用户能打开。要让别人打开，用 start_app 的 access 请用户确认：给几个认识的人用选 key（带密钥的链接才打得开），任何人都能打开选 public。两种都会让 Hob 以外的人看到里面的内容。
+
+用户答了确认卡以后，Hob 会把用户选了什么、应用现在的访问方式交回来：选了「先不用」就还是只有登录 Hob 的用户能打开；选了就按新的访问方式生效。选 key 时带密钥的链接在 Hob 的应用页复制，交回来的消息里不带密钥本身。
 
 ## 图标
 

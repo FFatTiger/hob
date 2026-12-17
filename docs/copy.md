@@ -145,6 +145,7 @@
 
 | 服务商 / 对话模型 / 任务模型 / 可分派的模型 / 用途说明 / 思考档 | provider / chat model / job model / assignable models / when to use / thinking level |
 | 辅助 / 动态 / 整理（后台功能模型分类） | Assist / Feed / Upkeep |
+| 压缩方式 / 智能压缩 / 基础压缩 | Compaction / Smart compaction / Basic compaction |
 | 跟随对话模型 / 跟随任务执行模型 | Follow the chat model / Follow the job model |
 | 知识库 / 记忆 / 联网搜索 / 图像生成 / 云桌面 / 页面 / 用量 / 通知 | knowledge base / memory / web search / image generation / cloud desktop / page / usage / notifications |
 | 最大并行任务数 / 无响应判定时间 | max parallel jobs / stall timeout |

@@ -29,6 +29,8 @@ export interface TailCutOptions {
 
 export interface HobCompactionPreparation {
   preparation: CompactionPreparation;
+  /** 压缩后保留在尾部的投影消息，用于过滤已在尾部出现的工具调用指针。 */
+  keptMessages: AgentMessage[];
   /** 被本次摘要替换掉的区域估算 token（含上一次摘要 + 待摘要消息），用于反缩水比对。 */
   replacedEstimatedTokens: number;
   /** 保留区条目数与总投影条目数，用于单轮进展检查。 */
@@ -494,6 +496,9 @@ export function prepareHobCompaction(
   const turnPrefixMessages = cutPoint.isSplitTurn
     ? projectedEntries.slice(cutPoint.turnStartIndex, cutPoint.firstKeptEntryIndex).flatMap(entryVisibleMessages)
     : [];
+  const keptMessages = projectedEntries
+    .slice(cutPoint.firstKeptEntryIndex, boundaryEnd)
+    .flatMap(entryVisibleMessages);
 
   if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) {
     return undefined;
@@ -532,6 +537,7 @@ export function prepareHobCompaction(
         keepRecentTokens: resolved.tailBudget,
       },
     },
+    keptMessages,
     replacedEstimatedTokens,
     keptEntryCount: boundaryEnd - cutPoint.firstKeptEntryIndex,
     totalProjectedEntries: boundaryEnd - boundaryStart,

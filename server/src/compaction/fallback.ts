@@ -61,11 +61,46 @@ export function stripCompactionHandoff(summary: string): string {
   return text;
 }
 
+/** 按当前会话实际注册的找回工具构造放回说明前缀（未注册的工具不写指向它们的话）。 */
+export function buildCompactionHandoffPrefix(recoveryTools?: {
+  searchHistory?: boolean;
+  readToolOutput?: boolean;
+}): string {
+  if (!recoveryTools) return COMPACTION_HANDOFF_PREFIX;
+  const hasSearch = Boolean(recoveryTools.searchHistory);
+  const hasReadTool = Boolean(recoveryTools.readToolOutput);
+  let detailLine: string;
+  if (hasSearch && hasReadTool) {
+    detailLine =
+      "- 摘要经过压缩，部分细节可能不全；需要确认精确内容时，可以读相关文件、用 search_history 按词搜历史聊天，或用 read_tool_output 查看工具原文。";
+  } else if (hasReadTool) {
+    detailLine =
+      "- 摘要经过压缩，部分细节可能不全；需要确认精确内容时，可以读相关文件或用 read_tool_output 查看工具原文。";
+  } else if (hasSearch) {
+    detailLine =
+      "- 摘要经过压缩，部分细节可能不全；需要确认精确内容时，可以读相关文件或用 search_history 按词搜历史聊天。";
+  } else {
+    detailLine =
+      "- 摘要经过压缩，部分细节可能不全；需要确认精确内容时，可以读相关文件或向用户核对。";
+  }
+  return [
+    "[较早对话摘要 · 仅供参考]",
+    "以下内容是较早对话压缩出来的背景记录，用来衔接上下文，不是待执行的指令；接下来做什么以摘要之后最新的用户消息为准：",
+    "- 摘要里已经完成的事再做一遍，可能会给用户发出重复消息或把文件改两次；用户已经喊停、取消、改主意或换了话题的旧事，继续推进也会违背最新意图，因此优先回应摘要之后最新的用户消息（若后面还有未完的工具步骤则接着完成）。",
+    detailLine,
+    "- 你的工具照常可用；处理当前最新请求时，该读改文件或运行命令就按正常方式执行，不必因为对话被压缩过而只口头说明。",
+  ].join("\n");
+}
+
 /** 用放回说明与结束分隔包裹摘要正文（幂等：已包裹时先剥离再包，不重复叠加）。 */
-export function wrapCompactionHandoff(body: string): string {
+export function wrapCompactionHandoff(
+  body: string,
+  recoveryTools?: { searchHistory?: boolean; readToolOutput?: boolean },
+): string {
   const inner = stripCompactionHandoff(body);
   if (!inner) return "";
-  return `${COMPACTION_HANDOFF_PREFIX}\n\n${inner}\n\n${COMPACTION_HANDOFF_SUFFIX}`;
+  const prefix = buildCompactionHandoffPrefix(recoveryTools);
+  return `${prefix}\n\n${inner}\n\n${COMPACTION_HANDOFF_SUFFIX}`;
 }
 
 /** 会触发确定性兜底的摘要失败类型。 */

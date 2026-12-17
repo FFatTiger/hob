@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -12,18 +12,36 @@ import {
   type Context,
   type Model,
 } from "@earendil-works/pi-ai";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { PiHost } from "../src/pi.ts";
 import { resolveUpkeepSummaryModelRef } from "../src/models.ts";
 import {
+  buildCompactionHandoffPrefix,
   buildFallbackCompactionResult,
   FALLBACK_SUMMARY_BANNER,
 } from "../src/compaction/fallback.ts";
-import { PRUNED_TOOL_PREFIX } from "../src/compaction/prune-summary.ts";
 import {
+  formatSpillTrailer,
+  PRUNED_TOOL_PREFIX,
+  SPILL_PREVIEW_CHARS,
+  spillFilePath,
+} from "../src/compaction/prune-summary.ts";
+import {
+  ANCHOR_CATEGORY_LIMITS,
+  ANCHOR_INDEX_MAX_CHARS,
+  collectRecoverableToolCalls,
+  extractAnchorIndex,
+  formatAnchorIndexSection,
+  formatRecoverableToolsSection,
+  formatRecoveryNoteSection,
+} from "../src/compaction/anchors.ts";
+import {
+  ANCHOR_INDEX_HEADING,
   assembleHobSummary,
   buildSummarySystemPrompt,
   buildSummaryUserInstruction,
   buildTypedSummaryMessages,
+  checkSummaryInputFitsModel,
   COMPACTION_HANDOFF_PREFIX,
   COMPACTION_HANDOFF_SUFFIX,
   computeSummaryBudget,
@@ -34,13 +52,16 @@ import {
   MAX_SUMMARY_BUDGET_TOKENS,
   MIN_SUMMARY_BUDGET_TOKENS,
   NO_ACTIVE_TASK_TEXT,
+  prepareSummaryInput,
   RAW_ERRORS_HEADING,
+  RECOVERABLE_TOOLS_HEADING,
+  RECOVERY_NOTE_HEADING,
   RELEVANT_FILES_HEADING,
   sampleSummaryRecords,
   serializeMessageToSummaryRecord,
   stripCompactionHandoff,
   stripDeterministicSummarySections,
-  SUMMARY_INPUT_MAX_CHARS,
+  SUMMARY_BUDGET_RATIO,
   VERBATIM_USER_HEADING,
   wrapCompactionHandoff,
   type SummaryInputRecord,
@@ -168,8 +189,10 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
     expect(sys).toContain("不写日期");
     expect(sys).toContain("未证实：");
     expect(sys).toContain("1200");
+    expect(sys).toContain("把后面继续工作要用到的写全，同一件事只写一次");
     expect(sys).toContain("发布脚本预算口径");
     expect(sys).not.toContain("严格控制篇幅");
+    expect(sys).not.toContain("简短、高密度");
     expect(sys).not.toContain("库存样例");
     expect(sys).not.toContain("脱敏：");
     expect(COMPACTION_HANDOFF_PREFIX).toContain("read_tool_output");
@@ -182,26 +205,36 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
       hasUserTurn: true,
     });
     expect(iterUser).toContain("<previous-summary>");
-    expect(iterUser).toContain("改写成一份新的、更紧凑的完整摘要");
+    expect(iterUser).toContain("改写成一份新的完整摘要");
+    expect(iterUser).toContain("把后面继续工作要用到的写全，同一件事只写一次");
     expect(iterUser).not.toContain("In Progress");
     expect(iterUser).toContain("按新口径整理发布脚本");
   });
 
-  it("摘要预算按被压内容比例计算并受上下文窗口与上下限约束，小会话同步收紧（A16、A45）", () => {
-    expect(computeSummaryBudget(1_000, 128_000)).toBe(MIN_SUMMARY_BUDGET_TOKENS);
-    expect(computeSummaryBudget(400, 128_000)).toBeLessThan(MIN_SUMMARY_BUDGET_TOKENS);
-    expect(computeSummaryBudget(250, 128_000)).toBeLessThan(150);
-    expect(computeSummaryBudget(10_000, 128_000)).toBe(800);
-    expect(computeSummaryBudget(100_000, 1_000_000)).toBe(MAX_SUMMARY_BUDGET_TOKENS);
-    // 小窗口（32K）上限按 2% 约 640 token，不超过窗口比例
-    expect(computeSummaryBudget(30_000, 32_000)).toBe(640);
+  it("摘要预算按 Hermes 比例与上下限（0.20，2000 ~ min(窗口 5%, 10000)）计算，小会话仍受反缩水约束，输入按窗口不设 12 万字上限", () => {
+    expect(SUMMARY_BUDGET_RATIO).toBe(0.2);
+    expect(MIN_SUMMARY_BUDGET_TOKENS).toBe(2_000);
+    expect(MAX_SUMMARY_BUDGET_TOKENS).toBe(10_000);
 
-    // 摘要模型窗口较小时，输入字符上限自动收紧到窗口能放下
+    // 正常区间：按被压内容 20% 计算，夹在 [2000, min(窗口 5%, 10000)]
+    expect(computeSummaryBudget(5_000, 128_000)).toBe(MIN_SUMMARY_BUDGET_TOKENS);
+    expect(computeSummaryBudget(20_000, 128_000)).toBe(4_000);
+    expect(computeSummaryBudget(50_000, 128_000)).toBe(6_400); // 128K * 5%
+    expect(computeSummaryBudget(100_000, 1_000_000)).toBe(MAX_SUMMARY_BUDGET_TOKENS); // min(50K, 10K)
+    // 小窗口（32K）上限按 5% 约 1600 token
+    expect(computeSummaryBudget(30_000, 32_000)).toBe(1_600);
+    // 极小会话仍受 478 反缩水约束，不超过被替换区域
+    expect(computeSummaryBudget(1_000, 128_000)).toBeLessThan(1_000);
+    expect(computeSummaryBudget(400, 128_000)).toBeLessThan(400);
+    expect(computeSummaryBudget(250, 128_000)).toBeLessThan(150);
+
+    // 输入上限按模型有效窗口计算，不再受固定 12 万字封顶
     const smallCap = computeSummaryInputMaxChars({ contextWindow: 16_000, maxTokens: 4_000 }, 2_000);
+    const medCap = computeSummaryInputMaxChars({ contextWindow: 256_000, maxTokens: 32_000 }, 2_000);
     const largeCap = computeSummaryInputMaxChars({ contextWindow: 1_000_000, maxTokens: 64_000 }, 2_000);
-    expect(smallCap).toBeLessThan(largeCap);
     expect(smallCap).toBeLessThan(30_000);
-    expect(largeCap).toBe(SUMMARY_INPUT_MAX_CHARS);
+    expect(medCap).toBeGreaterThan(400_000);
+    expect(largeCap).toBeGreaterThan(2_000_000);
   });
 
   it("输入序列化剥离思考块、截短工具结果、保留 479 已缩略桩，并在超限时按 8 段采样", () => {
@@ -606,11 +639,14 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         await opened.session.prompt(`问题 ${i}：` + "问".repeat(4_000));
       }
 
-      // 1) 整理模型正常成功，且摘要以放回说明开头、边界分隔结尾
+      // 1) 整理模型正常成功，且摘要以放回说明开头、边界分隔结尾（未注册找回工具时不写指向它们的话）
+      const noToolsPrefix = buildCompactionHandoffPrefix({ searchHistory: false, readToolOutput: false });
       faux.setResponses([() => fauxAssistantMessage("## 目标与当前状态\n由整理模型完成摘要")]);
       const first = await opened.session.compact();
       expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k"]);
-      expect(first.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(first.summary.startsWith(noToolsPrefix)).toBe(true);
+      expect(first.summary).not.toContain("read_tool_output");
+      expect(first.summary).not.toContain("search_history");
       expect(first.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
       expect((first.details as any)?.hobCompaction).toMatchObject({
         mode: "model",
@@ -652,10 +688,10 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       ]);
       const third = await opened.session.compact();
       expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k", "hob-faux/session-128k"]);
-      expect(third.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(third.summary.startsWith(noToolsPrefix)).toBe(true);
       expect(third.summary).toContain(FALLBACK_SUMMARY_BANNER);
       expect(third.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
-      expect(third.summary.split(COMPACTION_HANDOFF_PREFIX).length - 1).toBe(1);
+      expect(third.summary.split(noToolsPrefix).length - 1).toBe(1);
       expect((third.details as any)?.hobCompaction).toMatchObject({
         mode: "fallback",
         fallbackReason: "truncated",
@@ -819,7 +855,8 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       expect(compactions).toHaveLength(1);
       expect(seenCompactModels).toEqual(["hob-faux/upkeep-32k"]);
       const autoSummary = (compactions[0] as any).summary as string;
-      expect(autoSummary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      const noToolsPrefix = buildCompactionHandoffPrefix({ searchHistory: false, readToolOutput: false });
+      expect(autoSummary.startsWith(noToolsPrefix)).toBe(true);
       expect(autoSummary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
       expect(autoSummary).toContain("自动压缩由整理模型完成");
 
@@ -871,9 +908,10 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       }
 
       // 1) 模型正常写出紧凑摘要：确定性段自动收缩，整体小于被替换区，成功落盘且 ineffectiveCount=0
+      const noToolsPrefix = buildCompactionHandoffPrefix({ searchHistory: false, readToolOutput: false });
       faux.setResponses([() => fauxAssistantMessage("## 当前状态与已取消事项\n小会话整理完成。")]);
       const ok = await opened.session.compact();
-      expect(ok.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(ok.summary.startsWith(noToolsPrefix)).toBe(true);
       expect(ok.summary).toContain("小会话整理完成");
       expect(opened.compactionGuard.snapshot().ineffectiveCount).toBe(0);
 
@@ -933,23 +971,24 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       };
 
       // 第 1 次：正常模型摘要
+      const noToolsPrefix = buildCompactionHandoffPrefix({ searchHistory: false, readToolOutput: false });
       await addTurns(0, 4);
       faux.setResponses([
         () => fauxAssistantMessage("## 当前状态与已取消事项\n阶段一已完成初始化\n\n## 已完成动作与已答问题\n- 已完成配置核对"),
       ]);
       const pass1 = await opened.session.compact();
       expect((pass1.details as any)?.hobCompaction?.mode).toBe("model");
-      expect(pass1.summary.split(COMPACTION_HANDOFF_PREFIX).length - 1).toBe(1);
+      expect(pass1.summary.split(noToolsPrefix).length - 1).toBe(1);
 
       // 第 2 次：模型截断触发兜底摘要（兜底里会带 ## Previous Summary 与放回说明）
       await addTurns(4, 8);
       faux.setResponses([() => fauxAssistantMessage("半截输出", { stopReason: "length" })]);
       const pass2 = await opened.session.compact();
       expect((pass2.details as any)?.hobCompaction?.mode).toBe("fallback");
-      expect(pass2.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      expect(pass2.summary.startsWith(noToolsPrefix)).toBe(true);
       expect(pass2.summary).toContain(FALLBACK_SUMMARY_BANNER);
       expect(pass2.summary).toContain("## Previous Summary");
-      expect(pass2.summary.split(COMPACTION_HANDOFF_PREFIX).length - 1).toBe(1);
+      expect(pass2.summary.split(noToolsPrefix).length - 1).toBe(1);
 
       // 第 3 次：再次模型摘要（应解包第 2 次兜底里的 ## Previous Summary，剥离所有旧放回说明和旧确定性段）
       await addTurns(8, 12);
@@ -959,7 +998,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       const pass3 = await opened.session.compact();
       expect((pass3.details as any)?.hobCompaction?.mode).toBe("model");
 
-      // 检查喂给第 3 次模型的 <previous-summary> 输入：没有残留放回说明、兜底横幅、## Previous Summary、旧快照或旧原话段
+      // 检查喂给第 3 次模型的 <previous-summary> 输入：没有残留放回说明、兜底横幅、## Previous Summary、旧快照、旧原话或旧找回指针段
       const pass3Input = capturedCompactInputs[capturedCompactInputs.length - 1] ?? "";
       expect(pass3Input).toContain("阶段一已完成初始化");
       expect(pass3Input).not.toContain("[较早对话摘要 · 仅供参考]");
@@ -967,17 +1006,474 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       expect(pass3Input).not.toContain("## Previous Summary");
       expect(pass3Input).not.toContain(HISTORICAL_TASK_HEADING);
       expect(pass3Input).not.toContain(VERBATIM_USER_HEADING);
+      expect(pass3Input).not.toContain(ANCHOR_INDEX_HEADING);
+      expect(pass3Input).not.toContain(RECOVERABLE_TOOLS_HEADING);
+      expect(pass3Input).not.toContain(RECOVERY_NOTE_HEADING);
 
-      // 检查第 3 次最终摘要：放回说明、任务快照、最近用户原话各只出现一次，且字数收敛不膨胀
-      expect(pass3.summary.split(COMPACTION_HANDOFF_PREFIX).length - 1).toBe(1);
+      // 检查第 3 次最终摘要：放回说明、任务快照、最近用户原话、恢复说明各只出现一次，且字数收敛不膨胀
+      expect(pass3.summary.split(noToolsPrefix).length - 1).toBe(1);
       expect(pass3.summary.split(COMPACTION_HANDOFF_SUFFIX).length - 1).toBe(1);
       expect(pass3.summary.split(HISTORICAL_TASK_HEADING).length - 1).toBe(1);
       expect(pass3.summary.split(VERBATIM_USER_HEADING).length - 1).toBe(1);
+      expect(pass3.summary.split(RECOVERY_NOTE_HEADING).length - 1).toBe(1);
       expect(pass3.summary.length).toBeLessThan(pass1.summary.length + 600);
 
       opened.session.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("483 信息保留：摘要读原文、找回指针、按窗口输入与用户长消息不截断", () => {
+  it("479 瘦身的工具结果在摘要输入时换回会话分支与落盘原文，且复用 read_tool_output 路径校验拒绝越界与符号链接", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-compact-spill-"));
+    try {
+      const spillDir = join(dir, "spill");
+      const outsideDir = join(dir, "outside");
+      mkdirSync(spillDir, { recursive: true });
+      mkdirSync(outsideDir, { recursive: true });
+
+      const validSpill = spillFilePath(spillDir, "tc-spilled");
+      const fullSpillBody =
+        "HEAD_TOKEN_" +
+        "a".repeat(SPILL_PREVIEW_CHARS) +
+        "\nMIDDLE_DETAIL_VALUE=42.75\n" +
+        "b".repeat(1_000) +
+        "\nTAIL_MARKER_SIGMA_9981";
+      writeFileSync(validSpill, fullSpillBody, "utf8");
+
+      const outsideFile = join(outsideDir, "secret.txt");
+      writeFileSync(outsideFile, "OUTSIDE_FORBIDDEN_CONTENT", "utf8");
+      const symlinkSpill = spillFilePath(spillDir, "tc-symlink");
+      symlinkSync(outsideFile, symlinkSpill);
+
+      const spilledTextInBranch =
+        fullSpillBody.slice(0, SPILL_PREVIEW_CHARS) + formatSpillTrailer(fullSpillBody.length, validSpill);
+      const traversalTextInBranch =
+        "p".repeat(SPILL_PREVIEW_CHARS) + formatSpillTrailer(SPILL_PREVIEW_CHARS + 500, outsideFile);
+      const symlinkTextInBranch =
+        "q".repeat(SPILL_PREVIEW_CHARS) + formatSpillTrailer(SPILL_PREVIEW_CHARS + 500, symlinkSpill);
+
+      const branchEntries: SessionEntry[] = [
+        {
+          type: "message",
+          id: "e1",
+          parentId: null,
+          timestamp: "2026-12-17T01:00:00Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "tc-branch",
+            toolName: "bash",
+            content: [{ type: "text", text: "BRANCH_ORIGINAL_METRIC=18.6 uS/cm\nchecksum=sha256:9f8e7d6c5b" }],
+            isError: false,
+            timestamp: 1_000,
+          },
+        },
+        {
+          type: "message",
+          id: "e2",
+          parentId: "e1",
+          timestamp: "2026-12-17T01:01:00Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "tc-spilled",
+            toolName: "bash",
+            content: [{ type: "text", text: spilledTextInBranch }],
+            isError: false,
+            timestamp: 2_000,
+          },
+        },
+        {
+          type: "message",
+          id: "e3",
+          parentId: "e2",
+          timestamp: "2026-12-17T01:02:00Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "tc-traversal",
+            toolName: "bash",
+            content: [{ type: "text", text: traversalTextInBranch }],
+            isError: false,
+            timestamp: 3_000,
+          },
+        },
+        {
+          type: "message",
+          id: "e4",
+          parentId: "e3",
+          timestamp: "2026-12-17T01:03:00Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "tc-symlink",
+            toolName: "bash",
+            content: [{ type: "text", text: symlinkTextInBranch }],
+            isError: false,
+            timestamp: 4_000,
+          },
+        },
+      ];
+
+      // 模拟 479 瘦身后的投影消息（全部已被缩成一行桩）
+      const prep = makePreparation({
+        messagesToSummarize: [
+          {
+            role: "toolResult",
+            toolCallId: "tc-branch",
+            toolName: "bash",
+            content: [{ type: "text", text: `${PRUNED_TOOL_PREFIX} | bash -> 退出码 0 | callId="tc-branch"]` }],
+            isError: false,
+            timestamp: 1_000,
+          },
+          {
+            role: "toolResult",
+            toolCallId: "tc-spilled",
+            toolName: "bash",
+            content: [{ type: "text", text: `${PRUNED_TOOL_PREFIX} | bash -> 退出码 0 | callId="tc-spilled"]` }],
+            isError: false,
+            timestamp: 2_000,
+          },
+          {
+            role: "toolResult",
+            toolCallId: "tc-traversal",
+            toolName: "bash",
+            content: [{ type: "text", text: `${PRUNED_TOOL_PREFIX} | bash -> 退出码 0 | callId="tc-traversal"]` }],
+            isError: false,
+            timestamp: 3_000,
+          },
+          {
+            role: "toolResult",
+            toolCallId: "tc-symlink",
+            toolName: "bash",
+            content: [{ type: "text", text: `${PRUNED_TOOL_PREFIX} | bash -> 退出码 0 | callId="tc-symlink"]` }],
+            isError: false,
+            timestamp: 4_000,
+          },
+        ],
+      });
+
+      const prepared = prepareSummaryInput({
+        preparation: prep,
+        branchEntries,
+        spillDir,
+      });
+
+      const joined = prepared.records.map((r) => r.text).join("\n");
+      // 1. 分支原文已还原
+      expect(joined).toContain("BRANCH_ORIGINAL_METRIC=18.6 uS/cm");
+      expect(joined).toContain("sha256:9f8e7d6c5b");
+      // 2. 合法落盘全文已还原并按单条上限截短（保留头尾）
+      expect(joined).toContain("HEAD_TOKEN_");
+      expect(joined).toContain("TAIL_MARKER_SIGMA_9981");
+      expect(joined).toContain("中间省略");
+      // 3. 路径越界和符号链接越界被拒绝，不会读到 outside/secret.txt
+      expect(joined).not.toContain("OUTSIDE_FORBIDDEN_CONTENT");
+      // 4. 锚点索引也能从还原后的工具原文中抽到精确标识符
+      expect(prepared.anchorIndex.codes).toContain("sha256:9f8e7d6c5b");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("用户长消息（>8000字）和上一份长摘要（>12000字）完整送入摘要模型，仅超出模型窗口时才采样并标明省略记录", async () => {
+    const middleConstraint = "MIDDLE_CONSTRAINT_C07_NIGHT_RUN_PACE_630";
+    const longUserSpec =
+      "开篇约束 C01：起点设在滨江公园北门。\n" +
+      "背景填充说明：".repeat(600) +
+      `\n核心中间约束：${middleConstraint}（必须严格写入检查表）。\n` +
+      "补充流程描述：".repeat(600) +
+      "\n结尾约束 C12：关门时间 23:45。";
+    expect(longUserSpec.length).toBeGreaterThan(8_000);
+
+    const longPrevMarker = "PREV_SUMMARY_MIDDLE_KEEP_9182";
+    const longPrevSummary =
+      "## 已完成动作与已答问题\n" +
+      "- 阶段一记录：".repeat(900) +
+      `\n- 关键保留项：${longPrevMarker}\n` +
+      "- 阶段二记录：".repeat(900);
+    expect(longPrevSummary.length).toBeGreaterThan(12_000);
+
+    // 1. 单条序列化不截断用户长消息
+    const userRec = serializeMessageToSummaryRecord({
+      role: "user",
+      content: [{ type: "text", text: longUserSpec }],
+      timestamp: 10_000,
+    });
+    expect(userRec?.text).toContain(middleConstraint);
+    expect(userRec?.text).not.toContain("中间省略");
+
+    // 2. 128K 模型下完整传入用户长消息与长上一份摘要，不触发采样
+    const model = makeModel("m-128k", 128_000, 16_384);
+    let capturedMessagesText = "";
+    const fakeStreamFn = (_m: Model<any>, ctx: Context) => {
+      capturedMessagesText = JSON.stringify(ctx.messages);
+      const stream = createAssistantMessageEventStream();
+      const msg = fauxAssistantMessage("## 当前状态与已取消事项\n已保留中间约束");
+      queueMicrotask(() => {
+        stream.push({ type: "done", reason: "stop", message: msg });
+        stream.end(msg);
+      });
+      return stream;
+    };
+
+    const prep = makePreparation({
+      previousSummary: longPrevSummary,
+      messagesToSummarize: [
+        { role: "user", content: [{ type: "text", text: longUserSpec }], timestamp: 10_000 },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "收到，已记下全部约束。" }],
+          api: "openai-completions",
+          provider: "hob-faux",
+          model: "m-128k",
+          usage: makeUsage(),
+          stopReason: "stop",
+          timestamp: 10_001,
+        },
+      ],
+    });
+    await generateHobCompactionResult({
+      preparation: prep,
+      model,
+      signal: new AbortController().signal,
+      streamFn: fakeStreamFn,
+    });
+    expect(capturedMessagesText).toContain(middleConstraint);
+    expect(capturedMessagesText).toContain(longPrevMarker);
+    expect(capturedMessagesText).not.toContain("已按段采样");
+
+    // 3. 超出窗口时才采样，并在省略处标明省略了哪些记录
+    const tinyModel = makeModel("m-16k", 16_000, 4_000);
+    const hugeMessages = Array.from({ length: 24 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? "user" : "assistant") as any,
+      content: [{ type: "text", text: `记录-${idx}：` + "中".repeat(1_200) }],
+      ...(idx % 2 === 1
+        ? {
+            api: "openai-completions",
+            provider: "hob-faux",
+            model: "m-16k",
+            usage: makeUsage(),
+            stopReason: "stop",
+          }
+        : {}),
+      timestamp: 20_000 + idx,
+    }));
+    const preparedHuge = prepareSummaryInput({
+      preparation: makePreparation({ messagesToSummarize: hugeMessages }),
+    });
+    expect(checkSummaryInputFitsModel(tinyModel, preparedHuge.unsampledInputTokens, 0).fits).toBe(false);
+    expect(checkSummaryInputFitsModel(model, preparedHuge.unsampledInputTokens, 0).fits).toBe(true);
+
+    let tinyCaptured = "";
+    await generateHobCompactionResult({
+      preparation: makePreparation({ messagesToSummarize: hugeMessages }),
+      model: tinyModel,
+      signal: new AbortController().signal,
+      streamFn: (_m, ctx) => {
+        tinyCaptured = JSON.stringify(ctx.messages);
+        const stream = createAssistantMessageEventStream();
+        const msg = fauxAssistantMessage("## 当前状态与已取消事项\n采样摘要");
+        queueMicrotask(() => {
+          stream.push({ type: "done", reason: "stop", message: msg });
+          stream.end(msg);
+        });
+        return stream;
+      },
+    });
+    expect(tinyCaptured).toContain("输入超出摘要模型窗口，已按段采样：省略第");
+    expect(tinyCaptured).toContain("条用户消息");
+  });
+
+  it("锚点索引抽取精确标识符、按频次与新近排序、受每类与总长上限约束，并遵循工具可用性开关", () => {
+    const messages = [
+      {
+        role: "user" as const,
+        content: [
+          {
+            type: "text" as const,
+            text: "请核对 server/src/compaction/summary.ts、https://docs.example.org/spec/v2 和 https://example.com/auth?token=secret123，提交 9f8e7d6c 在分支 wt/483，型号 YS-H18，报错 TypeError 和 ENOENT，命令 `npm run typecheck`。",
+          },
+        ],
+        timestamp: 1_000,
+      },
+      {
+        role: "assistant" as const,
+        content: [
+          {
+            type: "text" as const,
+            text: "已检查 server/src/compaction/summary.ts 与 docs/architecture.md，型号 YS-H18 出现两次，新编号 AIR-SEAL-5518，版本 v2.14.3，#483。",
+          },
+          fauxToolCall("bash", { command: "node scripts/check-acoustics.mjs --hall main" }, { id: "tc-cmd-1" }),
+        ],
+        api: "openai-completions" as const,
+        provider: "hob-faux",
+        model: "m-128k",
+        usage: makeUsage(),
+        stopReason: "toolUse" as const,
+        timestamp: 1_001,
+      },
+    ];
+
+    const data = extractAnchorIndex(messages);
+    // 频次排序：summary.ts 出现 2 次应排在 docs/architecture.md（1 次）前面
+    expect(data.files[0]).toBe("server/src/compaction/summary.ts");
+    expect(data.files).toContain("docs/architecture.md");
+    expect(data.codes[0]).toBe("YS-H18");
+    expect(data.codes).toContain("AIR-SEAL-5518");
+    expect(data.codes).toContain("v2.14.3");
+    expect(data.codes).toContain("#483");
+    expect(data.git).toContain("9f8e7d6c");
+    expect(data.git).toContain("wt/483");
+    expect(data.errors).toContain("TypeError");
+    expect(data.errors).toContain("ENOENT");
+    expect(data.commands).toContain("node scripts/check-acoustics.mjs --hall main");
+    expect(data.commands).toContain("npm run typecheck");
+    expect(data.urls).toContain("https://docs.example.org");
+    expect(data.urls).toContain("https://example.com");
+    // URL 中敏感查询参数应被脱敏
+    expect(data.urls.join(" ")).not.toContain("secret123");
+
+    // 每类与总长上限
+    const floodText = Array.from({ length: 60 }, (_, i) => `dir${i}/file-${i}.ts CODE-${1000 + i}`).join(" ");
+    const flooded = extractAnchorIndex([
+      { role: "user", content: [{ type: "text", text: floodText }], timestamp: 2_000 },
+    ]);
+    expect(flooded.files.length).toBeLessThanOrEqual(ANCHOR_CATEGORY_LIMITS.files);
+    expect(flooded.codes.length).toBeLessThanOrEqual(ANCHOR_CATEGORY_LIMITS.codes);
+    const formattedTight = formatAnchorIndexSection(flooded, {
+      maxSectionChars: 350,
+      recoveryTools: { searchHistory: true, readToolOutput: true },
+    });
+    expect(formattedTight).toBeDefined();
+    expect(formattedTight!.length).toBeLessThanOrEqual(350);
+    expect(formattedTight).toContain("search_history");
+    const formattedFull = formatAnchorIndexSection(flooded, {
+      recoveryTools: { searchHistory: false, readToolOutput: false },
+    });
+    expect(formattedFull!.length).toBeLessThanOrEqual(ANCHOR_INDEX_MAX_CHARS);
+    expect(formattedFull).not.toContain("search_history");
+  });
+
+  it("可取回工具调用清单只列摘要与保留尾部都没提到的 callId，未注册工具时不写指向它们的话，迭代时全部剥离不重复", () => {
+    const compactedMessages = [
+      {
+        role: "assistant" as const,
+        content: [
+          fauxToolCall("bash", { command: "node scripts/run-sim.mjs" }, { id: "tc-unmentioned" }),
+          fauxToolCall("bash", { command: "node scripts/run-other.mjs" }, { id: "tc-in-summary" }),
+          fauxToolCall("read", { path: "docs/a.md" }, { id: "tc-in-tail" }),
+        ],
+        api: "openai-completions" as const,
+        provider: "hob-faux",
+        model: "m-128k",
+        usage: makeUsage(),
+        stopReason: "toolUse" as const,
+        timestamp: 1_000,
+      },
+      {
+        role: "toolResult" as const,
+        toolCallId: "tc-unmentioned",
+        toolName: "bash",
+        content: [{ type: "text" as const, text: "evac_time = 214s" }],
+        isError: false,
+        timestamp: 1_001,
+      },
+      {
+        role: "toolResult" as const,
+        toolCallId: "tc-in-summary",
+        toolName: "bash",
+        content: [{ type: "text" as const, text: "ok" }],
+        isError: false,
+        timestamp: 1_002,
+      },
+      {
+        role: "toolResult" as const,
+        toolCallId: "tc-in-tail",
+        toolName: "read",
+        content: [{ type: "text" as const, text: "file a" }],
+        isError: false,
+        timestamp: 1_003,
+      },
+    ];
+    const keptMessages = [
+      {
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text: "尾部已经引用了 tc-in-tail。" }],
+        api: "openai-completions" as const,
+        provider: "hob-faux",
+        model: "m-128k",
+        usage: makeUsage(),
+        stopReason: "stop" as const,
+        timestamp: 2_000,
+      },
+    ];
+
+    const list = collectRecoverableToolCalls({
+      compactedMessages,
+      keptMessages,
+      modelBody: "## 已完成动作与已答问题\n- 已运行脚本（tc-in-summary）",
+    });
+    expect(list.items.map((i) => i.callId)).toEqual(["tc-unmentioned"]);
+    expect(list.items[0]?.toolName).toBe("bash");
+
+    // 1. 注册了两个工具：完整附带清单与指向 search_history + read_tool_output 的恢复说明
+    const secWithTools = formatRecoverableToolsSection(list, {
+      recoveryTools: { searchHistory: true, readToolOutput: true },
+    });
+    expect(secWithTools).toContain("tc-unmentioned");
+    expect(secWithTools).toContain("read_tool_output");
+    const noteBoth = formatRecoveryNoteSection(12, {
+      recoveryTools: { searchHistory: true, readToolOutput: true },
+    });
+    expect(noteBoth).toContain("search_history");
+    expect(noteBoth).toContain("read_tool_output");
+
+    // 2. 两个工具都未注册：不生成工具清单，也不提 search_history / read_tool_output
+    expect(
+      formatRecoverableToolsSection(list, {
+        recoveryTools: { searchHistory: false, readToolOutput: false },
+      }),
+    ).toBeUndefined();
+    const noteNone = formatRecoveryNoteSection(12, {
+      recoveryTools: { searchHistory: false, readToolOutput: false },
+    });
+    expect(noteNone).not.toContain("search_history");
+    expect(noteNone).not.toContain("read_tool_output");
+
+    // 3. 拼入 assembleHobSummary 后，迭代剥离会清掉全部 7 个确定性段（含找回指针）
+    const assembled = assembleHobSummary({
+      modelBody: "## 当前状态与已取消事项\n推进中。",
+      anchors: {
+        userRequests: ["需求一"],
+        hasUserTurn: true,
+        actions: [],
+        errors: [],
+        readFiles: ["docs/a.md"],
+        modifiedFiles: [],
+      },
+      anchorIndex: {
+        files: ["docs/a.md"],
+        urls: [],
+        git: [],
+        errors: [],
+        codes: ["YS-H18"],
+        commands: [],
+      },
+      recoverableTools: list,
+      compactedMessageCount: 4,
+      recoveryTools: { searchHistory: true, readToolOutput: true },
+      replacedEstimatedTokens: 20_000,
+    });
+    expect(assembled).toContain(ANCHOR_INDEX_HEADING);
+    expect(assembled).toContain(RECOVERABLE_TOOLS_HEADING);
+    expect(assembled).toContain(RECOVERY_NOTE_HEADING);
+
+    const stripped = stripDeterministicSummarySections(assembled);
+    expect(stripped).toContain("## 当前状态与已取消事项");
+    expect(stripped).not.toContain(ANCHOR_INDEX_HEADING);
+    expect(stripped).not.toContain(RECOVERABLE_TOOLS_HEADING);
+    expect(stripped).not.toContain(RECOVERY_NOTE_HEADING);
+    expect(stripped).not.toContain("tc-unmentioned");
+    expect(stripped).not.toContain("YS-H18");
   });
 });

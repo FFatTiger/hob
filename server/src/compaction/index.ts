@@ -78,9 +78,31 @@ export {
 } from "./prune.ts";
 
 export {
+  buildOriginalToolOutputMap,
   createReadToolOutputTool,
   READ_TOOL_OUTPUT_TOOL_NAME,
+  resolveOriginalToolResult,
+  type ListedToolCall,
+  type OriginalToolOutput,
 } from "./tool-output.ts";
+
+export {
+  ANCHOR_CATEGORY_LIMITS,
+  ANCHOR_INDEX_HEADING,
+  ANCHOR_INDEX_MAX_CHARS,
+  collectRecoverableToolCalls,
+  extractAnchorIndex,
+  formatAnchorIndexSection,
+  formatRecoverableToolsSection,
+  formatRecoveryNoteSection,
+  RECOVERABLE_TOOLS_HEADING,
+  RECOVERABLE_TOOLS_MAX_CHARS,
+  RECOVERABLE_TOOLS_MAX_ITEMS,
+  RECOVERY_NOTE_HEADING,
+  type AnchorIndexData,
+  type CompactionRecoveryTools,
+  type RecoverableToolList,
+} from "./anchors.ts";
 
 export {
   buildFallbackCompactionResult,

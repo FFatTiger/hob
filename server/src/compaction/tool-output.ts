@@ -24,6 +24,52 @@ export interface OriginalToolOutput {
 }
 
 /**
+ * 从单条 toolResult 消息解析其原始输出（含 spillDir 路径校验与落盘全文回读），
+ * 供 `read_tool_output` 与摘要输入回读原文共用，保证路径校验完全一致。
+ */
+export function resolveOriginalToolResult(
+  message: ToolResultMessage,
+  spillDir?: string,
+): OriginalToolOutput {
+  const textParts: string[] = [];
+  const images: ImageContent[] = [];
+  for (const block of message.content) {
+    if (block.type === "text") textParts.push(block.text);
+    else if (block.type === "image") images.push(block);
+  }
+  let text = textParts.join("\n");
+  let fromSpillFile: string | undefined;
+  let spillMissing = false;
+  let spillTotalChars: number | undefined;
+  const spill = extractSpillInfo(text, { spillDir, callId: message.toolCallId });
+  if (spill) {
+    if (spill.exists) {
+      try {
+        text = readFileSync(spill.path, "utf8");
+        fromSpillFile = spill.path;
+      } catch {
+        text = text.slice(0, spill.previewChars);
+        spillMissing = true;
+        spillTotalChars = spill.totalChars;
+      }
+    } else {
+      text = text.slice(0, spill.previewChars);
+      spillMissing = true;
+      spillTotalChars = spill.totalChars;
+    }
+  }
+  return {
+    callId: message.toolCallId,
+    toolName: message.toolName,
+    isError: message.isError,
+    text,
+    images,
+    ...(fromSpillFile ? { fromSpillFile } : {}),
+    ...(spillMissing ? { spillMissing: true, spillTotalChars } : {}),
+  };
+}
+
+/**
  * 从会话原始分支（不受 context_edit 影响）按 callId 取回工具调用的完整原始输出。
  * 仅当提供了当前会话的 spillDir 且末尾 trailer 路径经校验位于 spillDir 内时，才读取落盘全文；
  * 若落盘文件已不在，标记 spillMissing 并如实告知只剩前 N 字。
@@ -41,54 +87,40 @@ export function findOriginalToolResult(
     if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
     const message = entry.message as ToolResultMessage;
     if (message.toolCallId !== target) continue;
-
-    const textParts: string[] = [];
-    const images: ImageContent[] = [];
-    for (const block of message.content) {
-      if (block.type === "text") textParts.push(block.text);
-      else if (block.type === "image") images.push(block);
-    }
-    let text = textParts.join("\n");
-    let fromSpillFile: string | undefined;
-    let spillMissing = false;
-    let spillTotalChars: number | undefined;
-    const spill = extractSpillInfo(text, { spillDir, callId: message.toolCallId });
-    if (spill) {
-      if (spill.exists) {
-        try {
-          text = readFileSync(spill.path, "utf8");
-          fromSpillFile = spill.path;
-        } catch {
-          text = text.slice(0, spill.previewChars);
-          spillMissing = true;
-          spillTotalChars = spill.totalChars;
-        }
-      } else {
-        text = text.slice(0, spill.previewChars);
-        spillMissing = true;
-        spillTotalChars = spill.totalChars;
-      }
-    }
-    return {
-      callId: message.toolCallId,
-      toolName: message.toolName,
-      isError: message.isError,
-      text,
-      images,
-      ...(fromSpillFile ? { fromSpillFile } : {}),
-      ...(spillMissing ? { spillMissing: true, spillTotalChars } : {}),
-    };
+    return resolveOriginalToolResult(message, spillDir);
   }
   return undefined;
 }
 
-interface ListedToolCall {
+/**
+ * 为指定分支构建 callId -> 原始工具输出查找表（与 `read_tool_output` 共用同一套解析与路径校验）。
+ * 同一 callId 多次出现时保留分支末尾最新一条。
+ */
+export function buildOriginalToolOutputMap(
+  branchEntries: readonly SessionEntry[],
+  spillDir?: string,
+  onlyCallIds?: ReadonlySet<string>,
+): Map<string, OriginalToolOutput> {
+  const result = new Map<string, OriginalToolOutput>();
+  for (let i = branchEntries.length - 1; i >= 0; i--) {
+    const entry = branchEntries[i]!;
+    if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
+    const message = entry.message as ToolResultMessage;
+    const callId = typeof message.toolCallId === "string" ? message.toolCallId.trim() : "";
+    if (!callId || result.has(callId)) continue;
+    if (onlyCallIds && !onlyCallIds.has(callId)) continue;
+    result.set(callId, resolveOriginalToolResult(message, spillDir));
+  }
+  return result;
+}
+
+export interface ListedToolCall {
   callId: string;
   toolName: string;
   summary: string;
 }
 
-function collectBranchToolCallArgs(branchEntries: readonly SessionEntry[]): Map<string, Record<string, unknown>> {
+export function collectBranchToolCallArgs(branchEntries: readonly SessionEntry[]): Map<string, Record<string, unknown>> {
   const argsByCallId = new Map<string, Record<string, unknown>>();
   for (const entry of branchEntries) {
     if (entry.type !== "message" || entry.message.role !== "assistant" || !Array.isArray(entry.message.content)) {

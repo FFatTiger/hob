@@ -15,7 +15,8 @@ metadata:
   # 2026-12-16 核过：459 升级 simple-intelligent-ui 0.4.0，actions.ts 改用 SIU 生命周期函数，正文同步包内 CARD_GUIDE_ZH（新增「图示」一节及 references/mermaid*.md）。
   # 463 核过：actions.ts 移除归档助手时的渠道解绑调用，不影响卡片写法或交互语义。
   # 2026-12-16 核过：473 升级 simple-intelligent-ui 0.4.3，正文同步包内 CARD_GUIDE_ZH（新增 spark/search/tag 图标，未知图标改画圆点占位）。
-  checked: 2026-12-16
+  # 2026-12-17 核过：484 审批答复的投递去向改走 approval-answer.ts，不影响回复正文内联卡片写法与交互语义。
+  checked: 2026-12-17
   sources: server/src/cards.ts server/src/actions.ts
 ---
 

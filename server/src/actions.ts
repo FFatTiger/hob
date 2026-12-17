@@ -33,6 +33,7 @@ import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
 import { answerAppReleaseApproval } from "./app-publish.ts";
+import { deliverApprovalAnswer, resumeApprovalDelegation } from "./approval-answer.ts";
 import { setTopicRule } from "./topic-config.ts";
 import { redactDesktopProxySecrets } from "./desktop-proxy.ts";
 import { saveSecretField } from "./settings-areas.ts";
@@ -790,14 +791,12 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
 
 /** 登录卡的答案记下以后：推给界面；任务里问的叫醒任务，其余回到助手（转交回合回到目标助手，群里回到群会话），按审批 id 去重避免重复唤醒。 */
 async function settleLoginAnswer(runtime: HobRuntime, approval: Approval, answered: Approval, reply: string): Promise<void> {
-  const { store, bus, jobs } = runtime;
+  const { store, bus } = runtime;
   store.saveApproval(answered);
   if (answered.groupId) runtime.groups.publish(answered.groupId);
-  const delegation = approval.source === "job" ? undefined : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
-  const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
+  const delegationId = resumeApprovalDelegation(runtime, approval);
   bus.emit({ type: "approval", approval: answered });
-  if (approval.source === "job" && approval.jobId) jobs.resolveAsk(answered, reply);
-  else await routeAnswer(runtime, approval, reply, delegationId, `login-answer:${approval.id}`);
+  await deliverApprovalAnswer(runtime, approval, answered, reply, { deliveryId: `login-answer:${approval.id}`, ...(delegationId ? { delegationId } : {}) });
 }
 
 function approvalScreenId(approval: Approval): string {
@@ -1295,7 +1294,7 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
 
 /** 答复生成新密码批准卡：密码只在生成、保存和 CDP 填写的这次调用里经过。 */
 async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Approval, input: AnswerApprovalBody): Promise<ActionResult> {
-  const { store, bus, router, jobs } = runtime;
+  const { store, bus } = runtime;
   const fill = approval.login?.fillNewPassword;
   if (!fill) return { status: 400, body: { error: "新密码批准卡数据不完整" } };
   const option = input.key ? approval.options.find((item) => item.key === input.key) : undefined;
@@ -1339,11 +1338,9 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, fillNewPassword: nextFill }, answeredAt: new Date().toISOString() };
   store.saveApproval(answered);
   if (answered.groupId) runtime.groups.publish(answered.groupId);
-  const delegation = approval.source === "job" ? undefined : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
-  const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
+  const delegationId = resumeApprovalDelegation(runtime, approval);
   bus.emit({ type: "approval", approval: answered });
-  if (approval.source === "job" && approval.jobId) jobs.resolveAsk(answered, reply);
-  else await routeAnswer(runtime, approval, reply, delegationId);
+  await deliverApprovalAnswer(runtime, approval, answered, reply, delegationId ? { delegationId } : {});
   return { status: 200, body: { approval: answered } };
 }
 
@@ -1836,8 +1833,7 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
     // 话题里的提问卡答了：左栏和话题卡上的「等你」跟着变
     if (answered.groupId) runtime.groups.publish(answered.groupId);
     // 转交里 Router 问的：答案回到目标助手接着办，办完才算转交结束（任务里的提问由任务自己接着跑）
-    const delegation = approval.source === "job" ? undefined : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
-    const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
+    const delegationId = resumeApprovalDelegation(runtime, approval);
     bus.emit({ type: "approval", approval: answered });
 
     if (option?.always) {
@@ -1896,11 +1892,14 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
         : option
           ? `用户选择了 ${option.key}：${option.label}`
           : `用户没有选给出的选项，而是回复：${text}`;
-    if (approval.source === "job" && approval.jobId) {
-      jobs.resolveAsk(answered, selfLoginRecheck ? selfLoginRecheck.reply : (option ? `用户选择了：${option.label}` : reply));
-    } else {
-      await routeAnswer(runtime, approval, reply, delegationId, selfLoginRecheck ? `login-answer:${approval.id}` : undefined);
-    }
+    // 答案回到发起它的地方：任务里问的叫醒任务，其余回到提卡的会话（转交回合回到发起转交的助手）
+    await deliverApprovalAnswer(runtime, approval, answered, reply, {
+      ...(delegationId ? { delegationId } : {}),
+      ...(selfLoginRecheck ? { deliveryId: `login-answer:${approval.id}` } : {}),
+      ...(approval.source === "job"
+        ? { jobReply: selfLoginRecheck ? selfLoginRecheck.reply : option ? `用户选择了：${option.label}` : reply }
+        : {}),
+    });
 
     return { status: 200, body: { approval: answered } };
   } finally {

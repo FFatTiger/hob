@@ -18,6 +18,7 @@ import {
   type CompactionPreparation,
 } from "../src/compaction/index.ts";
 import {
+  buildCompactionHandoffPrefix,
   COMPACTION_HANDOFF_PREFIX,
   COMPACTION_HANDOFF_SUFFIX,
 } from "../src/compaction/fallback.ts";
@@ -551,7 +552,10 @@ describe("确定性兜底摘要（A30）", () => {
 
       env.faux.setResponses([response]);
       const compacted = await opened.session.compact();
-      expect(compacted.summary.startsWith(COMPACTION_HANDOFF_PREFIX)).toBe(true);
+      const noToolsPrefix = buildCompactionHandoffPrefix({ searchHistory: false, readToolOutput: false });
+      expect(compacted.summary.startsWith(noToolsPrefix)).toBe(true);
+      expect(compacted.summary).not.toContain("read_tool_output");
+      expect(compacted.summary).not.toContain("search_history");
       expect(compacted.summary).toContain(FALLBACK_SUMMARY_BANNER);
       expect(compacted.summary.endsWith(COMPACTION_HANDOFF_SUFFIX)).toBe(true);
       expect(compacted.summary).toContain("用户交代 0：检查模块 0");

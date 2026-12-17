@@ -1437,7 +1437,7 @@ const MODELS_AREA: SettingsArea = {
       label: "后台功能模型",
       type: "object",
       description:
-        "对象 { assist?（辅助：推荐提问、首页推荐、话题自动起名、头像标志物、头像构思；默认跟随对话模型）, feed?（动态：动态生成与挑选判断；默认跟随任务执行模型）, upkeep?（整理：长对话压缩摘要、修复卡片；默认跟随该对话的对话模型） }；每项为 { ref: \"\" | \"provider/modelId\", thinking?: \"off|minimal|low|medium|high|xhigh|max\" }，ref 留空或传 null 表示恢复默认跟随",
+        "对象 { assist?（辅助：推荐提问、首页推荐、话题自动起名、头像标志物、头像构思；默认跟随对话模型）, feed?（动态：动态生成与挑选判断；默认跟随任务执行模型）, upkeep?（整理：长对话压缩摘要、修复卡片；默认跟随当前会话模型） }；每项为 { ref: \"\" | \"provider/modelId\", thinking?: \"off|minimal|low|medium|high|xhigh|max\" }，ref 留空或传 null 表示恢复默认跟随",
     },
     { name: "suggest", label: "推荐提问模型（旧字段）", type: "object", description: "旧字段，等同于 background.assist（辅助模型）；推荐改用 background" },
     { name: "thinkingChoice", label: "任务思考档选择", type: "enum", description: "auto（按任务选择）或 fixed（固定默认档）", options: ["auto", "fixed"] },
@@ -1506,7 +1506,9 @@ const MODELS_AREA: SettingsArea = {
           const nextPick = savedBackgroundModel(after, category);
           if (JSON.stringify(nextPick ?? null) === JSON.stringify(prevPick ?? null)) continue;
           const label = `${BACKGROUND_MODEL_LABELS[category]}模型`;
-          const fallbackText = BACKGROUND_MODEL_FALLBACK[category] === "work" ? "跟随任务执行模型" : "跟随对话模型";
+          const role = BACKGROUND_MODEL_FALLBACK[category];
+          const fallbackText =
+            role === "work" ? "跟随任务执行模型" : role === "session" ? "跟随当前会话模型" : "跟随对话模型";
           const afterText = nextPick
             ? category === "assist"
               ? nextPick.ref

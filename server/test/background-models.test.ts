@@ -134,7 +134,13 @@ describe("background model data & resolution", () => {
       expect(warnUnavailable).toHaveBeenCalledOnce();
       expect(warnUnavailable.mock.calls[0]?.[0]).toContain(BACKGROUND_MODEL_LABELS[category]);
       expect(warnUnavailable.mock.calls[0]?.[0]).toContain("gone/deleted");
-      expect(warnUnavailable.mock.calls[0]?.[0]).toContain(isWorkFallback ? "任务执行模型" : "对话模型");
+      const expectedFallbackLabel =
+        BACKGROUND_MODEL_FALLBACK[category] === "work"
+          ? "任务执行模型"
+          : BACKGROUND_MODEL_FALLBACK[category] === "session"
+            ? "当前会话模型"
+            : "对话模型";
+      expect(warnUnavailable.mock.calls[0]?.[0]).toContain(expectedFallbackLabel);
     }
   });
 
@@ -672,15 +678,22 @@ describe("background model call sites", () => {
         upkeep: { ref: "hob-faux/upkeep-m", thinking: "off" },
       });
 
-      // 清空 feed，验证详情写「跟随任务执行模型」
+      // 清空 feed 与 upkeep，验证详情分别写「跟随任务执行模型」和「跟随当前会话模型」
       const cleared = await update.execute("u2", {
         area: "models",
-        changes: { background: { feed: { ref: "", thinking: "off" } } },
+        changes: {
+          background: {
+            feed: { ref: "", thinking: "off" },
+            upkeep: { ref: "", thinking: "off" },
+          },
+        },
       });
       expect(cleared.isError).toBeUndefined();
       const clearedText = cleared.content.map((c) => c.text ?? "").join("\n");
       expect(clearedText).toContain("动态模型：跟随任务执行模型");
+      expect(clearedText).toContain("整理模型：跟随当前会话模型");
       expect(hob.runtime.settings.settings.models.background?.feed).toBeUndefined();
+      expect(hob.runtime.settings.settings.models.background?.upkeep).toBeUndefined();
 
       // usage 单价表把 models.background 引用的模型（即使不在 roster 中）也纳入统计范围
       const baseSnap = hob.runtime.settings.settings;

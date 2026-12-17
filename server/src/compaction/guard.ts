@@ -41,9 +41,17 @@ import {
   appendCompactionRecord,
   appendCompactionVerification,
   createCompactionRecordId,
+  type CompactionModelSwitchReason,
   type CompactionRecord,
 } from "./record.ts";
-import { generateHobCompactionResult } from "./summary.ts";
+import {
+  checkSummaryInputFitsModel,
+  generateHobCompactionResult,
+  prepareSummaryInput,
+  type PreparedSummaryInput,
+} from "./summary.ts";
+import type { CompactionRecoveryTools } from "./anchors.ts";
+import { READ_TOOL_OUTPUT_TOOL_NAME } from "./tool-output.ts";
 
 /** 连续无效压缩达到此次数后，断路器跳闸暂停自动压缩（A38）。 */
 export const MAX_INEFFECTIVE_COMPACTIONS = 2;
@@ -625,6 +633,16 @@ export interface RunCompactWithTimeoutParams {
   knownSecrets?: Iterable<string>;
   /** 用户时区，用于时间锚定日期。 */
   timezone?: string;
+  /** 会话原始分支条目，用于摘要回读被瘦身工具输出原文与生成找回指针。 */
+  branchEntries?: readonly SessionEntry[];
+  /** 当前会话落盘目录，与 read_tool_output 共用同一套路径校验。 */
+  spillDir?: string;
+  /** 保留尾部消息，用于过滤已在尾部出现的工具调用 callId。 */
+  keptMessages?: readonly AgentMessage[];
+  /** 当前会话实际注册的找回工具（未注册的工具不写指向它们的话）。 */
+  recoveryTools?: CompactionRecoveryTools;
+  /** 可选：预先准备好的未采样摘要输入。 */
+  preparedInput?: PreparedSummaryInput;
   /** 测试用：替换底层 compact 执行器。 */
   compactFn?: typeof compact;
 }
@@ -657,6 +675,11 @@ export async function runCompactWithTimeout(
     replacedEstimatedTokens,
     knownSecrets,
     timezone,
+    branchEntries,
+    spillDir,
+    keptMessages,
+    recoveryTools,
+    preparedInput,
     compactFn,
   } = params;
 
@@ -726,6 +749,11 @@ export async function runCompactWithTimeout(
           replacedEstimatedTokens,
           knownSecrets,
           timezone,
+          branchEntries,
+          spillDir,
+          keptMessages,
+          recoveryTools,
+          preparedInput,
         });
     const settled = await raceAbort(runPromise, controller.signal);
     if (settled === ABORTED || controller.signal.aborted) {
@@ -784,6 +812,10 @@ export interface CompactionExtensionDeps {
   resolveSummaryModel?: (sessionModel: Model<any>) => Model<any> | undefined | Promise<Model<any> | undefined>;
   /** 读取用户时区（用于摘要时间锚定日期，A26）。 */
   getTimezone?: () => string | undefined;
+  /** 当前会话落盘目录（用于摘要回读被瘦身/落盘的工具输出原文）。 */
+  spillDir?: string;
+  /** 返回当前会话已注册的工具名集合（用于按实际可用性决定是否写 search_history / read_tool_output 指引）。 */
+  getAvailableTools?: () => ReadonlySet<string>;
   sessionManager?: SessionManager;
   refreshContext?: () => void;
   compactFn?: typeof compact;
@@ -807,6 +839,8 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     getKnownSecrets,
     resolveSummaryModel,
     getTimezone,
+    spillDir,
+    getAvailableTools,
     sessionManager,
     refreshContext,
     compactFn,
@@ -1113,6 +1147,21 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
       const allKnownSecrets = secretSet.size > 0 ? [...secretSet] : undefined;
       const timezone = getTimezone?.();
       const streamFn = getStreamFn();
+      const effectiveSpillDir = spillDir ?? pruneController?.options.spillDir;
+      const availableTools = getAvailableTools?.();
+      const recoveryTools: CompactionRecoveryTools | undefined = availableTools
+        ? {
+            searchHistory: availableTools.has("search_history"),
+            readToolOutput: availableTools.has(READ_TOOL_OUTPUT_TOOL_NAME),
+          }
+        : undefined;
+      const preparedInput = prepareSummaryInput({
+        preparation: hobPrep.preparation,
+        branchEntries: event.branchEntries,
+        spillDir: effectiveSpillDir,
+        knownSecrets: allKnownSecrets,
+        timezone,
+      });
 
       const runWithModel = (targetModel: Model<any>, remainingMs: number) =>
         runCompactWithTimeout({
@@ -1127,18 +1176,49 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           replacedEstimatedTokens: hobPrep.replacedEstimatedTokens,
           ...(allKnownSecrets ? { knownSecrets: allKnownSecrets } : {}),
           ...(timezone ? { timezone } : {}),
+          branchEntries: event.branchEntries,
+          spillDir: effectiveSpillDir,
+          keptMessages: hobPrep.keptMessages,
+          ...(recoveryTools ? { recoveryTools } : {}),
+          preparedInput,
           compactFn,
         });
 
+      const upkeepModelKey = modelKeyOf(summaryModel);
+      const isDistinctUpkeep = upkeepModelKey !== key;
+
       let usedModel = summaryModel;
       let fallbackFromUpkeep = false;
-      let outcome = await runWithModel(summaryModel, remainingTotalTimeoutMs);
+      let modelSwitchReason: CompactionModelSwitchReason | undefined;
+
+      // 整理模型有效窗口放不下未采样的本次摘要输入时，这一次直接改用当前会话模型，不靠采样丢内容
+      if (isDistinctUpkeep) {
+        const upkeepFit = checkSummaryInputFitsModel(
+          summaryModel,
+          preparedInput.unsampledInputTokens,
+          preparedInput.previousSummaryTokens,
+        );
+        if (!upkeepFit.fits) {
+          const sessionFit = checkSummaryInputFitsModel(
+            model,
+            preparedInput.unsampledInputTokens,
+            preparedInput.previousSummaryTokens,
+          );
+          if (sessionFit.fits || sessionFit.availableTokens >= upkeepFit.availableTokens) {
+            usedModel = model;
+            fallbackFromUpkeep = true;
+            modelSwitchReason = "upkeep_window_too_small";
+          }
+        }
+      }
+
+      let outcome = await runWithModel(usedModel, remainingTotalTimeoutMs);
       let decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed, event.reason);
 
-      // A21：单独选了整理模型且失败（非用户主动中止/会话关闭）时，退回当前会话模型重试一次
-      const isDistinctUpkeep = modelKeyOf(summaryModel) !== key;
+      // A21：单独选了整理模型且实际调用失败（非用户主动中止/会话关闭）时，退回当前会话模型重试一次
       const shouldRetryOnSessionModel =
         isDistinctUpkeep &&
+        !fallbackFromUpkeep &&
         decision.action !== "ok" &&
         !(decision.action === "abort" && (decision.reason === "user_aborted" || decision.reason === "session_closed"));
       if (shouldRetryOnSessionModel && !event.signal.aborted && !isSessionClosed?.()) {
@@ -1146,12 +1226,19 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         if (retryRemainingMs > 0) {
           usedModel = model;
           fallbackFromUpkeep = true;
+          modelSwitchReason = "upkeep_failed";
           outcome = await runWithModel(model, retryRemainingMs);
           decision = classifyCompactOutcome(outcome, event.signal, isSessionClosed, event.reason);
         }
       }
 
       const usedModelKey = modelKeyOf(usedModel) || key;
+      const switchRecordFields = modelSwitchReason
+        ? {
+            ...(upkeepModelKey ? { configuredModel: upkeepModelKey } : {}),
+            modelSwitchReason,
+          }
+        : {};
 
       if (decision.action === "abort") {
         if (decision.reason === "timeout" || decision.reason === "provider_error") {
@@ -1164,6 +1251,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           );
           writeRecord({
             model: usedModelKey || undefined,
+            ...switchRecordFields,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryKind: "none",
@@ -1174,6 +1262,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         } else {
           writeRecord({
             model: usedModelKey || undefined,
+            ...switchRecordFields,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryKind: "none",
@@ -1196,7 +1285,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           reservedChars: COMPACTION_HANDOFF_OVERHEAD_CHARS,
           ...(allKnownSecrets ? { knownSecrets: allKnownSecrets } : {}),
         });
-        const wrappedFallback = fallback ? wrapCompactionHandoff(fallback.summary) : "";
+        const wrappedFallback = fallback ? wrapCompactionHandoff(fallback.summary, recoveryTools) : "";
         if (!fallback || !wrappedFallback || guard.isAntiGrowthViolation(wrappedFallback, hobPrep.replacedEstimatedTokens)) {
           guard.recordFailure(
             event.reason,
@@ -1207,6 +1296,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           );
           writeRecord({
             model: usedModelKey || undefined,
+            ...switchRecordFields,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryKind: "fallback",
@@ -1220,7 +1310,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
         summaryKind = "fallback";
         fallbackReason = decision.reason;
       } else {
-        const wrappedModelSummary = wrapCompactionHandoff(decision.result.summary);
+        const wrappedModelSummary = wrapCompactionHandoff(decision.result.summary, recoveryTools);
         if (!wrappedModelSummary || guard.isAntiGrowthViolation(wrappedModelSummary, hobPrep.replacedEstimatedTokens)) {
           guard.recordIneffective(key, sessionManager);
           guard.setPendingFailure(
@@ -1230,6 +1320,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           );
           writeRecord({
             model: usedModelKey || undefined,
+            ...switchRecordFields,
             tokensBefore: hobPrep.preparation.tokensBefore,
             replacedTokens: hobPrep.replacedEstimatedTokens,
             summaryTokens: estimateSummaryTokens(wrappedModelSummary || decision.result.summary),
@@ -1245,6 +1336,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
           {
             ...(usedModelKey ? { summaryModel: usedModelKey } : {}),
             ...(fallbackFromUpkeep ? { fallbackFromUpkeep: true } : {}),
+            ...(modelSwitchReason ? { switchReason: modelSwitchReason } : {}),
           },
         );
         summaryKind = "model";
@@ -1265,6 +1357,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
       );
       writeRecord({
         model: usedModelKey || undefined,
+        ...switchRecordFields,
         tokensBefore: hobPrep.preparation.tokensBefore,
         tokensAfter,
         replacedTokens: hobPrep.replacedEstimatedTokens,

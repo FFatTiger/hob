@@ -1563,12 +1563,18 @@ export class PiHost {
     const pruneController = new ContextPruneController(pruneOptions);
     pruneController.restoreFromEntries(manager.getBranch(), modelKeyOf(model));
     let activeSession: AgentSession | undefined;
+    let initialToolNames = new Set<string>();
     const compactionExtension = createCompactionExtension({
       guard: compactionGuard,
       pruneController,
       getStreamFn: () => activeSession?.agent.streamFunction,
       getRetrySettings: () => settingsManager.getRetrySettings(),
       getKnownSecrets: (providerId) => this.collectSecretsForRequest(providerId),
+      getAvailableTools: () =>
+        activeSession
+          ? new Set(activeSession.agent.state.tools.map((tool) => tool.name))
+          : initialToolNames,
+      ...(options.spillDir ? { spillDir: options.spillDir } : {}),
       sessionManager: manager,
       refreshContext: () => {
         if (activeSession) {
@@ -1594,6 +1600,7 @@ export class PiHost {
       ...(includeReadToolOutput ? [createReadToolOutputTool(manager, { spillDir: options.spillDir })] : []),
       ...strictTools(options.customTools ?? []),
     ];
+    initialToolNames = new Set<string>(customTools.map((tool) => tool.name));
     // 本轮里每个失败调用的记录（工具名 + 清理后的参数）；新的一轮从零计
     const repeatFailures: RepeatFailureLog = new Map();
     const { session } = await createAgentSession({

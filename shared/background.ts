@@ -30,11 +30,11 @@ export const BACKGROUND_MODEL_LABELS: Record<BackgroundModelCategory, string> = 
   upkeep: "整理",
 };
 
-/** 未单独选模型时各分类默认跟随的角色：辅助和整理跟随对话模型，动态跟随任务执行模型。 */
-export const BACKGROUND_MODEL_FALLBACK: Record<BackgroundModelCategory, "conversation" | "work"> = {
+/** 未单独选模型时各分类默认跟随的角色：辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型。 */
+export const BACKGROUND_MODEL_FALLBACK: Record<BackgroundModelCategory, "conversation" | "work" | "session"> = {
   assist: "conversation",
   feed: "work",
-  upkeep: "conversation",
+  upkeep: "session",
 };
 
 export function isBackgroundModelCategory(value: unknown): value is BackgroundModelCategory {

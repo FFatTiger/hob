@@ -91,7 +91,7 @@ import { TOPIC_CLOSED } from "./groups.ts";
 import { groupNodeOf, resolveCwd } from "./ownership.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
-import { backgroundSettings } from "../../shared/background.ts";
+import { backgroundSettings, compactionModeOf } from "../../shared/background.ts";
 import {
   compactionStartActivityLabel,
   computeCompactionThreshold,
@@ -2479,6 +2479,8 @@ export class RouterManager {
   }
 
   private canCompactIdle(state: RouterState, now: number): boolean {
+    // 基础压缩不做闲置整理：只有智能压缩才在会话闲置时主动整理
+    if (compactionModeOf(this.runtime.settings.settings.models) === "basic") return false;
     if (!state.session || state.running > 0 || state.session.isStreaming || state.session.isCompacting || state.compactionPromise) return false;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
     if (
@@ -2563,6 +2565,8 @@ export class RouterManager {
    * 一个一个来：整理要调一次模型，不同时压好几个。
    */
   async compactIdleSessions(now = Date.now()): Promise<void> {
+    // 基础压缩不做闲置整理，也不用扫会话文件找要整理的
+    if (compactionModeOf(this.runtime.settings.settings.models) === "basic") return;
     const sessions: { assistantId: string; place?: Place }[] = [
       ...this.store.assistants().flatMap((assistant) => [
         { assistantId: assistant.id },

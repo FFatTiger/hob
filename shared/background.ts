@@ -4,6 +4,7 @@ import type {
   BackgroundModelCategory,
   BackgroundModelSettings,
   BackgroundSettings,
+  CompactionMode,
   GeneralSettings,
   ModelPick,
   ModelSettings,
@@ -39,6 +40,11 @@ export const BACKGROUND_MODEL_FALLBACK: Record<BackgroundModelCategory, "convers
 
 export function isBackgroundModelCategory(value: unknown): value is BackgroundModelCategory {
   return typeof value === "string" && (BACKGROUND_MODEL_CATEGORIES as readonly string[]).includes(value);
+}
+
+/** 从模型设置里读压缩方式：只有明确写了 basic 才是基础压缩，其余（含旧设置文件缺这个字段）都是智能压缩。 */
+export function compactionModeOf(models: Pick<ModelSettings, "compaction">): CompactionMode {
+  return models.compaction === "basic" ? "basic" : "smart";
 }
 
 /** 从 ModelSettings 读出某个后台分类已选的模型（兼容旧的 suggest 字段，并入 assist）。 */

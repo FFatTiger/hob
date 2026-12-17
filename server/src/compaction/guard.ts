@@ -51,6 +51,7 @@ import {
 } from "./summary.ts";
 import type { CompactionRecoveryTools } from "./anchors.ts";
 import { READ_TOOL_OUTPUT_TOOL_NAME } from "./tool-output.ts";
+import type { CompactionMode } from "../../../shared/types.ts";
 
 /** 连续无效压缩达到此次数后，断路器跳闸暂停自动压缩（A38）。 */
 export const MAX_INEFFECTIVE_COMPACTIONS = 2;
@@ -796,6 +797,8 @@ export interface CompactionExtensionDeps {
   isSessionClosed?: () => boolean;
   /** 压缩前回调（通知记忆插件把将被压掉的内容里值得记住的东西存下来）；报错不阻塞压缩。 */
   onBeforeCompact?: (payload: CompactionPreHookPayload) => void | Promise<void>;
+  /** 读取当前压缩方式（每次判断时现读）：基础压缩时让开瘦身、门禁与自建摘要，回到引擎原生行为。 */
+  getCompactionMode?: () => CompactionMode;
 }
 
 /**
@@ -819,7 +822,69 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     compactFn,
     isSessionClosed,
     onBeforeCompact,
+    getCompactionMode,
   } = deps;
+
+  const isBasicMode = () => getCompactionMode?.() === "basic";
+
+  /**
+   * 压缩前通知记忆插件：单次上限约 2 秒；超时或报错都跳过，不阻塞压缩。
+   * 返回 false 表示通知期间会话已关闭或压缩被中止，调用方应取消本次压缩。
+   * 两种压缩方式都用这一份（与压缩方式无关）。
+   */
+  const notifyMemoryBeforeCompact = async (
+    preparation: Pick<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages" | "previousSummary" | "tokensBefore">,
+    reason: CompactionReason,
+    signal: AbortSignal,
+    knownSecrets?: readonly string[],
+  ): Promise<boolean> => {
+    if (onBeforeCompact && guard.preCompactTimeoutMs > 0) {
+      const messagesToCompact: AgentMessage[] = [
+        ...preparation.messagesToSummarize,
+        ...preparation.turnPrefixMessages,
+      ];
+      const hookController = new AbortController();
+      const onParentAbort = () => hookController.abort();
+      signal.addEventListener("abort", onParentAbort, { once: true });
+      let hookTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve()
+            .then(() =>
+              onBeforeCompact({
+                reason,
+                messagesToCompact,
+                ...(preparation.previousSummary ? { previousSummary: preparation.previousSummary } : {}),
+                tokensBefore: preparation.tokensBefore,
+                signal: hookController.signal,
+                ...(knownSecrets?.length ? { knownSecrets } : {}),
+              }),
+            )
+            .catch(() => undefined),
+          new Promise<void>((resolve) => {
+            hookTimer = setTimeout(() => {
+              hookController.abort();
+              resolve();
+            }, guard.preCompactTimeoutMs);
+            hookTimer.unref?.();
+          }),
+          new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              resolve();
+              return;
+            }
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          }),
+        ]);
+      } catch {
+        // 忽略插件错误，继续执行压缩
+      } finally {
+        if (hookTimer) clearTimeout(hookTimer);
+        signal.removeEventListener("abort", onParentAbort);
+      }
+    }
+    return !isSessionClosed?.() && !signal.aborted;
+  };
 
   return (pi) => {
     pi.on("model_select", async (event) => {
@@ -840,6 +905,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
 
     // A08 冷缓存路径：会话闲置超过提示缓存 TTL 后再发消息时，在请求发给模型之前先持久化瘦身。
     pi.on("before_agent_start", async (_event, ctx) => {
+      if (isBasicMode()) return;
       if (!pruneController || !sessionManager || !ctx.model) return;
       const projection = sessionManager.buildSessionProjection();
       const decision = pruneController.decide({
@@ -867,6 +933,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     // A08–A13 主动瘦身：每轮完成后、进入下轮多工具循环或 _checkCompaction 前落盘 context_edit，
     // 瘦身后若已降到阈值以下，pi 会直接跳过调模型的压缩。
     pi.on("turn_end", async (event, ctx) => {
+      if (isBasicMode()) return;
       if (!pruneController || !sessionManager || !ctx.model) return;
       if (event.outcome !== "completed") return;
       const decision = pruneController.decide({
@@ -882,6 +949,7 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
     });
 
     pi.on("session_compact", async (_event, ctx) => {
+      if (isBasicMode()) return;
       if (!pruneController) return;
       pruneController.onCompactionCommitted();
       if (!sessionManager || !ctx.model || !pruneController.enabled) return;
@@ -915,6 +983,16 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
       }
       const model = ctx.model;
       if (!model) return { cancel: true };
+
+      // 基础压缩：与压缩方式无关的记忆通知照发，其余（门禁、尾部切点、Hob 摘要、兜底）全部让开，
+      // 由引擎按自己的默认行为完成压缩（触发点与保留尾部已在 SettingsManager 一侧放回原生值），
+      // 失败也按引擎原本的处理。返回 undefined 即「不拦截」。
+      if (isBasicMode()) {
+        const knownSecrets = getKnownSecrets ? [...getKnownSecrets(model.provider)] : undefined;
+        const alive = await notifyMemoryBeforeCompact(event.preparation, event.reason, event.signal, knownSecrets);
+        if (!alive) return { cancel: true };
+        return undefined;
+      }
 
       const key = modelKeyOf(model);
       const gate = guard.checkGate(
@@ -974,55 +1052,13 @@ export function createCompactionExtension(deps: CompactionExtensionDeps): Extens
 
       // 压缩前通知记忆插件：单次上限约 2 秒；超时或报错都跳过，不阻塞压缩
       if (onBeforeCompact) {
-        const hookBudgetMs = guard.preCompactTimeoutMs;
-        if (hookBudgetMs > 0) {
-          const messagesToCompact: AgentMessage[] = [
-            ...hobPrep.preparation.messagesToSummarize,
-            ...hobPrep.preparation.turnPrefixMessages,
-          ];
-          const hookController = new AbortController();
-          const onParentAbort = () => hookController.abort();
-          event.signal.addEventListener("abort", onParentAbort, { once: true });
-          let hookTimer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            await Promise.race([
-              Promise.resolve()
-                .then(() =>
-                  onBeforeCompact({
-                    reason: event.reason,
-                    messagesToCompact,
-                    ...(hobPrep.preparation.previousSummary
-                      ? { previousSummary: hobPrep.preparation.previousSummary }
-                      : {}),
-                    tokensBefore: hobPrep.preparation.tokensBefore,
-                    signal: hookController.signal,
-                    ...(knownSecrets?.length ? { knownSecrets } : {}),
-                  }),
-                )
-                .catch(() => undefined),
-              new Promise<void>((resolve) => {
-                hookTimer = setTimeout(() => {
-                  hookController.abort();
-                  resolve();
-                }, hookBudgetMs);
-                hookTimer.unref?.();
-              }),
-              new Promise<void>((resolve) => {
-                if (event.signal.aborted) {
-                  resolve();
-                  return;
-                }
-                event.signal.addEventListener("abort", () => resolve(), { once: true });
-              }),
-            ]);
-          } catch {
-            // 忽略插件错误，继续执行压缩
-          } finally {
-            if (hookTimer) clearTimeout(hookTimer);
-            event.signal.removeEventListener("abort", onParentAbort);
-          }
-        }
-        if (isSessionClosed?.() || event.signal.aborted) {
+        const alive = await notifyMemoryBeforeCompact(
+          hobPrep.preparation,
+          event.reason,
+          event.signal,
+          knownSecrets,
+        );
+        if (!alive) {
           writeRecord({
             model: key || undefined,
             tokensBefore: hobPrep.preparation.tokensBefore,

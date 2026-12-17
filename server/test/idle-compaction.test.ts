@@ -553,4 +553,17 @@ describe("Router 闲置会话整理", () => {
       hob1m.close();
     }
   });
+
+  it("487 基础压缩不做闲置整理：即使上下文超过智能阈值也不压缩", async () => {
+    const hob = makeHob({}, { memory: "off", settings: { models: { compaction: "basic" } } });
+    try {
+      const state = await openIdleConversation(hob);
+      const compact = vi.spyOn(state.session!, "compact").mockResolvedValue(undefined as never);
+      await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS);
+      await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS);
+      expect(compact).not.toHaveBeenCalled();
+    } finally {
+      hob.close();
+    }
+  });
 });

@@ -8749,6 +8749,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
             ...(nextBackground?.assist ? { suggest: nextBackground.assist } : {}),
             ...(nextBackground ? { background: nextBackground } : {}),
             thinkingChoice: models.thinkingChoice ?? db.settings.settings.models.thinkingChoice,
+            ...(models.compaction ? { compaction: models.compaction } : {}),
             ...(models.thinking ?? db.settings.settings.models.thinking
               ? { thinking: models.thinking ?? db.settings.settings.models.thinking }
               : {}),

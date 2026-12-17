@@ -281,7 +281,13 @@ describe("自带技能 hob-guide", () => {
     for (const item of listedKeys) {
       expect(item.label).toBe(BACKGROUND_MODEL_LABELS[item.key as keyof typeof BACKGROUND_MODEL_LABELS]);
       const fallbackRole = BACKGROUND_MODEL_FALLBACK[item.key as keyof typeof BACKGROUND_MODEL_FALLBACK];
-      expect(item.body).toContain(fallbackRole === "work" ? "跟随任务执行模型" : "对话模型");
+      expect(item.body).toContain(
+        fallbackRole === "work"
+          ? "跟随任务执行模型"
+          : fallbackRole === "session"
+            ? "跟随当前会话模型"
+            : "对话模型",
+      );
     }
   });
 });

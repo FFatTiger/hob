@@ -84,6 +84,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   // 详情页：按角色表来的系列
   // 插件里的头像系列、本地安装、导出
   "只带数据，不运行代码": "Data only, nothing is executed", "本地安装": "Installed locally", "正在安装…": "Installing…", "从 zip 安装插件": "Install plugin from zip",
+  "从 zip 安装插件或应用": "Install plugin or app from zip", "本地文件": "Local file",
   "导出成插件": "Export as plugin",
   "找不到这套头像：它被删掉了，或者提供它的插件被卸载了。": "These avatars cannot be found: they were deleted, or the plugin providing them was uninstalled.",
   "导出失败": "Export failed", "已自动换上": "Applied automatically",

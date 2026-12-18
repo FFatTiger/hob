@@ -24,6 +24,7 @@ import type {
   Job,
 } from "../../shared/types.ts";
 import { collectAppSecretsForPublish } from "./app-env.ts";
+import type { AppRecord } from "./apps.ts";
 import { deliverApprovalAnswer } from "./approval-answer.ts";
 import { parseAppManifest, type AppManifest } from "./app-manifest.ts";
 import { assistantAppDataDir, assistantAppReleasesDir } from "./config.ts";
@@ -31,7 +32,7 @@ import { newId } from "./ids.ts";
 import { placeFields, placeOf } from "./place.ts";
 import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { scanPersonalInfoInFiles, scanSecretsInFiles } from "./secret-scan.ts";
+import { scanPersonalInfoInFiles, scanSecretsInFiles, type SecretHit } from "./secret-scan.ts";
 
 export const MAX_RELEASE_FILE_BYTES = 5 * 1024 * 1024;
 const IGNORED_DIRS = new Set([".git", "node_modules", ".venv", "__pycache__"]);
@@ -461,6 +462,31 @@ function buildPushInstructions(snapshot: ReleaseSnapshot, exportDir: string): st
   ].join("\n");
 }
 
+/** 密钥扫描：通用规则（secret-scan.ts）加上当前应用已配置的敏感值硬编码检查，命中不回显明文。发布和导出 zip 共用。 */
+export function scanAppReleaseSecrets(
+  runtime: HobRuntime,
+  rec: Pick<AppRecord, "id" | "dir" | "config" | "env">,
+  scannable: { relPath: string; absPath: string }[],
+): SecretHit[] {
+  const secretHits = scanSecretsInFiles(scannable);
+  const appSecrets = collectAppSecretsForPublish(runtime.home, rec);
+  if (appSecrets.length > 0) {
+    for (const file of scannable) {
+      const buf = readFileSync(file.absPath);
+      if (buf.includes(0)) continue;
+      const lines = buf.toString("utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]!;
+        if (appSecrets.some((secret) => line.includes(secret))) {
+          secretHits.push({ file: file.relPath, line: i + 1, kind: "已配置的应用敏感值" });
+          break;
+        }
+      }
+    }
+  }
+  return secretHits;
+}
+
 /** `submit_app_release` 工具执行体。 */
 export async function submitAppRelease(
   runtime: HobRuntime,
@@ -510,23 +536,7 @@ export async function submitAppRelease(
   }
 
   const scannable = collected.files.map((f) => ({ relPath: f.relPath, absPath: f.absPath }));
-  const secretHits = scanSecretsInFiles(scannable);
-  // 纵深防御：检查源码文件是否硬编码了当前应用已存的敏感配置/自定义敏感环境变量（长度 >= 8），命中绝不回显明文
-  const appSecrets = collectAppSecretsForPublish(runtime.home, rec);
-  if (appSecrets.length > 0) {
-    for (const file of scannable) {
-      const buf = readFileSync(file.absPath);
-      if (buf.includes(0)) continue;
-      const lines = buf.toString("utf8").split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!;
-        if (appSecrets.some((secret) => line.includes(secret))) {
-          secretHits.push({ file: file.relPath, line: i + 1, kind: "已配置的应用敏感值" });
-          break;
-        }
-      }
-    }
-  }
+  const secretHits = scanAppReleaseSecrets(runtime, rec, scannable);
   if (secretHits.length > 0) {
     const lines = secretHits.map((hit) =>
       hit.forbiddenFile

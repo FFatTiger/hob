@@ -2,6 +2,7 @@
 export const runEn: Record<string, string> = {
   "{when} 开始回复": "{when}, started replying",
   "交付的文件": "Delivered files",
+  "模型想了 {model} · 执行 {exec}": "Model {model} · run {exec}",
   "已回复": "Replied",
   "思考": "Thinking",
   "提交结果": "Submit result",

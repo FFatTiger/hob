@@ -315,4 +315,17 @@ export function addRunScene(
       ],
     };
   }
+
+  // 真实会话里每一步的时间多花在模型想上：上一步做完到这一步开始的空档记成模型想这一步的时间
+  for (const steps of [...Object.values(db.runSteps), ...Object.values(db.turns).map((turn) => turn.steps)]) withModelTime(steps);
+}
+
+function withModelTime(steps: JobStep[]) {
+  let prevEnd = steps[0] ? Date.parse(steps[0].at) : 0;
+  for (const step of steps) {
+    if (step.kind !== "tool") continue;
+    const start = Date.parse(step.at);
+    if (!step.running && step.modelMs === undefined) step.modelMs = Math.max(0, start - prevEnd);
+    prevEnd = start + (step.durationMs ?? 0);
+  }
 }

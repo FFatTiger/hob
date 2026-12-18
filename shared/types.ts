@@ -1326,6 +1326,11 @@ export interface JobStep {
   outputPath?: string;
   isError?: boolean;
   durationMs?: number;
+  /**
+   * 发出这一步的那次回复，模型从开始到写完用的时间。工具本身常常只跑几毫秒，时间多花在模型想下一步上；
+   * 一次回复里有几个工具调用时只记在第一个上，没有工具调用的回复记在那段话上，加起来不重复。
+   */
+  modelMs?: number;
   /** tool：还在跑 */
   running?: boolean;
   /** 你补的那句已经交给任务，但任务还在做当前这一步，做完才会读到 */

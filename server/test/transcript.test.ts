@@ -187,6 +187,29 @@ describe("任务过程推导", () => {
     expect(live.isError).toBeUndefined();
   });
 
+  it("记下模型写每次回复用的时间：记在这次回复的第一个工具调用上，没有工具调用就记在那段话上", () => {
+    const entry = (timestamp: string, msg: Record<string, unknown>) => ({ ...message("assistant", msg), timestamp });
+    const file = sessionFile([
+      message("user", { content: "修一下", timestamp: Date.parse("2026-11-01T10:00:00.000Z") }),
+      // 想了 40 秒，发出两个工具调用
+      entry("2026-11-01T10:00:41.000Z", { timestamp: Date.parse("2026-11-01T10:00:01.000Z"), stopReason: "toolUse", content: [
+        { type: "thinking", thinking: "先看两个文件" },
+        { type: "toolCall", id: "c1", name: "read", arguments: { path: "/work/a.ts" } },
+        { type: "toolCall", id: "c2", name: "read", arguments: { path: "/work/b.ts" } },
+      ] }),
+      message("toolResult", { timestamp: Date.parse("2026-11-01T10:00:41.010Z"), toolCallId: "c1", toolName: "read", content: [{ type: "text", text: "a" }], isError: false, durationMs: 3 }),
+      message("toolResult", { timestamp: Date.parse("2026-11-01T10:00:41.020Z"), toolCallId: "c2", toolName: "read", content: [{ type: "text", text: "b" }], isError: false, durationMs: 4 }),
+      // 收尾的一段话写了 6 秒
+      entry("2026-11-01T10:00:47.100Z", { timestamp: Date.parse("2026-11-01T10:00:41.100Z"), stopReason: "stop", content: [{ type: "text", text: "两个文件都看过了。" }] }),
+    ]);
+    const steps = deriveSteps(file, { cwd: "/work" });
+    const byId = Object.fromEntries(steps.map((step) => [step.id, step]));
+    expect(byId.c1).toMatchObject({ modelMs: 40_000, durationMs: 3 });
+    expect(byId.c2!.modelMs).toBeUndefined();
+    expect(steps.find((step) => step.kind === "thinking")!.modelMs).toBeUndefined();
+    expect(steps.find((step) => step.kind === "text" && step.from === "assistant")!.modelMs).toBe(6000);
+  });
+
   it("没有会话文件时是空列表，不会报错", () => {
     expect(deriveSteps(join(tempDir(), "nope.jsonl"))).toEqual([]);
   });

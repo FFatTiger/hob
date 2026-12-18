@@ -378,6 +378,14 @@ export function withOutput(
   return { ...next, output: full.slice(0, options.limit) + note, ...(path ? { outputPath: path } : {}) };
 }
 
+/** 一次回复从开始写到写完的毫秒数；拿不到或不合理（落盘早于开始）就不给。 */
+export function replyMs(startedAt: unknown, writtenAt: unknown): number | undefined {
+  const start = typeof startedAt === "number" ? startedAt : Date.parse(String(startedAt ?? ""));
+  const end = typeof writtenAt === "number" ? writtenAt : Date.parse(String(writtenAt ?? ""));
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
+  return end - start;
+}
+
 function stamp(value: unknown, fallback: unknown): string {
   const ms = typeof value === "number" ? value : Date.parse(String(value ?? ""));
   const at = Number.isFinite(ms) ? ms : Date.parse(String(fallback ?? ""));
@@ -455,6 +463,15 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
       const blocks: any[] = Array.isArray(message.content) ? message.content : [];
       // 回复中途出错或被停下时，引擎不执行里面的工具调用，也不会有结果：照实标成没执行，不留成一直在跑
       const dropped = message.stopReason === "error" || message.stopReason === "aborted";
+      // 模型写这次回复用的时间：消息时间是开始写的时候，条目落盘是写完的时候。记在这次回复的第一个工具调用上，没有就记在第一段话上
+      const modelMs = replyMs(message.timestamp, entry.timestamp);
+      const carrier = blocks.findIndex((block) => block?.type === "toolCall") >= 0 ? "toolCall" : "text";
+      let carried = false;
+      const carry = (step: JobStep, type: string): JobStep => {
+        if (carried || type !== carrier || modelMs === undefined) return step;
+        carried = true;
+        return { ...step, modelMs };
+      };
       blocks.forEach((block, index) => {
         if (block?.type === "thinking") {
           const text = redactWebhookSecrets(String(block.thinking ?? "").trim());
@@ -465,7 +482,7 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
         if (block?.type === "text") {
           const text = redactWebhookSecrets(String(block.text ?? "").trim());
           if (!text) return;
-          steps.push({ id: `t${message.timestamp}-${index}`, kind: "text", at, from: "assistant", text });
+          steps.push(carry({ id: `t${message.timestamp}-${index}`, kind: "text", at, from: "assistant", text }, "text"));
           return;
         }
         if (block?.type === "toolCall") {
@@ -481,7 +498,7 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
             running: !dropped,
           });
           toolIndex.set(step.id, steps.length);
-          steps.push(dropped ? { ...step, isError: true, output: t("没有执行：模型这次回复中途出错或被停下了") } : step);
+          steps.push(carry(dropped ? { ...step, isError: true, output: t("没有执行：模型这次回复中途出错或被停下了") } : step, "toolCall"));
         }
       });
       continue;

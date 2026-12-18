@@ -50,7 +50,7 @@ import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.t
 import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, sanitizeModelErrorMessage, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
-import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, contextPercentOf, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
+import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, contextPercentOf, deriveSteps, reminderStep, replyMs, textOfContent, toolStep, withOutput } from "./transcript.ts";
 import { registerAddPasskeyTool, registerAskTool, registerDesktopBrowserUiTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
 import { disposePasskeySessionByKey, disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
@@ -179,6 +179,8 @@ interface WorkerState {
   /** 正在跑的工具步骤，按 toolCallId 存：输出更新、跑完都按同一个步骤 id 替换 */
   steps: Map<string, JobStep>;
   readPaths: Map<string, string>;
+  /** 上一次回复：开始写的时间和写了多久，给接着执行的第一个工具调用记上（和落盘推导出来的一致） */
+  reply?: { at: number; modelMs?: number; carried: boolean };
   /** 你补的话已交给任务、还没被读到（任务做完当前这一步才读）；读到时换成正式的一行 */
   queued: JobStep[];
   /** 任务过程里 MCP 工具的显示名（转义后的服务名 → 配置里的原名） */
@@ -1038,16 +1040,20 @@ export class JobManager {
       if (event.type === "tool_execution_start") {
         if (event.toolName === "read" && typeof event.args?.path === "string") worker.readPaths.set(event.toolCallId, event.args.path);
         this.recordActivity(worker, event.toolName, event.args ?? {});
-        const step = toolStep({
+        const base = toolStep({
           id: event.toolCallId,
           name: event.toolName,
           args: event.args ?? {},
-          at: new Date().toISOString(),
+          // 和落盘推导一样从发出它的那次回复开始算，用时里含模型想这一步的时间
+          at: new Date(worker.reply?.at ?? Date.now()).toISOString(),
           cwd: worker.job.cwd ?? "",
           mcpServers: worker.mcpServers,
           memory: this.runtime.memory,
           running: true,
         });
+        const reply = worker.reply;
+        const step = reply && !reply.carried && reply.modelMs !== undefined ? { ...base, modelMs: reply.modelMs } : base;
+        if (reply) reply.carried = true;
         worker.steps.set(event.toolCallId, step);
         this.emitStep(running.id, step);
         return;
@@ -1102,7 +1108,10 @@ export class JobManager {
           worker.turnErrorModel = undefined;
         }
         worker.lastActivityAt = Date.now();
-        this.recordSteps(running.id, event.message);
+        const hasTools = Array.isArray(event.message.content) && event.message.content.some((block) => block.type === "toolCall");
+        const modelMs = replyMs(event.message.timestamp, Date.now());
+        worker.reply = { at: event.message.timestamp ?? Date.now(), modelMs, carried: !hasTools };
+        this.recordSteps(running.id, event.message, hasTools ? undefined : modelMs);
         this.addUsage(running.id, event.message);
         worker.job = this.store.job(running.id) ?? worker.job;
         return;
@@ -1221,14 +1230,18 @@ export class JobManager {
   }
 
   /** 助手消息里的说明文字和思考摘要也进时间线（工具步骤已由执行事件推过了）。 */
-  private recordSteps(jobId: string, message: { timestamp?: number; content?: unknown }): void {
+  /** 回复里的文字和思考按落盘推导的样子推出去；modelMs 给了（这次回复没有工具调用）就记在第一段话上。 */
+  private recordSteps(jobId: string, message: { timestamp?: number; content?: unknown }, modelMs?: number): void {
     const blocks: any[] = Array.isArray(message.content) ? (message.content as any[]) : [];
     const stamp = message.timestamp ?? Date.now();
     const at = new Date(stamp).toISOString();
+    let carried = modelMs === undefined;
     blocks.forEach((block, index) => {
       if (block?.type === "text") {
         const text = String(block.text ?? "").trim();
-        if (text) this.emitStep(jobId, { id: `t${stamp}-${index}`, kind: "text", at, from: "assistant", text });
+        if (!text) return;
+        this.emitStep(jobId, { id: `t${stamp}-${index}`, kind: "text", at, from: "assistant", text, ...(carried ? {} : { modelMs }) });
+        carried = true;
         return;
       }
       if (block?.type === "thinking") {

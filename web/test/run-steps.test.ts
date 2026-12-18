@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobStep } from "../../shared/types.ts";
-import { barHeight, barsOf, currentRow, fmtClock, fmtStepDur, procRows, rowMs, stepLabel } from "../src/run-steps.ts";
+import { barHeight, barsOf, currentRow, fmtClock, fmtStepDur, procRows, rowMs, stepLabel, stepSplit } from "../src/run-steps.ts";
 
 const START = "2026-12-01T01:00:00.000Z";
 const at = (sec: number) => new Date(Date.parse(START) + sec * 1000).toISOString();
@@ -79,22 +79,34 @@ describe("步骤的动作和对象", () => {
 });
 
 describe("过程的行", () => {
-  it("偏移按任务开始时间算；思考的用时到下一行开始为止", () => {
+  it("偏移按任务开始时间算；一步的用时 = 模型想的时间 + 执行时间，思考不单独计时", () => {
     const rows = procRows(
       [
         { id: "k", kind: "thinking", at: at(0), text: "想一想" },
-        tool("r", 4, { durationMs: 2000 }),
-        { id: "k2", kind: "thinking", at: at(10), text: "最后一段" },
+        tool("r", 0, { modelMs: 40_000, durationMs: 2 }),
+        tool("r2", 0, { durationMs: 3000 }),
+        { id: "s", kind: "text", from: "assistant", at: at(50), text: "做完了", modelMs: 6000 },
+        { id: "k2", kind: "thinking", at: at(60), text: "最后一段" },
       ],
       START,
       false,
     );
     expect(rows.map((row) => [row.type, row.offsetMs, row.durMs])).toEqual([
-      ["think", 0, 4000],
-      ["tool", 4000, 2000],
-      ["think", 10_000, undefined],
+      ["think", 0, undefined],
+      ["tool", 0, 40_002],
+      ["tool", 0, 3000],
+      ["say", 50_000, 6000],
+      ["think", 60_000, undefined],
     ]);
-    expect(rows[2]!.running).toBe(false);
+    expect(rows[4]!.running).toBe(false);
+    expect(stepSplit(tool("x", 0, { modelMs: 62_000, durationMs: 2000 }))).toBe("模型想了 1m02s · 执行 2s");
+    expect(stepSplit(tool("x", 0, { durationMs: 2000 }))).toBeUndefined();
+  });
+
+  it("还在跑的那步按开始时间实时算，不用记下来的模型时间", () => {
+    const rows = procRows([tool("r", 0, { modelMs: 30_000, running: true })], START, true);
+    expect(rows[0]!.durMs).toBeUndefined();
+    expect(rowMs(rows[0]!, 45_000)).toBe(45_000);
   });
 
   it("任务还在跑时，末尾没有下文的思考标为正在进行", () => {

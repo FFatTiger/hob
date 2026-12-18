@@ -133,7 +133,7 @@ export interface EvIn {
 export type ProcRow =
   | { type: "tool"; id: string; offsetMs: number; durMs?: number; running: boolean; step: JobStep; label: StepLabel }
   | { type: "think"; id: string; offsetMs: number; durMs?: number; running: boolean; text: string; label: StepLabel }
-  | { type: "say"; id: string; offsetMs: number; durMs?: undefined; running: false; text: string; label: StepLabel }
+  | { type: "say"; id: string; offsetMs: number; durMs?: number; running: false; text: string; label: StepLabel }
   | { type: "event"; id: string; offsetMs: number; durMs?: undefined; running: false; text: string; label: string };
 
 /** 有动作标签的行（工具、思考、说话）：事件行没有标签 */
@@ -165,21 +165,25 @@ export function procRows(steps: JobStep[] | undefined, startedAt: string, live: 
         const text = typeof minutes === "number" ? t("已运行 {minutes} 分钟，超过预计的 {expect} 分钟，已提醒任务整理结果", { minutes, expect: String(step.args?.expect ?? "") }) : (step.text ?? "");
         rows.push({ type: "event", id: step.id, offsetMs, running: false, text, label: "" });
       } else {
-        rows.push({ type: "say", id: step.id, offsetMs, running: false, text: step.text ?? "", label: stepLabel(step) });
+        rows.push({ type: "say", id: step.id, offsetMs, durMs: step.modelMs, running: false, text: step.text ?? "", label: stepLabel(step) });
       }
       continue;
     }
-    rows.push({ type: "tool", id: step.id, offsetMs, durMs: step.durationMs, running: Boolean(step.running), step, label: stepLabel(step) });
+    // 一步的用时 = 模型想这一步的时间 + 执行时间：工具本身常常只跑几毫秒，时间多花在模型想上
+    // 还在跑的按开始时间实时算（开始时间就是模型开始想它的时候），不用记下来的半截
+    const durMs = step.running || (step.modelMs === undefined && step.durationMs === undefined) ? undefined : (step.modelMs ?? 0) + (step.durationMs ?? 0);
+    rows.push({ type: "tool", id: step.id, offsetMs, durMs, running: Boolean(step.running), step, label: stepLabel(step) });
   }
-  // 思考的用时：到下一行开始为止（末尾没有下文的那段，在跑时标正在进行）
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i]!;
-    if (row.type !== "think") continue;
-    const next = rows[i + 1];
-    if (next) row.durMs = Math.max(0, next.offsetMs - row.offsetMs);
-    else if (live) row.running = true;
-  }
+  // 思考的时间已经算在紧接着的那一步里，不单独标；末尾没有下文的那段在跑时标正在进行，实时计时
+  const last = rows.at(-1);
+  if (live && last?.type === "think") last.running = true;
   return rows;
+}
+
+/** 一步用时的细分（模型想了多久、执行了多久），给悬停提示用；两样都知道才给。 */
+export function stepSplit(step: JobStep): string | undefined {
+  if (step.modelMs === undefined || step.durationMs === undefined) return undefined;
+  return t("模型想了 {model} · 执行 {exec}", { model: fmtStepDur(step.modelMs), exec: fmtStepDur(step.durationMs) });
 }
 
 /** 一行的用时：已经结束的用记下来的时长；在跑的用总用时减去它开始的时间。 */
@@ -192,7 +196,11 @@ export function rowMs(row: ProcRow, elapsedMs: number): number | undefined {
 export function barsOf(rows: ProcRow[], elapsedMs: number): (BarIn | EvIn)[] {
   const out: (BarIn | EvIn)[] = [];
   for (const row of rows) {
-    if (row.type === "tool") out.push({ id: row.id, kind: row.label.kind, ms: rowMs(row, elapsedMs) ?? 0, running: row.running, bad: Boolean(row.step.isError), label: row.label.obj ? `${row.label.verb} ${row.label.obj}` : row.label.verb });
+    if (row.type === "tool") {
+      const label = row.label.obj ? `${row.label.verb} ${row.label.obj}` : row.label.verb;
+      const split = stepSplit(row.step);
+      out.push({ id: row.id, kind: row.label.kind, ms: rowMs(row, elapsedMs) ?? 0, running: row.running, bad: Boolean(row.step.isError), label: split ? `${label}\n${split}` : label });
+    }
     else if (row.type === "event") out.push({ id: row.id, ev: true });
   }
   return out;

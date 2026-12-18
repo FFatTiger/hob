@@ -7,7 +7,7 @@ import { fileUrl, loadModels, openFilePreview } from "../store.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Avatar } from "../sprites.tsx";
 import { isPreviewImage } from "../image-group.ts";
-import { barHeight, barsOf, currentRow, fmtClock, fmtStepDur, nowLabel, rowMs, type ProcRow, type StepKind } from "../run-steps.ts";
+import { barHeight, barsOf, currentRow, fmtClock, fmtStepDur, nowLabel, rowMs, stepSplit, type ProcRow, type StepKind } from "../run-steps.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -348,7 +348,7 @@ function ProcLine({ row, elapsedMs, open, onToggle, cwd }: { row: Exclude<ProcRo
         <span className="run-v">{row.label.verb}</span>
         <span className={`run-o${row.label.mono ? " mono" : ""}${row.type === "think" ? " think" : ""}`} title={obj}>{obj}</span>
       </button>
-      <span className={`run-d${row.running ? " live" : ""}`}>{row.type === "tool" || row.type === "think" ? fmtStepDur(ms) : ""}</span>
+      <span className={`run-d${row.running ? " live" : ""}`} title={row.type === "tool" ? stepSplit(row.step) : undefined}>{fmtStepDur(ms)}</span>
       {open && canOpen ? <div className="run-x">{body}</div> : null}
     </>
   );

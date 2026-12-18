@@ -1,18 +1,20 @@
 // 任务详情（桌面右侧宽抽屉 / 手机全屏）和任务记录（全部任务）。
+// 舞台（头像、标题、正在做什么、柱子）+ 结论 + 文件 + 过程 + 任务内容 + 工作目录；执行过程页共用 RunPage。
 import { t, currentLocale } from "../../../shared/i18n.ts";
 import { cleanupSettings } from "../../../shared/cleanup.ts";
 import { Select } from "./Select.tsx";
 import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Job, JobFilesView, JobStatus, JobStep, ModelInfo } from "../../../shared/types.ts";
-import { Icon, type IconName } from "../icons.tsx";
+import { Icon } from "../icons.tsx";
 import { isPreviewImage } from "../image-group.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
-import { diffLines, groupThinking, jobDetailRounds, jobReason, titleParts, visibleSteps, type StepRow } from "../steps.ts";
+import { jobDetailRounds, jobReason } from "../steps.ts";
+import { procRows } from "../run-steps.ts";
 import {
   closePanelPages,
   fetchFileMeta,
@@ -34,18 +36,16 @@ import {
   type PanelPage,
   type State,
 } from "../store.ts";
-import { fmtBytes, fmtDuration, fmtElapsed, fmtTokens, fmtWhen } from "../util.ts";
+import { clock, fmtBytes, fmtDuration, fmtElapsed, fmtTokens, fmtWhen } from "../util.ts";
 import { Markdown } from "./Markdown.tsx";
 import { PanelHead } from "./PanelHead.tsx";
-import { ContextMeter } from "./ContextMeter.tsx";
-import { Brief } from "./Brief.tsx";
 import { StopJobButton } from "./StopJobButton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf } from "../panel-stack.ts";
-import { JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
+import { JOB_STATUS, StatusTag, jobStatusIcon, sedimentText } from "./status-meta.tsx";
+import { DoneLine, FileCards, Instruction, NowCard, ProcessList, ProcessStrip, StageBars, StageFoot, StageHead, nowOf, useNow, useProcess } from "./RunPage.tsx";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
-
 
 function thinkingLabel(level: string): string {
   const labels: Record<string, string> = {
@@ -61,30 +61,6 @@ function thinkingLabel(level: string): string {
 }
 
 const FILTER_STATUS: JobStatus[] = ["running", "waiting", "queued", "done", "stuck", "failed", "stopped"];
-
-/** 工具图标：每一步都有，时间线的文字才排得齐；不认识的工具用省略号。 */
-const TOOL_ICON: Record<string, IconName> = {
-  bash: "term",
-  overview: "clock",
-  generate_image: "image",
-  read: "doc",
-  write: "edit",
-  edit: "edit",
-  ls: "doc",
-  grep: "search",
-  find: "search",
-  report: "rule",
-  ask_user: "info",
-};
-
-/** 按后端语义分类和内置工具名决定步骤图标；老步骤没有 toolCategory，保留记忆工具名前缀兜底。 */
-export function toolStepIcon(step: Pick<JobStep, "name" | "toolCategory">): IconName {
-  if (step.toolCategory === "memory") return "mem";
-  const name = step.name ?? "";
-  // 历史数据（本次改动前落盘的步骤）没有 toolCategory 字段，仍按三家记忆工具名前缀认出来
-  if (/^(memory|lore|kioku)_/.test(name)) return "mem";
-  return TOOL_ICON[name] ?? "more";
-}
 
 /** 是不是还在跑（详情里的“补充/停止”只在这时给）。 */
 function active(job: Job): boolean {
@@ -263,10 +239,7 @@ const JobDetail = memo(function JobDetail({
   const owner = s.assistants.find((a) => a.id === job.assistantId);
   const group = job.groupId ? s.groups.find((g) => g.id === job.groupId) : undefined;
   const modelName = job.model ? (models?.find((model) => model.ref === job.model)?.name ?? job.model) : "";
-  const started = job.startedAt ?? job.createdAt;
-  const elapsed = job.durationMs ?? (active(job) ? Date.now() - new Date(started).getTime() : undefined);
   const usage = job.usage;
-  const reason = jobReason(job);
   const full = s.full;
   const jobDesktop = job.desktop;
   const desktopCatalog = desktopCatalogOf(desktop);
@@ -308,76 +281,42 @@ const JobDetail = memo(function JobDetail({
     ? jobDesktop.screenId
     : (desktop.profiles[job.assistantId] ?? job.assistantId);
 
+  const parts = job.rounds?.length ? jobDetailRounds(job, shownSteps) : undefined;
+  const current = parts ? Math.min(picked ?? parts.length - 1, parts.length - 1) : 0;
+  const part = parts ? parts[current]! : { job, instruction: job.instruction, steps: shownSteps };
+  const partJob = part.job;
+  const ended = !active(partJob);
+  const startLabel = fmtWhen(partJob.startedAt ?? partJob.createdAt);
+  const when = ended && partJob.endedAt && partJob.durationMs !== undefined ? `${startLabel} – ${clock(new Date(partJob.endedAt))}` : startLabel;
+  const who = [owner?.name ?? job.assistantName, job.groupId ? (group ? t("来自「{name}」", { name: group.name }) : t("来自已结束的群")) : ""].filter(Boolean).join(" · ");
+  const info = [
+    modelName,
+    job.thinking ? t("思考 {level}", { level: thinkingLabel(job.thinking) }) : "",
+    job.modelReason ?? "",
+    usage ? `${t("输入 {input} · 输出 {output}", { input: fmtTokens(usage.input), output: fmtTokens(usage.output) })}${usage.cost > 0 ? ` · $${usage.cost.toFixed(4)}` : ""}` : "",
+    desktopTag?.label ?? "",
+  ].filter(Boolean);
+
   return (
     <>
       <PanelHead className="jdhead" title={<span className="t">{t("任务")}</span>} close>
-        {job.status === "done" ? <button className="hob-btn hob-btn-sm" disabled={job.sediment?.status === "running"} onClick={() => { void sedimentJob(job.id); }}><Icon name="book" size={14} />{job.sediment?.status === "running" ? t("正在沉淀…") : t("沉淀成技能")}</button> : null}
-        {canOpenDesktop ? <button className="hob-btn hob-btn-sm" onClick={() => setShowDesktop(true)}><Icon name="pointer" size={14} />{t("查看桌面")}</button> : null}
+        {canOpenDesktop ? <button className="hob-icon-btn fp-act" title={desktopTag?.label ?? t("查看桌面")} aria-label={t("查看桌面")} onClick={() => setShowDesktop(true)}><Icon name="monitor" size={17} /></button> : null}
+        <RunMenu job={job} info={info} />
         <button className="hob-icon-btn fp-act fp-wide-btn" title={t("切换全宽")} onClick={togglePreviewFull}>
           <Icon name={full ? "shrink" : "expand"} size={17} />
         </button>
       </PanelHead>
       <div className="jdbody" ref={body}>
-        <div className="jd-title">{job.title}</div>
-        <div className="jd-meta">
-          <StatusTag meta={jobStatusMeta(job, s.jobs)} />
-          {owner || job.assistantName ? (
-            <span className="jd-owner">
-              {owner ? <Avatar assistantId={owner.id} sprite={owner.sprite} size={16} /> : null}
-              {owner?.name ?? job.assistantName}
-            </span>
-          ) : null}
-          {job.groupId ? <span>{group ? t("来自「{name}」", { name: group.name }) : t("来自已结束的群")}</span> : null}
-          {desktopTag ? (
-            <span className={`hob-tag jd-desktop-tag${desktopTag.ended ? " old" : ""}`}>
-              <Icon name={desktopTag.isolated ? "lock" : "monitor"} size={12} />
-              {desktopTag.label}
-            </span>
-          ) : null}
-          <span>{fmtWhen(started)}</span>
-          {elapsed !== undefined ? <span>{t("用时 {duration}", { duration: fmtDuration(elapsed) })}</span> : null}
-        </div>
-        {job.model || usage ? (
-          <div className="jd-meta dim">
-            {job.model ? (
-              <span className={modelName === job.model ? "mono" : undefined} title={job.model}>
-                {modelName}
-              </span>
-            ) : null}
-            {job.thinking ? <span>{t("思考 {level}", { level: thinkingLabel(job.thinking) })}</span> : null}
-            {job.modelReason ? <span>{job.modelReason}</span> : null}
-            {usage ? (
-              <span>
-                {t("输入 {input} · 输出 {output}", { input: fmtTokens(usage.input), output: fmtTokens(usage.output) })}
-                {usage.cost > 0 ? ` · $${usage.cost.toFixed(4)}` : ""}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-        {reason ? <div className="jd-reason">{reason}</div> : null}
-        {job.after?.length ? <AfterList ids={job.after} /> : null}
-        {job.rounds?.length ? (() => {
-          const parts = jobDetailRounds(job, shownSteps);
-          const current = Math.min(picked ?? parts.length - 1, parts.length - 1);
-          // 轮次多了「第 N 轮」一排放不下：超过 4 轮只写数字，上面一行写「轮次」
-          const compact = parts.length > 4;
-          return <>
-            {compact ? <div className="lbl">{t("轮次")}</div> : null}
-            <div className={`seg jd-rounds${compact ? " compact" : ""}`} role="tablist" style={{ "--seg-count": parts.length, "--seg-index": current } as CSSProperties}>
-              {parts.map((_, index) => (
-                <button key={index} role="tab" aria-selected={index === current} aria-label={t("第 {n} 轮", { n: index + 1 })} className={index === current ? "on" : undefined} onClick={() => setPicked(index)}>
-                  {compact ? index + 1 : t("第 {n} 轮", { n: index + 1 })}
-                </button>
-              ))}
-            </div>
-            {/* 点了别的轮次才淡入；刚打开这一页时只有整页滑进来 */}
-            <div key={current} className={picked !== round ? "jd-round-content" : undefined}><RoundBody part={parts[current]!} last={current === parts.length - 1} index={current} locale={s.locale} /></div>
-          </>;
-        })() : <>
-          <RoundBody part={{ job, instruction: job.instruction, steps: shownSteps }} last index={0} locale={s.locale} />
-        </>}
+        <StageHead
+          assistantId={owner?.id ?? job.assistantId}
+          sprite={owner?.sprite}
+          name={who}
+          when={when}
+          title={job.title}
+          rounds={parts ? { count: parts.length, current, onPick: setPicked } : undefined}
+        />
+        <RoundBody key={current} part={part} last={!parts || current === parts.length - 1} index={current} />
       </div>
-
       <ReplyBox job={job} />
       {showDesktop ? <Suspense fallback={<div>{t("正在打开云桌面…")}</div>}><DesktopScreen initialScreen={targetDesktopScreen} onClose={() => setShowDesktop(false)} /></Suspense> : null}
     </>
@@ -405,79 +344,161 @@ function AfterList({ ids }: { ids: string[] }) {
   </>;
 }
 
-/** 一轮的内容：前面几轮写明那一轮的状态和用时（最后一轮就是头部那个状态）；工作目录只跟在最后一轮下面。 */
-type RoundProps = { part: { job: Job; instruction?: string; steps?: JobStep[] }; last: boolean; index: number; locale: string };
+/** 一轮的内容：舞台（正在做什么 / 做完的一行状态）、结论、文件、过程、任务内容、工作目录。 */
+type RoundProps = { part: { job: Job; instruction?: string; steps?: JobStep[] }; last: boolean; index: number };
 const sameSteps = (a?: JobStep[], b?: JobStep[]) => a === b || (!!a && !!b && a.length === b.length && a.every((step, i) => step === b[i]));
 /** 长任务有几百步：别处一改状态（回首页、别的任务推进度）整页都会重画，这一轮的任务和步骤没变就不重画 */
 const RoundBody = memo(RoundBodyView, (a: RoundProps, b: RoundProps) =>
-  a.part.job === b.part.job && a.part.instruction === b.part.instruction && sameSteps(a.part.steps, b.part.steps) && a.last === b.last && a.index === b.index && a.locale === b.locale);
+  a.part.job === b.part.job && a.part.instruction === b.part.instruction && sameSteps(a.part.steps, b.part.steps) && a.last === b.last && a.index === b.index);
 
 function RoundBodyView({ part, last, index }: RoundProps) {
-  const [expanded, setExpanded] = useState(false);
+  const job = part.job;
+  const running = job.status === "running";
+  const ended = !active(job);
+  const startedAt = job.startedAt ?? job.createdAt;
+  const now = useNow(running);
+  const elapsedMs = running ? Math.max(0, now - Date.parse(startedAt)) : (job.durationMs ?? 0);
   const sedimentIndex = part.steps?.findIndex((step) => step.from === "user" && step.text === "沉淀技能") ?? -1;
-  const timeline = part.steps === undefined ? undefined : groupThinking(sedimentIndex < 0 ? part.steps : part.steps.slice(0, sedimentIndex));
-  const sediment = sedimentIndex < 0 ? undefined : groupThinking(part.steps!.slice(sedimentIndex + 1));
-  const reason = jobReason(part.job);
-  const ended = !active(part.job);
-  // 折起来时露出的前几步固定不变；「其余步骤」展开后接在下面，不能随展开状态重算（重算后剩余为 0，这一行和里面的步骤就一起没了）。
-  // 运行中的超长任务（>24 步）也把较早步骤收进懒挂载 Disclosure，只直接挂载最新 20 步，避免运行中长任务撑爆 DOM。
-  const collapsed = timeline ? visibleSteps(timeline.rows, ended) : undefined;
-  const activeEarlierCount = !ended && timeline && timeline.rows.length > 24 ? timeline.rows.length - 20 : 0;
-  const activeTail = activeEarlierCount ? timeline!.rows.slice(activeEarlierCount) : undefined;
+  const mainSteps = part.steps && sedimentIndex >= 0 ? part.steps.slice(0, sedimentIndex) : part.steps;
+  const sedimentSteps = part.steps && sedimentIndex >= 0 ? part.steps.slice(sedimentIndex + 1) : undefined;
+  const rows = useMemo(() => procRows(mainSteps, startedAt, running), [mainSteps, startedAt, running]);
+  const ctx = useAppSelect((s) => s.jobContext?.[job.id]);
+  const process = useProcess(!ended);
+  useEffect(() => {
+    if (ended) process.setListOpen(false);
+  }, [ended]);
+  const reason = jobReason(job);
+  const tool = rows.filter((row) => row.type === "tool").length;
+  const now_ = running ? nowOf(rows) : undefined;
+  const files = useMemo(() => [...new Set(job.files ?? [])], [job.files]);
+  const duration = job.durationMs !== undefined ? t("用时 {duration}", { duration: fmtDuration(job.durationMs) }) : "";
+  const tone = JOB_STATUS[job.status].color === "ok" ? "ok" : JOB_STATUS[job.status].color === "bad" ? "bad" : "mute";
+  const instruction = part.instruction ? (
+    <>
+      <div className="lbl">{index === 0 ? t("任务内容") : t("这一轮的要求")}</div>
+      <Instruction text={part.instruction} />
+    </>
+  ) : null;
+
+  if (!ended) {
+    return (
+      <>
+        {running ? (
+          <>
+            <NowCard label={now_?.label ?? ""} obj={now_?.obj} mono={now_?.mono} clock={elapsedMs} />
+            {part.steps === undefined ? <DelayedSkeleton kind="list" compact count={3} /> : <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} />}
+            <StageFoot count={tool} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)} />
+          </>
+        ) : (
+          <>
+            <NowCard label={JOB_STATUS[job.status].text} obj={reason} />
+            {job.after?.length ? <AfterList ids={job.after} /> : null}
+          </>
+        )}
+        {instruction}
+        <div className="lbl">{t("过程")}</div>
+        {part.steps === undefined ? <DelayedSkeleton kind="list" compact count={4} /> : <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} />}
+      </>
+    );
+  }
+
   return (
     <>
-      {last ? null : (
-        <div className="jd-meta">
-          <StatusTag meta={JOB_STATUS[part.job.status]} />
-          {part.job.durationMs !== undefined ? <span>{t("用时 {duration}", { duration: fmtDuration(part.job.durationMs) })}</span> : null}
-        </div>
-      )}
-      {reason && !last ? <div className="jd-reason">{reason}</div> : null}
-      {ended ? <><Report job={part.job} /><Outputs job={part.job} /></> : null}
-      {part.instruction ? <><div className="lbl">{index === 0 ? t("任务内容") : t("这一轮的要求")}</div><div className="jd-instruction"><Brief text={part.instruction} /></div></> : null}
-      <JobContextMeter jobId={part.job.id} />
-      <div className="lbl">{t("执行过程")}</div>
-      <div className="jd-timeline">
-        {timeline === undefined ? <DelayedSkeleton kind="list" compact count={4} /> : timeline.rows.length || timeline.thinking ? (
-          activeTail ? <>
-            <Disclosure
-              className="jd-more-steps"
-              label={t("其余步骤")}
-              count={activeEarlierCount}
-              open={expanded}
-              onToggle={() => setExpanded((value) => !value)}
-            >
-              {() => timeline.rows.slice(0, activeEarlierCount).map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}
-            </Disclosure>
-            {activeTail.map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}
-            {timeline.thinking ? <ThinkingLive text={timeline.thinking} /> : null}
-          </> : <>
-            {collapsed!.rows.map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}
-            {collapsed!.remaining ? (
-              <Disclosure
-                className="jd-more-steps"
-                label={t("其余步骤")}
-                count={collapsed!.remaining}
-                open={expanded}
-                onToggle={() => setExpanded((value) => !value)}
-              >
-                {() => timeline.rows.slice(collapsed!.rows.length).map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}
-              </Disclosure>
-            ) : null}
-            {timeline.thinking ? <ThinkingLive text={timeline.thinking} /> : null}
-          </>
-        ) : <EmptyState size="compact" icon="tasks" title={t("还没有执行步骤")} />}
+      <DoneLine tone={tone} text={[JOB_STATUS[job.status].text, duration].filter(Boolean).join(" · ")} icon={job.status === "done"} />
+      {reason ? <div className={`run-reason${job.status === "failed" ? " bad" : ""}`}>{job.status === "failed" ? <Icon name="alert" size={14} /> : null}<span>{reason}</span></div> : null}
+      {job.summary ? <Markdown className="run-report" text={job.summary} /> : null}
+      {files.length ? <OutputFiles paths={files} /> : null}
+      <div className="run-lbl-row">
+        <div className="lbl">{t("过程")}</div>
+        {process.listOpen ? <button type="button" className="run-lbl-act" onClick={() => process.setListOpen(false)}>{t("收起")}</button> : null}
       </div>
-      {sediment || part.job.sediment ? <><div className="lbl">{t("沉淀技能")}{part.job.sediment ? ` · ${sedimentText(part.job.sediment)}` : ""}</div><div className="jd-timeline">{sediment?.rows.map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}{sediment?.thinking ? <ThinkingLive text={sediment.thinking} /> : null}</div></> : null}
-      {last ? <WorkSection job={part.job} /> : null}
+      {process.listOpen ? (
+        part.steps === undefined ? <DelayedSkeleton kind="list" compact count={4} /> : <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} />
+      ) : part.steps === undefined ? null : (
+        <ProcessStrip rows={rows} elapsedMs={elapsedMs} onOpen={() => process.setListOpen(true)} />
+      )}
+      {instruction}
+      {sedimentSteps || job.sediment ? <SedimentBlock job={job} steps={sedimentSteps} /> : null}
+      {last ? <WorkSection job={job} /> : null}
     </>
   );
 }
 
-/** 任务会话的上下文进度条：在跑时服务端推比例和压缩态，不在跑或拿不到用量时整行不出现。 */
-function JobContextMeter({ jobId }: { jobId: string }) {
-  const ctx = useAppSelect((s) => s.jobContext?.[jobId]);
-  return <ContextMeter percent={ctx?.percent} compacting={Boolean(ctx?.compacting)} />;
+/** 产出文件：拿每个文件的大小（读不到的写明），再交给文件卡片。 */
+function OutputFiles({ paths }: { paths: string[] }) {
+  const [meta, setMeta] = useState<Record<string, { size?: number; error?: boolean }>>({});
+  const key = paths.join("\n");
+  useEffect(() => {
+    let live = true;
+    for (const path of key.split("\n")) {
+      void fetchFileMeta(path)
+        .then((info) => { if (live) setMeta((prev) => ({ ...prev, [path]: { size: info.size } })); })
+        .catch(() => { if (live) setMeta((prev) => ({ ...prev, [path]: { error: true } })); });
+    }
+    return () => { live = false; };
+  }, [key]);
+  return <FileCards files={paths.map((path) => ({ path, name: path.split("/").pop() || path, ...meta[path] }))} />;
+}
+
+/** 沉淀技能是这一轮结束以后接着做的一段：标题写它的状态，过程和正文一样列出来。 */
+function SedimentBlock({ job, steps }: { job: Job; steps?: JobStep[] }) {
+  const rows = useMemo(() => procRows(steps, job.endedAt ?? job.startedAt ?? job.createdAt, false), [steps, job.endedAt, job.startedAt, job.createdAt]);
+  const process = useProcess(true);
+  return (
+    <>
+      <div className="lbl">{t("沉淀技能")}{job.sediment ? ` · ${sedimentText(job.sediment)}` : ""}</div>
+      {steps === undefined ? null : <ProcessList rows={rows} elapsedMs={0} cwd={job.cwd} process={process} />}
+    </>
+  );
+}
+
+/** 更多：模型、思考强度、用量这些次要信息，保留工作目录开关，沉淀成技能。 */
+function RunMenu({ job, info }: { job: Job; info: string[] }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => { if (!wrap.current?.contains(event.target as Node)) setOpen(false); };
+    const esc = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const toggleKeep = async () => {
+    if (busy) return;
+    setBusy(true);
+    await setJobKeepWork(job.id, !job.keepWork);
+    setBusy(false);
+  };
+  return (
+    <div className="run-menu-wrap" ref={wrap}>
+      <button className="hob-icon-btn fp-act" title={t("更多")} aria-label={t("更多")} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <Icon name="more" size={17} />
+      </button>
+      {(
+        <div className="run-menu" role="menu" hidden={!open}>
+          {info.map((line, index) => <div key={index} className="run-menu-info">{line}</div>)}
+          {info.length ? <div className="run-menu-sep" /> : null}
+          {job.workCleaned ? null : (
+            <div className="run-menu-row">
+              <span>{t("保留工作目录")}</span>
+              <button type="button" className={`tog${job.keepWork ? "" : " off"}`} aria-label={t("保留工作目录")} aria-pressed={Boolean(job.keepWork)} disabled={busy} onClick={() => void toggleKeep()} />
+            </div>
+          )}
+          {job.status === "done" ? (
+            <button type="button" className="run-menu-item" role="menuitem" disabled={job.sediment?.status === "running"} onClick={() => { setOpen(false); void sedimentJob(job.id); }}>
+              <Icon name="book" size={14} />
+              {job.sediment?.status === "running" ? t("正在沉淀…") : t("沉淀成技能")}
+            </button>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ReplyBox({ job }: { job: Job }) {
@@ -516,233 +537,6 @@ function ReplyBox({ job }: { job: Job }) {
   );
 }
 
-export function Step({ step, cwd }: { step: StepRow; cwd?: string }) {
-  const [open, setOpen] = useState(false);
-
-  if (step.kind === "text") {
-    if (step.from === "hob") {
-      const minutes = step.args?.minutes;
-      return (
-        <div className="jd-reminder">
-          {typeof minutes === "number" ? t("已运行 {minutes} 分钟，超过预计的 {expect} 分钟，已提醒任务整理结果", { minutes, expect: String(step.args?.expect ?? "") }) : step.text}
-        </div>
-      );
-    }
-    if (step.from === "user") {
-      return (
-        <div className={`jd-mine${step.queued ? " queued" : ""}`}>
-          {step.text}
-          {step.queued ? <div className="jd-mine-note">{t("已送达，当前步骤完成后读取")}</div> : null}
-        </div>
-      );
-    }
-    return (
-      <div className="jd-textrow">
-        {step.thinking ? <ThinkingBlock text={step.thinking} open={false} /> : null}
-        <Markdown className="jd-text" text={step.text ?? ""} />
-      </div>
-    );
-  }
-
-  const title = step.title ?? step.name ?? "";
-  const parts = titleParts(title);
-  const head = (
-    <>
-      <span className="ico">
-        {step.running ? (
-          <Icon name="spin" size={14} className="spin" />
-        ) : (
-          <Icon name={toolStepIcon(step)} size={14} />
-        )}
-      </span>
-      <span className="tt">
-        {parts.map((part, index) => (
-          <span key={index} className={part.mono ? "mono" : undefined}>
-            {part.text}
-          </span>
-        ))}
-      </span>
-      {step.thinking ? (
-        <span className="blb" title={t("有思考过程")}>
-          <Icon name="bulb" size={13} />
-        </span>
-      ) : null}
-      <span className="tm">{step.isError ? t("出错") : step.durationMs && step.durationMs >= 1000 ? fmtDuration(step.durationMs) : ""}</span>
-    </>
-  );
-  return (
-    <div data-job-approval={step.name === "ask_user" ? "true" : undefined}>
-      <Disclosure
-        className={`jd-tool${step.isError ? " bad" : ""}`}
-        label={head}
-        open={open}
-        onToggle={() => setOpen((value) => !value)}
-      >
-        <StepBody step={step} cwd={cwd} />
-      </Disclosure>
-    </div>
-  );
-}
-
-/**
- * 归到这一步的思考过程：灰色一段，可以收起。
- * 工具步骤展开时默认展开它（先看思考再看做了什么）；回复文字下面默认收起，不把时间线描得太长。
- */
-function ThinkingBlock({ text, open: startOpen }: { text: string; open: boolean }) {
-  const [open, setOpen] = useState(startOpen);
-  return (
-    <Disclosure
-      className="jd-think-in"
-      label={<><span className="ico"><Icon name="bulb" size={13} /></span><span className="tt">{t("思考过程")}</span></>}
-      open={open}
-      onToggle={() => setOpen((value) => !value)}
-    >
-      <div className="jd-think-body">{text}</div>
-    </Disclosure>
-  );
-}
-
-/** 最后一段思考后面还没有步骤：任务还在想，单留一行。 */
-export function ThinkingLive({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Disclosure
-      className="jd-think"
-      label={<><span className="ico"><Icon name="bulb" size={14} /></span><span className="tt">{t("思考中")}</span></>}
-      open={open}
-      onToggle={() => setOpen((value) => !value)}
-    >
-      <div className="jd-think-body">{text}</div>
-    </Disclosure>
-  );
-}
-
-function editPairs(step: JobStep): { oldText: string; newText: string }[] {
-  const edits = (step.args as { edits?: unknown } | undefined)?.edits;
-  if (!Array.isArray(edits)) return [];
-  return edits.map((edit) => ({
-    oldText: String((edit as { oldText?: unknown })?.oldText ?? ""),
-    newText: String((edit as { newText?: unknown })?.newText ?? ""),
-  }));
-}
-
-/** 步骤里的文件路径：能定位到绝对路径就点开预览，不能就按原样显示。 */
-function PathLink({ path, cwd }: { path: string; cwd?: string }) {
-  if (!path) return null;
-  const abs = path.startsWith("/") ? path : cwd ? `${cwd.replace(/\/+$/, "")}/${path}` : null;
-  if (!abs) return <div className="jd-kv mono">{path}</div>;
-  return (
-    <button className="jd-kv mono jd-path" title={abs} onClick={() => openFilePreview(abs)}>
-      {path}
-    </button>
-  );
-}
-
-function StepBody({ step, cwd }: { step: StepRow; cwd?: string }) {
-  const args = step.args ?? {};
-  const pairs = editPairs(step);
-  return (
-    <div className="jd-tool-body">
-      {step.thinking ? <ThinkingBlock text={step.thinking} open /> : null}
-      {pairs.length ? (
-        <>
-          <PathLink path={String(args.path ?? "")} cwd={cwd} />
-          {pairs.map((pair, index) => (
-            <Diff key={index} before={pair.oldText} after={pair.newText} />
-          ))}
-        </>
-      ) : (
-        <Args step={step} args={args} cwd={cwd} />
-      )}
-      {step.output ? <LongText text={step.output} className="jd-out mono" /> : null}
-      {step.outputPath ? (
-        <button className="jd-file" onClick={() => openFilePreview(step.outputPath!)}>
-          <Icon name="doc" size={12} />
-          {t("完整输出")}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function Args({ step, args, cwd }: { step: JobStep; args: Record<string, unknown>; cwd?: string }) {
-  if (step.name === "bash") return <LongText text={String(args.command ?? "")} className="jd-arg mono" lines={8} />;
-  if (step.name === "write") {
-    return (
-      <div className="jd-kv-wrap">
-        <PathLink path={String(args.path ?? "")} cwd={cwd} />
-        <span className="jd-kv-len">{t("{n} 字", { n: String(args.contentLength ?? 0) })}</span>
-      </div>
-    );
-  }
-  if (step.name === "read" || step.name === "ls" || step.name === "edit") {
-    return <PathLink path={String(args.path ?? "")} cwd={cwd} />;
-  }
-  const text = JSON.stringify(args, null, 2);
-  if (text === "{}") return null;
-  return <LongText text={text} className="jd-arg mono" lines={6} />;
-}
-
-function Diff({ before, after }: { before: string; after: string }) {
-  const [all, setAll] = useState(false);
-  const lines = diffLines(before, after);
-  const preview = lines.slice(0, 24);
-  const rest = lines.slice(24);
-  const renderLine = (line: (typeof lines)[number], index: number) => (
-    <div className={`dl ${line.sign === "-" ? "del" : line.sign === "+" ? "add" : ""}`} key={index}>
-      <span className="sg">{line.sign}</span>
-      <span className="mono">{line.text || " "}</span>
-    </div>
-  );
-  return (
-    <div className="jd-diff">
-      {preview.map(renderLine)}
-      {rest.length ? <Disclosure className="jd-more-disclosure" label={t("其余差异")} count={rest.length} open={all} onToggle={() => setAll(value => !value)}>{() => rest.map((line, index) => renderLine(line, index + preview.length))}</Disclosure> : null}
-    </div>
-  );
-}
-
-function LongText({ text, className, lines = 12 }: { text: string; className: string; lines?: number }) {
-  const [all, setAll] = useState(false);
-  const rows = text.split("\n");
-  const preview = rows.slice(0, lines).join("\n");
-  const rest = rows.slice(lines);
-  return (
-    <>
-      <pre className={className}>{preview}</pre>
-      {rest.length ? <Disclosure className="jd-more-disclosure" label={t("其余行")} count={rest.length} open={all} onToggle={() => setAll(value => !value)}>{() => <pre className={className}>{rest.join("\n")}</pre>}</Disclosure> : null}
-    </>
-  );
-}
-
-/** 报告：只放摘要（markdown）；产出文件在下面单独一节。 */
-function Report({ job }: { job: Job }) {
-  if (!job.summary) return null;
-  return (
-    <>
-      <div className="lbl">{t("报告")}</div>
-      <Markdown className="jd-report" text={job.summary} />
-    </>
-  );
-}
-
-/** 只展示报告交回的文件，大小通过文件元数据取得。 */
-function Outputs({ job }: { job: Job }) {
-  const paths = [...new Set(job.files ?? [])];
-  return paths.length ? <><div className="lbl">{t("产出文件")}</div><div className="jd-files" data-image-group="">{paths.map((path) => <OutputFile key={path} path={path} />)}</div></> : null;
-}
-
-function OutputFile({ path }: { path: string }) {
-  const [size, setSize] = useState<number>();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let live = true;
-    void fetchFileMeta(path).then((meta) => { if (live) setSize(meta.size); }).catch((e: unknown) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
-    return () => { live = false; };
-  }, [path]);
-  return <button className="jd-file-row" data-image-path={isPreviewImage(path) ? path : undefined} onClick={e => openFilePreview(path, undefined, { origin: e.currentTarget })}><Icon name={fileIcon(path)} size={18} /><span>{path.split("/").pop()}</span>{error ? <small title={error}>{t("大小读取失败")}</small> : size !== undefined ? <small>{fmtBytes(size)}</small> : null}</button>;
-}
-
 function formatCleanDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -750,40 +544,20 @@ function formatCleanDate(iso: string): string {
   return new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(date);
 }
 
+/** 最底下一行：工作目录的文件数，点开是目录列表；已清理时写清原因。 */
 function WorkSection({ job }: { job: Job }) {
   const s = useApp();
-  const [busy, setBusy] = useState(false);
   const days = cleanupSettings(s.settings?.settings).jobWorkDays;
-
-  const toggleKeep = async () => {
-    if (busy) return;
-    setBusy(true);
-    await setJobKeepWork(job.id, !job.keepWork);
-    setBusy(false);
-  };
-
   return (
     <div className="jd-work-section">
-      <Directory jobId={job.id} />
       {job.workCleaned ? (
         <div className="jd-work-cleaned">
           {job.workCleaned.reason === "disk"
             ? t("工作目录已在 {date} 清理（磁盘空间不够）", { date: formatCleanDate(job.workCleaned.at) })
             : t("工作目录已在 {date} 清理（任务结束超过 {days} 天）", { date: formatCleanDate(job.workCleaned.at), days })}
         </div>
-      ) : (
-        <div className="jd-keep-work">
-          <span>{t("保留工作目录")}</span>
-          <button
-            type="button"
-            className={`tog${job.keepWork ? "" : " off"}`}
-            aria-label={t("保留工作目录")}
-            aria-pressed={Boolean(job.keepWork)}
-            disabled={busy}
-            onClick={() => void toggleKeep()}
-          />
-        </div>
-      )}
+      ) : null}
+      <Directory jobId={job.id} />
     </div>
   );
 }

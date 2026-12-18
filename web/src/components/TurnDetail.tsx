@@ -1,10 +1,9 @@
 // 单轮回复的执行过程（桌面右侧宽抽屉 / 手机全屏），样式与步骤渲染复用任务详情。
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { Icon } from "../icons.tsx";
-import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
-import { groupThinking } from "../steps.ts";
+import { procRows } from "../run-steps.ts";
 import {
   closePanelPages,
   loadTurnTranscript,
@@ -15,16 +14,14 @@ import {
   type PanelPage,
   type State,
 } from "../store.ts";
-import { fmtDuration, fmtWhen } from "../util.ts";
+import { clock, fmtDuration, fmtWhen } from "../util.ts";
 import { PanelHead } from "./PanelHead.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { JOB_STATUS, StatusTag } from "./status-meta.tsx";
-import { ContextMeter } from "./ContextMeter.tsx";
-import { Step, ThinkingLive } from "./JobDetail.tsx";
+import { DoneLine, NowCard, ProcessList, StageBars, StageFoot, StageHead, nowOf, useNow, useProcess } from "./RunPage.tsx";
 
-/** 超过该时长无新步骤推进时，底部状态转为提醒色。 */
+/** 超过该时长无新步骤推进时，「正在做什么」卡片下面写一行提醒。 */
 const STALE_FOOT_MS = 2 * 60_000;
 
 const pickNoopTop = (): PanelPage | undefined => undefined;
@@ -106,27 +103,24 @@ const TurnDetail = memo(function TurnDetail({
     [key, assistantId, groupId, topicId, fullProp],
   );
   const { turn, loading, error, owner, full, compacting } = useAppSelect(pick, shallow);
+  const now = useNow(Boolean(turn?.running));
+  const process = useProcess(true);
 
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!turn?.running) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [turn?.running]);
-
-  const timeline = turn ? groupThinking(turn.steps) : undefined;
-  const stepCount = timeline ? timeline.rows.length : (turn?.toolCount ?? 0);
-  const elapsedMs = turn
-    ? turn.running
-      ? Math.max(0, now - Date.parse(turn.startedAt))
-      : turn.durationMs
-    : undefined;
+  const startedAt = turn?.startedAt ?? "";
+  const rows = useMemo(() => (turn ? procRows(turn.steps, turn.startedAt, turn.running) : []), [turn?.steps, turn?.startedAt, turn?.running]);
+  const elapsedMs = turn ? (turn.running ? Math.max(0, now - Date.parse(startedAt)) : (turn.durationMs ?? 0)) : 0;
+  const tools = rows.filter((row) => row.type === "tool").length;
+  const current = nowOf(rows);
 
   const lastAt = turn?.lastStepAt ?? turn?.startedAt;
   const idleMs = turn?.running && lastAt ? Math.max(0, now - Date.parse(lastAt)) : 0;
   const idleMins = Math.floor(idleMs / 60_000);
   const stale = Boolean(turn?.running && idleMs >= STALE_FOOT_MS);
+  const when = turn
+    ? turn.running
+      ? t("{when} 开始回复", { when: fmtWhen(turn.startedAt) })
+      : `${fmtWhen(turn.startedAt)} – ${clock(new Date(Date.parse(turn.startedAt) + (turn.durationMs ?? 0)))}`
+    : "";
 
   return (
     <>
@@ -149,39 +143,25 @@ const TurnDetail = memo(function TurnDetail({
           <EmptyState size="compact" icon="tasks" title={t("还没有执行步骤")} />
         ) : (
           <>
-            <div className="jd-meta turn-meta">
-              <StatusTag meta={JOB_STATUS[turn.running ? "running" : "done"]} />
-              {owner ? (
-                <span className="jd-owner">
-                  <Avatar assistantId={owner.id} sprite={owner.sprite} size={16} />
-                  {owner.name}
-                </span>
-              ) : null}
-              <span>{fmtWhen(turn.startedAt)}</span>
-              {elapsedMs !== undefined ? <span>{t("用时 {duration}", { duration: fmtDuration(elapsedMs) })}</span> : null}
-              <span>{t("{n} 步", { n: stepCount })}</span>
-            </div>
-            <ContextMeter percent={turn.contextPercent} compacting={compacting} />
-            <div className="lbl">{t("执行过程")}</div>
-            <div className="jd-timeline">
-              {timeline && (timeline.rows.length || timeline.thinking) ? (
-                <>
-                  {timeline.rows.map((step) => <Step key={step.id} step={step} cwd={turn.cwd} />)}
-                  {timeline.thinking ? <ThinkingLive text={timeline.thinking} /> : null}
-                </>
-              ) : (
-                <EmptyState size="compact" icon="tasks" title={t("还没有执行步骤")} />
-              )}
-            </div>
+            <StageHead assistantId={owner?.id} sprite={owner?.sprite} name={owner?.name} when={when} />
+            {turn.running ? (
+              <NowCard
+                label={current.label}
+                obj={current.obj}
+                mono={current.mono}
+                clock={elapsedMs}
+                warn={stale ? (idleMins >= 1 ? t("上一步 {n} 分钟前", { n: idleMins }) : t("上一步 刚刚")) : undefined}
+              />
+            ) : (
+              <DoneLine tone="text" icon text={`${t("已回复")} · ${t("用时 {duration}", { duration: fmtDuration(elapsedMs) })}`} />
+            )}
+            {tools ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null}
+            <StageFoot count={tools} contextPercent={turn.contextPercent} compacting={compacting} />
+            <div className="lbl">{t("过程")}</div>
+            <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={turn.cwd} process={process} />
           </>
         )}
       </div>
-      {turn?.running ? (
-        <div className={`jd-foot turn-foot${stale ? " stale" : ""}`}>
-          <Icon name={stale ? "alert" : "clock"} size={14} />
-          <span>{idleMins >= 1 ? t("上一步 {n} 分钟前", { n: idleMins }) : t("上一步 刚刚")}</span>
-        </div>
-      ) : null}
     </>
   );
 }, (prev, next) => {

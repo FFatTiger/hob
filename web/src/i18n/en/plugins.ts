@@ -126,7 +126,6 @@ export const pluginsEn = {
   "使用通行密钥": "Use passkeys",
   "通行密钥": "Passkey",
   "打开后，网站要通行密钥（或安全密钥）时，Hob 在你批准后用这里存的通行密钥登录；你让助手给网站添加通行密钥时，新密钥也存进这里。这样登录的钥匙也在 Hob 手里，所以默认关。": "When on, Hob logs you in with the passkeys stored here after you approve, whenever a site asks for a passkey or security key; when you ask an assistant to add a passkey to a site, the new key is stored here too. That puts the login key in Hob's hands as well, so it's off by default.",
-  "其余步骤": "Remaining steps",
   "{n} 项": { one: "{n} item", other: "{n} items" },
   "配置": "Configuration",
   "其余工具": "Other tools",

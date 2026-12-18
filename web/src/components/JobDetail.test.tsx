@@ -70,10 +70,10 @@ describe("任务详情回复", () => {
   it("按任务沉淀状态禁用按钮", () => {
     state.status = "done";
     state.sediment = { status: "running" };
-    expect(renderToStaticMarkup(<JobOverlay />)).toContain('<button class="hob-btn hob-btn-sm" disabled="">');
+    expect(renderToStaticMarkup(<JobOverlay />)).toContain('class="run-menu-item" role="menuitem" disabled=""');
     expect(renderToStaticMarkup(<JobOverlay />)).toContain("正在沉淀…");
     state.sediment = undefined;
-    expect(renderToStaticMarkup(<JobOverlay />)).toContain('<button class="hob-btn hob-btn-sm">');
+    expect(renderToStaticMarkup(<JobOverlay />)).not.toContain('class="run-menu-item" role="menuitem" disabled=""');
   });
   it("详情把沉淀步骤放在独立的沉淀技能段", () => {
     state.status = "done";
@@ -88,10 +88,10 @@ describe("任务详情回复", () => {
     state.steps = undefined;
     state.sediment = undefined;
   });
-  it("结束任务按报告、产出、要求、过程、目录排列", () => {
+  it("结束任务按结论、交付文件、过程、任务内容排列", () => {
     state.status = "done";
     const html = renderToStaticMarkup(<JobOverlay />);
-    const positions = ["报告内容", "产出文件", "任务内容", "执行过程", "工作目录"].map((text) => html.indexOf(text));
+    const positions = ["报告内容", "结果.md", "过程", "任务内容"].map((text) => html.indexOf(text));
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(html).toContain("结果.md");

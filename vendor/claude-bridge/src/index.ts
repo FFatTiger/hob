@@ -628,6 +628,7 @@ export const __test = {
 	},
 	toBridgeContext,
 	isolatedStreamFn,
+	streamClaudeAgentSdk,
 	effortForReasoning,
 	thinkingForReasoning,
 	syncSharedSession,

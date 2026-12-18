@@ -59,8 +59,10 @@ const PARENT_SESSION_VARS = [
 	"CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
 ];
 
-// The bridge reads and writes Claude Code's session files through pi's own values of
-// these, so a child pointed elsewhere would resume a session the bridge never wrote.
+// The Claude Code child must use the same storage identity as the pi session that
+// launched it. The bridge itself never reads or writes these files, but allowing a
+// per-request HOME or CLAUDE_CONFIG_DIR would make the child resume a different
+// Claude Code history than the in-memory mirror tracks.
 const SESSION_STORAGE_VARS = ["CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"];
 
 // Environment for every Claude Code subprocess. Config (ANTHROPIC_*, CLAUDE_CONFIG_DIR,
@@ -71,7 +73,7 @@ const SESSION_STORAGE_VARS = ["CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"];
 // auth.json only allows strings. CC_CHILD_ENV goes last so its guards always hold.
 export function ccChildEnv(overrides: Record<string, string> = {}, parent: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
 	const storage = Object.keys(overrides).filter((name) => SESSION_STORAGE_VARS.includes(name.toUpperCase()));
-	if (storage.length) throw new Error(`claude-bridge: provider env can't set ${storage.join(", ")}; the bridge reads Claude Code's session files through pi's own values`);
+	if (storage.length) throw new Error(`claude-bridge: provider env can't set ${storage.join(", ")}; the Claude Code child must use the pi session's own storage identity`);
 	const env: NodeJS.ProcessEnv = { ...parent };
 	if (parent.CLAUDECODE) for (const name of PARENT_SESSION_VARS) delete env[name];
 	for (const [name, value] of Object.entries(overrides)) {

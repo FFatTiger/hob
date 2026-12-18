@@ -374,7 +374,8 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
     shotDone.current = true;
     if (shot === "export-menu") {
       const timer = window.setTimeout(() => {
-        document.querySelector<HTMLButtonElement>('.app-open-actions button[aria-label="更多"]')?.click();
+        const button = Array.from(document.querySelectorAll<HTMLButtonElement>(".app-open-actions button")).find((item) => item.getAttribute("aria-label") === t("更多"));
+        button?.click();
       }, 250);
       return () => window.clearTimeout(timer);
     }

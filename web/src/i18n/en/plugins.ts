@@ -295,7 +295,7 @@ export const pluginsEn = {
   "第一次登录会先在运行 Hob 的机器上装好 {name}，要等一会儿。": "The first sign-in installs {name} on the machine running Hob first, which takes a moment.",
   "恢复插件给的参数": "Restore the plugin's values",
   "搜索插件或应用": "Search plugins or apps",
-  "从 zip 安装插件或应用": "Install a plugin or app from a zip",
+  "从 zip 安装插件或应用": "Install plugin or app from zip",
   "正在检查 zip…": "Checking zip…",
   "市场类型": "Market category",
   "应用": "Apps",

@@ -13,6 +13,9 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "插件源超过 20 MB": "The plugin source exceeds 20 MB.",
   "插件源文件超过 1 MB": "A plugin source file exceeds 1 MB.",
   "插件源索引无效": "Invalid plugin source index.",
+  "应用不存在": "App not found.",
+  "凭据/密钥文件": "credential or secret file",
+  "压缩包里找不到 app.json：要是应用目录打成的 zip。": "app.json was not found in the archive: upload a zip of an app directory.",
   "没有收到文件：要上传一个插件或应用的 zip。": "No file received: upload a plugin or app zip.",
   "包超过 20 MB。": "The package exceeds 20 MB.",
   "压缩包里找不到 plugin.json 或 app.json：要是插件或应用目录打成的 zip。": "Neither plugin.json nor app.json was found in the archive: it must be a zip of a plugin or app directory.",
@@ -610,8 +613,6 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "本地安装": "Installed locally",
   "插件清单缺少有效的 name（插件 id）": "The plugin manifest has no valid name (plugin id)",
   "插件 {id} 已安装，先卸载再装": "Plugin {id} is already installed; uninstall it first",
-  "没有收到文件：要上传一个插件 zip。": "No file received: upload a plugin zip.",
-  "插件包超过 20 MB。": "The plugin package exceeds 20 MB.",
   // 新助手自动配头像（avatar-auto.ts）
   "图像生成还没配置，去 设置 → 图像生成 配置": "image generation is not configured; set it up in Settings → Image generation",
   "这一套头像不能生成（矢量系列没有生成流程，或者这套没有画图要用的设计）": "This set cannot generate avatars (vector sets have no generation pipeline, or this set has no drawing design)",

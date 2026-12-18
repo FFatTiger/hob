@@ -1016,7 +1016,7 @@ export class JobManager {
     session.subscribe((event) => {
       if (worker.stopped) return;
       if (event.type === "compaction_start") {
-        // 阈值压缩、溢出重试前的压缩都算：进行中状态行和详情页圆环都写明这一句；
+        // 阈值压缩、溢出重试前的压缩都算：进行中状态行和详情页的上下文进度条都写明这一句；
         // 溢出重试可能连着压几次，活动流里同一句只留一条
         worker.compacting = true;
         this.emitJobContext(worker);

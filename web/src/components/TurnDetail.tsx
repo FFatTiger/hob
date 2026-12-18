@@ -21,7 +21,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { JOB_STATUS, StatusTag } from "./status-meta.tsx";
-import { ContextRing } from "./ContextRing.tsx";
+import { ContextMeter } from "./ContextMeter.tsx";
 import { Step, ThinkingLive } from "./JobDetail.tsx";
 
 /** 超过该时长无新步骤推进时，底部状态转为提醒色。 */
@@ -130,7 +130,7 @@ const TurnDetail = memo(function TurnDetail({
 
   return (
     <>
-      <PanelHead className="jdhead" title={<span className="t">{t("执行过程")}<ContextRing percent={turn?.contextPercent} spinning={compacting} /></span>} close>
+      <PanelHead className="jdhead" title={<span className="t">{t("执行过程")}</span>} close>
         <button className="hob-icon-btn fp-act fp-wide-btn" title={t("切换全宽")} onClick={togglePreviewFull}>
           <Icon name={full ? "shrink" : "expand"} size={17} />
         </button>
@@ -161,6 +161,7 @@ const TurnDetail = memo(function TurnDetail({
               {elapsedMs !== undefined ? <span>{t("用时 {duration}", { duration: fmtDuration(elapsedMs) })}</span> : null}
               <span>{t("{n} 步", { n: stepCount })}</span>
             </div>
+            <ContextMeter percent={turn.contextPercent} compacting={compacting} />
             <div className="lbl">{t("执行过程")}</div>
             <div className="jd-timeline">
               {timeline && (timeline.rows.length || timeline.thinking) ? (

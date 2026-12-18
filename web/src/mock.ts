@@ -235,7 +235,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "long-message"
   // 468：每轮执行过程入口效果图（进行中正常、进行中无新动作、跑完对比，浅色/深色）
   | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark" | "turn-think"
-  // 489：上下文圆环和正在压缩的样子（主会话、任务；浅色/深色）
+  // 489：上下文进度条和正在压缩的样子（主会话、任务；浅色/深色）
   | "turn-compact" | "turn-compact-dark" | "job-compact" | "job-compact-dark"
   // 473：SIU 0.4.3 混合图标名条目卡（已知、新增、别名、未知圆点占位）
   | "card-icons";
@@ -2122,7 +2122,7 @@ cp now.txt "$seen"`,
     leaf: small("i-lf", "本周三次训练已记录。", "下周增加到四次。", "好的，下周安排四次。"),
   };
 
-  // 在跑的演示任务的上下文用量：圆环和压缩态的演示数据，拿不到的整块不带
+  // 在跑的演示任务的上下文用量：进度条和压缩态的演示数据，拿不到的整块不带
   const jobContext: Db["jobContext"] = {};
 
   const turns: Record<string, TurnTranscript> = {
@@ -2271,7 +2271,7 @@ cp now.txt "$seen"`,
   }
 
   if (scene === "turn-compact" || scene === "turn-compact-dark") {
-    // 正在压缩的样子：进行中状态行和执行过程页都写明这一句，圆环转动、比例接近压缩点
+    // 正在压缩的样子：进行中状态行和执行过程页都写明这一句，进度条流动、比例接近压缩点
     const srv = assistants.find((a) => a.id === "server")!;
     const started = secsAgo(95);
     const lastStep = secsAgo(41);

@@ -1,4 +1,4 @@
-// 票 489：执行过程的上下文圆环和「正在压缩」提示的服务端行为。
+// 票 489：执行过程的上下文进度条和「正在压缩」提示的服务端行为。
 // 活动状态带压缩态、压缩开始 / 结束切换；turnTranscript 和任务 transcript 带上下文比例，拿不到时不带。
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
@@ -6,7 +6,7 @@ import type { HobEvent, RouterActivity } from "../../shared/types.ts";
 import { RouterManager } from "../src/router.ts";
 import { makeHob, call, text, waitFor } from "./helpers.ts";
 
-describe("执行过程的上下文圆环与压缩态（489）", () => {
+describe("执行过程的上下文进度条与压缩态（489）", () => {
   it("turnTranscript 带这段会话的上下文比例（单聊、群成员一样）；拿不到用量时不带", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

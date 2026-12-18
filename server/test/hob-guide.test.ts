@@ -291,7 +291,7 @@ describe("自带技能 hob-guide", () => {
     }
   });
 
-  it("home-and-nav.md 里写的进行中说法与上下文圆环和代码一致", () => {
+  it("home-and-nav.md 里写的进行中说法与上下文进度条和代码一致", () => {
     const text = readFileSync(join(REFERENCES_DIR, "home-and-nav.md"), "utf8");
     const processLine = text.split("\n").find((line) => line.startsWith("- **查看过程**"));
     expect(processLine).toBeTruthy();
@@ -299,7 +299,7 @@ describe("自带技能 hob-guide", () => {
     expect(processLine).toContain("正在分析…");
     expect(processLine).not.toContain("还在想");
     expect(processLine).not.toContain("想得比较久");
-    // 圆环和压缩提示照代码里的字写
+    // 进度条和压缩提示照代码里的字写
     expect(processLine).toContain("已用 N% 上下文");
     expect(processLine).toContain("正在压缩上下文…");
     expect(readFileSync(join(REFERENCES_DIR, "assistants.md"), "utf8")).not.toContain("正在整理对话…");

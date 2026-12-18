@@ -43,7 +43,7 @@ import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf } from "../panel-stack.ts";
 import { JOB_STATUS, StatusTag, jobStatusIcon, sedimentText } from "./status-meta.tsx";
-import { Details, FileCards, NowHead, ProcessList, RECENT_ROWS, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
+import { Details, FileCards, NowHead, ProcessList, ProcessSection, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
 import { fmtClock } from "../run-steps.ts";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
 
@@ -317,22 +317,24 @@ const JobDetail = memo(function JobDetail({
   return prev.id === next.id && prev.round === next.round && prev.jumpApprovalId === next.jumpApprovalId && prev.full === next.full && prev.instant === next.instant && prev.frozen === next.frozen;
 });
 
-/** 要等的任务：等谁做完才开始，点了打开那一个。 */
+/** 要等的任务：折叠组里的一行，默认展开；每个任务一行（状态图标、标题、状态），点了打开那一个。 */
 function AfterList({ ids }: { ids: string[] }) {
   const jobs = useAppSelect((s) => s.jobs);
-  return <>
-    <div className="lbl">{t("等待的任务")}</div>
-    <div className="jd-files">
-      {ids.map((id) => {
-        const before = jobs[id];
-        return <button className="jd-file-row" key={id} onClick={() => openJob(id)}>
-          {before ? jobStatusIcon(before.status, 14) : <Icon name="doc" size={14} />}
-          <span>{before?.title ?? id}</span>
-          <small>{before ? JOB_STATUS[before.status].text : t("找不到")}</small>
-        </button>;
-      })}
-    </div>
-  </>;
+  const [open, setOpen] = useState(true);
+  return (
+    <Disclosure label={t("等待的任务")} count={t("{n} 个", { n: ids.length })} open={open} onToggle={() => setOpen((value) => !value)}>
+      <div className="run-tree">
+        {ids.map((id) => {
+          const before = jobs[id];
+          return <button type="button" className="run-tree-row" key={id} onClick={() => openJob(id)}>
+            {before ? jobStatusIcon(before.status, 16) : <Icon name="doc" size={16} />}
+            <span>{before?.title ?? id}</span>
+            <small>{before ? JOB_STATUS[before.status].text : t("找不到")}</small>
+          </button>;
+        })}
+      </div>
+    </Disclosure>
+  );
 }
 
 /** 一轮的内容：概要（状态、用时、柱子、步数、上下文）在最上面；做完后接交付的文件，要花时间读的（结论、过程、任务内容、工作目录）收成一组折叠行。 */
@@ -355,7 +357,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const rows = useMemo(() => procRows(mainSteps, startedAt, running), [mainSteps, startedAt, running]);
   const ctx = useAppSelect((s) => s.jobContext?.[job.id]);
   const model = useModelName(job.model);
-  const process = useProcess(!ended);
+  const process = useProcess(false);
   const [open, setOpen] = useState<{ report?: boolean; brief?: boolean }>({});
   useEffect(() => {
     if (ended) process.setListOpen(false);
@@ -366,8 +368,8 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const tone = JOB_STATUS[job.status].color === "ok" ? "ok" : JOB_STATUS[job.status].color === "bad" ? "bad" : "mute";
   const loading = <DelayedSkeleton kind="list" compact count={3} />;
   const bars = part.steps === undefined ? loading : tool ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null;
-  // 进行中只想看现在在干什么：列表只露出最近几条，更早的收起来
-  const list = part.steps === undefined ? loading : <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} recent={ended ? undefined : RECENT_ROWS} />;
+  // 进行中收起时也露出最近几条（想看的是现在在干什么）；结束后收起就只有这一行
+  const steps = <ProcessSection rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} live={!ended} loading={part.steps === undefined} />;
   const brief = part.instruction ? (
     <Disclosure label={index === 0 ? t("任务内容") : t("这一轮的要求")} count={charCount(part.instruction)} open={Boolean(open.brief)} onToggle={() => setOpen((prev) => ({ ...prev, brief: !prev.brief }))}>
       {() => <Markdown className="run-brief-md" text={part.instruction!} />}
@@ -385,10 +387,11 @@ function RoundBodyView({ part, last, index }: RoundProps) {
         ) : (
           <Summary head={<StateHead tone="mute" text={JOB_STATUS[job.status].text} />} note={reason} />
         )}
-        {!running && job.after?.length ? <AfterList ids={job.after} /> : null}
-        {brief ? <Details>{brief}</Details> : null}
-        <div className="lbl">{t("过程")}</div>
-        {list}
+        <Details>
+          {!running && job.after?.length ? <AfterList ids={job.after} /> : null}
+          {steps}
+          {brief}
+        </Details>
       </>
     );
   }
@@ -413,11 +416,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
             {() => <Markdown className="run-report" text={job.summary!} />}
           </Disclosure>
         ) : null}
-        {rows.length || part.steps === undefined ? (
-          <Disclosure label={t("过程")} count={tool ? t("{n} 步", { n: tool }) : undefined} open={process.listOpen} onToggle={() => process.setListOpen((value) => !value)}>
-            {() => list}
-          </Disclosure>
-        ) : null}
+        {rows.length || part.steps === undefined ? steps : null}
         {brief}
         {sedimentSteps || job.sediment ? <SedimentBlock job={job} steps={sedimentSteps} /> : null}
         {last ? <WorkSection job={job} /> : null}

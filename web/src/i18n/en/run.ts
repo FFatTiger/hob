@@ -2,8 +2,6 @@
 export const runEn: Record<string, string> = {
   "{when} 开始回复": "{when}, started replying",
   "交付的文件": "Delivered files",
-  "更早的记录": "Earlier steps",
-  "{n} 条": "{n}",
   "已回复": "Replied",
   "思考": "Thinking",
   "提交结果": "Submit result",

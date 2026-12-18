@@ -7051,11 +7051,6 @@ button.screen,
 .jt-st.bad .i {
   color: var(--danger);
 }
-.jd-files { border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
-.jd-file-row { display: flex; width: 100%; align-items: center; gap: var(--sp-5); padding: var(--sp-5) var(--sp-6); text-align: left; border-bottom: 1px solid var(--line); }
-.jd-file-row:last-child { border-bottom: 0; }
-.jd-file-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.jd-file-row small { color: var(--text3); font-size: var(--fs-sm); }
 /* 转来的话按段显示：原话、备注各占一段 */
 .u-brief {
   display: block;
@@ -14081,7 +14076,7 @@ main.home { align-items: flex-start; }
 button.run-bar { cursor: pointer; }
 .run-bar.k-run { background: var(--text); }
 .run-bar.k-read { background: var(--text3); }
-.run-bar.k-edit { background: var(--accent); }
+.run-bar.k-edit { background: var(--text2); }
 .run-bar.k-search { background: var(--text2); }
 .run-bar.k-done { background: var(--ok); }
 .run-bar.k-web { background: var(--text2); }
@@ -14105,8 +14100,6 @@ button.run-bar { cursor: pointer; }
 
 
 
-.run-earlier { margin-top: var(--sp-3); }
-.run-earlier .disclosure-row { min-height: 36px; font-size: var(--fs-md); color: var(--text2); }
 .run-list { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; column-gap: 10px; margin-top: var(--sp-3); }
 .run-t { padding: 7px 0 6px; font: 12px/20px var(--mono, ui-monospace, monospace); color: var(--text3); }
 .run-m { display: flex; align-items: center; gap: var(--sp-4); min-width: 0; padding: 6px 0; font-size: var(--fs-base); line-height: 20px; text-align: left; color: var(--text); cursor: pointer; }
@@ -14159,11 +14152,17 @@ button.run-bar { cursor: pointer; }
 .run-more { margin-top: 24px; padding: 4px; border-radius: 16px; background: var(--side); }
 .run-more .disclosure-row { min-height: 44px; padding: 0 14px; border-radius: 12px; background: transparent; font-size: var(--fs-base); }
 .run-more .disclosure-row:not(:disabled):active { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.run-more .disclosure-row:disabled { opacity: 1; cursor: default; }
+.run-more .disclosure-row:disabled .disclosure-arrow { visibility: hidden; }
 @media (hover: hover) {
-  .run-more .disclosure-row:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+  .run-more .disclosure-row:not(:disabled):hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
   .run-file:hover, .run-tree-row:hover { background: color-mix(in srgb, var(--text) 5%, var(--side)); }
 }
 .run-more .expand > div { padding: 2px 14px 12px; }
+/* 进行中的「过程」：最近几条接在这一行下面；点开时更早的插在它们上面，中间不留空 */
+.run-proc-tail { padding: 0 14px 12px; }
+.run-proc.has-tail .expand > div { padding-bottom: 0; }
+.run-more .run-list { margin-top: 0; }
 .run-more-note { padding: 12px 14px; font-size: var(--fs-md); color: var(--text2); }
 
 /* 工作目录：和过程列表同一种行，文件夹就地展开，子项往里缩一格 */

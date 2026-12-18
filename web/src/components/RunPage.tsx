@@ -9,6 +9,7 @@ import { Avatar } from "../sprites.tsx";
 import { isPreviewImage } from "../image-group.ts";
 import { barCapacity, barHeight, barsOf, currentRow, fmtClock, fmtStepDur, mergeBars, nowLabel, rowMs, type Bar, type ProcRow, type StepKind } from "../run-steps.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { diffLines } from "../steps.ts";
 
@@ -183,11 +184,10 @@ export function charCount(text: string): string {
   return t("约 {n} 字", { n: text.length });
 }
 
-/** 展开过程的状态：哪些行展开着、列表是否展开、更早的记录是否展开、要滚到哪一步。 */
+/** 展开过程的状态：哪些行展开着、「过程」这一行是否展开、要滚到哪一步。 */
 export function useProcess(initialListOpen = false) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [listOpen, setListOpen] = useState(initialListOpen);
-  const [earlier, setEarlier] = useState(false);
   const [focus, setFocus] = useState<string | null>(null);
   const toggle = (id: string) => setOpen((prev) => {
     const next = new Set(prev);
@@ -197,7 +197,6 @@ export function useProcess(initialListOpen = false) {
   });
   const reveal = (id: string) => {
     setListOpen(true);
-    setEarlier(true);
     setOpen((prev) => new Set(prev).add(id));
     setFocus(id);
   };
@@ -208,35 +207,54 @@ export function useProcess(initialListOpen = false) {
     target?.scrollIntoView({ block: "center", behavior: reduced ? "instant" : "smooth" });
     setFocus(null);
   }, [focus]);
-  return { open, toggle, listOpen, setListOpen, earlier, setEarlier, reveal };
+  return { open, toggle, listOpen, setListOpen, reveal };
 }
 
-/** 进行中的过程列表只露出最近几条：点进来是想看现在在干什么 */
-export const RECENT_ROWS = 5;
+/** 进行中「过程」收起时露出的最近几条：点进来是想看现在在干什么 */
+const RECENT_ROWS = 5;
 
 /**
- * 过程列表：三列（时间 | 动作和对象 | 用时），展开的内容接在这一行下面。
- * 给了 recent（进行中）就只露出最近几条，更早的收在上面一行「更早的记录」里，点开再看全部。
+ * 折叠组里的「过程」一行，和结论、任务内容、工作目录同一种行。
+ * 进行中（live）收起时也露出最近几条，点开时更早的接在它们上面；结束后收起就只有这一行。
  */
-export function ProcessList({ rows, elapsedMs, cwd, process, recent }: {
+export function ProcessSection({ rows, elapsedMs, cwd, process, live, loading }: {
   rows: ProcRow[];
   elapsedMs: number;
   cwd?: string;
   process: ReturnType<typeof useProcess>;
-  recent?: number;
+  live: boolean;
+  loading?: boolean;
+}) {
+  const tools = rows.filter((row) => row.type === "tool").length;
+  const cut = live ? Math.max(0, rows.length - RECENT_ROWS) : rows.length;
+  const earlier = rows.slice(0, cut);
+  const recent = rows.slice(cut);
+  const tail = loading ? <DelayedSkeleton kind="list" compact count={3} /> : recent.length ? <ProcessList rows={recent} elapsedMs={elapsedMs} cwd={cwd} process={process} /> : live ? <div className="run-empty">{t("还没有执行步骤")}</div> : null;
+  return (
+    <div className={`run-proc${tail ? " has-tail" : ""}`}>
+      <Disclosure
+        label={t("过程")}
+        count={tools ? t("{n} 步", { n: tools }) : undefined}
+        open={process.listOpen && earlier.length > 0}
+        disabled={!earlier.length}
+        onToggle={() => process.setListOpen((value) => !value)}
+      >
+        {() => <ProcessList rows={earlier} elapsedMs={elapsedMs} cwd={cwd} process={process} />}
+      </Disclosure>
+      {tail ? <div className="run-proc-tail">{tail}</div> : null}
+    </div>
+  );
+}
+
+/** 过程列表：三列（时间 | 动作和对象 | 用时），展开的内容接在这一行下面。 */
+export function ProcessList({ rows, elapsedMs, cwd, process }: {
+  rows: ProcRow[];
+  elapsedMs: number;
+  cwd?: string;
+  process: ReturnType<typeof useProcess>;
 }) {
   if (!rows.length) return <div className="run-empty">{t("还没有执行步骤")}</div>;
-  // 只藏一条不值得多一行，至少藏两条才收
-  const cut = recent !== undefined && rows.length > recent + 1 ? rows.length - recent : 0;
-  if (!cut) return <ProcRows rows={rows} elapsedMs={elapsedMs} cwd={cwd} process={process} />;
-  return (
-    <>
-      <Disclosure className="run-earlier" label={t("更早的记录")} count={t("{n} 条", { n: cut })} open={process.earlier} onToggle={() => process.setEarlier((value) => !value)}>
-        {() => <ProcRows rows={rows.slice(0, cut)} elapsedMs={elapsedMs} cwd={cwd} process={process} />}
-      </Disclosure>
-      <ProcRows rows={rows.slice(cut)} elapsedMs={elapsedMs} cwd={cwd} process={process} />
-    </>
-  );
+  return <ProcRows rows={rows} elapsedMs={elapsedMs} cwd={cwd} process={process} />;
 }
 
 function ProcRows({ rows, elapsedMs, cwd, process }: { rows: ProcRow[]; elapsedMs: number; cwd?: string; process: ReturnType<typeof useProcess> }) {

@@ -1,5 +1,5 @@
 // 单轮回复的执行过程（桌面右侧宽抽屉 / 手机全屏），样式与步骤渲染复用任务详情。
-import { memo, useCallback, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { Icon } from "../icons.tsx";
 import { useLeave } from "../motion.ts";
@@ -19,7 +19,7 @@ import { PanelHead } from "./PanelHead.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { NowHead, ProcessList, RECENT_ROWS, StageBars, StageHead, StateHead, Summary, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
+import { Details, NowHead, ProcessSection, StageBars, StageHead, StateHead, Summary, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
 import { fmtClock } from "../run-steps.ts";
 
 /** 超过该时长无新步骤推进时，概要的状态下面写一行提醒。 */
@@ -105,7 +105,10 @@ const TurnDetail = memo(function TurnDetail({
   );
   const { turn, loading, error, owner, full, compacting } = useAppSelect(pick, shallow);
   const now = useNow(Boolean(turn?.running));
-  const process = useProcess(true);
+  const process = useProcess(false);
+  // 回复结束后过程就是这一页的正文：展开着；正在回复时收起，只露出最近几条
+  const done = Boolean(turn && !turn.running);
+  useEffect(() => process.setListOpen(done), [done]);
   const model = useModelName(turn?.model);
 
   const startedAt = turn?.startedAt ?? "";
@@ -158,8 +161,9 @@ const TurnDetail = memo(function TurnDetail({
             >
               {tools ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null}
             </Summary>
-            <div className="lbl">{t("过程")}</div>
-            <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={turn.cwd} process={process} recent={turn.running ? RECENT_ROWS : undefined} />
+            <Details>
+              <ProcessSection rows={rows} elapsedMs={elapsedMs} cwd={turn.cwd} process={process} live={turn.running} />
+            </Details>
           </>
         )}
       </div>

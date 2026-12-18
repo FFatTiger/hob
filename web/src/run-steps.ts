@@ -62,7 +62,8 @@ export function stepLabel(step: JobStep): StepLabel {
     return { kind: "other", verb: t("调用"), icon: toolStepIcon(step), obj: title.replace(/^调用 /, ""), mono: false };
   }
   const raw = spec.field ? step.args?.[spec.field] : undefined;
-  const obj = typeof raw === "string" && raw ? raw : (step.title ?? "");
+  // 没有对象字段的工具（提交结果）只写动作，不拿标题重复一遍
+  const obj = !spec.field ? "" : typeof raw === "string" && raw ? raw : (step.title ?? "");
   return { kind: spec.kind, verb: spec.verb(), icon: spec.icon, obj, mono: Boolean(spec.mono) };
 }
 

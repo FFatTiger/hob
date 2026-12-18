@@ -1025,7 +1025,7 @@ export class FeedService {
     const providers = this.runtime.settings.settings.search.filter((provider) => provider.enabled);
     const chosen = providers.find((provider) => provider.name === "searxng") ?? providers[0];
     if (!chosen) throw new Error("没有启用联网搜索，这一项搜不了。");
-    const search = new WebSearch(this.runtime.home, () => [chosen], undefined, {}, () => this.runtime.settings.settings.providers);
+    const search = new WebSearch(this.runtime.home, () => [chosen], undefined, {}, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
     const result = await search.search(item.target, "fast", 8);
     return {
       entries: result.results.map((entry) => ({
@@ -1091,7 +1091,7 @@ export class FeedService {
     if (!picked) return;
     let blockedByInterval = false;
     const postedCandidates = new Set<string>();
-    const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers);
+    const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
     const tools: ToolDefinition<any, any>[] = [
       this.postFeedTool(assistant.id, {
         candidates: batch,
@@ -1495,7 +1495,7 @@ export class FeedService {
   async runRound(assistant: Assistant, now: Date = new Date()): Promise<void> {
     if (!this.settings().enabled) return;
     if (this.remainingToday(now) <= 0) return;
-    const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers).map((tool) => {
+    const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general).map((tool) => {
       if (tool.name !== "web_search") return tool;
       return { ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         const at = new Date();

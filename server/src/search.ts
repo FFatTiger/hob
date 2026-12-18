@@ -6,6 +6,7 @@ import { GitHubInterceptor } from "@juicesharp/rpiv-web-tools/providers/intercep
 import { join } from "node:path";
 import type { SearchSettings, SearchProviderSetting } from "../../shared/search.ts";
 import type { ProviderSettings } from "../../shared/types.ts";
+import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { createOpenAISearchProvider } from "./openai-search.ts";
 import { createDeepSeekSearchProvider } from "./deepseek-search.ts";
 import { createWebRouterSearchProvider } from "./webrouter-search.ts";
@@ -27,6 +28,8 @@ export class WebSearch {
     readonly factory: Factory = createSearchProvider,
     readonly keyOverrides: Record<string, string> = {},
     readonly modelProviders: () => ProviderSettings[] = () => [],
+    /** 「设置 → 通用」的代理；只有通过子进程运行的 webrouter 需要它。 */
+    readonly proxySettings: () => ProxyEnvironmentSettings | undefined = () => undefined,
   ) {}
   private keys() { return { ...readSecrets(this.home), ...this.keyOverrides }; }
   private client(provider: SearchProviderSetting, keys: Record<string, string>, depth: "fast" | "deep" = "fast"): SearchClient {
@@ -37,7 +40,7 @@ export class WebSearch {
       return createDeepSeekSearchProvider(keys["search:deepseek"]) as SearchClient;
     }
     if (provider.name === "webrouter" && this.factory === createSearchProvider) {
-      return createWebRouterSearchProvider() as unknown as SearchClient;
+      return createWebRouterSearchProvider(this.proxySettings()) as unknown as SearchClient;
     }
     return this.factory(provider.name, { apiKey: keys[`search:${provider.name}`], baseUrl: provider.baseUrl });
   }
@@ -126,9 +129,10 @@ export function searchTools(
   home: string,
   settings: () => SearchSettings,
   modelProviders: () => ProviderSettings[] = () => [],
+  proxySettings: () => ProxyEnvironmentSettings | undefined = () => undefined,
 ): ToolDefinition<any, any>[] {
   if (!settings().some((p) => p.enabled)) return [];
-  const service = new WebSearch(home, settings, undefined, {}, modelProviders);
+  const service = new WebSearch(home, settings, undefined, {}, modelProviders, proxySettings);
   return [
     { name: "web_search", label: "联网搜索", description: "搜索互联网，返回结果、来源和服务商错误。", parameters: Type.Object({ query: Type.String(), depth: Type.Optional(Type.Union([Type.Literal("fast"), Type.Literal("deep")])), max: Type.Optional(Type.Number()) }), execute: async (_id, p: any) => toolOutput(() => service.search(p.query, p.depth, p.max))() },
     webFetchTool(service),

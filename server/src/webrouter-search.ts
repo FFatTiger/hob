@@ -1,5 +1,6 @@
 import { execFile as nodeExecFile } from "node:child_process";
 import { tmpdir } from "node:os";
+import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy.ts";
 
 /**
  * 免 Key 的联网搜索：通过 uvx 运行 WebRouter（https://github.com/Nimbleway/webrouter）的命令行。
@@ -72,6 +73,7 @@ export class WebRouterSearchProvider {
   constructor(
     private readonly execFile: ExecFile = nodeExecFile as unknown as ExecFile,
     private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly proxy: ProxyEnvironmentSettings = { proxy: "", noProxy: "" },
   ) {}
 
   search(query: string, maxResults = 8, signal?: AbortSignal): Promise<{ query: string; results: WebRouterResultItem[] }> {
@@ -84,7 +86,7 @@ export class WebRouterSearchProvider {
         "uvx",
         webRouterArgs(clipped, count),
         // 在临时目录里运行，不在 Hob 或项目目录：子进程旁边不会有 .env 文件。
-        { cwd: tmpdir(), env: webRouterEnv(this.env), maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...(signal ? { signal } : {}) },
+        { cwd: tmpdir(), env: webRouterEnv(proxyEnvironment(this.env, this.proxy)), maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...(signal ? { signal } : {}) },
         (error, stdout) => {
           if (error) {
             if (error.code === "ENOENT") reject(new Error(WEBROUTER_ERRORS.missingUv));
@@ -100,6 +102,7 @@ export class WebRouterSearchProvider {
   }
 }
 
-export function createWebRouterSearchProvider(): WebRouterSearchProvider {
-  return new WebRouterSearchProvider();
+/** proxy 是「设置 → 通用」里的代理：和 Hob 启动的其他子进程一样，先加上代理变量，再按白名单过滤。 */
+export function createWebRouterSearchProvider(proxy?: ProxyEnvironmentSettings): WebRouterSearchProvider {
+  return new WebRouterSearchProvider(undefined, process.env, proxy);
 }

@@ -2225,11 +2225,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     );
   });
 
-  // 任务详情：从任务会话推导完整过程
+  // 任务详情：从任务会话推导完整过程；在跑时带上任务会话的上下文比例和压缩态
   app.get("/api/jobs/:id/transcript", (c) => {
     const job = store.job(c.req.param("id"));
     if (!job) return c.json({ error: "任务不存在" }, 404);
-    return c.json({ job, steps: jobs.transcript(job.id) });
+    return c.json({ job, steps: jobs.transcript(job.id), ...jobs.contextOf(job.id) });
   });
 
   app.get("/api/assistants/:id/skills", (c) => {

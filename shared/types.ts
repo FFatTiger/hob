@@ -1007,7 +1007,7 @@ export interface AvatarGenView {
 }
 
 export type RouterActivity = {
-  state: "thinking" | "tool";
+  state: "thinking" | "tool" | "compacting";
   label: string;
   /** 这一轮开始的时间 */
   startedAt?: Iso;
@@ -1325,6 +1325,10 @@ export interface JobStep {
 export interface JobTranscript {
   job: Job;
   steps: JobStep[];
+  /** 任务会话当前用掉的上下文窗口比例（0–100 整数）；任务没在跑或拿不到用量时不带 */
+  contextPercent?: number;
+  /** 任务会话正在压缩上下文 */
+  compacting?: boolean;
 }
 
 /** 这一轮对话在回复气泡上附带的轻量过程摘要（只在用过工具的最后一回复上带） */
@@ -1350,6 +1354,8 @@ export interface TurnTranscript {
   /** 最近一步推进的时间（正在跑时显示「上一步 x 分钟前」） */
   lastStepAt?: Iso;
   cwd?: string;
+  /** 这段会话当前用掉的上下文窗口比例（0–100 整数）；拿不到用量时不带，不显示假数字 */
+  contextPercent?: number;
   steps: JobStep[];
 }
 
@@ -2937,6 +2943,7 @@ export type HobEvent =
   | { type: "job_step"; jobId: string; step: JobStep } // 新的一步，或按 id 替换（输出流式更新、跑完补结果）
   | { type: "router-activity"; assistantId: string; topicId?: string; activity: RouterActivity | null }
   | { type: "activity"; jobId: string; line: ActivityLine; stats: Job["stats"] }
+  | { type: "job-context"; jobId: string; contextPercent?: number; compacting?: boolean } // 任务会话的上下文比例和压缩态：工具推进、压缩开始和结束时推
   | { type: "approval"; approval: Approval }
   | { type: "app"; app: AppSummary } // 新建或变化（地址、状态、谁能打开）
   | { type: "app_removed"; id: string }

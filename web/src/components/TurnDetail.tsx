@@ -21,6 +21,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { JOB_STATUS, StatusTag } from "./status-meta.tsx";
+import { ContextRing } from "./ContextRing.tsx";
 import { Step, ThinkingLive } from "./JobDetail.tsx";
 
 /** 超过该时长无新步骤推进时，底部状态转为提醒色。 */
@@ -87,17 +88,24 @@ const TurnDetail = memo(function TurnDetail({
       const top = s.panelStack.at(-1);
       const turn = s.turns[key];
       const ownerId = assistantId || turn?.assistantId || "";
+      // 这段会话现在是不是在压缩上下文：跟着活动状态走（刷新后从概要恢复，之后跟事件）
+      const activity = groupId
+        ? s.groupActivity[groupId]?.[assistantId]
+        : topicId
+          ? s.assistantTopics.find((topic) => topic.id === topicId)?.activity
+          : s.assistants.find((a) => a.id === ownerId)?.activity;
       return {
         turn,
         loading: Boolean(s.turnLoading[key]),
         error: s.turnErrors[key] ?? null,
         owner: ownerId ? s.assistants.find((a) => a.id === ownerId) : undefined,
         full: fullProp !== undefined ? fullProp : Boolean(top?.kind === "turn" && top.full),
+        compacting: activity?.state === "compacting",
       };
     },
-    [key, assistantId, fullProp],
+    [key, assistantId, groupId, topicId, fullProp],
   );
-  const { turn, loading, error, owner, full } = useAppSelect(pick, shallow);
+  const { turn, loading, error, owner, full, compacting } = useAppSelect(pick, shallow);
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -122,7 +130,7 @@ const TurnDetail = memo(function TurnDetail({
 
   return (
     <>
-      <PanelHead className="jdhead" title={<span className="t">{t("执行过程")}</span>} close>
+      <PanelHead className="jdhead" title={<span className="t">{t("执行过程")}<ContextRing percent={turn?.contextPercent} spinning={compacting} /></span>} close>
         <button className="hob-icon-btn fp-act fp-wide-btn" title={t("切换全宽")} onClick={togglePreviewFull}>
           <Icon name={full ? "shrink" : "expand"} size={17} />
         </button>

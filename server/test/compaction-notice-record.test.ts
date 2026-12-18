@@ -52,12 +52,12 @@ afterEach(() => setLocale("zh-CN"));
 describe("压缩用户提示规则（A51）", () => {
   it("状态行文案与中英文翻译正确", () => {
     setLocale("zh-CN");
-    expect(compactionStartActivityLabel()).toBe("正在整理对话…");
+    expect(compactionStartActivityLabel()).toBe("正在压缩上下文…");
     expect(briefCompactionError("Compaction timed out after 120000ms")).toBe("整理超时");
     expect(briefCompactionError("Nothing compressible in current context")).toBe("当前内容无法再压缩");
 
     setLocale("en");
-    expect(compactionStartActivityLabel()).toBe("Organizing the conversation…");
+    expect(compactionStartActivityLabel()).toBe("Compacting context…");
     expect(briefCompactionError("Compaction timed out after 120000ms")).toBe("Organization timed out");
     expect(briefCompactionError("Nothing compressible in current context")).toBe(
       "Current content cannot be compressed further",
@@ -351,7 +351,7 @@ describe("压缩结构化记录（A52）", () => {
     }
   });
 
-  it("Router 端到端：兜底与失败在对话留一行提示，常规闲置成功不刷屏且状态行显示「正在整理对话…」", async () => {
+  it("Router 端到端：兜底与失败在对话留一行提示，常规闲置成功不刷屏且状态行显示「正在压缩上下文…」", async () => {
     const hob = makeHob(
       {},
       { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40 } },
@@ -379,11 +379,11 @@ describe("压缩结构化记录（A52）", () => {
         percent: 90,
       });
 
-      // 1) 闲置整理模型正常摘要：状态行显示「正在整理对话…」，对话不刷屏
+      // 1) 闲置整理模型正常摘要：状态行显示「正在压缩上下文…」，对话不刷屏
       const notesBefore = hob.runtime.router.items("hob").items.filter((i) => i.kind === "note").length;
       hob.faux.setResponses([() => fauxAssistantMessage("## Goal\n正常精简摘要")]);
       await hob.runtime.router.compactIdleSessions(Date.now() + IDLE_COMPACTION_IDLE_MS);
-      expect(activities).toContain("正在整理对话…");
+      expect(activities).toContain("正在压缩上下文…");
       expect(hob.runtime.router.items("hob").items.filter((i) => i.kind === "note")).toHaveLength(notesBefore);
 
       // 2) 再攒几轮，闲置整理摘要被截断走兜底 -> 第一次留一行，连续第二次常规兜底不重复刷屏

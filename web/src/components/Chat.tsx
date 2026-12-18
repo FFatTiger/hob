@@ -107,17 +107,54 @@ export function fmtClockElapsed(ms: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-const LONG_THINK_MS = 20_000;
-const VERY_LONG_THINK_MS = 60_000;
+const THINKING_ROTATE_MS = 8_000;
+
+/** 通用思考的俏皮说法（服务端照旧发「正在思考…」，前端自己换着花样说）。 */
+export function playfulThinkingList(): string[] {
+  return [
+    t("琢磨中…"),
+    t("盘算中…"),
+    t("捋一捋…"),
+    t("掂量掂量…"),
+    t("抽丝剥茧…"),
+    t("翻箱倒柜…"),
+    t("拼拼图…"),
+    t("打草稿…"),
+    t("理线头…"),
+    t("掰扯掰扯…"),
+    t("头脑风暴…"),
+    t("动动脑筋…"),
+    t("咂摸咂摸…"),
+    t("酝酿中…"),
+    t("搭积木…"),
+    t("推敲中…"),
+  ];
+}
+
+/** 每轮自己的偏移：不同对话从不同的说法开始，免得所有思考都从「琢磨中」起头。 */
+function activitySeed(act: RouterActivity | null | undefined): number {
+  let hash = 0;
+  for (const ch of act?.startedAt ?? "") hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+  return Math.abs(hash);
+}
+
+/** 通用思考的俏皮说法：每 8 秒换一个，不和上一个重复；具体活动和思考摘要不在这里，照旧显示原文。 */
+export function playfulThinkingPhrase(elapsedMs: number | null, seed = 0): string {
+  const phrases = playfulThinkingList();
+  const slot = elapsedMs === null || elapsedMs < 0 ? 0 : Math.floor(elapsedMs / THINKING_ROTATE_MS);
+  // 步长 5 与 16 互素：相邻两段一定不一样；再加每轮自己的偏移
+  const index = ((5 * slot + seed) % phrases.length + phrases.length) % phrases.length;
+  return phrases[index]!;
+}
 
 function isGenericThinkingActivity(act: RouterActivity | null | undefined): boolean {
+  if (act?.state !== "thinking") return false;
   const label = act?.label?.trim();
   if (!label) return true;
-  if (act?.state === "tool") return false;
   return label === t("正在思考…", {}, "zh-CN") || label === t("正在思考…", {}, "en") || label === t("正在思考…");
 }
 
-/** 进行中状态行文案：通用「正在思考…」随已耗时在 20 秒 / 1 分钟换说法；具体活动或思考摘要保持原样。 */
+/** 进行中状态行文案：通用「正在思考…」换成俏皮说法，每 8 秒换一个；具体活动、思考摘要和压缩提示保持原样。 */
 export function activityRowLabel(
   act: RouterActivity | null | undefined,
   elapsedMs: number | null,
@@ -127,16 +164,8 @@ export function activityRowLabel(
   if (!isGenericThinkingActivity(act) && label) {
     return speakerName ? t("{name}：{label}", { name: speakerName, label }) : label;
   }
-  const long = elapsedMs !== null && elapsedMs >= LONG_THINK_MS;
-  const veryLong = elapsedMs !== null && elapsedMs >= VERY_LONG_THINK_MS;
-  if (speakerName) {
-    if (veryLong) return t("{name} 想得比较久…", { name: speakerName });
-    if (long) return t("{name} 还在想…", { name: speakerName });
-    return t("{name} 正在思考…", { name: speakerName });
-  }
-  if (veryLong) return t("想得比较久…");
-  if (long) return t("还在想…");
-  return t("正在思考…");
+  const phrase = playfulThinkingPhrase(elapsedMs, activitySeed(act));
+  return speakerName ? t("{name} {phrase}", { name: speakerName, phrase }) : phrase;
 }
 
 /** 忙、但字还没出来时显示当前活动与实时耗时，点击打开本轮执行过程。 */

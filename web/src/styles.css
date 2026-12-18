@@ -7119,6 +7119,55 @@ button.screen,
 .jd-desktop {
   margin-top: var(--sp-6);
 }
+/* 上下文圆环：「执行过程」标题右边，表示这段会话用掉的上下文窗口比例 */
+.ctx-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: var(--sp-3);
+  vertical-align: middle;
+}
+.ctx-ring-btn {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  border-radius: 50%;
+  color: inherit;
+}
+.ctx-ring-btn:focus-visible {
+  outline: 2px solid var(--live);
+  outline-offset: 1px;
+}
+.ctx-ring .trk {
+  stroke: var(--line);
+}
+.ctx-ring .arc {
+  stroke: var(--text3);
+  transition: stroke var(--t-fast) ease;
+}
+/* 接近压缩点时颜色加重，不用红色报警 */
+.ctx-ring.high .arc {
+  stroke: var(--warn);
+}
+.ctx-ring.spinning .arc {
+  animation: ctx-ring-spin 1.4s linear infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.ctx-note {
+  font-size: var(--fs-sm);
+  color: var(--text2);
+  white-space: nowrap;
+}
+@keyframes ctx-ring-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ctx-ring.spinning .arc { animation: none; }
+}
 /* 有小标题时，标题下面的间距由标题管 */
 .lbl + .jd-instruction,
 .lbl + .jd-timeline {

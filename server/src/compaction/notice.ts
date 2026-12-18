@@ -4,9 +4,9 @@ import type { CompactionFailureInfo, CompactionReason } from "./guard.ts";
 
 export { briefCompactionError };
 
-/** 状态行显示的整理中提示（不写入对话时间线，A51）。 */
+/** 状态行显示的压缩中提示（不写入对话时间线，A51）。 */
 export function compactionStartActivityLabel(): string {
-  return t("正在整理对话…");
+  return t("正在压缩上下文…");
 }
 
 export type CompactionNoticeInput =
@@ -52,7 +52,7 @@ export function decideCompactionNotice(input: CompactionNoticeInput): string | u
       if (isRoutine && input.fallbackAlreadyNotified) return undefined;
       return t("摘要生成未成功，已改用简版摘要整理较早的对话，细节请以当前文件和实际状态为准。");
     }
-    // routine 的成功压缩不刷屏：仅在状态行显示「正在整理对话…」
+    // routine 的成功压缩不刷屏：仅在状态行显示「正在压缩上下文…」
     if (isRoutine) return undefined;
 
     if (input.reason === "overflow") {

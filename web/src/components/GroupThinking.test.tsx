@@ -132,7 +132,7 @@ vi.mock("react-dom", async (importOriginal) => ({
   createPortal: (node: unknown) => node,
 }));
 
-import { Chat, ChatPage } from "./Chat.tsx";
+import { Chat, ChatPage, activityRowLabel, playfulThinkingList } from "./Chat.tsx";
 
 const at = "2026-11-27T09:00:00Z";
 
@@ -185,19 +185,19 @@ describe("GroupThinking 群成员实时活动", () => {
     expect(html).not.toContain("服务器 正在思考…");
   });
 
-  it("没有具体活动或只有默认思考标签时显示「{name} 正在思考…」", () => {
+  it("没有具体活动或只有默认思考标签时用俏皮说法（名字在前）", () => {
     state.groupActivity["g-home"] = {
       server: { state: "thinking", label: "" },
     };
     let html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("服务器 正在思考…");
+    expect(playfulThinkingList().some((p) => html!.includes(`服务器 ${p}`))).toBe(true);
     expect(html).toContain("av-think");
 
     state.groupActivity["g-home"] = {
       server: { state: "thinking", label: "正在思考…" },
     };
     html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("服务器 正在思考…");
+    expect(playfulThinkingList().some((p) => html!.includes(`服务器 ${p}`))).toBe(true);
     expect(html).not.toContain("服务器：正在思考…");
   });
 
@@ -251,43 +251,48 @@ describe("GroupThinking 群成员实时活动", () => {
       server: { state: "tool", label: "Reading: downloads" },
     };
     const html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("Hob is thinking…");
+    expect(playfulThinkingList().some((p) => html!.includes(`Hob ${p}`))).toBe(true);
     expect(html).toContain("Ops: Reading: downloads");
   });
 
-  it("群聊通用思考 20 秒后换「某某 还在想…」，1 分钟后换「某某 想得比较久…」，具体活动不换", () => {
+  it("群聊通用思考用俏皮说法（名字在前），具体活动和压缩态不换", () => {
     state.groups[0]!.busy = ["hob", "server"];
-    // Hob 28s 通用思考 -> 还在想…；server 79s 通用思考 -> 想得比较久…
+    // 两位成员都在通用思考：说法跟着各自 startedAt 走，属于这组俏皮话
     state.groupActivity["g-home"] = {
       hob: { state: "thinking", label: "正在思考…", startedAt: "2026-11-27T09:00:51.000Z" },
       server: { state: "thinking", label: "", startedAt: "2026-11-27T09:00:00.000Z" },
     };
     let html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("Hob 还在想…");
     expect(html).toContain("0:28");
-    expect(html).toContain("服务器 想得比较久…");
     expect(html).toContain("1:19");
+    for (const id of ["hob", "server"]) {
+      const act = state.groupActivity["g-home"]![id]!;
+      const phrase = activityRowLabel(act, id === "hob" ? 28_000 : 79_000, id === "hob" ? "Hob" : "服务器");
+      expect(playfulThinkingList().some((p) => phrase.endsWith(p))).toBe(true);
+      expect(phrase.startsWith(id === "hob" ? "Hob " : "服务器 ")).toBe(true);
+    }
+    expect(html).not.toContain("还在想");
+    expect(html).not.toContain("想得比较久");
 
-    // 具体活动超过 1 分钟也不换
+    // 具体活动、工具和压缩态不换俏皮话
     state.groupActivity["g-home"] = {
       hob: { state: "thinking", label: "正在核对备份清单", startedAt: "2026-11-27T09:00:00.000Z" },
-      server: { state: "tool", label: "浏览器 · 点击", startedAt: "2026-11-27T09:00:00.000Z" },
+      server: { state: "compacting", label: "正在压缩上下文…", startedAt: "2026-11-27T09:00:00.000Z" },
     };
     html = renderToStaticMarkup(<Chat />);
     expect(html).toContain("Hob：正在核对备份清单");
-    expect(html).toContain("服务器：浏览器 · 点击");
-    expect(html).not.toContain("还在想…");
-    expect(html).not.toContain("想得比较久…");
+    expect(html).toContain("服务器：正在压缩上下文…");
+    expect(playfulThinkingList().every((p) => !html!.includes(p))).toBe(true);
 
-    // 英文界面
+    // 英文界面按英文格式显示
     setLocale("en");
     state.assistants[1]!.name = "Ops";
     state.groupActivity["g-home"] = {
       hob: { state: "thinking", label: "Thinking…", startedAt: "2026-11-27T09:00:51.000Z" },
-      server: { state: "thinking", label: "Thinking…", startedAt: "2026-11-27T09:00:00.000Z" },
+      server: { state: "tool", label: "Reading: downloads", startedAt: "2026-11-27T09:00:00.000Z" },
     };
     html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("Hob is still thinking…");
-    expect(html).toContain("Ops has been thinking for a while…");
+    expect(playfulThinkingList().some((p) => html!.includes(`Hob ${p}`))).toBe(true);
+    expect(html).toContain("Ops: Reading: downloads");
   });
 });

@@ -88,12 +88,12 @@ describe("任务详情回复", () => {
     state.steps = undefined;
     state.sediment = undefined;
   });
-  it("结束任务先给交付文件，结论、过程、任务内容收成折叠行", () => {
+  it("结束任务先给交付文件，任务内容、结论、过程收成折叠行", () => {
     state.status = "done";
     const html = renderToStaticMarkup(<JobOverlay />);
     // 结论默认收起：只有折叠行，正文点开才挂
     expect(html).not.toContain("报告内容");
-    const positions = ["结果.md", ">结论<", ">过程<", ">任务内容<"].map((text) => html.indexOf(text));
+    const positions = ["结果.md", ">任务内容<", ">结论<", ">过程<"].map((text) => html.indexOf(text));
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(html).toContain("结果.md");

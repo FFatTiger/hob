@@ -102,11 +102,6 @@ export function fmtStepDur(ms: number | undefined): string {
   return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
 }
 
-/** 柱子能放下几根：每根 3px、间隔 2px。 */
-export function barCapacity(width: number): number {
-  return Math.max(1, Math.floor((width + 2) / 5));
-}
-
 /** 柱子高度的参照至少按这么长算：整个任务都很快时，几秒的一步不会顶满。 */
 const BAR_FLOOR_S = 30;
 
@@ -133,53 +128,6 @@ export interface BarIn {
 export interface EvIn {
   id: string;
   ev: true;
-}
-export interface Bar {
-  id: string;
-  /** 合并进这一根的步骤 id（没合并就是它自己） */
-  ids: string[];
-  kind: StepKind;
-  ms: number;
-  running: boolean;
-  bad?: boolean;
-  label: string;
-  ev?: boolean;
-}
-
-/**
- * 步数超过放得下的根数时，相邻几步并成一根：高度按合计用时，颜色取里面用时最长的那一步，
- * 只要有一步在跑，这一根就在跑。压缩之类的事件不占柱子，只在它发生的位置留一道竖线。
- */
-export function mergeBars(items: (BarIn | EvIn)[], cap: number): Bar[] {
-  const tools = items.filter((item): item is BarIn => !item.ev).length;
-  const per = Math.max(1, Math.ceil(tools / Math.max(1, cap)));
-  const out: Bar[] = [];
-  let group: BarIn[] = [];
-  const flush = () => {
-    if (!group.length) return;
-    const top = group.reduce((a, b) => (b.ms > a.ms ? b : a));
-    out.push({
-      id: group[0]!.id,
-      ids: group.map((g) => g.id),
-      kind: top.kind,
-      ms: group.reduce((sum, g) => sum + g.ms, 0),
-      running: group.some((g) => g.running),
-      bad: group.some((g) => g.bad),
-      label: top.label,
-    });
-    group = [];
-  };
-  for (const item of items) {
-    if (item.ev) {
-      flush();
-      out.push({ id: item.id, ids: [], kind: "other", ms: 0, running: false, label: "", ev: true });
-      continue;
-    }
-    group.push(item);
-    if (group.length === per) flush();
-  }
-  flush();
-  return out;
 }
 
 export type ProcRow =

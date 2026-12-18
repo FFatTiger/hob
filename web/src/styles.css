@@ -14070,8 +14070,13 @@ main.home { align-items: flex-start; }
 .run-state.text { color: var(--text); }
 
 /* 柱子：第一次从左到右依次长出来，之后新的一步单独长出来；高度变化（在跑的那根变高、别的跟着缩放）平滑过去 */
-.run-bars { display: flex; align-items: flex-end; gap: 2px; margin-top: 14px; min-width: 0; overflow: hidden; }
-.run-bar { flex: 0 1 22px; min-width: 3px; max-width: 22px; height: 5px; padding: 0; border: 0; border-radius: 3px 3px 1px 1px; background: var(--text3); transform-origin: 50% 100%; transition: height 0.45s cubic-bezier(0.2, 0.8, 0.2, 1); animation: run-grow 0.6s cubic-bezier(0.25, 0.7, 0.3, 1) both; }
+.run-bars { display: flex; align-items: flex-end; gap: 2px; margin-top: 14px; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
+.run-bars::-webkit-scrollbar { display: none; }
+/* 左右还有柱子时那一边渐隐，看得出能滑 */
+.run-bars.more-left { cursor: grab; mask-image: linear-gradient(to right, transparent, #000 40px); }
+.run-bars.more-right { cursor: grab; mask-image: linear-gradient(to left, transparent, #000 40px); }
+.run-bars.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
+.run-bar { flex: none; width: 22px; height: 5px; padding: 0; border: 0; border-radius: 3px 3px 1px 1px; background: var(--text3); transform-origin: 50% 100%; transition: height 0.45s cubic-bezier(0.2, 0.8, 0.2, 1); animation: run-grow 0.6s cubic-bezier(0.25, 0.7, 0.3, 1) both; }
 @keyframes run-grow { from { transform: scaleY(0); } }
 button.run-bar { cursor: pointer; }
 .run-bar.k-run { background: var(--text); }
@@ -14162,6 +14167,8 @@ button.run-bar { cursor: pointer; }
 /* 进行中的「过程」：最近几条接在这一行下面；点开时更早的插在它们上面，中间不留空 */
 .run-proc-tail { padding: 0 14px 12px; }
 .run-proc.has-tail .expand > div { padding-bottom: 0; }
+/* 进行中：正在跑的那条正常颜色，其余调淡（展开看的命令输出不淡） */
+.run-proc.dim :is(.run-t, .run-m, .run-d):not(.live), .run-proc.dim .run-ev { opacity: 0.45; transition: opacity var(--t-fast) var(--ease-out); }
 .run-more .run-list { margin-top: 0; }
 .run-more-note { padding: 12px 14px; font-size: var(--fs-md); color: var(--text2); }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobStep } from "../../shared/types.ts";
-import { barCapacity, barHeight, barsOf, currentRow, fmtClock, fmtStepDur, mergeBars, procRows, rowMs, stepLabel } from "../src/run-steps.ts";
+import { barHeight, barsOf, currentRow, fmtClock, fmtStepDur, procRows, rowMs, stepLabel } from "../src/run-steps.ts";
 
 const START = "2026-12-01T01:00:00.000Z";
 const at = (sec: number) => new Date(Date.parse(START) + sec * 1000).toISOString();
@@ -29,11 +29,6 @@ describe("时钟和用时的格式", () => {
 });
 
 describe("柱子", () => {
-  it("每根 3px、间隔 2px：能放下的根数", () => {
-    expect(barCapacity(620)).toBe(124);
-    expect(barCapacity(0)).toBe(1);
-  });
-
   it("高度按用时对数缩放：最高的那根到顶，没有用时的是最矮的", () => {
     expect(barHeight(60_000, 60_000)).toBe(40);
     expect(barHeight(0, 0)).toBe(5);
@@ -50,38 +45,6 @@ describe("柱子", () => {
     expect(barHeight(3_000, 3_000)).toBeLessThan(20);
     expect(barHeight(30_000, 30_000)).toBe(40);
     expect(barHeight(120_000, 120_000)).toBe(40);
-  });
-
-  it("放得下就一步一根，不合并", () => {
-    const items = [0, 1, 2].map((i) => ({ id: `s${i}`, kind: "read" as const, ms: 1000, label: "读取", running: false }));
-    const bars = mergeBars(items, 10);
-    expect(bars.map((bar) => bar.ids)).toEqual([["s0"], ["s1"], ["s2"]]);
-  });
-
-  it("放不下就相邻几步并成一根：时长相加，颜色取用时最长的那一步，有一步在跑整根就在跑", () => {
-    const items = [
-      { id: "a", kind: "read" as const, ms: 2000, label: "读 a", running: false },
-      { id: "b", kind: "edit" as const, ms: 9000, label: "改 b", running: false },
-      { id: "c", kind: "read" as const, ms: 1000, label: "读 c", running: false },
-      { id: "d", kind: "run" as const, ms: 4000, label: "跑 d", running: true },
-      { id: "e", kind: "search" as const, ms: 500, label: "搜 e", running: false },
-    ];
-    const bars = mergeBars(items, 2);
-    expect(bars).toHaveLength(2);
-    expect(bars[0]).toMatchObject({ id: "a", ids: ["a", "b", "c"], kind: "edit", ms: 12_000, running: false, label: "改 b" });
-    expect(bars[1]).toMatchObject({ id: "d", ids: ["d", "e"], kind: "run", ms: 4500, running: true });
-  });
-
-  it("合并后的根数不超过能放下的数，压缩之类的事件留一道竖线", () => {
-    const items = [
-      ...Array.from({ length: 9 }, (_, i) => ({ id: `s${i}`, kind: "read" as const, ms: 1000, label: "读", running: false })),
-      { id: "ev", ev: true as const },
-      ...Array.from({ length: 3 }, (_, i) => ({ id: `t${i}`, kind: "run" as const, ms: 1000, label: "跑", running: false })),
-    ];
-    const bars = mergeBars(items, 4);
-    expect(bars.filter((bar) => !bar.ev).length).toBeLessThanOrEqual(5);
-    expect(bars.some((bar) => bar.ev)).toBe(true);
-    expect(bars.filter((bar) => !bar.ev).reduce((sum, bar) => sum + bar.ids.length, 0)).toBe(12);
   });
 });
 

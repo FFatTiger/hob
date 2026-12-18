@@ -7,7 +7,7 @@ import { fileUrl, loadModels, openFilePreview } from "../store.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Avatar } from "../sprites.tsx";
 import { isPreviewImage } from "../image-group.ts";
-import { barCapacity, barHeight, barsOf, currentRow, fmtClock, fmtStepDur, mergeBars, nowLabel, rowMs, type Bar, type ProcRow, type StepKind } from "../run-steps.ts";
+import { barHeight, barsOf, currentRow, fmtClock, fmtStepDur, nowLabel, rowMs, type ProcRow, type StepKind } from "../run-steps.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -136,9 +136,13 @@ const KIND_CLASS: Record<StepKind, string> = {
   run: "run", read: "read", list: "read", edit: "edit", write: "edit", search: "search", web: "read", done: "done", think: "read", say: "read", other: "read",
 };
 
+/** 一根柱子占的宽度（22px 柱子 + 2px 间隔），和样式里的一致 */
+const BAR_PITCH = 24;
+
 /**
- * 柱子：一步一根，按用时对数缩放，颜色按动作，出错的标红；在跑的那根和状态点同色、随用时长高。
- * 第一次画出来时从左到右依次长出来（整排错开最多 0.7 秒），之后新的一步单独长出来。onPick 有就是按钮（点了打开那一步）。
+ * 柱子：一步一根，宽度固定，按用时对数缩放，颜色按动作，出错的标红；在跑的那根和状态点同色、随用时长高。
+ * 放不下就左右滑（触控板、手机直接滑，鼠标按住拖），打开时停在最新的一步；停在最右边时新的一步来了跟过去，往回翻看时不拽回来。
+ * 第一次画出来时看得见的那些从左到右依次长出来（整排错开最多 0.7 秒），之后新的一步单独长出来。onPick 有就是按钮（点了打开那一步）。
  */
 export function StageBars({ rows, elapsedMs, height = 44, onPick }: {
   rows: ProcRow[];
@@ -153,19 +157,71 @@ export function StageBars({ rows, elapsedMs, height = 44, onPick }: {
   if (!born.current) born.current = performance.now();
   const delays = useRef(new Map<string, number>());
   const early = performance.now() - born.current < 200;
-  const bars = mergeBars(barsOf(rows, elapsedMs), barCapacity(width));
-  const max = Math.max(0, ...bars.filter((bar) => !bar.ev).map((bar) => bar.ms));
-  const stagger = Math.min(30, 700 / Math.max(1, bars.length));
+  const bars = barsOf(rows, elapsedMs);
+  const max = Math.max(0, ...bars.map((bar) => (bar.ev ? 0 : bar.ms)));
+  const shown = Math.max(1, Math.ceil(width / BAR_PITCH));
+  const hidden = Math.max(0, bars.length - shown);
+  const stagger = Math.min(30, 700 / Math.min(shown, Math.max(1, bars.length)));
+
+  // 停在最右边就跟着新的一步走；左右还有内容时那一边渐隐
+  const stick = useRef(true);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = () => {
+    const el = ref.current;
+    if (!el) return;
+    const end = el.scrollWidth - el.clientWidth;
+    stick.current = el.scrollLeft >= end - 4;
+    setEdges((prev) => {
+      const next = { left: el.scrollLeft > 4, right: el.scrollLeft < end - 4 };
+      return prev.left === next.left && prev.right === next.right ? prev : next;
+    });
+  };
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && stick.current) el.scrollLeft = el.scrollWidth;
+    measure();
+  }, [bars.length, width]);
+
+  // 鼠标按住拖着滑；拖过了就不算点了这一根
+  const drag = useRef<{ x: number; left: number; moved: boolean } | null>(null);
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    drag.current = { x: event.clientX, left: event.currentTarget.scrollLeft, moved: false };
+  };
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const state = drag.current;
+    if (!state) return;
+    const dx = event.clientX - state.x;
+    if (!state.moved && Math.abs(dx) < 4) return;
+    if (!state.moved) event.currentTarget.setPointerCapture(event.pointerId);
+    state.moved = true;
+    event.currentTarget.scrollLeft = state.left - dx;
+  };
+  const onPointerUp = () => {
+    // 点击事件在抬起之后才到：留到下一拍再清，让 onClickCapture 看得到这次拖过
+    window.setTimeout(() => { drag.current = null; });
+  };
+
   return (
-    <div className="run-bars" ref={ref} style={{ height }}>
-      {bars.map((bar: Bar, index) => {
+    <div
+      className={`run-bars${edges.left ? " more-left" : ""}${edges.right ? " more-right" : ""}`}
+      ref={ref}
+      style={{ height }}
+      onScroll={measure}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onClickCapture={(event) => { if (drag.current?.moved) event.stopPropagation(); }}
+    >
+      {bars.map((bar, index) => {
         if (bar.ev) return <span key={bar.id} className="run-cut" />;
         const className = `run-bar k-${KIND_CLASS[bar.kind]}${bar.running ? " cur" : ""}${bar.bad ? " bad" : ""}`;
-        if (early && !delays.current.has(bar.id)) delays.current.set(bar.id, Math.round(index * stagger));
+        if (early && !delays.current.has(bar.id)) delays.current.set(bar.id, Math.round(Math.max(0, index - hidden) * stagger));
         const delay = delays.current.get(bar.id);
         const style = { height: barHeight(bar.ms, max, height), animationDelay: delay ? `${delay}ms` : undefined };
         return onPick ? (
-          <button key={bar.id} type="button" className={className} style={style} title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.ids[0]!)} />
+          <button key={bar.id} type="button" className={className} style={style} title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.id)} />
         ) : (
           <span key={bar.id} className={className} style={style} title={bar.label} />
         );
@@ -215,7 +271,7 @@ const RECENT_ROWS = 5;
 
 /**
  * 折叠组里的「过程」一行，和结论、任务内容、工作目录同一种行。
- * 进行中（live）收起时也露出最近几条，点开时更早的接在它们上面；结束后收起就只有这一行。
+ * 进行中（live）收起时也露出最近几条，点开时更早的接在它们上面，正在跑的那条正常颜色、其余调淡；结束后收起就只有这一行。
  */
 export function ProcessSection({ rows, elapsedMs, cwd, process, live, loading }: {
   rows: ProcRow[];
@@ -231,7 +287,7 @@ export function ProcessSection({ rows, elapsedMs, cwd, process, live, loading }:
   const recent = rows.slice(cut);
   const tail = loading ? <DelayedSkeleton kind="list" compact count={3} /> : recent.length ? <ProcessList rows={recent} elapsedMs={elapsedMs} cwd={cwd} process={process} /> : live ? <div className="run-empty">{t("还没有执行步骤")}</div> : null;
   return (
-    <div className={`run-proc${tail ? " has-tail" : ""}`}>
+    <div className={`run-proc${tail ? " has-tail" : ""}${live && rows.some((row) => row.running) ? " dim" : ""}`}>
       <Disclosure
         label={t("过程")}
         count={tools ? t("{n} 步", { n: tools }) : undefined}
@@ -279,7 +335,7 @@ function ProcLine({ row, elapsedMs, open, onToggle, cwd }: { row: Exclude<ProcRo
   const obj = row.label.obj;
   return (
     <>
-      <span className="run-t">{fmtClock(row.offsetMs)}</span>
+      <span className={`run-t${row.running ? " live" : ""}`}>{fmtClock(row.offsetMs)}</span>
       <button
         type="button"
         className={`run-m${row.running ? " live" : ""}${bad ? " bad" : ""}`}

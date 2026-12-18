@@ -337,7 +337,7 @@ function AfterList({ ids }: { ids: string[] }) {
   );
 }
 
-/** 一轮的内容：概要（状态、用时、柱子、步数、上下文）在最上面；做完后接交付的文件，要花时间读的（结论、过程、任务内容、工作目录）收成一组折叠行。 */
+/** 一轮的内容：概要（状态、用时、柱子、步数、上下文）在最上面；做完后接交付的文件，要花时间读的（任务内容、结论、过程、工作目录）收成一组折叠行。 */
 type RoundProps = { part: { job: Job; instruction?: string; steps?: JobStep[] }; last: boolean; index: number };
 const sameSteps = (a?: JobStep[], b?: JobStep[]) => a === b || (!!a && !!b && a.length === b.length && a.every((step, i) => step === b[i]));
 /** 长任务有几百步：别处一改状态（回首页、别的任务推进度）整页都会重画，这一轮的任务和步骤没变就不重画 */
@@ -389,8 +389,8 @@ function RoundBodyView({ part, last, index }: RoundProps) {
         )}
         <Details>
           {!running && job.after?.length ? <AfterList ids={job.after} /> : null}
-          {steps}
           {brief}
+          {steps}
         </Details>
       </>
     );
@@ -411,13 +411,13 @@ function RoundBodyView({ part, last, index }: RoundProps) {
       </Summary>
       {files.length ? <OutputFiles paths={files} /> : null}
       <Details>
+        {brief}
         {job.summary ? (
           <Disclosure label={t("结论")} count={charCount(job.summary)} open={Boolean(open.report)} onToggle={() => setOpen((prev) => ({ ...prev, report: !prev.report }))}>
             {() => <Markdown className="run-report" text={job.summary!} />}
           </Disclosure>
         ) : null}
         {rows.length || part.steps === undefined ? steps : null}
-        {brief}
         {sedimentSteps || job.sediment ? <SedimentBlock job={job} steps={sedimentSteps} /> : null}
         {last ? <WorkSection job={job} /> : null}
       </Details>

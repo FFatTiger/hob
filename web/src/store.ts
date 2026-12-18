@@ -323,6 +323,7 @@ export interface State {
   textReader: TextReaderState | null; // 手机长按「选择文字」全屏阅读页
   livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
+  jobContext: Record<string, { percent?: number; compacting?: boolean }>; // 任务会话的上下文比例和压缩态（在跑时服务端推）
   turns: Record<string, TurnTranscript>; // 打开了过程面板的回复轮次
   turnLoading: Record<string, boolean>;
   turnErrors: Record<string, string | null>;
@@ -599,6 +600,7 @@ function initial(): State {
     textReader: null,
     livePages: {},
     steps: {},
+    jobContext: {},
     turns: {},
     turnLoading: {},
     turnErrors: {},
@@ -2066,6 +2068,15 @@ function applyEventState(ev: HobEvent) {
             stats: ev.stats,
             activity: [...job.activity, ev.line].slice(-200),
           },
+        },
+      }));
+      break;
+    }
+    case "job-context": {
+      set((s) => ({
+        jobContext: {
+          ...s.jobContext,
+          [ev.jobId]: { ...(ev.contextPercent !== undefined ? { percent: ev.contextPercent } : {}), ...(ev.compacting ? { compacting: true } : {}) },
         },
       }));
       break;
@@ -4564,7 +4575,7 @@ export function openTurn(assistantId: string, itemId?: string, place?: { topicId
 export async function loadTranscript(jobId: string, minWaitMs = 0) {
   const started = minWaitMs > 0 ? performance.now() : 0;
   try {
-    const { job, steps } = await api.transcript(jobId);
+    const { job, steps, contextPercent, compacting } = await api.transcript(jobId);
     if (minWaitMs > 0) {
       const remain = minWaitMs - (performance.now() - started);
       if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
@@ -4572,6 +4583,7 @@ export async function loadTranscript(jobId: string, minWaitMs = 0) {
     set((s) => ({
       jobs: { ...s.jobs, [job.id]: job },
       steps: { ...s.steps, [job.id]: s.steps[job.id] ? mergeSteps(s.steps[job.id], steps) : steps },
+      jobContext: { ...s.jobContext, [job.id]: { ...(contextPercent !== undefined ? { percent: contextPercent } : {}), ...(compacting ? { compacting: true } : {}) } },
     }));
   } catch (e) {
     set({ notice: t("无法加载任务过程：{error}", { error: errText(e) }) });

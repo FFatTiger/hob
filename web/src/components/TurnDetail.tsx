@@ -21,6 +21,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { JOB_STATUS, StatusTag } from "./status-meta.tsx";
+import { ContextMeter } from "./ContextMeter.tsx";
 import { Step, ThinkingLive } from "./JobDetail.tsx";
 
 /** 超过该时长无新步骤推进时，底部状态转为提醒色。 */
@@ -87,17 +88,24 @@ const TurnDetail = memo(function TurnDetail({
       const top = s.panelStack.at(-1);
       const turn = s.turns[key];
       const ownerId = assistantId || turn?.assistantId || "";
+      // 这段会话现在是不是在压缩上下文：跟着活动状态走（刷新后从概要恢复，之后跟事件）
+      const activity = groupId
+        ? s.groupActivity[groupId]?.[assistantId]
+        : topicId
+          ? s.assistantTopics.find((topic) => topic.id === topicId)?.activity
+          : s.assistants.find((a) => a.id === ownerId)?.activity;
       return {
         turn,
         loading: Boolean(s.turnLoading[key]),
         error: s.turnErrors[key] ?? null,
         owner: ownerId ? s.assistants.find((a) => a.id === ownerId) : undefined,
         full: fullProp !== undefined ? fullProp : Boolean(top?.kind === "turn" && top.full),
+        compacting: activity?.state === "compacting",
       };
     },
-    [key, assistantId, fullProp],
+    [key, assistantId, groupId, topicId, fullProp],
   );
-  const { turn, loading, error, owner, full } = useAppSelect(pick, shallow);
+  const { turn, loading, error, owner, full, compacting } = useAppSelect(pick, shallow);
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -153,6 +161,7 @@ const TurnDetail = memo(function TurnDetail({
               {elapsedMs !== undefined ? <span>{t("用时 {duration}", { duration: fmtDuration(elapsedMs) })}</span> : null}
               <span>{t("{n} 步", { n: stepCount })}</span>
             </div>
+            <ContextMeter percent={turn.contextPercent} compacting={compacting} />
             <div className="lbl">{t("执行过程")}</div>
             <div className="jd-timeline">
               {timeline && (timeline.rows.length || timeline.thinking) ? (

@@ -54,7 +54,7 @@ import { cardCalculations, cardFieldLabel, formatBoundedCardValue, formatCardFie
 import { cardInteractive, cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, cardSummary, cardTitle, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, mayHaveInlineCards, parseReply, prepareCardActions, recoverInlineCards, replyPlainText, validateCard, type ReplySegment } from "simple-intelligent-ui";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
-import { deriveTurnTranscript, readTranscriptEntries, textOfContent } from "./transcript.ts";
+import { contextPercentOf, deriveTurnTranscript, readTranscriptEntries, textOfContent } from "./transcript.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { degradedCards, repairCards } from "./card-repair.ts";
 import {
@@ -1788,7 +1788,7 @@ export class RouterManager {
     // 工具跑完、整理上下文时不再挂着上一个工具的名字
     if (event.type === "turn_end" && state.activity?.state === "tool") this.setActivity(state, { state: "thinking", label: t("正在思考…") });
     if (event.type === "compaction_start") {
-      this.setActivity(state, { state: "thinking", label: compactionStartActivityLabel() });
+      this.setActivity(state, { state: "compacting", label: compactionStartActivityLabel() });
     }
     if (event.type === "compaction_end") {
       if (state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
@@ -3938,6 +3938,8 @@ export class RouterManager {
     const group = place?.groupId ? this.store.group(place.groupId) : undefined;
     const topic = place?.topicId ? this.store.assistantTopic(assistantId, place.topicId) : undefined;
     const cwd = (group ? resolveCwd(groupNodeOf(group), this.store).value : undefined) ?? topic?.cwd ?? assistant.cwd ?? "";
+    // 这段会话当前用掉的上下文比例：会话开着才有；拿不到就不带，不显示假数字
+    const contextPercent = contextPercentOf(state?.session?.getContextUsage());
     return deriveTurnTranscript(entries, {
       assistantId,
       ...(place?.groupId ? { groupId: place.groupId } : {}),
@@ -3950,6 +3952,7 @@ export class RouterManager {
       runningLastStepAt: state?.turnLastStepAt,
       runningThinking: running ? state?.thinkingText : undefined,
       cwd,
+      ...(contextPercent !== undefined ? { contextPercent } : {}),
       mcpServers: pluginToolDisplayNames(this.runtime.plugins),
       resolvePath: (path) => resolveMovedPath(this.runtime.home, path),
       memory: this.runtime.memory,

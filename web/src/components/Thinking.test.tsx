@@ -129,7 +129,7 @@ vi.mock("react-dom", async (importOriginal) => ({
   createPortal: (node: unknown) => node,
 }));
 
-import { Chat, activityRowLabel, fmtClockElapsed } from "./Chat.tsx";
+import { Chat, activityRowLabel, fmtClockElapsed, thinkingPhraseList, thinkingPhrase } from "./Chat.tsx";
 
 const at = "2026-11-27T09:00:00Z";
 
@@ -190,7 +190,7 @@ describe("Thinking 单聊进行中状态行", () => {
     expect(html).not.toContain("没有新动作");
   });
 
-  it("单聊思考中保留思考摘要与实时耗时，没有活动或 startedAt 时回退默认文案且不显示耗时", () => {
+  it("单聊思考中保留思考摘要与实时耗时，没有活动或 startedAt 时回退轮换说法且不显示耗时", () => {
     state.assistants[0]!.activity = {
       state: "thinking",
       label: "正在核对目录结构",
@@ -203,53 +203,62 @@ describe("Thinking 单聊进行中状态行", () => {
 
     state.assistants[0]!.activity = null;
     html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("正在思考…");
+    expect(thinkingPhraseList().some((phrase) => html!.includes(phrase))).toBe(true);
     expect(html).not.toContain("activity-elapsed");
 
     setLocale("en");
     html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("Thinking…");
+    expect(thinkingPhraseList().some((phrase) => html!.includes(phrase))).toBe(true);
     expect(html).not.toContain("activity-elapsed");
   });
 
-  it("通用「正在思考…」在 20 秒和 1 分钟后换说法，具体活动或思考摘要不换", () => {
-    // 19 秒：仍是「正在思考…」
-    state.assistants[0]!.activity = {
-      state: "thinking",
-      label: "正在思考…",
-      startedAt: "2026-11-27T09:01:00.000Z",
-    };
-    let html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("正在思考…");
+  it("通用思考用轮换说法，每 8 秒换一个且不和上一个重复；任何耗时下都不再提醒想得久", () => {
+    const started = { state: "thinking" as const, label: "正在思考…", startedAt: "2026-11-27T09:01:00.000Z" };
+    // 19 秒：这组说法里的一个
+    state.assistants[0]!.activity = started;
+    const html = renderToStaticMarkup(<Chat />);
+    expect(thinkingPhraseList().some((phrase) => html!.includes(phrase))).toBe(true);
     expect(html).toContain("0:19");
+    expect(html).not.toContain("还在想");
+    expect(html).not.toContain("想得比较久");
 
-    // 25 秒：换成「还在想…」
-    state.assistants[0]!.activity = {
-      state: "thinking",
-      label: "正在思考…",
-      startedAt: "2026-11-27T09:00:54.000Z",
-    };
-    html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("还在想…");
-    expect(html).not.toContain("正在思考…");
-    expect(html).toContain("0:25");
-
-    // 79 秒：换成「想得比较久…」
-    state.assistants[0]!.activity = {
-      state: "thinking",
-      label: "正在思考…",
-      startedAt: "2026-11-27T09:00:00.000Z",
-    };
-    html = renderToStaticMarkup(<Chat />);
-    expect(html).toContain("想得比较久…");
-    expect(html).toContain("1:19");
-
-    // 英文文案同样按 20s / 60s 切换
+    // 纯函数：相邻两段不重复、都在这组说法里；英文界面出英文说法
+    const seen: string[] = [];
+    for (let slot = 0; slot < 6; slot++) {
+      const phrase = thinkingPhrase(slot * 8_000, 3);
+      expect(thinkingPhraseList()).toContain(phrase);
+      if (seen.length) expect(phrase).not.toBe(seen[seen.length - 1]);
+      seen.push(phrase);
+    }
     setLocale("en");
-    expect(activityRowLabel({ state: "thinking", label: "Thinking…" }, 15_000)).toBe("Thinking…");
-    expect(activityRowLabel({ state: "thinking", label: "Thinking…" }, 20_000)).toBe("Still thinking…");
-    expect(activityRowLabel({ state: "thinking", label: "正在思考…" }, 60_000)).toBe("Thinking for a while…");
+    expect(thinkingPhrase(0, 3)).toBe(thinkingPhraseList()[3]);
+    setLocale("zh-CN");
+
+    // 79 秒：仍是这组说法里的一个，不因耗时长另换文案
+    state.assistants[0]!.activity = { ...started, startedAt: "2026-11-27T09:00:00.000Z" };
+    const html79 = renderToStaticMarkup(<Chat />);
+    expect(thinkingPhraseList().some((phrase) => html79!.includes(phrase))).toBe(true);
+    expect(html79).toContain("1:19");
+
+    // 具体活动和工具活动不换轮换说法
     expect(activityRowLabel({ state: "thinking", label: "Checking logs" }, 75_000)).toBe("Checking logs");
     expect(activityRowLabel({ state: "tool", label: "Reading: downloads" }, 75_000)).toBe("Reading: downloads");
+  });
+
+  it("压缩态照实显示「正在压缩上下文…」，不换轮换说法", () => {
+    state.assistants[0]!.activity = {
+      state: "compacting",
+      label: "正在压缩上下文…",
+      startedAt: "2026-11-27T09:00:00.000Z",
+    };
+    const html = renderToStaticMarkup(<Chat />);
+    expect(html).toContain("正在压缩上下文…");
+    expect(html).toContain("1:19");
+    expect(thinkingPhraseList().every((phrase) => !html!.includes(phrase))).toBe(true);
+
+    expect(activityRowLabel({ state: "compacting", label: "正在压缩上下文…" }, 90_000)).toBe("正在压缩上下文…");
+    expect(activityRowLabel({ state: "compacting", label: "" }, 0)).toBe("正在压缩上下文…");
+    setLocale("en");
+    expect(activityRowLabel({ state: "compacting", label: "Compacting context…" }, 90_000)).toBe("Compacting context…");
   });
 });

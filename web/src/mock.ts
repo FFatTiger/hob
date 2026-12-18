@@ -235,6 +235,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "long-message"
   // 468：每轮执行过程入口效果图（进行中正常、进行中无新动作、跑完对比，浅色/深色）
   | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark" | "turn-think"
+  // 489：上下文进度条和正在压缩的样子（主会话、任务；浅色/深色）
+  | "turn-compact" | "turn-compact-dark" | "job-compact" | "job-compact-dark"
   // 473：SIU 0.4.3 混合图标名条目卡（已知、新增、别名、未知圆点占位）
   | "card-icons";
 
@@ -460,6 +462,10 @@ export const SCENE_UI: Record<
   "turn-done": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "turn-done-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "turn-think": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-compact": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-compact-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "job-compact": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "job-compact-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "card-icons": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
@@ -1055,6 +1061,8 @@ interface Db {
   groupItems: Record<string, GroupItem[]>;
   items: Record<string, Item[]>;
   jobs: Record<string, Job>;
+  /** 任务会话的上下文比例和压缩态：在跑的演示任务才有（和服务端一样，拿不到就不带） */
+  jobContext: Record<string, { contextPercent?: number; compacting?: boolean }>;
   turns: Record<string, TurnTranscript>;
   delegations: Record<string, Delegation>;
   approvals: Record<string, Approval>;
@@ -2114,6 +2122,9 @@ cp now.txt "$seen"`,
     leaf: small("i-lf", "本周三次训练已记录。", "下周增加到四次。", "好的，下周安排四次。"),
   };
 
+  // 在跑的演示任务的上下文用量：进度条和压缩态的演示数据，拿不到的整块不带
+  const jobContext: Db["jobContext"] = {};
+
   const turns: Record<string, TurnTranscript> = {
     "server::i-s-light-a": {
       assistantId: "server",
@@ -2218,6 +2229,7 @@ cp now.txt "$seen"`,
       toolCount: 6,
       lastStepAt: lastStep,
       cwd: "/srv/podcast-studio",
+      contextPercent: 62,
       steps: [
         { id: "sr-k1", kind: "thinking", at: secsAgo(76), text: "先确认第 15 期素材目录里的原始音轨、封面图和字幕文件是否齐全。" },
         { id: "sr-1", kind: "tool", at: secsAgo(75), name: "ls", title: "看目录 `raw/ep15`", args: { path: "raw/ep15" }, output: "ep15_raw.wav (612 MB)\nep15_cover.png\nep15_subs.srt\nmarkers.csv", durationMs: 110 },
@@ -2255,6 +2267,47 @@ cp now.txt "$seen"`,
       lastStepAt: started,
       cwd: "/srv/podcast-studio",
       steps: [],
+    };
+  }
+
+  if (scene === "turn-compact" || scene === "turn-compact-dark") {
+    // 正在压缩的样子：进行中状态行和执行过程页都写明这一句，进度条流动、比例接近压缩点
+    const srv = assistants.find((a) => a.id === "server")!;
+    const started = secsAgo(95);
+    const lastStep = secsAgo(41);
+    srv.busy = true;
+    srv.activity = {
+      state: "compacting",
+      label: L("正在压缩上下文…", "Compacting context…"),
+      startedAt: started,
+      step: 9,
+      lastStepAt: lastStep,
+    };
+    items.server.push({
+      kind: "user",
+      id: "i-s-compact-u",
+      at: started,
+      text: "把近三个月的巡检记录汇总成月报，反复出现的问题单独列出来。",
+    });
+    turns["server::current"] = {
+      assistantId: "server",
+      running: true,
+      startedAt: started,
+      toolCount: 8,
+      lastStepAt: lastStep,
+      cwd: "/srv/podcast-studio",
+      contextPercent: 84,
+      steps: [
+        { id: "sc-k1", kind: "thinking", at: secsAgo(93), text: "先从巡检日志里把三个月的记录按类别整理，再统计反复出现的问题。" },
+        { id: "sc-1", kind: "tool", at: secsAgo(92), name: "bash", title: "跑 `ls /srv/checks/2026-*`", args: { command: "ls /srv/checks/2026-*" }, output: "2026-08、2026-09、2026-10", durationMs: 90 },
+        { id: "sc-2", kind: "tool", at: secsAgo(88), name: "bash", title: "跑 `grep -c WARN /srv/checks/2026-*/report.log`", args: { command: "grep -c WARN /srv/checks/2026-*/report.log" }, output: "2026-08: 41；2026-09: 37；2026-10: 44", durationMs: 210 },
+        { id: "sc-3", kind: "tool", at: secsAgo(80), name: "read", title: "读 `/srv/checks/2026-10/report.log`", args: { path: "/srv/checks/2026-10/report.log" }, output: "WARN disk usage 91% on /vol2\nWARN backup verify failed (retry ok)\nWARN disk usage 90% on /vol2", durationMs: 120 },
+        { id: "sc-4", kind: "tool", at: secsAgo(64), name: "bash", title: "跑 `grep -h WARN /srv/checks/2026-*/report.log | sort | uniq -c | sort -rn`", args: { command: "grep -h WARN /srv/checks/2026-*/report.log | sort | uniq -c | sort -rn" }, output: "  62 disk usage above 90% on /vol2\n  28 backup verify failed (retry ok)\n  19 certificate expiring within 14 days", durationMs: 340 },
+        { id: "sc-5", kind: "tool", at: secsAgo(58), name: "read", title: "读 `/srv/checks/2026-09/report.log`", args: { path: "/srv/checks/2026-09/report.log" }, output: "WARN disk usage 91% on /vol2\nWARN certificate expiring within 14 days", durationMs: 110 },
+        { id: "sc-6", kind: "tool", at: secsAgo(52), name: "read", title: "读 `/srv/checks/2026-08/report.log`", args: { path: "/srv/checks/2026-08/report.log" }, output: "WARN disk usage 92% on /vol2\nWARN backup window missed by 14 minutes", durationMs: 105 },
+        { id: "sc-7", kind: "tool", at: secsAgo(47), name: "bash", title: "跑 `du -sh /vol2/backups`", args: { command: "du -sh /vol2/backups" }, output: "4.1T\t/vol2/backups", durationMs: 2_400 },
+        { id: "sc-8", kind: "tool", at: lastStep, name: "read", title: "读 `/srv/checks/2026-10/notes.md`", args: { path: "/srv/checks/2026-10/notes.md" }, output: "磁盘水位连续三个月在 90% 以上，建议清理旧备份或扩容。", durationMs: 95 },
+      ],
     };
   }
 
@@ -2492,13 +2545,18 @@ cp now.txt "$seen"`,
     delegations["dg-sidebar-waiting"] = { id: "dg-sidebar-waiting", from: "hob", to: "server", text: L("检查服务器。", "Check the servers."), createdAt: minsAgo(5), status: "waiting", jobIds: [] };
     items.hob.push({ kind: "delegation", id: "sidebar-running", at: minsAgo(6), delegationId: "dg-sidebar-running" }, { kind: "delegation", id: "sidebar-waiting", at: minsAgo(5), delegationId: "dg-sidebar-waiting" });
   }
-  if (scene.startsWith("d-")) {
+  if (scene.startsWith("d-") || scene === "job-compact" || scene === "job-compact-dark") {
     const status = scene === "d-waiting" || scene === "d-mobile" ? "waiting" : scene === "d-done" ? "done" : "running";
     // 转交内容只显示助手写的交接说明和显式附件
     const brief = L("清理前先确认，不要影响正在运行的服务。", "Before cleaning, confirm first; don't disturb running services.");
     const delegation: Delegation = { id: "dg-demo", from: "hob", to: "server", text: brief, createdAt: minsAgo(6), status, jobIds: ["t-delegated"], approvalIds: [] };
     delegations[delegation.id] = delegation;
     jobs["t-delegated"] = { ...jobRunning, id: "t-delegated", assistantId: "server", delegationId: delegation.id, title: "检查服务器状态", instruction: brief, status: status === "waiting" ? "waiting" : status };
+    // 在跑的任务带上下文比例；正在压缩的那份再带压缩态，活动流末尾也写明这一句
+    if (status === "running") jobContext["t-delegated"] = scene === "job-compact" || scene === "job-compact-dark" ? { contextPercent: 86, compacting: true } : { contextPercent: 47 };
+    if (scene === "job-compact" || scene === "job-compact-dark") {
+      jobs["t-delegated"] = { ...jobs["t-delegated"]!, activity: [...jobs["t-delegated"]!.activity, { at: minsAgo(1), verb: "说", text: L("正在压缩上下文…", "Compacting context…") }] };
+    }
     if (status === "waiting") approvals["ap-delegation"] = { id: "ap-delegation", assistantId: "server", title: "清理旧日志吗？", detail: "将清理七天前的日志。", options: [{ key: "A", label: "清理旧日志" }, { key: "B", label: "暂不清理" }], recommended: "A", status: "pending", source: "job", jobId: "t-delegated", createdAt: minsAgo(2) };
     items.hob = [{ kind: "user", id: "d-user", at: minsAgo(7), text: "检查一下服务器的磁盘和服务状态。" }, { kind: "delegation", id: "d-card", at: minsAgo(6), delegationId: delegation.id }];
     items.server = [{ kind: "user", id: "d-forward", at: minsAgo(6), text: delegation.text, from: { assistantId: "hob", name: "Hob", delegationId: delegation.id } }, { kind: "job", id: "d-job", at: minsAgo(5), jobId: "t-delegated" }, ...(status === "waiting" ? [{ kind: "question" as const, id: "d-question", at: minsAgo(2), approvalId: "ap-delegation" }] : [])];
@@ -4942,6 +5000,7 @@ cp now.txt "$seen"`,
     groupItems: { "g-home": homeItems, "g-dev": devItems, ...readmeTopicItems, ...topicItems },
     items,
     jobs,
+    jobContext,
     turns,
     delegations,
     approvals,
@@ -7242,6 +7301,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       : { "读": "读", "跑": "跑", "改": "改", "说": "说", "搜": "搜", "写": "写" };
     job.activity.forEach((line, index) => {
       if (line.verb === "$") return;
+      // 压缩提示只在「正在做」里出现，不算执行步骤（真后端从会话文件推导步骤，也不含它）
+      if (line.text === "正在压缩上下文…" || line.text === "Compacting context…") return;
       // 「浏览器 打开 地址」是云桌面里开网页的动作，演成 browser_* 步骤（任务详情里有“看桌面”入口）
       const browser = line.text.match(/^(?:浏览器 打开|open) (\S+)/);
       const name = browser ? "browser_open" : line.verb === "读" ? "read" : line.verb === "跑" ? "bash" : line.verb === "改" ? "edit" : line.verb === "说" ? "report" : "ls";
@@ -10488,7 +10549,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     transcript: async (jobId) => {
       const job = db.jobs[jobId];
       if (!job) throw new Error(`没有这个任务：${jobId}`);
-      return { job: clone(job), steps: stepsOf(job) };
+      return { job: clone(job), steps: stepsOf(job), ...clone(db.jobContext[jobId] ?? {}) };
     },
     turnTranscript: async (assistantId, itemId, place) => {
       const key = place?.groupId

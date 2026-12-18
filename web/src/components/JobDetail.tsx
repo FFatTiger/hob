@@ -37,6 +37,7 @@ import {
 import { fmtBytes, fmtDuration, fmtElapsed, fmtTokens, fmtWhen } from "../util.ts";
 import { Markdown } from "./Markdown.tsx";
 import { PanelHead } from "./PanelHead.tsx";
+import { ContextMeter } from "./ContextMeter.tsx";
 import { Brief } from "./Brief.tsx";
 import { StopJobButton } from "./StopJobButton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -434,6 +435,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
       {reason && !last ? <div className="jd-reason">{reason}</div> : null}
       {ended ? <><Report job={part.job} /><Outputs job={part.job} /></> : null}
       {part.instruction ? <><div className="lbl">{index === 0 ? t("任务内容") : t("这一轮的要求")}</div><div className="jd-instruction"><Brief text={part.instruction} /></div></> : null}
+      <JobContextMeter jobId={part.job.id} />
       <div className="lbl">{t("执行过程")}</div>
       <div className="jd-timeline">
         {timeline === undefined ? <DelayedSkeleton kind="list" compact count={4} /> : timeline.rows.length || timeline.thinking ? (
@@ -470,6 +472,12 @@ function RoundBodyView({ part, last, index }: RoundProps) {
       {last ? <WorkSection job={part.job} /> : null}
     </>
   );
+}
+
+/** 任务会话的上下文进度条：在跑时服务端推比例和压缩态，不在跑或拿不到用量时整行不出现。 */
+function JobContextMeter({ jobId }: { jobId: string }) {
+  const ctx = useAppSelect((s) => s.jobContext?.[jobId]);
+  return <ContextMeter percent={ctx?.percent} compacting={Boolean(ctx?.compacting)} />;
 }
 
 function ReplyBox({ job }: { job: Job }) {

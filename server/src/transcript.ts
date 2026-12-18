@@ -413,6 +413,8 @@ export interface TurnDeriveOptions extends DeriveOptions {
   runningStartedAt?: string;
   runningLastStepAt?: string;
   runningThinking?: string;
+  /** 这段会话当前用掉的上下文窗口比例（0–100 整数）；拿不到时不常 */
+  contextPercent?: number;
 }
 
 /** 读取会话 JSONL 文件里的条目，跳过损坏的半行。 */
@@ -513,6 +515,13 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
 /** 从任务会话文件推导整个过程：说明文字、思考摘要、工具调用（含结果）。 */
 export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[] {
   return deriveStepsFromEntries(readTranscriptEntries(file), options);
+}
+
+/** 会话的上下文用量归一成 0–100 整数；拿不到（会话没开、模型没报窗口、刚压缩完用量未知）返回 undefined。 */
+export function contextPercentOf(usage: { percent?: number | null } | undefined | null): number | undefined {
+  const percent = usage?.percent;
+  if (typeof percent !== "number" || !Number.isFinite(percent)) return undefined;
+  return Math.max(0, Math.min(100, Math.round(percent)));
 }
 
 /**
@@ -655,6 +664,7 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
     toolCount,
     ...(lastStepAt ? { lastStepAt } : {}),
     ...(options.cwd ? { cwd: options.cwd } : {}),
+    ...(options.contextPercent !== undefined ? { contextPercent: options.contextPercent } : {}),
     steps,
   };
 }

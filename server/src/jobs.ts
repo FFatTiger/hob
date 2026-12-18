@@ -50,7 +50,7 @@ import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.t
 import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, sanitizeModelErrorMessage, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
-import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
+import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, contextPercentOf, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
 import { registerAddPasskeyTool, registerAskTool, registerDesktopBrowserUiTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
 import { disposePasskeySessionByKey, disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
@@ -63,7 +63,7 @@ import { pauseToolTimeoutForUser } from "./tool-timeout.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
 import { CWD_BOUND_LOCKED, isInside, loadWorkspaceAgentsFile, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
-import { READ_TOOL_OUTPUT_TOOL_NAME } from "./compaction/index.ts";
+import { READ_TOOL_OUTPUT_TOOL_NAME, compactionStartActivityLabel } from "./compaction/index.ts";
 
 const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const ACTIVITY_LIMIT = 200;
@@ -183,6 +183,8 @@ interface WorkerState {
   queued: JobStep[];
   /** 任务过程里 MCP 工具的显示名（转义后的服务名 → 配置里的原名） */
   mcpServers: Record<string, string>;
+  /** 任务会话正在压缩上下文（阈值 / 溢出重试前 / 闲置整理都算） */
+  compacting?: boolean;
   scriptRevokes?: Set<() => void>;
   desktop?: DesktopToolSession;
 }
@@ -1013,6 +1015,26 @@ export class JobManager {
 
     session.subscribe((event) => {
       if (worker.stopped) return;
+      if (event.type === "compaction_start") {
+        // 阈值压缩、溢出重试前的压缩都算：进行中状态行和详情页的上下文进度条都写明这一句；
+        // 溢出重试可能连着压几次，活动流里同一句只留一条
+        worker.compacting = true;
+        this.emitJobContext(worker);
+        const current = this.store.job(running.id);
+        const compactLine = compactionStartActivityLabel();
+        if (current && current.activity.at(-1)?.text !== compactLine) {
+          const line: ActivityLine = { at: new Date().toISOString(), verb: "说", text: compactLine };
+          const next = { ...current, activity: [...current.activity, line].slice(-ACTIVITY_LIMIT) };
+          this.store.saveJob(next);
+          this.bus.emit({ type: "activity", jobId: running.id, line, stats: current.stats });
+        }
+        return;
+      }
+      if (event.type === "compaction_end") {
+        worker.compacting = false;
+        this.emitJobContext(worker);
+        return;
+      }
       if (event.type === "tool_execution_start") {
         if (event.toolName === "read" && typeof event.args?.path === "string") worker.readPaths.set(event.toolCallId, event.args.path);
         this.recordActivity(worker, event.toolName, event.args ?? {});
@@ -1141,6 +1163,7 @@ export class JobManager {
 
   private recordActivity(worker: WorkerState, toolName: string, args: Record<string, unknown>): void {
     worker.lastActivityAt = Date.now();
+    this.emitJobContext(worker);
     const rawLine = activityFor(toolName, args);
     if (!rawLine) return;
     const line = { ...rawLine, text: redactWebhookSecrets(rawLine.text) };
@@ -1160,6 +1183,27 @@ export class JobManager {
   /** 推一步给前端；同一个 id 到了就是替换。 */
   private emitStep(jobId: string, step: JobStep): void {
     this.bus.emit({ type: "job_step", jobId, step: redactDeep(step) });
+  }
+
+  /** 任务会话的上下文比例和压缩态：工具推进、压缩开始和结束时推给前端。 */
+  private emitJobContext(worker: WorkerState): void {
+    this.bus.emit({ type: "job-context", jobId: worker.job.id, ...this.contextOfWorker(worker) });
+  }
+
+  /** 任务会话当前的上下文用量：会话开着才有；拿不到就不带字段，不显示假数字。 */
+  private contextOfWorker(worker: WorkerState): { contextPercent?: number; compacting?: boolean } {
+    const contextPercent = contextPercentOf(worker.session?.getContextUsage());
+    return {
+      ...(contextPercent !== undefined ? { contextPercent } : {}),
+      ...(worker.compacting ? { compacting: true } : {}),
+    };
+  }
+
+  /** 详情页拉过程时带上任务会话的上下文用量；任务没在跑就是空。 */
+  contextOf(jobId: string): { contextPercent?: number; compacting?: boolean } {
+    const worker = this.workers.get(jobId);
+    if (!worker?.session) return {};
+    return this.contextOfWorker(worker);
   }
 
   /** 工具结果装进步骤：事件里只给 4KB，全文落盘给路径（详情页要全文时拉 transcript）。 */

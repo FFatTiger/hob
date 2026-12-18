@@ -36,9 +36,22 @@ type ExecFile = (
   callback: (error: (Error & { code?: unknown }) | null, stdout: string) => void,
 ) => unknown;
 
-export function webRouterEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function webRouterEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const name of ENV_ALLOWLIST) if (source[name] !== undefined) env[name] = source[name];
+  if (platform !== "win32") {
+    for (const name of ENV_ALLOWLIST) if (source[name] !== undefined) env[name] = source[name];
+    return env;
+  }
+  // Windows 的变量名不分大小写，但 proxyEnvironment 返回普通对象，会保留 Path、SystemRoot、Https_Proxy 这样的写法。
+  // 所以按大小写不敏感匹配，每个变量只传一份。完全同名的优先：「通用」里设置的 HTTPS_PROXY 会盖过继承来的 Https_Proxy。
+  for (const name of new Set(ENV_ALLOWLIST.map((n) => n.toUpperCase()))) {
+    const key = [name, name.toLowerCase()].find((k) => source[k] !== undefined)
+      ?? Object.keys(source).find((k) => k.toUpperCase() === name && source[k] !== undefined);
+    if (key !== undefined) env[name] = source[key];
+  }
   return env;
 }
 
@@ -74,6 +87,7 @@ export class WebRouterSearchProvider {
     private readonly execFile: ExecFile = nodeExecFile as unknown as ExecFile,
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly proxy: ProxyEnvironmentSettings = { proxy: "", noProxy: "" },
+    private readonly platform: NodeJS.Platform = process.platform,
   ) {}
 
   search(query: string, maxResults = 8, signal?: AbortSignal): Promise<{ query: string; results: WebRouterResultItem[] }> {
@@ -86,7 +100,7 @@ export class WebRouterSearchProvider {
         "uvx",
         webRouterArgs(clipped, count),
         // 在临时目录里运行，不在 Hob 或项目目录：子进程旁边不会有 .env 文件。
-        { cwd: tmpdir(), env: webRouterEnv(proxyEnvironment(this.env, this.proxy)), maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...(signal ? { signal } : {}) },
+        { cwd: tmpdir(), env: webRouterEnv(proxyEnvironment(this.env, this.proxy), this.platform), maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...(signal ? { signal } : {}) },
         (error, stdout) => {
           if (error) {
             if (error.code === "ENOENT") reject(new Error(WEBROUTER_ERRORS.missingUv));

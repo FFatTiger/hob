@@ -367,6 +367,24 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
     setUpdateDialogOpen(false);
     setMarketErr(null);
   }, [app.id]);
+  const shot = MOCK && typeof location !== "undefined" ? new URLSearchParams(location.search).get("appShot") : null;
+  const shotDone = useRef(false);
+  useEffect(() => {
+    if (!shot || shotDone.current) return;
+    shotDone.current = true;
+    if (shot === "export-menu") {
+      const timer = window.setTimeout(() => {
+        document.querySelector<HTMLButtonElement>('.app-open-actions button[aria-label="更多"]')?.click();
+      }, 250);
+      return () => window.clearTimeout(timer);
+    }
+    if (shot === "export-blocked") {
+      const timer = window.setTimeout(() => {
+        void exportAppZip(app.id).then((error) => setNotice(error ?? t("已开始下载")));
+      }, 250);
+      return () => window.clearTimeout(timer);
+    }
+  }, [app.id, shot]);
   const doUpdate = async (confirmOverwrite = false, values?: Record<string, unknown>) => {
     setUpdating(true);
     setMarketErr(null);

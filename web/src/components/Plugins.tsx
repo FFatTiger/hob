@@ -539,6 +539,15 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       setUploadBusy(false);
     }
   };
+  const uploadShotStarted = useRef(false);
+  useEffect(() => {
+    if (!MOCK || uploadShotStarted.current || new URLSearchParams(location.search).get("appShot") !== "upload-preview") return;
+    uploadShotStarted.current = true;
+    void uploadPluginZip(new File([], "club-signup.zip")).then((result) => {
+      if (result.appUpload) setUploadApp(result.appUpload);
+      else if (result.error) setError(result.error);
+    });
+  }, [uploadApp]);
   const landing = s.pluginPage === "market" || (s.pluginPage === "installed" && !narrow) ? <>
     {!narrow && <div className="plugin-market-heading"><div><PluginHeading title={t("市场")} /></div>{plus}</div>}
     {sources.filter(source => source.error).map(source => <div className="badline" key={source.id}>{source.updatedAt ? t("「{name}」没有更新：{error}（上次更新 {time}）", { name: sourceName(source), error: source.error!, time: fmtWhen(source.updatedAt) }) : t("「{name}」读取失败：{error}", { name: sourceName(source), error: source.error! })}</div>)}

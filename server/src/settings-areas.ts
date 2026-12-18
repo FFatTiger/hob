@@ -1762,7 +1762,8 @@ const SEARCH_AREA: SettingsArea = {
     ));
     return {
       values: { providers: list },
-      secrets: SEARCH_PROVIDERS.map((name) => ({
+      // webrouter 不用 Key，不列出它的密钥字段。
+      secrets: SEARCH_PROVIDERS.filter((name) => name !== "webrouter").map((name) => ({
         field: `key:${name}`,
         label: `联网搜索「${name}」API Key`,
         configured: Boolean(keys[`search:${name}`]),

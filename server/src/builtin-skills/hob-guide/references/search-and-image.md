@@ -15,8 +15,8 @@
 ## 怎么用
 
 1. **配置联网搜索（设置 → 联网搜索）**：
-   - 支持的服务商包括 **SearXNG**、**Exa**、**Tavily**、**Brave Search**、**Serper**、**Jina**、**Firecrawl**、**Perplexity**、**You.com**、**Ollama**、**OpenAI**、**DeepSeek**。
-   - 点击列表中的服务商进详情：填入 API Key（SearXNG 的 Key 为可选）或服务地址（SearXNG、Ollama、OpenAI 需填服务地址；OpenAI 也可复用「服务商」里已配好的 OpenAI 服务商）。
+   - 支持的服务商包括 **SearXNG**、**Exa**、**Tavily**、**Brave Search**、**Serper**、**Jina**、**Firecrawl**、**Perplexity**、**You.com**、**Ollama**、**OpenAI**、**DeepSeek**、**WebRouter**。
+   - 点击列表中的服务商进详情：填入 API Key（SearXNG 的 Key 为可选；WebRouter 不需要 Key，但本机要装有 uv，查询先发给 Nimble，失败时换下一个免 Key 后端）或服务地址（SearXNG、Ollama、OpenAI 需填服务地址；OpenAI 也可复用「服务商」里已配好的 OpenAI 服务商）。
    - 点「测试搜索」确认可用后保存，并打开详情顶部的「启用」开关（未填必填地址或 Key 时开关不可开启）。
    - 列表中「已启用」排在上方，可用「上移 / 下移」按钮调整顺序：搜索时按此顺序调用，前一个失败时自动换下一个。
    - **网页抓取**：其中 DeepSeek、Exa、Tavily、Jina、Firecrawl 兼作原生网页抓取，其余或抓原始网页时走通用 HTML 抓取。

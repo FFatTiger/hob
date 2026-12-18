@@ -54,7 +54,7 @@ vi.mock("../src/clipboard.ts", () => ({
 }));
 
 import { DeviceCodeLoginCard, safeHttpUrl } from "../src/components/DeviceCodeCard.tsx";
-import { toolStepIcon } from "../src/components/JobDetail.tsx";
+import { toolStepIcon } from "../src/run-steps.ts";
 import { MemorySection, SkillsSection, shouldShowLoreSkills } from "../src/components/Settings.tsx";
 import { KiokuPanel, kiokuTestReason, renderKiokuStatusExtra } from "../src/components/memory/KiokuPanel.tsx";
 import { LocalMigrateCard } from "../src/components/memory/LocalMigrateCard.tsx";

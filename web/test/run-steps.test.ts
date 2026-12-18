@@ -35,10 +35,21 @@ describe("柱子", () => {
   });
 
   it("高度按用时对数缩放：最高的那根到顶，没有用时的是最矮的", () => {
-    expect(barHeight(10_000, 10_000)).toBe(40);
+    expect(barHeight(60_000, 60_000)).toBe(40);
     expect(barHeight(0, 0)).toBe(5);
-    expect(barHeight(1, 10_000)).toBe(5);
-    expect(barHeight(1_000, 10_000)).toBeGreaterThan(5);
+    expect(barHeight(1, 60_000)).toBe(5);
+    expect(barHeight(1_000, 60_000)).toBeGreaterThan(5);
+  });
+
+  it("按整秒算：列表里都写 0s 的几步一样高", () => {
+    expect(barHeight(120, 3_000)).toBe(barHeight(480, 3_000));
+    expect(barHeight(480, 3_000)).toBe(5);
+  });
+
+  it("参照至少 30 秒：整个任务都很快时，几秒的一步不顶满", () => {
+    expect(barHeight(3_000, 3_000)).toBeLessThan(20);
+    expect(barHeight(30_000, 30_000)).toBe(40);
+    expect(barHeight(120_000, 120_000)).toBe(40);
   });
 
   it("放得下就一步一根，不合并", () => {

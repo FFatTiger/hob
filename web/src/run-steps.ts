@@ -107,10 +107,17 @@ export function barCapacity(width: number): number {
   return Math.max(1, Math.floor((width + 2) / 5));
 }
 
-/** 柱子高度：按用时对数缩放，最矮 5px。 */
+/** 柱子高度的参照至少按这么长算：整个任务都很快时，几秒的一步不会顶满。 */
+const BAR_FLOOR_S = 30;
+
+/**
+ * 柱子高度：按用时对数缩放，最矮 5px。用时和列表一样按整秒算，列表里都写 0s 的几步一样高；
+ * 参照取最长那一步和 30 秒里大的那个。
+ */
 export function barHeight(ms: number, maxMs: number, max = 40): number {
-  if (maxMs <= 0) return 5;
-  return Math.max(5, Math.round((Math.log(ms / 1000 + 1) / Math.log(maxMs / 1000 + 1)) * max));
+  const sec = (value: number) => Math.round(Math.max(0, value) / 1000);
+  const top = Math.max(sec(maxMs), BAR_FLOOR_S);
+  return Math.max(5, Math.round((Math.log(sec(ms) + 1) / Math.log(top + 1)) * max));
 }
 
 export interface BarIn {

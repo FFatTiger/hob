@@ -6,8 +6,9 @@ import { homedir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { t } from "../../shared/i18n.ts";
 import type { AppManifestView, AppSourceRef, AppSummary, AppUploadPreview } from "../../shared/types.ts";
-import { collectAppSecretsForPublish } from "./app-env.ts";
-import { parseAppManifest, type AppManifest } from "./app-manifest.ts";import {
+import { publicFieldView } from "./app-env.ts";
+import { parseAppManifest, type AppManifest } from "./app-manifest.ts";
+import {
   AppSnapshotMismatchError,
   appSnapshotDigest,
   computeAppDirSnapshot,
@@ -57,13 +58,43 @@ export function relativizeCommand(command: string, appDir: string): string {
     if (!inside) {
       throw new Error(t("启动命令里的路径 {path} 在应用目录外面（或不存在），没法随 zip 带走：导出前把它改成应用目录里的相对路径或配置项。", { path: candidate }));
     }
-    const rel = relative(realAppDir, resolved).split(sep).join("/");
+    const rel = relative(realAppDir, resolved).split(sep).join("/") || ".";
     return token.split(candidate).join(rel);
   }).join(" ");
 }
 
+function publicManifestView(manifest: AppManifest): AppManifestView {
+  const config = manifest.config
+    ? Object.fromEntries(Object.entries(manifest.config).map(([key, field]) => [key, publicFieldView(field)]))
+    : undefined;
+  return {
+    id: manifest.id,
+    version: manifest.version,
+    name: manifest.name,
+    description: manifest.description,
+    ...(manifest.icon ? { icon: manifest.icon } : {}),
+    ...(manifest.run ? { run: manifest.run } : {}),
+    ...(manifest.setup ? { setup: manifest.setup } : {}),
+    web: manifest.web,
+    autostart: manifest.autostart,
+    ...(config && Object.keys(config).length ? { config } : {}),
+    ...(manifest.minHobVersion ? { minHobVersion: manifest.minHobVersion } : {}),
+    license: manifest.license,
+    ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
+  };
+}
+
+function exportManifestJson(manifest: AppManifest, appDir: string): Buffer {
+  const view = publicManifestView(manifest);
+  const output = {
+    ...view,
+    ...(view.run ? { run: relativizeCommand(view.run, appDir) } : {}),
+  };
+  return Buffer.from(`${JSON.stringify(output, null, 2)}\n`);
+}
+
 /** 代码目录里有 app.json 就用它；没有的（助手自己做的应用）由 AppRecord 现生成一份，不写回代码目录。 */
-function buildExportManifest(home: string, rec: AppRecord, collected: CollectReleaseResult): { manifest: AppManifest; generated?: Buffer; extraIcon?: { name: string; data: Buffer } } {
+function buildExportManifest(home: string, rec: AppRecord, collected: CollectReleaseResult): { manifest: AppManifest; generated: Buffer; extraIcon?: { name: string; data: Buffer } } {
   const manifestPath = join(rec.dir, "app.json");
   if (existsSync(manifestPath) && statSync(manifestPath).isFile()) {
     let raw: unknown;
@@ -76,7 +107,7 @@ function buildExportManifest(home: string, rec: AppRecord, collected: CollectRel
     if (manifest.icon && !collected.files.some((f) => f.relPath === manifest.icon)) {
       throw new Error(t("app.json 声明的图标 {icon} 未包含在导出文件里（可能超过大小上限或为符号链接）。", { icon: manifest.icon }));
     }
-    return { manifest };
+    return { manifest, generated: exportManifestJson(manifest, rec.dir) };
   }
 
   // 由记录现生成清单
@@ -134,9 +165,10 @@ export function exportAppZip(runtime: HobRuntime, appId: string): { filename: st
   const collected = collectAppReleaseFiles(rec.dir, dataDir);
 
   const { manifest, generated, extraIcon } = buildExportManifest(runtime.home, rec, collected);
+  const releaseFiles = collected.files.filter((file) => file.relPath !== "app.json");
 
   // 密钥扫描（含已配置敏感值的硬编码检查）：命中就不导出，写清哪个文件哪一类
-  const scannable = collected.files.map((f) => ({ relPath: f.relPath, absPath: f.absPath }));
+  const scannable = releaseFiles.map((f) => ({ relPath: f.relPath, absPath: f.absPath }));
   const secretHits = scanAppReleaseSecrets(runtime, rec, scannable);
   if (secretHits.length > 0) {
     const detail = secretHits.map((hit) =>
@@ -147,8 +179,8 @@ export function exportAppZip(runtime: HobRuntime, appId: string): { filename: st
     throw new Error(t("不能导出「{name}」：扫描发现疑似密钥或凭据，先处理（改成 app.json 里 config 声明的配置项，或删掉凭据文件）再导出：\n{detail}", { name: rec.name, detail }));
   }
 
-  const entries: ZipEntry[] = collected.files.map((f) => ({ name: f.relPath, data: readFileSync(f.absPath) }));
-  if (generated !== undefined) entries.push({ name: "app.json", data: generated });
+  const entries: ZipEntry[] = releaseFiles.map((f) => ({ name: f.relPath, data: readFileSync(f.absPath) }));
+  entries.push({ name: "app.json", data: generated });
   if (extraIcon !== undefined && !entries.some((e) => e.name === extraIcon.name)) entries.push(extraIcon);
   return { filename: `${manifest.id}-${manifest.version}.zip`, zip: buildZip(entries) };
 }
@@ -236,14 +268,14 @@ export function stageAppUpload(runtime: HobRuntime, entries: ZipEntry[], filenam
       ...(manifest.icon ? { icon: manifest.icon } : {}),
     };
     writeFileSync(join(stagingRoot(runtime), id, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
-    const { config: _config, ...view } = manifest;
+    const view = publicManifestView(manifest);
     return {
       id,
       filename: meta.filename,
       snapshot,
       files: entries.filter((e) => e.name.startsWith(root) && e.name.slice(root.length)).length,
       totalBytes,
-      manifest: view as AppManifestView,
+      manifest: view,
     };
   } catch (error) {
     rmSync(join(stagingRoot(runtime), id), { recursive: true, force: true });

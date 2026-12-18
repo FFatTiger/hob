@@ -16,7 +16,7 @@ describe("Claude 订阅模型", () => {
       await hob.runtime.providers.apply();
       expect((await hob.runtime.models.get()).some((m) => m.provider === "claude-bridge" && m.id.includes("sonnet"))).toBe(true);
       const config = JSON.parse(readFileSync(join(hob.home, "system", "engine", "claude-bridge.json"), "utf8"));
-      expect(config).toEqual({ provider: { plan: "max", strictMcpConfig: true, autoMemoryEnabled: false, pathToClaudeCodeExecutable: executable }, askClaude: { enabled: false } });
+      expect(config).toEqual({ provider: { plan: "max", strictMcpConfig: true, autoMemoryEnabled: false, systemPromptPreset: "claude_code", pathToClaudeCodeExecutable: executable }, askClaude: { enabled: false } });
       mkdirSync(join(hob.home, ".pi"));
       writeFileSync(join(hob.home, ".pi", "claude-bridge.json"), JSON.stringify({ provider: { strictMcpConfig: false }, askClaude: { enabled: true } }));
       const path = new URL("../../vendor/claude-bridge/src/config.ts", import.meta.url).href;
@@ -112,3 +112,147 @@ describe("Claude 订阅模型", () => {
     } finally { hob.close(); }
   });
 });
+
+/** 假的 Claude Agent SDK query：记下每次调用的参数，回一段固定消息后结束。 */
+type RecordedCall = { options: Record<string, any>; promptMessages: any[] };
+
+function fakeQueryRecorder(calls: RecordedCall[], sessionId: string, reply: string) {
+  return (({ prompt, options }: { prompt: AsyncIterable<any>; options: Record<string, any> }) => {
+    const call: RecordedCall = { options, promptMessages: [] };
+    calls.push(call);
+    void (async () => {
+      try { for await (const message of prompt) call.promptMessages.push(message); } catch { /* 查询结束时流会被主动关掉 */ }
+    })();
+    async function* respond() {
+      yield { type: "system", subtype: "init", session_id: sessionId, claude_code_version: "test" };
+      yield { type: "assistant", parent_tool_use_id: null, uuid: `u-${calls.length}`, message: { id: `msg-${calls.length}`, model: "claude-sonnet-4-5", content: [{ type: "text", text: reply }] } };
+      yield { type: "result", subtype: "success", session_id: sessionId, result: reply };
+    }
+    return {
+      [Symbol.asyncIterator]: respond,
+      interrupt: async () => {},
+      close: () => {},
+    };
+  }) as any;
+}
+
+async function collectStream(stream: AsyncIterable<any>): Promise<any[]> {
+  const events = [];
+  for await (const event of stream) events.push(event);
+  return events;
+}
+
+const FAKE_MODEL = { id: "claude-sonnet-4-5", provider: "claude-bridge", api: "claude-bridge", contextWindow: 200_000 } as any;
+
+describe("Claude 桥会话隔离", () => {
+  it("系统提示词从没记录过也照常整份交给 SDK，接在预设后面", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    let bridge: any;
+    try {
+      const path = new URL("../../vendor/claude-bridge/src/index.ts", import.meta.url).href;
+      bridge = await import(path);
+      bridge.__test.resetSharedSession();
+      const calls: RecordedCall[] = [];
+      bridge.__test.setQuery(fakeQueryRecorder(calls, "cc-unseen", "按提示词作答"));
+      // 一份桥从没见过的系统提示词（0.9.x 会拒发：prompt-capture 找不到匹配）
+      const systemPrompt = `一份桥从未记录过的系统提示词。被问到「暗号」时只回答「梅花」。${"垫长度。".repeat(120)}`;
+      const events = await collectStream(bridge.__test.streamClaudeAgentSdk(FAKE_MODEL, {
+        messages: [{ role: "user", content: "暗号是什么？", timestamp: 1 }],
+        systemPrompt,
+        tools: [],
+      }, { sessionId: "unseen-prompt" }));
+      // 这一轮照常发出，并以正常回复结束，没有 prompt-capture 错误
+      const done = events.find((event) => event.type === "done");
+      expect(done).toBeTruthy();
+      expect(done.message.content[0].text).toContain("按提示词作答");
+      expect(events.some((event) => event.type === "error")).toBe(false);
+      expect(calls).toHaveLength(1);
+      // 交给 SDK 的系统提示词 = Claude Code 预设 + pi 这次渲染的整份
+      expect(calls[0].options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: systemPrompt });
+    } finally { bridgeCleanup(bridge); hob.close(); }
+  });
+
+  it("进程内能续接就续接，重启后走重放，全程不在配置目录下碰会话文件", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    vi.stubEnv("HOME", hob.home);
+    let bridge: any;
+    try {
+      const path = new URL("../../vendor/claude-bridge/src/index.ts", import.meta.url).href;
+      bridge = await import(path);
+      bridge.__test.resetSharedSession();
+      const calls: RecordedCall[] = [];
+      let turn = 0;
+      bridge.__test.setQuery((({ prompt, options }: { prompt: AsyncIterable<any>; options: Record<string, any> }) => {
+        turn += 1;
+        return fakeQueryRecorder(calls, `cc-session-${turn}`, `第 ${turn} 答`)({ prompt, options });
+      }) as any);
+      const ctx = (messages: any[]) => ({ messages, tools: [] });
+      // 第一轮：全新会话
+      await collectStream(bridge.__test.streamClaudeAgentSdk(FAKE_MODEL, ctx([
+        { role: "user", content: "第一句", timestamp: 1 },
+      ]), { sessionId: "iso-session" }));
+      expect(calls[0].options.resume).toBeUndefined();
+      expect(JSON.stringify(calls[0].promptMessages)).not.toContain("以下是此前的对话与工具结果");
+      // 第二轮：同一进程里历史接得上，交给 Claude Code 自己续接
+      await collectStream(bridge.__test.streamClaudeAgentSdk(FAKE_MODEL, ctx([
+        { role: "user", content: "第一句", timestamp: 1 },
+        { role: "assistant", content: [{ type: "text", text: "第一答" }], timestamp: 2 },
+        { role: "user", content: "第二句", timestamp: 3 },
+      ]), { sessionId: "iso-session" }));
+      expect(calls[1].options.resume).toBe("cc-session-1");
+      expect(JSON.stringify(calls[1].promptMessages)).not.toContain("以下是此前的对话与工具结果");
+      // 模拟重启（内存镜像没了）：续不上，用 SDK 重放 Hob 自己的历史
+      bridge.__test.forgetSessionMemory();
+      await collectStream(bridge.__test.streamClaudeAgentSdk(FAKE_MODEL, ctx([
+        { role: "user", content: "第一句", timestamp: 1 },
+        { role: "assistant", content: [{ type: "text", text: "第一答" }], timestamp: 2 },
+        { role: "user", content: "第二句", timestamp: 3 },
+      ]), { sessionId: "iso-session" }));
+      expect(calls[2].options.resume).toBeUndefined();
+      const blocks = calls[2].promptMessages[0].message.content;
+      const joined = blocks.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");
+      expect(joined).toContain("以下是此前的对话与工具结果");
+      expect(joined).toContain("第一句");
+      expect(joined).toContain("第一答");
+      expect(joined).toContain("以下是当前消息：");
+      expect(joined).toContain("第二句");
+      // 整个过程桥没有在 HOME / Claude 配置目录下创建、读取或删除任何会话文件
+      expect(existsSync(join(hob.home, ".claude"))).toBe(false);
+    } finally { vi.unstubAllEnvs(); bridgeCleanup(bridge); hob.close(); }
+  });
+
+  it("普通请求和一次性调用（压缩摘要）都带 --safe-mode", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    let bridge: any;
+    try {
+      const path = new URL("../../vendor/claude-bridge/src/index.ts", import.meta.url).href;
+      bridge = await import(path);
+      bridge.__test.resetSharedSession();
+      const calls: RecordedCall[] = [];
+      bridge.__test.setQuery(fakeQueryRecorder(calls, "cc-safe", "安全模式"));
+      // 普通请求
+      await collectStream(bridge.__test.streamClaudeAgentSdk(FAKE_MODEL, {
+        messages: [{ role: "user", content: "你好", timestamp: 1 }],
+        systemPrompt: "普通请求的提示词",
+        tools: [],
+      }, { sessionId: "safe-session" }));
+      expect(calls[0].options.extraArgs["safe-mode"]).toBeNull();
+      // 一次性调用（压缩摘要、分支摘要这类）
+      const events = await collectStream(bridge.__test.isolatedStreamFn(FAKE_MODEL, {
+        messages: [{ role: "user", content: "把上面的对话写成摘要", timestamp: 1 }],
+        systemPrompt: "摘要提示词",
+      }, { cacheRetention: "none" }));
+      expect(events.find((event) => event.type === "done")).toBeTruthy();
+      expect(calls[1].options.extraArgs).toMatchObject({ "safe-mode": null, "disable-slash-commands": null });
+      expect(calls[1].options.persistSession).toBe(false);
+      expect(calls[1].options.systemPrompt).toBe("摘要提示词");
+    } finally { bridgeCleanup(bridge); hob.close(); }
+  });
+});
+
+/** 每个用例结束后把桥的内部状态清干净（也在测试进程里卸掉假 query）。 */
+function bridgeCleanup(bridge: any) {
+  if (!bridge) return;
+  bridge.__test.setQuery(null);
+  bridge.__test.resetSharedSession();
+}

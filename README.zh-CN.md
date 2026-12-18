@@ -164,7 +164,7 @@ Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
   - **子域名**：`"apps": { "port": false, "url": "https://{app}.apps.example.com" }`。需要泛域名 DNS（`*.apps.example.com`）和泛域名证书，泛域名只能用 DNS 验证签（Caddy 要用带 DNS 模块的版本，或者交给 Cloudflare 这类服务代管证书）。Cloudflare 的免费证书只覆盖 `*.example.com`，不覆盖 `*.apps.example.com`，所以写成 `https://{app}-apps.example.com` 也行。反向代理要保留 Host，Hob 靠它分应用。
   - **同源**：`"apps": { "sameOrigin": true }`。不用再配别的东西，但应用网页和 Hob 同源，应用网页里的脚本能以你的身份用 Hob。只在应用只有你自己用、网页里不显示外来内容时这样设置。
   - 从旧版 compose 升级：没映射 `30149` 时应用的地址浏览器连不上。应用卡和「设置 → 应用」会说明原因，加上那一行就好。
-- **Claude 订阅**：npm 或源码安装时，先在本机装好 Claude Code 并执行 `claude auth login`，再到 **设置 → 服务商** 启用 Claude 订阅。用量算在你的订阅额度里；Hob 不读取、不保存 Claude 凭证，Claude Code 自己的会话记录会写在 `~/.claude/projects/`。Docker 镜像不支持。
+- **Claude 订阅**：npm 或源码安装时，先在本机装好 Claude Code 并执行 `claude auth login`，再到 **设置 → 服务商** 启用 Claude 订阅。用量算在你的订阅额度里；Hob 不读取、不保存 Claude 凭证，也不直接读写 Claude Code 的会话文件。会话文件仍由 Claude Code 自己写在 `~/.claude/projects/`；同一进程内可以由 Claude Code 续接，Hob 重启或历史改写后则用 SDK 重放 Hob 自己的历史，历史图片只保留文字占位，可能多花 token。Docker 镜像不支持。
 - **备份和升级**：定时备份默认关闭；在 **设置 → 存储与备份** 先填好备份目标（本地目录含挂载的 NAS、SFTP/SSH、S3 兼容存储或 WebDAV，含自签名 HTTPS 证书指纹固定）和加密口令（建议下载「恢复说明」妥善保存口令）再开启每日定时加密备份，并可按类别勾选要备份和自动清理的数据。支持在界面按类别选择恢复（先打一份恢复前快照，暂存后重启生效），也可以在停机或迁移新机器时用命令行恢复：
   ```bash
   hob restore <备份文件或 URL> [--only conversations,knowledge,avatars,skills,apps,settings]

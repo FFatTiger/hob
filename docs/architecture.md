@@ -26,6 +26,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - 服务商和凭据全归 Hob 自己管：引擎目录是 `HOB_HOME/system/engine`（`authPath` 在这里，派生思考档配置 `modelsPath` 是 `HOB_HOME/system/engine/models.json`）；运行时不自动读取、同步或写回任何别的工具配置，仅在用户主动触发预览或提交导入时只读扫描 `HOB_LOCAL_PI_DIR` 并在 Hob 保存独立副本。
   - Hob 为每个 Router 和 Worker 会话显式设置 `cacheWarming: "streaming"`。1.5.1 的默认值改为 `idle`，只对模型声明了 prompt cache 生命周期且预计节省达到阈值的请求生效；Hob 同时维护许多可独立空闲的会话，idle 会在两轮之间额外发刷新请求，因此保留升级前只在活动运行期间预热的行为。
   - 启动时和每次服务商变动，把设置里的服务商套进引擎：内置服务商 `setRuntimeApiKey` / `removeRuntimeApiKey`，兼容接口 `registerProvider` / `unregisterProvider`。
+  - Claude 订阅经内置的桥（`vendor/claude-bridge/`，上游 `pi-claude-bridge@0.13.3` 加 `HOB-PATCH.md` 里的补丁）走本机 Claude Code：只读引擎目录的 `claude-bridge.json`，普通请求和一次性调用（压缩摘要等）都按子进程参数传 `--safe-mode`，不碰 Hob 进程的环境变量；pi 渲染好的整份系统提示词接在 Claude Code 预设后面发出。`~/.claude` 只经 `claude` 程序使用：桥不直接读、写、裁剪、分叉、删除 Claude Code 的会话文件，进程内历史接得上就交给 Claude Code 自己续接，接不上（重启、改写、分叉）就用 SDK 重放 Hob 自己的历史（历史图片不重发、只留文字占位），代价是这类轮次多花 token。
   - 思考档也按 Hob 自己的设置写给引擎（见下文“思考档”）：兼容接口写进模型的 `thinkingLevelMap`，内置服务商写进 `HOB_HOME/system/engine/models.json` 的 `providers.<id>.modelOverrides`，写完 `refresh()` 一次让引擎重读。
   - 会话文件一律放在 `HOB_HOME` 下（不放进引擎目录）。
   - 不加载用户装的扩展、主题；`AGENTS.md` 只在会话绑定了工作目录时读那个目录根上的一份（见下文“工作目录”）；技能只加载下文指定的来源。使用自定义 `ResourceLoader`（见 pi 示例 `examples/sdk/12-full-control.ts`）。工具由 Hob 自己给。

@@ -10676,7 +10676,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!job) throw new ApiError(404, "任务不存在");
       const base = "/srv/example/reports";
       const file = (rel: string): JobFilesView["files"][number] => ({ type: "file", path: `${base}/${rel}`, rel, name: rel.split("/").pop()!, size: 2048, modifiedAt: job.createdAt, kind: rel.endsWith(".md") ? "markdown" : rel.endsWith(".csv") ? "csv" : "code" });
-      const files: JobFilesView["files"] = jobId !== "t-0927" ? [] : !path ? [
+      const files: JobFilesView["files"] = jobId === "t-run-done" ? [{ type: "directory", path: "/srv/roster-desk/data", rel: "data", name: "data", count: 3 }, file("README.md")] : jobId !== "t-0927" ? [] : !path ? [
         { type: "directory", path: `${base}/src`, rel: "src", name: "src", count: 2 },
         file("log-cleanup-1031.md"), file("stats.csv"), file("notes.txt"),
       ] : path === "src" ? [

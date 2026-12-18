@@ -14087,8 +14087,8 @@ button.run-bar { cursor: pointer; }
 .run-brief-body { position: relative; overflow: hidden; font-size: var(--fs-base); line-height: 1.7; }
 .run-brief.clamp .run-brief-body { max-height: 150px; }
 .run-brief.clamp .run-brief-body::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 56px; background: linear-gradient(transparent, var(--side)); }
-.run-brief-md h4 { margin: 10px 0 2px; font-size: var(--fs-md); font-weight: 600; }
-.run-brief-md h4:first-child { margin-top: 0; }
+.run-brief-md h2, .run-brief-md h3, .run-brief-md h4 { margin: 10px 0 2px; font-size: var(--fs-md); font-weight: 600; }
+.run-brief-md h2:first-child, .run-brief-md h3:first-child, .run-brief-md h4:first-child { margin-top: 0; }
 .run-brief-md ul, .run-brief-md ol { margin: 0 0 10px 1.2em; }
 .run-brief-more { display: flex; align-items: center; gap: var(--sp-3); width: 100%; padding: var(--sp-4) 0 10px; font-size: var(--fs-md); color: var(--text2); }
 .run-brief-more > small { margin-left: auto; font-size: var(--fs-sm); color: var(--text3); }

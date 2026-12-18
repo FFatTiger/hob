@@ -618,7 +618,7 @@ function SelfLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
 
 /** 「我自己登录」的文字按钮：放按钮行最左边，右边仍是原来的按钮 */
 function SelfLoginButton({ approvalId, disabled = false, chosen = false }: { approvalId: string; disabled?: boolean; chosen?: boolean }) {
-  return <button className={`hob-btn hob-btn-ghost qfill-self${chosen ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosen ? true : undefined} onClick={() => void switchLoginSelf(approvalId)}>{chosen ? <Icon name="check" size={14} /> : null}{t("我自己登录")}</button>;
+  return <button className={`hob-btn hob-btn-ghost qfill-self${chosen ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosen ? true : undefined} onClick={() => void switchLoginSelf(approvalId)}>{t("我自己登录")}</button>;
 }
 
 function passwordCharacterText(characters: string[]): string {
@@ -747,8 +747,8 @@ function FillNewPasswordCard({ approval, fresh }: { approval: Approval; fresh: b
       </div>
       {fill.state === "failed" ? <div className="qfill-result bad">{fill.result}</div> : done ? <div className="qfill-result"><Icon name="check" size={15} />{fill.result}</div> : fill.state === "rejected" ? <div className="qfill-result">{t("已拒绝")}</div> : null}
       <div className="qfoot qacts">
-        <button className={`hob-btn${chosenA ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenA ? true : undefined} onClick={() => submit("A")}>{chosenA ? <Icon name="check" size={14} /> : null}{t("不允许")}</button>
-        <button className={`hob-btn hob-btn-primary${chosenB ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenB ? true : undefined} onClick={() => submit("B")}>{chosenB ? <Icon name="check" size={14} /> : null}{t("生成并填写")}</button>
+        <button className={`hob-btn${chosenA ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenA ? true : undefined} onClick={() => submit("A")}>{t("不允许")}</button>
+        <button className={`hob-btn hob-btn-primary${chosenB ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenB ? true : undefined} onClick={() => submit("B")}>{t("生成并填写")}</button>
       </div>
     </div>
   );
@@ -1006,8 +1006,8 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
       {status ? <div className={`qfill-result${entry.state === "failed" ? " bad" : ""}`}>{["filled", "self"].includes(entry.state ?? "") ? <Icon name="check" size={15} /> : null}{status}</div> : null}
       <div className="qfoot qacts">
         <SelfLoginButton approvalId={approval.id} disabled={disabled} chosen={chosenSelf} />
-        <button className={`hob-btn${chosenKey === "A" ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenKey === "A" ? true : undefined} onClick={() => void answer(approval.id, { key: "A" })}>{chosenKey === "A" ? <Icon name="check" size={14} /> : null}{t("不登录")}</button>
-        <button className={`hob-btn hob-btn-primary${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={disabled || !ready || busy} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void submit()}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{t("保存并登录")}</button>
+        <button className={`hob-btn${chosenKey === "A" ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenKey === "A" ? true : undefined} onClick={() => void answer(approval.id, { key: "A" })}>{t("不登录")}</button>
+        <button className={`hob-btn hob-btn-primary${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={disabled || !ready || busy} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void submit()}>{t("保存并登录")}</button>
       </div>
     </div>
   );

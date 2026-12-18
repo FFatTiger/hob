@@ -11730,6 +11730,38 @@ main.home { align-items: flex-start; }
 .b.q.hc-disabled .opt:not(.chosen):disabled { opacity: .45; }
 .b.q.hc-disabled .opt.chosen:disabled { opacity: 1; color: var(--text); font-weight: 500; }
 .b.q.hc-disabled .opt.chosen:disabled .ck { color: var(--text); }
+/* 作答后「选了哪个」统一一种标记（票 485，色调版，照 Material 分段按钮 / 筛选胶囊的做法）：
+   选中的用色调块——浅色下比卡片底深一档、深色下亮一档，字用正文色、字重 500；
+   没选的不填底，只留一圈细线、字变灰。都不加对勾，字的位置和没作答时一样，不用反色。
+   按钮行、快捷选项、胶囊、登录卡都照这一套，卡片包里按钮和胶囊前面加的对勾在这里藏掉（包本身另票同步）。 */
+.hc.hc-disabled .hob-btn:not(.hc-btn-chosen):disabled,
+.b.q.hc-disabled .hob-btn:not(.hc-btn-chosen):disabled,
+.hc.hc-disabled .hob-chip:not(.on):disabled {
+  opacity: 1;
+  cursor: default;
+  background: transparent;
+  color: var(--_siu-text3, var(--text3));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--_siu-text, var(--text)) 14%, transparent);
+  font-weight: 400;
+}
+.hc.hc-disabled .hob-btn.hc-btn-chosen:disabled,
+.b.q.hc-disabled .hob-btn.hc-btn-chosen:disabled,
+.hc.hc-disabled .hob-chip.on:disabled {
+  opacity: 1;
+  cursor: default;
+  background: color-mix(in srgb, var(--_siu-text, var(--text)) 14%, var(--_siu-bg, var(--bg)));
+  color: var(--_siu-text, var(--text));
+  box-shadow: none;
+  font-weight: 500;
+}
+.hc.hc-disabled .hob-btn.hc-btn-chosen:disabled > svg,
+.hc.hc-disabled .hob-chip.on:disabled > svg { display: none; }
+/* 深色下点选中的胶囊也用色调块，不反成白底（深色界面大面积亮色刺眼） */
+.dark .hc .hob-chip.on,
+.dark .hc .hob-chip.active {
+  background: color-mix(in srgb, var(--_siu-text) 22%, var(--_siu-bg));
+  color: var(--_siu-text);
+}
 /* 卡片宽度：电脑上比气泡略宽（最多 680px），手机上占满对话栏宽度 */
 .hov:has(> .hc) {
   width: min(680px, 100%);

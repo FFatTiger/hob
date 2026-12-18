@@ -74,7 +74,7 @@ describe("WebRouter 免 Key 联网搜索", () => {
 
   it("参数固定，搜索词放在 -- 之后", () => {
     expect(webRouterArgs("--help me", 5)).toEqual([
-      "--python", ">=3.11", "--from", "webrouter>=0.19,<0.20",
+      "--python", ">=3.11", "--from", "webrouter==0.19.0",
       "webrouter", "search", "-n", "5", "--no-data-apis", "--", "--help me",
     ]);
   });

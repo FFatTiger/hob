@@ -7,7 +7,8 @@ import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy
  * 子进程只拿到下面白名单里的环境变量，用户环境里的 API Key 不会传进去。
  * 查询先发给 Nimble，失败或没有结果时换 WebRouter 顺序里的下一个免 Key 后端。
  */
-export const WEBROUTER_PACKAGE = "webrouter>=0.19,<0.20";
+// 版本钉死：uvx 每次都装同一个审过的版本，不跟着上游发新版走；升级前先重新审查上游包。
+export const WEBROUTER_PACKAGE = "webrouter==0.19.0";
 const MAX_QUERY_CHARS = 2000;
 const ENV_ALLOWLIST = [
   "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT",

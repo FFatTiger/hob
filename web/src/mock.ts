@@ -5,6 +5,7 @@ import type {
   Approval,
   ApprovalQuestion,
   AppSummary,
+  AppUploadPreview,
   Assistant,
   AssistantSummary,
   AssistantTopicSummary,
@@ -5630,6 +5631,30 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
   const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
+  /** 上传应用 zip 后的演示预览：和真后端同一个形状（票 490 截图用） */
+  const mockAppUploadPreview = (filename: string): AppUploadPreview => ({
+    id: "demo-upload",
+    filename,
+    snapshot: "demo-snapshot",
+    files: 12,
+    totalBytes: 148 * 1024,
+    manifest: {
+      id: "club-signup",
+      version: "0.2.0",
+      name: L("社团活动报名", "Club sign-up"),
+      description: L("报名、签到和名单导出，扫码就能填。", "Sign-ups, check-ins and roster export via QR code."),
+      run: "node server.mjs",
+      setup: "npm install --omit=dev",
+      web: true,
+      autostart: true,
+      license: "MIT",
+      config: {
+        NOTIFY_EMAIL: { type: "string", title: L("通知邮箱", "Notify email"), description: L("有人报名时发一封邮件到这个地址", "Where to email new sign-ups"), required: true },
+        ADMIN_PASS: { type: "string", title: L("管理密码", "Admin password"), description: L("导出名单和关闭报名时要用", "Needed to export the roster or close sign-ups"), required: true, sensitive: true },
+        CAPACITY: { type: "number", title: L("人数上限", "Capacity"), default: 50, min: 1 },
+      },
+    },
+  });
   const appConfigMap = demoAppConfigs(scene, L);
   let mockAppUpdates = demoAppUpdates(scene, L);
   // 图标（票 359）：打卡页自带图标，小店订单用的是预设、家庭账本是用户上传的照片；其余和服务端一样，是通用的「应用」预设
@@ -7704,6 +7729,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },
+    // 票 490：本地上传的应用 zip。导出在演示模式里返回一个占位 zip；?appShot=export-blocked 时演示密钥扫描拦下导出的提示
+    exportApp: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      if (new URLSearchParams(globalThis.location?.search ?? "").get("appShot") === "export-blocked") {
+        throw new ApiError(400, `不能导出「${app.name}」：扫描发现疑似密钥或凭据，先处理（改成 app.json 里 config 声明的配置项，或删掉凭据文件）再导出：\n- push.js:3 · GitHub token`);
+      }
+      return { filename: `${id}-0.1.0.zip`, blob: new Blob([new Uint8Array([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], { type: "application/zip" }) };
+    },
+    installLocalApp: async (body) => {
+      const app: AppSummary = {
+        id: "club-signup",
+        name: L("社团活动报名", "Club sign-up"),
+        summary: L("报名、签到和名单导出，扫码就能填。", "Sign-ups, check-ins and roster export via QR code."),
+        assistantId: body.assistantId,
+        status: body.start === false ? "stopped" : "running",
+        since: new Date().toISOString(),
+        autostart: true,
+        source: { sourceId: "local", appId: "club-signup", version: "0.2.0" },
+      };
+      appList.push(app);
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    cancelAppUpload: async () => undefined,
     updateMarketApp: async (id, body) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app) throw new ApiError(404, "没有这个应用");
@@ -10039,7 +10089,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return clone(db.avatars);
     },
     exportAvatarSeries: async () => { throw new ApiError(501, "演示模式不能导出。"); },
-    installPluginZip: async () => { throw new ApiError(501, "演示模式不能安装。"); },
+    // 演示里认得出应用 zip（?appShot=upload-preview）：返回预览等确认，和真后端同一个形状
+    installPluginZip: async (file) => {
+      if (new URLSearchParams(globalThis.location?.search ?? "").get("appShot") === "upload-preview") {
+        return { appUpload: mockAppUploadPreview(file?.name ?? "club-signup.zip") };
+      }
+      throw new ApiError(501, "演示模式不能安装。");
+    },
     archiveAssistant: async (assistantId) => {
       const target = assistant(assistantId);
       if (!target) throw new ApiError(404, "助手不存在");

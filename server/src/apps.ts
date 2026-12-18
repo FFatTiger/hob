@@ -283,6 +283,7 @@ export class AppHost {
     const sources = this.runtime.plugins?.store?.sources.list();
     const resolveSourceName = (sourceId: string, saved?: string) => {
       if (sourceId === "official") return "Hob 官方";
+      if (sourceId === "local") return t("本地安装");
       return sources?.find((s) => s.id === sourceId)?.name ?? (saved && saved !== "Hob 官方" ? saved : sourceId);
     };
     const source = rec.source ? { ...rec.source, sourceName: resolveSourceName(rec.source.sourceId, rec.source.sourceName) } : undefined;

@@ -11,7 +11,7 @@ import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, focusComposer, getAppsListScroll, goHome, loadAppConfig, loadAppKey, loadApps, loadPluginCatalog, openApp, openPlugins, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, select, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, setText, showAppInChat, updateMarketApp, useApp, useAppSelect,
+  MOCK, closeApp, controlApp, deleteApp, exportAppZip, focusComposer, getAppsListScroll, goHome, loadAppConfig, loadAppKey, loadApps, loadPluginCatalog, openApp, openPlugins, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, select, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, setText, showAppInChat, updateMarketApp, useApp, useAppSelect,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
@@ -367,6 +367,25 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
     setUpdateDialogOpen(false);
     setMarketErr(null);
   }, [app.id]);
+  const shot = MOCK && typeof location !== "undefined" ? new URLSearchParams(location.search).get("appShot") : null;
+  const shotDone = useRef(false);
+  useEffect(() => {
+    if (!shot || shotDone.current) return;
+    shotDone.current = true;
+    if (shot === "export-menu") {
+      const timer = window.setTimeout(() => {
+        const button = Array.from(document.querySelectorAll<HTMLButtonElement>(".app-open-actions button")).find((item) => item.getAttribute("aria-label") === t("更多"));
+        button?.click();
+      }, 250);
+      return () => window.clearTimeout(timer);
+    }
+    if (shot === "export-blocked") {
+      const timer = window.setTimeout(() => {
+        void exportAppZip(app.id).then((error) => setNotice(error ?? t("已开始下载")));
+      }, 250);
+      return () => window.clearTimeout(timer);
+    }
+  }, [app.id, shot]);
   const doUpdate = async (confirmOverwrite = false, values?: Record<string, unknown>) => {
     setUpdating(true);
     setMarketErr(null);
@@ -632,6 +651,12 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         <div className="amenu" ref={menu.box}>
           {running ? <button onClick={() => { menu.close(); void controlApp(app.id, "stop"); }}>{t("停止")}</button> : null}
           <button onClick={() => { menu.close(); void showAppInChat(app); }}>{t("在对话里查看")}</button>
+          <button onClick={() => {
+            menu.close();
+            void exportAppZip(app.id).then((error) => {
+              setNotice(error ?? t("已开始下载"));
+            });
+          }}>{t("导出成 zip")}</button>
           <button className="danger" onClick={() => { menu.close(); void deleteApp(app.id); }}>{t("删除")}</button>
         </div>,
         document.body,

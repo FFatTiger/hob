@@ -460,6 +460,17 @@ export interface CatalogAppItem {
   snapshot?: string;
   error?: string;
 }
+/** 上传的应用 zip 暂存预览（POST /api/plugins/upload 认出应用时返回）：确认前只解压和校验，不运行任何东西。 */
+export interface AppUploadPreview {
+  /** 暂存 id：确认安装（POST /api/apps/install-local）和取消（DELETE /api/apps/staging/:id）都用它 */
+  id: string;
+  filename: string;
+  /** 暂存目录内容与清单的快照摘要，确认时核对 */
+  snapshot: string;
+  files: number;
+  totalBytes: number;
+  manifest: AppManifestView;
+}
 export interface PluginCatalogView {
   plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; sourceSubtitle?: string; error?: string }[];
   apps?: CatalogAppItem[];

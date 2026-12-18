@@ -126,7 +126,7 @@ import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup, KnowledgeOrig
 
 import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportView, SkillsView } from "../../shared/skills.ts";
 import type { SearchSettings, SearchView } from "../../shared/search.ts";
-import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView } from "../../shared/types.ts";
+import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView, AppUploadPreview } from "../../shared/types.ts";
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
 export type ItemsQuery = string | { before?: string; around?: string; limit?: number };
@@ -540,7 +540,14 @@ export interface HobApi {
   avatarDesignFinish(id: string): Promise<AvatarGenView>;
   deleteAvatarSeries(id: string): Promise<AvatarGenView>;
   exportAvatarSeries(id: string): Promise<{ filename: string; blob: Blob }>;
-  installPluginZip(file: File): Promise<PluginView>;
+  /** 上传一个插件或应用 zip：插件直接装（返回插件视图），应用先暂存并返回预览 */
+  installPluginZip(file: File): Promise<PluginView | { appUpload: AppUploadPreview }>;
+  /** 把一个应用导出成 zip（浏览器直接下载） */
+  exportApp(id: string): Promise<{ filename: string; blob: Blob }>;
+  /** 确认安装本地上传的应用 */
+  installLocalApp(body: { id: string; assistantId: string; values?: Record<string, unknown>; start?: boolean; expectedSnapshot?: string }): Promise<{ app: AppSummary; error?: string }>;
+  /** 取消上传：清掉暂存 */
+  cancelAppUpload(id: string): Promise<void>;
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
@@ -982,11 +989,25 @@ export const realApi: HobApi = {
     const filename = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "avatar-series.zip";
     return { filename: decodeURIComponent(filename), blob: await response.blob() };
   },
-  /** 本地安装一个插件 zip（比如别人导出的头像系列） */
+  /** 本地安装一个插件或应用 zip（插件直接装；应用返回预览等用户确认） */
   installPluginZip: (file) => {
     const form = new FormData();
     form.append("file", file);
-    return req<PluginView>("api/plugins/upload", { method: "POST", body: form });
+    return req<PluginView | { appUpload: AppUploadPreview }>("api/plugins/upload", { method: "POST", body: form });
+  },
+  /** 把一个应用导出成 zip */
+  exportApp: async (id) => {
+    const response = await fetch(appUrl(`api/apps/${encodeURIComponent(id)}/export`), { credentials: "same-origin" });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(response.status, body.error ?? t("导出失败"));
+    }
+    const filename = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "app.zip";
+    return { filename: decodeURIComponent(filename), blob: await response.blob() };
+  },
+  installLocalApp: (body) => req<{ app: AppSummary; error?: string }>("api/apps/install-local", json(body)),
+  cancelAppUpload: async (id) => {
+    await req<void>(`api/apps/staging/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   deleteRule: (assistantId, ruleId) =>
     req<void>(`api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {

@@ -23,6 +23,12 @@ import type { HobRuntime } from "./runtime.ts";
 
 const STATUS_TEXT = { running: "运行中", stopped: "已停止", failed: "出错停下" } as const;
 
+/** 应用来源在工具返回里的名字：本地 zip 安装的叫「本地安装」。 */
+function sourceNameOf(source: { sourceId: string; sourceName?: string }): string {
+  if (source.sourceId === "local") return "本地安装";
+  return source.sourceName ?? source.sourceId;
+}
+
 /** 随不随 Hob 启动，工具返回里的一句。 */
 function autostartText(rec: AppRecord): string {
   return rec.autostart ? "是，Hob 重启后会自动拉起来" : "否，Hob 重启后是已停止，要用时手动启动";
@@ -236,7 +242,7 @@ export function appTools(
           const all = runtime.apps.manageable(assistantId);
           if (!all.length) return ok("还没有应用。");
           return ok(all.map((rec) => {
-            const src = rec.source ? ` · 来自 ${rec.source.sourceName ?? rec.source.sourceId} v${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}` : "";
+            const src = rec.source ? ` · 来自 ${sourceNameOf(rec.source)} v${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}` : "";
             return `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}${src}`;
           }).join("\n"));
         }
@@ -245,7 +251,7 @@ export function appTools(
         const stats = apps.statsOf(rec);
         const runningFor = rec.status === "running" ? `这次运行了 ${Math.max(0, Math.round((Date.now() - Date.parse(rec.since)) / 60_000))} 分钟` : `${STATUS_TEXT[rec.status]}（${rec.since}）`;
         const out = apps.logs(rec.id).slice(-50).map((line) => line.text).join("\n");
-        const sourceLine = rec.source ? [`来源：${rec.source.sourceName ?? rec.source.sourceId}（${rec.source.appId}）· 版本 ${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}`] : [];
+        const sourceLine = rec.source ? [`来源：${sourceNameOf(rec.source)}（${rec.source.appId}）· 版本 ${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}`] : [];
         const envView = apps.configView(rec);
         const envParts: string[] = [];
         if (envView.schemaError) {

@@ -353,22 +353,28 @@ export interface InstallMarketAppOptions {
   expectedSnapshot?: string;
 }
 
-/** 从市场安装一个应用到指定助手下。 */
-export async function installMarketApp(
+export interface InstallAppFromDirOptions {
+  /** 校验过的代码目录（市场缓存目录或本地上传的暂存目录），根上有 app.json */
+  dir: string;
+  manifest: AppManifest;
+  assistantId: string;
+  values?: Record<string, unknown>;
+  start?: boolean;
+  place?: Place;
+  /** 记进 apps.json 的来源：市场安装带市场源信息，本地 zip 安装记 local */
+  source: AppSourceRef;
+}
+
+/** 从一个校验过的代码目录安装应用（市场安装和本地 zip 安装共用这条路径）：
+ * 复制代码到 app-code/<id>/<版本>/、建数据目录、写密钥、登记 apps.json、跑 setup、按 autostart 启动，落盘失败回退。 */
+export async function installAppFromDir(
   runtime: HobRuntime,
-  options: InstallMarketAppOptions,
+  options: InstallAppFromDirOptions,
 ): Promise<{ app: AppSummary; error?: string }> {
+  const { manifest, source } = options;
   const assistant = runtime.store.assistant(options.assistantId);
   if (!assistant) throw new Error(`助手不存在：${options.assistantId}`);
-
-  const { entry, manifest } = resolveCatalogEntry(runtime.plugins.store.sources, options.appId, options.source);
   checkMinHobVersion(manifest);
-  if (options.expectedVersion !== undefined || options.expectedSnapshot !== undefined) {
-    const currentDigest = computeAppSnapshotDigest(runtime.plugins.store.sources, entry, manifest);
-    if (manifest.version !== options.expectedVersion || currentDigest !== options.expectedSnapshot) {
-      throw new AppSnapshotMismatchError("市场应用版本或文件已变动，请刷新页面重新查看后再安装。");
-    }
-  }
 
   const duplicate = runtime.apps
     .list(assistant.id)
@@ -380,7 +386,7 @@ export async function installMarketApp(
   const recId = runtime.apps.uniqueId(manifest.id);
   const { nextConfig: config, secretChanges } = computeAppConfigUpdate(
     runtime.home,
-    { id: recId, dir: entry.path },
+    { id: recId, dir: options.dir },
     { config: options.values ?? {} },
     { schema: manifest.config ?? {} },
   );
@@ -390,14 +396,6 @@ export async function installMarketApp(
   const dataDir = assistantAppDataDir(runtime.home, assistant.id, recId);
 
   const now = new Date().toISOString();
-  const source: AppSourceRef = {
-    sourceId: entry.source,
-    sourceName: entry.sourceName,
-    appId: manifest.id,
-    version: manifest.version,
-    ...(manifest.run ? { run: manifest.run } : {}),
-    ...(manifest.setup ? { setup: manifest.setup } : {}),
-  };
   const rec: AppRecord = {
     id: recId,
     name: manifest.name,
@@ -417,7 +415,7 @@ export async function installMarketApp(
     createdAt: now,
   };
 
-  copyCodeDir(entry.path, codeDir);
+  copyCodeDir(options.dir, codeDir);
   try {
     mkdirSync(dataDir, { recursive: true });
     applySecretChanges(runtime.home, secretChanges);
@@ -478,6 +476,38 @@ export async function installMarketApp(
 
   runtime.appUpdates.refresh();
   return { app: runtime.apps.summary(rec) };
+}
+
+/** 从市场安装一个应用到指定助手下。 */
+export async function installMarketApp(
+  runtime: HobRuntime,
+  options: InstallMarketAppOptions,
+): Promise<{ app: AppSummary; error?: string }> {
+  const { entry, manifest } = resolveCatalogEntry(runtime.plugins.store.sources, options.appId, options.source);
+  if (options.expectedVersion !== undefined || options.expectedSnapshot !== undefined) {
+    const currentDigest = computeAppSnapshotDigest(runtime.plugins.store.sources, entry, manifest);
+    if (manifest.version !== options.expectedVersion || currentDigest !== options.expectedSnapshot) {
+      throw new AppSnapshotMismatchError("市场应用版本或文件已变动，请刷新页面重新查看后再安装。");
+    }
+  }
+
+  const source: AppSourceRef = {
+    sourceId: entry.source,
+    sourceName: entry.sourceName,
+    appId: manifest.id,
+    version: manifest.version,
+    ...(manifest.run ? { run: manifest.run } : {}),
+    ...(manifest.setup ? { setup: manifest.setup } : {}),
+  };
+  return installAppFromDir(runtime, {
+    dir: entry.path,
+    manifest,
+    assistantId: options.assistantId,
+    ...(options.values ? { values: options.values } : {}),
+    ...(options.start !== undefined ? { start: options.start } : {}),
+    ...(options.place ? { place: options.place } : {}),
+    source,
+  });
 }
 
 function pruneOldVersions(codeRoot: string, keepVersions: Set<string>): void {

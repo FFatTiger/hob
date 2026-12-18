@@ -6,9 +6,9 @@ metadata:
   requires: exec
   # 2026-12-16 核过：补齐保留环境变量清单、$notify/$handoff 脱敏、网页安装/更新快照钉住、scriptToolList 白名单与安装失败清理密钥
   # 2026-12-16 核过：844c24c5 仅在 app-market.ts 缓存市场目录快照摘要，不影响写应用规范。
-  # 2026-12-17 核过：谁能打开的确认卡答完，Hob 会把用户选了什么、访问方式改成了什么交回来。
-  checked: 2026-12-17
-  sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
+  # 2026-12-18 核过：应用 zip 导出、上传预览、确认安装与清单脱敏
+  checked: 2026-12-18
+  sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-zip.ts server/src/app-publish.ts server/src/app-manifest.ts server/src/secret-scan.ts server/src/zip.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 
 # 做应用
@@ -32,6 +32,13 @@ metadata:
   - `show_app_env` 查看某个应用的声明配置、缺项与自定义环境变量清单（敏感项只显示是否已设置，不返回明文）。
   - `update_app_env` 直接增删改非敏感声明配置与非敏感自定义环境变量（运行中默认自动重启，未运行只保存不启动；不会覆盖或删除已有敏感项）。
   - `request_app_secrets` 发一张安全配置卡请用户在界面填写或清理敏感配置、敏感自定义环境变量或文件/证书（内容直入本机加密密钥库，不经过对话与助手上下文）。
+
+## 导出与从 zip 安装
+
+- 应用详情页可「导出成 zip」，复用发布的排除和密钥扫描：运行数据、`.env*`、依赖、日志、数据库、超大文件和目录外符号链接不进包；发现密钥会列出文件、行号和类别并停止导出。
+- 没有 `app.json` 的助手自制应用会根据应用记录生成清单，版本默认是 `0.1.0`，命令中指向应用目录内的绝对路径会改成相对路径，目录外的路径会停止导出。清单中的敏感配置默认值会去掉，应用访问密钥和运行数据不会导出。
+- 插件页的「从 zip 安装插件或应用」会自动识别应用包。先解压和校验并暂存预览，展示来源「本地文件」、命令、配置和权限提醒；确认前不运行命令、不登记应用，确认后才选择助手、配置、setup 和启动。取消或过期清理暂存，本地安装不从市场更新。
+
 
 ## 程序里调用你的工具
 

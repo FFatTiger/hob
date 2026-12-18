@@ -76,7 +76,17 @@ import { listJobFiles, lookupFile, MAX_TEXT_BYTES, saveUploadBuffer } from "./fi
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
-import { exportSeriesPlugin, installPluginZip } from "./avatar-series-plugin.ts";
+import { exportSeriesPlugin, installPluginZipEntries } from "./avatar-series-plugin.ts";
+import {
+  APP_UPLOAD_ZIP_LIMITS,
+  detectUploadZipKind,
+  exportAppZip,
+  installLocalApp,
+  removeStagedAppUpload,
+  stagedAppIconFile,
+  stageAppUpload,
+} from "./app-zip.ts";
+import { readZip } from "./zip.ts";
 import { avatarSeriesDirName, canGenerateAvatars, getAvatarSeries } from "../../shared/avatar-series.ts";
 import { thumbnail } from "./thumbs.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -1406,14 +1416,24 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
     finally { if (staged) rmSync(staged, { recursive: true, force: true }); }
   });
-  // 本地安装：上传一个插件目录打成的 zip（比如别人导出的头像系列）。只解压、校验，不运行任何东西。
+  // 本地安装：上传一个插件或应用目录打成的 zip（比如别人导出的头像系列或应用）。
+  // 插件照旧直接装（只解压、校验，不运行任何东西）；应用先暂存并返回预览，用户确认后才装。
   app.post("/api/plugins/upload", async (c) => {
     try {
       const body = await c.req.parseBody({ all: true });
       const file = Object.values(body).flatMap((value) => (Array.isArray(value) ? value : [value])).find((value) => value instanceof File);
-      if (!file) return c.json({ error: t("没有收到文件：要上传一个插件 zip。") }, 400);
-      if (file.size > 20 * 1024 * 1024) return c.json({ error: t("插件包超过 20 MB。") }, 400);
-      const installed = installPluginZip(runtime.plugins.store, Buffer.from(await file.arrayBuffer()));
+      if (!file) return c.json({ error: t("没有收到文件：要上传一个插件或应用的 zip。") }, 400);
+      if (file.size > 20 * 1024 * 1024) return c.json({ error: t("包超过 20 MB。") }, 400);
+      const entries = readZip(Buffer.from(await file.arrayBuffer()), APP_UPLOAD_ZIP_LIMITS);
+      const kind = detectUploadZipKind(entries);
+      if (kind.kind === "app") {
+        const preview = stageAppUpload(runtime, entries, file.name);
+        return c.json({ appUpload: preview });
+      }
+      if (kind.kind === "neither") {
+        return c.json({ error: t("压缩包里找不到 plugin.json 或 app.json：要是插件或应用目录打成的 zip。") }, 400);
+      }
+      const installed = installPluginZipEntries(runtime.plugins.store, entries);
       refreshAvatarSeries();
       await runtime.plugins.reload(installed.id);
       await runtime.providerPlugins.onPluginStateChanged(installed.id);
@@ -3715,6 +3735,56 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } catch (error) {
       return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
     }
+  });
+  // 把一个应用导出成可以发给别人、对方导入就能用的 zip（密钥扫描命中会拦下并写清原因）
+  app.get("/api/apps/:id/export", (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    try {
+      const { filename, zip } = exportAppZip(runtime, rec.id);
+      return new Response(zip as unknown as BodyInit, { status: 200, headers: { "content-type": "application/zip", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` } });
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  // 确认安装本地上传的应用：核对暂存快照后走市场安装的同一条路径
+  app.post("/api/apps/install-local", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { id?: unknown; assistantId?: unknown; values?: unknown; start?: unknown; expectedSnapshot?: unknown } | null;
+    try {
+      const id = typeof body?.id === "string" ? body.id.trim() : "";
+      const assistantId = typeof body?.assistantId === "string" ? body.assistantId.trim() : "";
+      if (!id) throw new Error("缺少上传内容，请重新上传");
+      if (!assistantId) throw new Error("请选择要装到哪个助手下");
+      const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
+      const start = typeof body?.start === "boolean" ? body.start : undefined;
+      const expectedSnapshot = typeof body?.expectedSnapshot === "string" ? body.expectedSnapshot.trim() : "";
+      return c.json(await installLocalApp(runtime, {
+        id,
+        assistantId,
+        ...(values ? { values } : {}),
+        ...(start !== undefined ? { start } : {}),
+        ...(expectedSnapshot ? { expectedSnapshot } : {}),
+      }));
+    } catch (error) {
+      const status = error instanceof AppSnapshotMismatchError ? 409 : 400;
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, status);
+    }
+  });
+  // 取消上传：清掉暂存的文件
+  app.delete("/api/apps/staging/:id", (c) => {
+    removeStagedAppUpload(runtime, c.req.param("id"));
+    return c.json({ ok: true });
+  });
+  // 预览里应用的图标（暂存目录里清单声明的那张图）
+  app.get("/api/apps/staging/:id/icon", (c) => {
+    const file = stagedAppIconFile(runtime, c.req.param("id"));
+    if (!file) return c.json({ error: "这个应用没有图片图标" }, 404, { "cache-control": "no-store" });
+    return c.body(readFileSync(file), 200, {
+      "content-type": getMimeType(file) ?? "application/octet-stream",
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    });
   });
   app.post("/api/apps/:id/publish", async (c) => {
     const rec = appOrNotFound(c);

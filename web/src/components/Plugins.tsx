@@ -9,7 +9,8 @@ import { Icon, type IconName } from "../icons.tsx";
 import { appUrl } from "../base-url.ts";
 import { prefersReducedMotion } from "../motion.ts";
 import { fmtWhen } from "../util.ts";
-import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installMarketApp, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openApp, openPlugins, uploadPluginZip, useApp, MOCK, type PluginPage } from "../store.ts";
+import { addCustomPlugin, addPluginSource, cancelAppUpload, clearPluginInstallProgress, deletePluginSource, installLocalApp, refreshPluginSources, closePlugins, installMarketApp, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openApp, openPlugins, uploadPluginZip, useApp, MOCK, type PluginPage } from "../store.ts";
+import type { AppUploadPreview } from "../../../shared/types.ts";
 import { DialogShell } from "./DialogShell.tsx";
 import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
@@ -279,6 +280,8 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const [showInstalled, setShowInstalled] = useState(false);
   const [marketDetail, setMarketDetail] = useState<CatalogPluginItem | null>(null);
   const [marketAppDetail, setMarketAppDetail] = useState<CatalogAppItem | null>(null);
+  const [uploadApp, setUploadApp] = useState<AppUploadPreview | null>(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
   const [installing, setInstalling] = useState<{ item: CatalogPluginItem; done: boolean; error?: string } | null>(null);
   const [installBusy, setInstallBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -395,7 +398,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     ...shownApps.map((item, index) => ({ kind: "app" as const, item, index })),
   ];
   const totalItems = marketItems.length;
-  const inSubView = Boolean(s.pluginId || marketDetail || marketAppDetail || installing);
+  const inSubView = Boolean(s.pluginId || marketDetail || marketAppDetail || installing || uploadApp);
   const isMarketTab = s.pluginPage === "market" || (s.pluginPage === "installed" && !narrow);
   const showMarketView = !inSubView && isMarketTab;
   const totalPages = Math.max(1, Math.ceil(totalItems / MARKET_PAGE_SIZE));
@@ -482,17 +485,76 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     setError("");
     const result = await uploadPluginZip(file);
     setUploading(false);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    if (result.appUpload) {
+      setMarketDetail(null);
+      setMarketAppDetail(null);
+      setUploadApp(result.appUpload);
+      return;
+    }
     await refresh().catch((errorValue) => setError(errorValue instanceof Error ? errorValue.message : String(errorValue)));
-    if (result.error) setError(result.error);
-    else if (result.id) openPlugins(result.id);
+    if (result.id) openPlugins(result.id);
   };
+  // 上传应用 zip 后的预览：取消时清掉服务端的暂存，确认后走本地安装接口
+  const uploadItem: CatalogAppItem | null = uploadApp ? {
+    id: uploadApp.manifest.id,
+    version: uploadApp.manifest.version,
+    manifest: uploadApp.manifest,
+    source: "local",
+    sourceName: t("本地文件"),
+    official: false,
+    installedAssistants: s.apps
+      .filter((app) => app.id === uploadApp.manifest.id || app.source?.appId === uploadApp.manifest.id)
+      .map((app) => app.assistantId),
+    snapshot: uploadApp.snapshot,
+  } : null;
+  const cancelUploadApp = () => {
+    if (!uploadApp) return;
+    const id = uploadApp.id;
+    setUploadApp(null);
+    void cancelAppUpload(id);
+  };
+  const installUploadApp = async (opts: { assistantId: string; values: Record<string, unknown>; start: boolean }) => {
+    if (!uploadApp) return;
+    setUploadBusy(true);
+    setError("");
+    try {
+      const res = await installLocalApp({
+        id: uploadApp.id,
+        assistantId: opts.assistantId,
+        ...(Object.keys(opts.values).length ? { values: opts.values } : {}),
+        start: opts.start,
+        expectedSnapshot: uploadApp.snapshot,
+      });
+      setUploadApp(null);
+      await refresh().catch(() => undefined);
+      if (res.error) setError(res.error);
+      openApp(res.app.id);
+    } catch (errorValue) {
+      setError(errorValue instanceof Error ? errorValue.message : String(errorValue));
+    } finally {
+      setUploadBusy(false);
+    }
+  };
+  const uploadShotStarted = useRef(false);
+  useEffect(() => {
+    if (!MOCK || uploadShotStarted.current || new URLSearchParams(location.search).get("appShot") !== "upload-preview") return;
+    uploadShotStarted.current = true;
+    void uploadPluginZip(new File([], "club-signup.zip")).then((result) => {
+      if (result.appUpload) setUploadApp(result.appUpload);
+      else if (result.error) setError(result.error);
+    });
+  }, [uploadApp]);
   const landing = s.pluginPage === "market" || (s.pluginPage === "installed" && !narrow) ? <>
     {!narrow && <div className="plugin-market-heading"><div><PluginHeading title={t("市场")} /></div>{plus}</div>}
     {sources.filter(source => source.error).map(source => <div className="badline" key={source.id}>{source.updatedAt ? t("「{name}」没有更新：{error}（上次更新 {time}）", { name: sourceName(source), error: source.error!, time: fmtWhen(source.updatedAt) }) : t("「{name}」读取失败：{error}", { name: sourceName(source), error: source.error! })}</div>)}
     {error && <div className="badline" role="alert">{error}</div>}{view?.migrationErrors.map((message) => <div className="badline" key={message}>{message}</div>)}
     <div className="plugin-local-install">
       <input ref={zipInput} type="file" accept=".zip,application/zip" hidden onChange={(event) => { void uploadZip(event.target.files?.[0]); event.target.value = ""; }} />
-      <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在安装…") : t("从 zip 安装插件")}</button>
+      <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在检查 zip…") : t("从 zip 安装插件或应用")}</button>
     </div>
     <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件或应用")} onChange={(event) => updateQuery(event.target.value)} /></label>
     <div className="plugin-market-bar">
@@ -649,9 +711,9 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     </section> : null}
   </>;
   return <main className={`setpage plugins${narrow ? " narrow" : ""}${leaving ? " leaving" : ""}`}>
-    {narrow ? <div className="sethead"><button className="hob-icon-btn" title={inSubView ? t("返回插件") : t("返回 Hob")} aria-label={inSubView ? t("返回插件") : t("返回 Hob")} onClick={() => installing ? (clearPluginInstallProgress(installing.item.id), setInstalling(null)) : marketAppDetail ? setMarketAppDetail(null) : marketDetail ? setMarketDetail(null) : s.pluginId ? openPlugins() : closePlugins()}><Icon name="left" size={17} /></button><span className="t">{t("插件")}</span>{!inSubView && (s.pluginPage === "market" ? plus : s.pluginPage === "installed" ? <button className="hob-icon-btn" title={t("添加自定义 MCP")} aria-label={t("添加自定义 MCP")} onClick={() => openPlugins(null, "new")}><Icon name="plus" size={18} /></button> : null)}</div> : null}
-    {(!narrow || !inSubView) ? <PluginNav narrow={narrow} page={s.pluginPage} pluginId={s.pluginId} view={view} catalog={catalog} marketCount={marketTabCount} pluginUpdates={s.pluginUpdates} onSelectMarket={() => { setMarketDetail(null); setMarketAppDetail(null); if (installing) { clearPluginInstallProgress(installing.item.id); setInstalling(null); } }} /> : null}
-    <section ref={mainRef} className="setmain plugin-main">{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} sourceSubtitle={marketDetail.sourceSubtitle} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className="plugin-content">{landing}</div>}</section>
+    {narrow ? <div className="sethead"><button className="hob-icon-btn" title={inSubView ? t("返回插件") : t("返回 Hob")} aria-label={inSubView ? t("返回插件") : t("返回 Hob")} onClick={() => installing ? (clearPluginInstallProgress(installing.item.id), setInstalling(null)) : marketAppDetail ? setMarketAppDetail(null) : marketDetail ? setMarketDetail(null) : uploadApp ? cancelUploadApp() : s.pluginId ? openPlugins() : closePlugins()}><Icon name="left" size={17} /></button><span className="t">{t("插件")}</span>{!inSubView && (s.pluginPage === "market" ? plus : s.pluginPage === "installed" ? <button className="hob-icon-btn" title={t("添加自定义 MCP")} aria-label={t("添加自定义 MCP")} onClick={() => openPlugins(null, "new")}><Icon name="plus" size={18} /></button> : null)}</div> : null}
+    {(!narrow || !inSubView) ? <PluginNav narrow={narrow} page={s.pluginPage} pluginId={s.pluginId} view={view} catalog={catalog} marketCount={marketTabCount} pluginUpdates={s.pluginUpdates} onSelectMarket={() => { setMarketDetail(null); setMarketAppDetail(null); setUploadApp(null); if (installing) { clearPluginInstallProgress(installing.item.id); setInstalling(null); } }} /> : null}
+    <section ref={mainRef} className="setmain plugin-main">{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : uploadItem && uploadApp ? <AppMarketDetail item={uploadItem} sourceLabel={t("本地文件")} assistants={s.assistants} busy={uploadBusy} error={error || undefined} iconUrl={uploadApp.manifest.icon ? appUrl(`api/apps/staging/${encodeURIComponent(uploadApp.id)}/icon`) : undefined} onBack={cancelUploadApp} backLabel={t("取消")} onInstall={(opts) => void installUploadApp(opts)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} sourceSubtitle={marketDetail.sourceSubtitle} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className="plugin-content">{landing}</div>}</section>
     {sourceDialog && <SourceDialog sources={sources} refresh={refresh} onClose={() => setSourceDialog(false)} />}
   </main>;
 }

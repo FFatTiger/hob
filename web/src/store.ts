@@ -26,6 +26,7 @@ import type {
   AppSummary,
   AppUpdate,
   AppsSettings,
+  AppUploadPreview,
   PluginModelOverridePatch,
   StarredMessage,
   ConversationRef,
@@ -4284,14 +4285,46 @@ export async function exportAvatarSeries(id: string): Promise<string | null> {
   }
 }
 
-/** 本地安装一个插件 zip；成功返回插件 id，失败返回原因。 */
-export async function uploadPluginZip(file: File): Promise<{ id?: string; error?: string }> {
+/** 上传一个插件或应用 zip：插件照旧装（返回插件 id），应用返回预览（等用户确认后 installLocalApp）。
+ * 两者都不是或校验失败时返回原因。 */
+export async function uploadPluginZip(file: File): Promise<{ id?: string; appUpload?: AppUploadPreview; error?: string }> {
   try {
     const view = await api.installPluginZip(file);
+    if ("appUpload" in view) return { appUpload: view.appUpload };
     return { id: view.plugin.id };
   } catch (e) {
     return { error: errText(e) };
   }
+}
+
+/** 把一个应用导出成 zip，浏览器直接下载。失败返回原因。 */
+export async function exportAppZip(id: string): Promise<string | null> {
+  try {
+    const { filename, blob } = await api.exportApp(id);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** 确认安装本地上传的应用；成功返回应用，失败抛错。 */
+export async function installLocalApp(body: { id: string; assistantId: string; values?: Record<string, unknown>; start?: boolean; expectedSnapshot?: string }): Promise<{ app: AppSummary; error?: string }> {
+  const res = await api.installLocalApp(body);
+  await loadApps().catch(() => undefined);
+  return res;
+}
+
+/** 取消上传：清掉暂存。 */
+export async function cancelAppUpload(id: string): Promise<void> {
+  await api.cancelAppUpload(id).catch(() => undefined);
 }
 
 export async function enableAssistantTopics(id: string): Promise<string | null> {

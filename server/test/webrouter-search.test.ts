@@ -37,6 +37,33 @@ describe("WebRouter 免 Key 联网搜索", () => {
     expect(normalizeSearch([]).find((p) => p.name === "webrouter")).toEqual({ name: "webrouter", enabled: false });
   });
 
+  it("Windows：大小写不同的变量名也能传给子进程，Key 不会传进去", async () => {
+    const calls: Call[] = [];
+    const winEnv = {
+      Path: "C:\\Windows", SystemRoot: "C:\\Windows", LocalAppData: "C:\\Users\\a\\AppData\\Local",
+      Https_Proxy: "http://inherited:8080", No_Proxy: "localhost", TEMP: "C:\\Temp",
+      Nimble_Api_Key: "secret", TAVILY_API_KEY: "secret",
+    };
+    await new WebRouterSearchProvider(fakeExec({ stdout: OUTPUT }, calls) as any, winEnv, undefined, "win32").search("q");
+    expect(calls[0].options.env).toEqual({
+      PATH: "C:\\Windows", SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\Users\\a\\AppData\\Local",
+      HTTPS_PROXY: "http://inherited:8080", NO_PROXY: "localhost", TEMP: "C:\\Temp",
+    });
+  });
+
+  it("Windows：「通用」里的代理盖过继承来的 Https_Proxy", async () => {
+    const calls: Call[] = [];
+    const winEnv = { Path: "C:\\Windows", Https_Proxy: "http://inherited:8080", No_Proxy: "old", NIMBLE_API_KEY: "secret" };
+    await new WebRouterSearchProvider(
+      fakeExec({ stdout: OUTPUT }, calls) as any, winEnv, { proxy: "http://general:3128", noProxy: "example.com" }, "win32",
+    ).search("q");
+    const env = calls[0].options.env;
+    expect(env.HTTPS_PROXY).toBe("http://general:3128");
+    expect(env.NO_PROXY).toBe("example.com");
+    expect(Object.keys(env).filter((k) => k.toUpperCase() === "HTTPS_PROXY")).toEqual(["HTTPS_PROXY"]);
+    expect(Object.values(env)).not.toContain("secret");
+  });
+
   it("只把白名单里的环境变量传给子进程，API Key 不会传进去", () => {
     const env = webRouterEnv({
       PATH: "/usr/bin", HOME: "/home/u", HTTPS_PROXY: "http://proxy:8080", UV_CACHE_DIR: "/data/cache/tools/uv",

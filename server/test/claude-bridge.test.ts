@@ -16,7 +16,7 @@ describe("Claude 订阅模型", () => {
       await hob.runtime.providers.apply();
       expect((await hob.runtime.models.get()).some((m) => m.provider === "claude-bridge" && m.id.includes("sonnet"))).toBe(true);
       const config = JSON.parse(readFileSync(join(hob.home, "system", "engine", "claude-bridge.json"), "utf8"));
-      expect(config).toEqual({ provider: { plan: "max", strictMcpConfig: true, autoMemoryEnabled: false, pathToClaudeCodeExecutable: executable }, askClaude: { enabled: false } });
+      expect(config).toEqual({ provider: { plan: "max", strictMcpConfig: true, autoMemoryEnabled: false, systemPromptPreset: "claude_code", pathToClaudeCodeExecutable: executable }, askClaude: { enabled: false } });
       mkdirSync(join(hob.home, ".pi"));
       writeFileSync(join(hob.home, ".pi", "claude-bridge.json"), JSON.stringify({ provider: { strictMcpConfig: false }, askClaude: { enabled: true } }));
       const path = new URL("../../vendor/claude-bridge/src/config.ts", import.meta.url).href;

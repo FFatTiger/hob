@@ -1415,7 +1415,7 @@ export class PiHost {
     }
     mkdirSync(this.engineDir, { recursive: true });
     writeFileSync(join(this.engineDir, "claude-bridge.json"), JSON.stringify({
-      provider: { plan: config.plan, strictMcpConfig: true, autoMemoryEnabled: false, pathToClaudeCodeExecutable: status.executable },
+      provider: { plan: config.plan, strictMcpConfig: true, autoMemoryEnabled: false, systemPromptPreset: "claude_code", pathToClaudeCodeExecutable: status.executable },
       askClaude: { enabled: false },
     }, null, 2) + "\n", { mode: 0o600 });
     const path = new URL("../../vendor/claude-bridge/src/index.ts", import.meta.url).href;

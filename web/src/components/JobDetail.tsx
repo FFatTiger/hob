@@ -437,7 +437,12 @@ function OutputFiles({ paths }: { paths: string[] }) {
     }
     return () => { live = false; };
   }, [key]);
-  return <FileCards files={paths.map((path) => ({ path, name: path.split("/").pop() || path, ...meta[path] }))} />;
+  return (
+    <>
+      <div className="lbl">{t("交付的文件")}</div>
+      <FileCards files={paths.map((path) => ({ path, name: path.split("/").pop() || path, ...meta[path] }))} />
+    </>
+  );
 }
 
 /** 沉淀技能是这一轮结束以后接着做的一段：标题写它的状态，过程和正文一样列出来。 */

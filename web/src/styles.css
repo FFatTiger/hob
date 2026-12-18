@@ -14145,6 +14145,7 @@ button.run-bar { cursor: pointer; }
 
 .run-report { margin-top: 18px; font-size: 16px; line-height: 1.75; overflow-wrap: anywhere; }
 .run-report p { margin: 0 0 10px; }
+.run-report ol, .run-report ul { margin: 0 0 10px; padding-left: 1.4em; }
 
 .run-brief { margin-top: var(--sp-4); padding: 14px 18px 4px; border-radius: 16px; background: var(--side); }
 .run-brief-body { position: relative; overflow: hidden; font-size: var(--fs-base); line-height: 1.7; }

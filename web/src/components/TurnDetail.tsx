@@ -19,7 +19,7 @@ import { PanelHead } from "./PanelHead.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { NowHead, ProcessList, StageBars, StageHead, StateHead, Summary, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
+import { NowHead, ProcessList, RECENT_ROWS, StageBars, StageHead, StateHead, Summary, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
 import { fmtClock } from "../run-steps.ts";
 
 /** 超过该时长无新步骤推进时，概要的状态下面写一行提醒。 */
@@ -159,7 +159,7 @@ const TurnDetail = memo(function TurnDetail({
               {tools ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null}
             </Summary>
             <div className="lbl">{t("过程")}</div>
-            <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={turn.cwd} process={process} />
+            <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={turn.cwd} process={process} recent={turn.running ? RECENT_ROWS : undefined} />
           </>
         )}
       </div>

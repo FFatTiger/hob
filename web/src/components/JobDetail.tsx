@@ -43,7 +43,7 @@ import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf } from "../panel-stack.ts";
 import { JOB_STATUS, StatusTag, jobStatusIcon, sedimentText } from "./status-meta.tsx";
-import { Details, FileCards, NowHead, ProcessList, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
+import { Details, FileCards, NowHead, ProcessList, RECENT_ROWS, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
 import { fmtClock } from "../run-steps.ts";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
 
@@ -366,7 +366,8 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const tone = JOB_STATUS[job.status].color === "ok" ? "ok" : JOB_STATUS[job.status].color === "bad" ? "bad" : "mute";
   const loading = <DelayedSkeleton kind="list" compact count={3} />;
   const bars = part.steps === undefined ? loading : tool ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null;
-  const list = part.steps === undefined ? loading : <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} />;
+  // 进行中只想看现在在干什么：列表只露出最近几条，更早的收起来
+  const list = part.steps === undefined ? loading : <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} recent={ended ? undefined : RECENT_ROWS} />;
   const brief = part.instruction ? (
     <Disclosure label={index === 0 ? t("任务内容") : t("这一轮的要求")} count={charCount(part.instruction)} open={Boolean(open.brief)} onToggle={() => setOpen((prev) => ({ ...prev, brief: !prev.brief }))}>
       {() => <Markdown className="run-brief-md" text={part.instruction!} />}

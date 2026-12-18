@@ -14105,6 +14105,8 @@ button.run-bar { cursor: pointer; }
 
 
 
+.run-earlier { margin-top: var(--sp-3); }
+.run-earlier .disclosure-row { min-height: 36px; font-size: var(--fs-md); color: var(--text2); }
 .run-list { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; column-gap: 10px; margin-top: var(--sp-3); }
 .run-t { padding: 7px 0 6px; font: 12px/20px var(--mono, ui-monospace, monospace); color: var(--text3); }
 .run-m { display: flex; align-items: center; gap: var(--sp-4); min-width: 0; padding: 6px 0; font-size: var(--fs-base); line-height: 20px; text-align: left; color: var(--text); cursor: pointer; }

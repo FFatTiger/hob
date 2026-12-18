@@ -20,7 +20,7 @@ import {
 import { FEED_DAILY_LIMITS, FEED_SEARCH_BUDGETS, feedSettings } from "../../shared/feed.ts";
 import { setLocale, t } from "../../shared/i18n.ts";
 import { PROACTIVE_DAILY_LIMITS, PROACTIVE_INTERVALS, proactiveSettings } from "../../shared/proactive.ts";
-import { SEARCH_PROVIDERS, type SearchProviderName } from "../../shared/search.ts";
+import { KEYED_SEARCH_PROVIDERS, SEARCH_PROVIDERS, type SearchProviderName } from "../../shared/search.ts";
 import type {
   BackupSaveBody,
   BackupSettings,
@@ -819,7 +819,7 @@ export function updateSearchSettings(
   const settings = ctx.runtime.settings.setSearch(revision, providers);
   if (!settings) throw new SettingsActionError(CONFLICT_ERROR, 409);
   if (keys) {
-    for (const name of SEARCH_PROVIDERS) {
+    for (const name of KEYED_SEARCH_PROVIDERS) {
       if (typeof keys[name] === "string") {
         writeSecret(ctx.home, `search:${name}`, (keys[name] as string).trim());
       }
@@ -852,6 +852,7 @@ export async function testSearchProvider(
       undefined,
       overrides,
       () => ctx.runtime.settings.settings.providers,
+      () => ctx.runtime.settings.settings.general,
     ).search("hob");
     return result.errors.length ? { ok: false, error: result.errors[0].error } : { ok: true, count: result.results.length };
   } catch (error) {
@@ -1748,7 +1749,7 @@ const SEARCH_AREA: SettingsArea = {
     {
       field: "key:<providerName>",
       label: "搜索服务商 API Key",
-      description: `填写某个搜索服务商的 API Key（把 <providerName> 换成 ${SEARCH_PROVIDERS.join(" / ")}）`,
+      description: `填写某个搜索服务商的 API Key（把 <providerName> 换成 ${KEYED_SEARCH_PROVIDERS.join(" / ")}）`,
       prefix: true,
     },
   ],
@@ -1762,7 +1763,8 @@ const SEARCH_AREA: SettingsArea = {
     ));
     return {
       values: { providers: list },
-      secrets: SEARCH_PROVIDERS.map((name) => ({
+      // webrouter 不用 Key，不列出它的密钥字段。
+      secrets: KEYED_SEARCH_PROVIDERS.map((name) => ({
         field: `key:${name}`,
         label: `联网搜索「${name}」API Key`,
         configured: Boolean(keys[`search:${name}`]),
@@ -2477,8 +2479,8 @@ export async function resolveSecretField(
 
   if (area.id === "search") {
     const name = field.startsWith("key:") ? field.slice(4).trim() : field;
-    if (!SEARCH_PROVIDERS.includes(name as SearchProviderName)) {
-      throw new SettingsActionError(`search 的 field 请写成 key:<服务商名>，可选：${SEARCH_PROVIDERS.map((n) => `key:${n}`).join("、")}。`, 400);
+    if (!KEYED_SEARCH_PROVIDERS.includes(name as SearchProviderName)) {
+      throw new SettingsActionError(`search 的 field 请写成 key:<服务商名>，可选：${KEYED_SEARCH_PROVIDERS.map((n) => `key:${n}`).join("、")}。`, 400);
     }
     return { area, field: `key:${name}`, label: `联网搜索「${name}」的 API Key` };
   }

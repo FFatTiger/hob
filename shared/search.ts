@@ -1,5 +1,8 @@
-export const SEARCH_PROVIDERS = ["searxng", "exa", "tavily", "brave", "serper", "jina", "firecrawl", "perplexity", "youcom", "ollama", "openai", "deepseek"] as const;
+export const SEARCH_PROVIDERS = ["searxng", "exa", "tavily", "brave", "serper", "jina", "firecrawl", "perplexity", "youcom", "ollama", "openai", "deepseek", "webrouter"] as const;
 export type SearchProviderName = typeof SEARCH_PROVIDERS[number];
+/** 不用 API Key 的服务商：不接受、不保存它们的 Key。 */
+export const KEYLESS_SEARCH_PROVIDERS: readonly SearchProviderName[] = ["webrouter"];
+export const KEYED_SEARCH_PROVIDERS = SEARCH_PROVIDERS.filter((name) => !KEYLESS_SEARCH_PROVIDERS.includes(name));
 export const DEFAULT_OPENAI_SEARCH_BASE_URL = "https://api.openai.com/v1";
 export const DEFAULT_OPENAI_SEARCH_MODEL = "gpt-4.1-mini";
 export interface SearchProviderSetting {

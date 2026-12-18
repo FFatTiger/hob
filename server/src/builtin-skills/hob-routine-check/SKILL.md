@@ -7,7 +7,8 @@ metadata:
   # 434 核过：登录仍只供对话和任务使用，例行检查脚本不提供云桌面工具。
   # 441 核过：router-tools.ts 只把建话题时的工作目录锁换成归属树判断，和检查脚本无关。
   # 2026-12-16 核过：router-tools.ts 挂载 search_market_apps，不进入 scriptToolList，检查脚本工具集合无变化。
-  checked: 2026-12-16
+  # 2026-12-18 核过：router-tools.ts 只给 searchTools 多传「设置 → 通用」里的代理（WebRouter 子进程用），web_search、web_fetch 的名字和参数不变，检查脚本不受影响。
+  checked: 2026-12-18
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

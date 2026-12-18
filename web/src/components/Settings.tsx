@@ -4346,7 +4346,7 @@ function ImportSkills({ onDone }: { onDone: (message: string) => void }) {
 /* ---------------- MCP ---------------- */
 
 /** MCP 页：列表 → 详情 / 添加 / 从本机导入（照服务商页的三层结构）。 */
-const SEARCH_INFO: Record<SearchProviderName, { label: string; url?: boolean; keyOptional?: boolean }> = {
+const SEARCH_INFO: Record<SearchProviderName, { label: string; url?: boolean; keyOptional?: boolean; keyless?: boolean }> = {
   searxng: { label: "SearXNG", url: true, keyOptional: true },
   exa: { label: "Exa" },
   tavily: { label: "Tavily" },
@@ -4359,6 +4359,7 @@ const SEARCH_INFO: Record<SearchProviderName, { label: string; url?: boolean; ke
   ollama: { label: "Ollama", url: true },
   openai: { label: "OpenAI", url: true },
   deepseek: { label: "DeepSeek" },
+  webrouter: { label: "WebRouter", keyless: true },
 };
 function searchDesc(name: SearchProviderName): string {
   switch (name) {
@@ -4374,6 +4375,7 @@ function searchDesc(name: SearchProviderName): string {
     case "ollama": return t("Ollama 的网页搜索");
     case "openai": return t("使用 OpenAI Responses API 原生联网搜索，可复用已有 OpenAI 服务商");
     case "deepseek": return t("使用 DeepSeek 原生网页搜索与网页抓取（Markdown）");
+    case "webrouter": return t("免 API Key 的网页搜索，需要本机装有 uv；查询先发给 Nimble，失败时换下一个免 Key 后端");
   }
 }
 
@@ -4443,6 +4445,7 @@ function SearchSection() {
       }
       return item?.keyConfigured ? t("已配置 Key") : p.baseUrl ? t("已填服务地址") : t("未配置");
     }
+    if (SEARCH_INFO[p.name].keyless) return t("无需 Key");
     return configured(p.name) ? t("已配置 Key") : p.baseUrl ? t("已填服务地址") : t("未配置");
   };
   return (
@@ -4687,7 +4690,7 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
   const [saved, setSaved] = useState(false);
   useEffect(() => setUrl(provider.baseUrl ?? ""), [provider.baseUrl]);
   const dirty = url.trim() !== (provider.baseUrl ?? "") || !!key.trim();
-  const ready = configured || !!key.trim() || (info.keyOptional && !!url.trim());
+  const ready = info.keyless || configured || !!key.trim() || (info.keyOptional && !!url.trim());
   const runTest = async () => {
     setTesting(true); setTest(null);
     try {
@@ -4725,18 +4728,23 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
               <div className="field"><input value={url} onChange={(e) => { setUrl(e.target.value); setTest(null); setError(null); }} placeholder="http://127.0.0.1:8888" disabled={busy} /></div>
             </>
           ) : null}
-          <div className="lbl">{t("API Key")}{info.keyOptional ? t("（可选）") : ""}</div>
-          <div className="field">
-            <input type="password" value={key} onChange={(e) => { setKey(e.target.value); setTest(null); setError(null); }} placeholder={configured ? t("已保存，留空不变") : t("填写 API Key")} disabled={busy} />
-          </div>
-          <div className="note">{t("API Key 只保存在本机，保存后不再显示。")}</div>
+          {info.keyless ? <div className="note">{t("不需要 API Key。")}</div> : (
+            <>
+              <div className="lbl">{t("API Key")}{info.keyOptional ? t("（可选）") : ""}</div>
+              <div className="field">
+                <input type="password" value={key} onChange={(e) => { setKey(e.target.value); setTest(null); setError(null); }} placeholder={configured ? t("已保存，留空不变") : t("填写 API Key")} disabled={busy} />
+              </div>
+              <div className="note">{t("API Key 只保存在本机，保存后不再显示。")}</div>
+            </>
+          )}
           <div className="testrow">
             <button className="hob-btn" onClick={() => void runTest()} disabled={busy || testing}>{testing ? t("正在搜索…") : t("测试搜索")}</button>
             {test ? <span className={test.ok ? "okline" : "badline"}>{test.text}</span> : null}
           </div>
           <SaveRow saved={saved && !dirty} error={error}>
             {configured ? <button className="hob-btn" disabled={busy} onClick={() => void apply(provider, "")}>{t("删除 Key")}</button> : null}
-            <button className="hob-btn hob-btn-primary" disabled={busy || testing || !dirty} onClick={() => void commit()}>{t("保存")}</button>
+            {/* webrouter 没有要保存的字段：开关一点就保存。 */}
+            {info.keyless ? null : <button className="hob-btn hob-btn-primary" disabled={busy || testing || !dirty} onClick={() => void commit()}>{t("保存")}</button>}
           </SaveRow>
         </div>
       </Group>

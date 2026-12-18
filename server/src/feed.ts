@@ -889,7 +889,7 @@ export class FeedService {
     const providers = this.runtime.settings.settings.search.filter((provider) => provider.enabled);
     const chosen = providers.find((provider) => provider.name === "searxng") ?? providers[0];
     if (!chosen) throw new Error("没有启用联网搜索，这一项搜不了。");
-    const search = new WebSearch(this.runtime.home, () => [chosen], undefined, {}, () => this.runtime.settings.settings.providers);
+    const search = new WebSearch(this.runtime.home, () => [chosen], undefined, {}, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
     const result = await search.search(item.target, "fast", 8);
     return {
       entries: result.results.map((entry) => ({
@@ -951,7 +951,7 @@ export class FeedService {
     const picked = this.judgeModel(assistant);
     if (!picked) return;
     let blockedByInterval = false;
-    const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers);
+    const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
     const tools: ToolDefinition<any, any>[] = [
       this.postFeedTool(assistant.id, { maxPosts: JUDGE_POSTS, onBlocked: (blocked) => { if (blocked === "interval") blockedByInterval = true; } }),
       webFetchTool(fetchService),
@@ -1312,7 +1312,7 @@ export class FeedService {
   async runRound(assistant: Assistant, now: Date = new Date()): Promise<void> {
     if (!this.settings().enabled) return;
     if (this.remainingToday(now) <= 0) return;
-    const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers);
+    const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
     // 没有联网搜索就没法去外面找新东西：这一轮不跑，也不占今天的次数
     if (!tools.length) {
       console.error(`动态这一轮跳过：「${assistant.name}」没有可用的联网搜索。`);

@@ -790,7 +790,7 @@ export class JobManager {
       customTools.push(searchMarketAppsTool(this.runtime, job.assistantId));
       customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd, job.id));
     }
-    customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers));
+    customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general));
     const screenId = await this.resolveWorkerDesktopScreen(job, sediment);
     let workerSession: AgentSession | undefined;
     const workerCanSeeImages = () => {

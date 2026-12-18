@@ -4743,7 +4743,8 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
           </div>
           <SaveRow saved={saved && !dirty} error={error}>
             {configured ? <button className="hob-btn" disabled={busy} onClick={() => void apply(provider, "")}>{t("删除 Key")}</button> : null}
-            <button className="hob-btn hob-btn-primary" disabled={busy || testing || !dirty} onClick={() => void commit()}>{t("保存")}</button>
+            {/* webrouter 没有要保存的字段：开关一点就保存。 */}
+            {info.keyless ? null : <button className="hob-btn hob-btn-primary" disabled={busy || testing || !dirty} onClick={() => void commit()}>{t("保存")}</button>}
           </SaveRow>
         </div>
       </Group>

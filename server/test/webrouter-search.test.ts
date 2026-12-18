@@ -9,6 +9,10 @@ import {
   webRouterEnv,
 } from "../src/webrouter-search.ts";
 import { WebSearch } from "../src/search.ts";
+import { readSecrets } from "../src/secrets.ts";
+import { saveSecretField } from "../src/settings-areas.ts";
+import { createApp } from "../src/http.ts";
+import { makeHob } from "./helpers.ts";
 
 type Call = { file: string; args: string[]; options: Record<string, any> };
 
@@ -90,5 +94,69 @@ describe("WebRouter 免 Key 联网搜索", () => {
     const result = await search.search("hob");
     expect(result.providers).toEqual(["webrouter"]);
     expect(result.results.map((r) => r.url)).toEqual(["https://example.com/hob", "http://example.org/b"]);
+  });
+
+  it("「设置 → 通用」的代理会传给子进程，API Key 仍然不会", async () => {
+    const calls: Call[] = [];
+    const provider = new WebRouterSearchProvider(
+      fakeExec({ stdout: OUTPUT }, calls) as any,
+      { PATH: "/bin", NIMBLE_API_KEY: "secret-nimble", TAVILY_API_KEY: "secret-tavily" },
+      { proxy: "http://proxy.example:8080", noProxy: "localhost,127.0.0.1" },
+    );
+    await provider.search("hob");
+    expect(calls[0].options.env).toMatchObject({
+      PATH: "/bin",
+      HTTPS_PROXY: "http://proxy.example:8080",
+      HTTP_PROXY: "http://proxy.example:8080",
+      NO_PROXY: "localhost,127.0.0.1",
+    });
+    expect(JSON.stringify(calls[0].options.env)).not.toContain("secret-");
+  });
+
+  it("WebSearch（助手工具和测试搜索都用它）把通用设置里的代理交给 webrouter", () => {
+    const search = new WebSearch("/nonexistent-hob-home", () => [{ name: "webrouter", enabled: true }], undefined, {}, () => [],
+      () => ({ proxy: "http://proxy.example:8080", noProxy: "localhost" }));
+    const client = (search as any).client({ name: "webrouter", enabled: true }, {}) as WebRouterSearchProvider;
+    expect(client).toBeInstanceOf(WebRouterSearchProvider);
+    expect((client as any).proxy).toEqual({ proxy: "http://proxy.example:8080", noProxy: "localhost" });
+  });
+
+  it("request_secret 不接受 key:webrouter，key:tavily 照常保存", async () => {
+    const hob = makeHob();
+    try {
+      const ctx = { runtime: hob.runtime, settings: hob.runtime.settings, home: hob.home, releaseSessions: () => {} };
+      await expect(saveSecretField(ctx as any, "search", "key:webrouter", "not-a-real-key")).rejects.toThrow(/key:tavily/);
+      expect(readSecrets(hob.home)["search:webrouter"]).toBeUndefined();
+      await saveSecretField(ctx as any, "search", "key:tavily", "tvly-test-key");
+      expect(readSecrets(hob.home)["search:tavily"]).toBe("tvly-test-key");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("设置接口 /api/search 不保存 webrouter 的 Key", async () => {
+    const hob = makeHob();
+    try {
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }),
+      });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0];
+      const put = await app.request("/api/search", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          revision: hob.runtime.settings.get().revision,
+          providers: [{ name: "webrouter", enabled: true }],
+          keys: { webrouter: "not-a-real-key", tavily: "tvly-test-key" },
+        }),
+      });
+      expect(put.status).toBe(200);
+      const secrets = readSecrets(hob.home);
+      expect(secrets["search:webrouter"]).toBeUndefined();
+      expect(secrets["search:tavily"]).toBe("tvly-test-key");
+    } finally {
+      hob.close();
+    }
   });
 });

@@ -168,6 +168,25 @@ describe("任务过程推导", () => {
     expect(deriveSteps(file).map((step) => step.text)).toEqual(["沉淀技能", "沉淀技能", "沉淀技能"]);
   });
 
+  it("回复中途出错或被停下时，里面的工具调用照实标成没执行，不留成一直在跑", () => {
+    const file = sessionFile([
+      message("user", { content: "修一下", timestamp: 1_000 }),
+      // 流到一半出错：引擎不执行这个工具调用，也不会有结果
+      message("assistant", { timestamp: 1_100, stopReason: "error", content: [{ type: "toolCall", id: "call-cut", name: "bash", arguments: { command: "npm test" } }] }),
+      message("assistant", { timestamp: 1_200, stopReason: "aborted", content: [{ type: "toolCall", id: "call-stop", name: "read", arguments: { path: "/work/a.ts" } }] }),
+      // 重试后正常的那次：结果还没回来，就是在跑
+      message("assistant", { timestamp: 1_300, stopReason: "toolUse", content: [{ type: "toolCall", id: "call-live", name: "bash", arguments: { command: "npm test" } }] }),
+    ]);
+    const [cut, stopped, live] = deriveSteps(file, { cwd: "/work" });
+    expect(cut).toMatchObject({ id: "call-cut", isError: true });
+    expect(cut.running).toBeUndefined();
+    expect(cut.output).toContain("没有执行");
+    expect(stopped).toMatchObject({ id: "call-stop", isError: true });
+    expect(stopped.running).toBeUndefined();
+    expect(live).toMatchObject({ id: "call-live", running: true });
+    expect(live.isError).toBeUndefined();
+  });
+
   it("没有会话文件时是空列表，不会报错", () => {
     expect(deriveSteps(join(tempDir(), "nope.jsonl"))).toEqual([]);
   });

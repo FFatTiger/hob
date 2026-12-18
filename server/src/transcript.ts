@@ -453,6 +453,8 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
 
     if (message.role === "assistant") {
       const blocks: any[] = Array.isArray(message.content) ? message.content : [];
+      // 回复中途出错或被停下时，引擎不执行里面的工具调用，也不会有结果：照实标成没执行，不留成一直在跑
+      const dropped = message.stopReason === "error" || message.stopReason === "aborted";
       blocks.forEach((block, index) => {
         if (block?.type === "thinking") {
           const text = redactWebhookSecrets(String(block.thinking ?? "").trim());
@@ -476,10 +478,10 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
             mcpServers: options.mcpServers,
             resolvePath: options.resolvePath,
             ...(options.memory ? { memory: options.memory } : {}),
-            running: true,
+            running: !dropped,
           });
           toolIndex.set(step.id, steps.length);
-          steps.push(step);
+          steps.push(dropped ? { ...step, isError: true, output: t("没有执行：模型这次回复中途出错或被停下了") } : step);
         }
       });
       continue;

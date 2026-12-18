@@ -537,6 +537,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "第 {offset} 行起": "from line {offset}",
   "前 {limit} 行": "first {limit} lines",
   "输出共 {total} 字，此处截取至 {limit} 字。{full}": "Output is {total} characters; showing the first {limit}. {full}",
+  "没有执行：模型这次回复中途出错或被停下了": "Not run: the model reply failed or was stopped partway",
   "完整输出在 {path}": "Full output: {path}",
   "推送服务拒绝（{status}{reason}）": "Push service rejected the request ({status}{reason}).",
   "无法连接推送服务（{reason}）": "Can't connect to the push service ({reason}).",

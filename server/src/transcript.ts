@@ -415,6 +415,8 @@ export interface TurnDeriveOptions extends DeriveOptions {
   runningThinking?: string;
   /** 这段会话当前用掉的上下文窗口比例（0–100 整数）；拿不到时不常 */
   contextPercent?: number;
+  /** 会话现在的模型（"provider/id"）：正在跑的一轮还没有助手消息时用它 */
+  runningModel?: string;
 }
 
 /** 读取会话 JSONL 文件里的条目，跳过损坏的半行。 */
@@ -638,6 +640,9 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
   }
 
   const toolCount = steps.filter((step) => step.kind === "tool").length;
+  // 这一轮用的模型：最后一条助手消息记着它是哪个模型回的；正在跑、还没回出消息时用会话现在的模型
+  const lastReply = target.entries.findLast((entry) => entry.type === "message" && entry.message?.role === "assistant")?.message;
+  const model = lastReply?.provider && lastReply?.model ? `${lastReply.provider}/${lastReply.model}` : isRunning ? options.runningModel : undefined;
   const startedAt = target.triggerAt ?? steps[0]?.at ?? options.runningStartedAt ?? new Date().toISOString();
   const endedAt = isRunning ? undefined : (target.lastEntryAt ?? steps.at(-1)?.at ?? startedAt);
   const durationMs = !isRunning && endedAt ? Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)) : undefined;
@@ -665,6 +670,7 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
     ...(lastStepAt ? { lastStepAt } : {}),
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(options.contextPercent !== undefined ? { contextPercent: options.contextPercent } : {}),
+    ...(model ? { model } : {}),
     steps,
   };
 }

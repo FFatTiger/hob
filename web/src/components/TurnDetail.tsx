@@ -19,7 +19,7 @@ import { PanelHead } from "./PanelHead.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { NowHead, ProcessList, StageBars, StageHead, StateHead, Summary, nowOf, useNow, useProcess } from "./RunPage.tsx";
+import { NowHead, ProcessList, StageBars, StageHead, StateHead, Summary, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
 import { fmtClock } from "../run-steps.ts";
 
 /** 超过该时长无新步骤推进时，概要的状态下面写一行提醒。 */
@@ -106,6 +106,7 @@ const TurnDetail = memo(function TurnDetail({
   const { turn, loading, error, owner, full, compacting } = useAppSelect(pick, shallow);
   const now = useNow(Boolean(turn?.running));
   const process = useProcess(true);
+  const model = useModelName(turn?.model);
 
   const startedAt = turn?.startedAt ?? "";
   const rows = useMemo(() => (turn ? procRows(turn.steps, turn.startedAt, turn.running) : []), [turn?.steps, turn?.startedAt, turn?.running]);
@@ -151,6 +152,7 @@ const TurnDetail = memo(function TurnDetail({
               note={stale ? (idleMins >= 1 ? t("上一步 {n} 分钟前", { n: idleMins }) : t("上一步 刚刚")) : undefined}
               noteTone="warn"
               count={tools}
+              model={model}
               contextPercent={turn.contextPercent}
               compacting={compacting}
             >

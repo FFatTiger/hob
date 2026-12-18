@@ -1367,6 +1367,8 @@ export interface TurnTranscript {
   cwd?: string;
   /** 这段会话当前用掉的上下文窗口比例（0–100 整数）；拿不到用量时不带，不显示假数字 */
   contextPercent?: number;
+  /** 这一轮用的模型（"provider/id"）：取这一轮最后一条助手消息记的模型，还没回出消息时用会话现在的模型 */
+  model?: string;
   steps: JobStep[];
 }
 

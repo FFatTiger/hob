@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefO
 import { t } from "../../../shared/i18n.ts";
 import type { JobStep } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
-import { fileUrl, openFilePreview } from "../store.ts";
+import { fileUrl, loadModels, openFilePreview } from "../store.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Avatar } from "../sprites.tsx";
 import { isPreviewImage } from "../image-group.ts";
@@ -21,6 +21,18 @@ export function useNow(running: boolean): number {
     return () => window.clearInterval(timer);
   }, [running]);
   return now;
+}
+
+/** 模型的显示名：按模型列表把 "provider/id" 换成名字，列表里没有（模型已删）就照原样写。 */
+export function useModelName(ref?: string): string | undefined {
+  const [name, setName] = useState<string>();
+  useEffect(() => {
+    if (!ref) return;
+    let live = true;
+    void loadModels().then((view) => { if (live) setName(view?.models.find((model) => model.ref === ref)?.name); });
+    return () => { live = false; };
+  }, [ref]);
+  return ref ? (name ?? ref) : undefined;
 }
 
 /** 柱子区的宽度：放得下几根由它决定。拿不到 ResizeObserver 时按 600px 算。 */
@@ -67,13 +79,14 @@ export function StageHead({ assistantId, sprite, name, when, title, rounds }: {
   );
 }
 
-/** 最上面一块：左上是现在的状态，右上是用时，中间柱子，左下步数，右下上下文。note 是状态下面一行（失败原因、停住的提醒）。 */
-export function Summary({ head, time, note, noteTone, count, contextPercent, compacting, children }: {
+/** 最上面一块：左上是现在的状态，右上是用时，中间柱子，左下步数和模型，右下上下文。note 是状态下面一行（失败原因、停住的提醒）。 */
+export function Summary({ head, time, note, noteTone, count, model, contextPercent, compacting, children }: {
   head: ReactNode;
   time?: string;
   note?: string;
   noteTone?: "bad" | "warn";
   count?: number;
+  model?: string;
   contextPercent?: number;
   compacting?: boolean;
   children?: ReactNode;
@@ -86,9 +99,9 @@ export function Summary({ head, time, note, noteTone, count, contextPercent, com
       </div>
       {note ? <div className={`run-sum-note${noteTone ? ` ${noteTone}` : ""}`}>{note}</div> : null}
       {children}
-      {count || contextPercent !== undefined || compacting ? (
+      {count || model || contextPercent !== undefined || compacting ? (
         <div className="run-sum-row run-sum-foot">
-          <span>{count ? t("{n} 步", { n: count }) : ""}</span>
+          <span className="run-sum-meta">{[count ? t("{n} 步", { n: count }) : "", model ?? ""].filter(Boolean).join(" · ")}</span>
           <ContextMeter percent={contextPercent} compacting={compacting} />
         </div>
       ) : null}

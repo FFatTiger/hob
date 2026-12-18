@@ -88,6 +88,7 @@ export function addRunScene(
     assistantId: "hob",
     createdAt: fields.startedAt,
     cwd: "/srv/field-notes",
+    model: "faux/smart",
     activity: [],
     ...fields,
   } as Job);
@@ -276,6 +277,7 @@ export function addRunScene(
       toolCount: 4,
       lastStepAt: at(start, 110),
       cwd: "/srv/shop-stats",
+      model: "faux/smart",
       contextPercent: 48,
       steps: [
         think(start, "t1", 0, "用户想知道 14 号为什么掉得这么多，先确认是数据问题还是业务问题。"),
@@ -300,6 +302,7 @@ export function addRunScene(
       toolCount: 5,
       lastStepAt: at(start, 214),
       cwd: "/srv/shop-stats",
+      model: "faux/smart",
       contextPercent: 31,
       steps: [
         think(start, "u1", 0, "先把两周的日均订单拉出来，再看哪一天开始偏离。"),

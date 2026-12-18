@@ -14065,6 +14065,7 @@ main.home { align-items: flex-start; }
 .run-sum-note.bad { color: var(--text); }
 .run-sum-note.warn { color: var(--warn); }
 .run-sum-foot { margin-top: 8px; font-size: var(--fs-sm); color: var(--text3); }
+.run-sum-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-pulse { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 0 color-mix(in srgb, var(--live) 50%, transparent); animation: run-pulse 1.6s ease-out infinite; }
 @keyframes run-pulse { to { box-shadow: 0 0 0 6px transparent; } }
 .run-state { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }

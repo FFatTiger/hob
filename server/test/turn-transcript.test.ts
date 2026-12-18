@@ -110,6 +110,22 @@ describe("单轮执行过程切片与接口", () => {
     expect(deriveTurnTranscript(entries, { assistantId: "hob", itemId: "a-99" })).toBeNull();
   });
 
+  it("deriveTurnTranscript 带这一轮用的模型：取最后一条助手消息记的模型，还没回出消息时用会话现在的模型", () => {
+    const entries: SessionEntry[] = [
+      msgEntry("m1", "2026-05-15T10:00:00.000Z", { role: "user", content: [{ type: "text", text: "查一下" }] }),
+      msgEntry("m2", "2026-05-15T10:00:02.000Z", { role: "assistant", provider: "acme", model: "swift-1", content: [{ type: "toolCall", id: "tc-1", name: "read", arguments: { path: "/a.md" } }] }),
+      msgEntry("m3", "2026-05-15T10:00:03.000Z", { role: "toolResult", toolCallId: "tc-1", toolName: "read", content: [{ type: "text", text: "a" }], isError: false }),
+      msgEntry("m4", "2026-05-15T10:00:05.000Z", { role: "assistant", provider: "acme", model: "deep-2", content: [{ type: "text", text: "查完了" }] }),
+      msgEntry("m5", "2026-05-15T10:05:00.000Z", { role: "user", content: [{ type: "text", text: "再查一个" }] }),
+    ];
+    // 一轮中途换了模型：写最后回话的那个
+    expect(deriveTurnTranscript(entries, { assistantId: "hob", itemId: "a-2", runningModel: "acme/other" })!.model).toBe("acme/deep-2");
+    // 正在跑、还没回出消息：用会话现在的模型
+    expect(deriveTurnTranscript(entries, { assistantId: "hob", itemId: "current", running: true, runningModel: "acme/swift-1" })!.model).toBe("acme/swift-1");
+    // 已结束又没有助手消息记的模型：不带，不猜
+    expect(deriveTurnTranscript(entries.slice(0, 1).concat(msgEntry("x", "2026-05-15T10:00:01.000Z", { role: "assistant", content: [{ type: "text", text: "好" }] })), { assistantId: "hob", itemId: "a-1", runningModel: "acme/other" })!.model).toBeUndefined();
+  });
+
   it("walkSessionEntries 只在用过工具的轮次最后一条回复上附带 turn 摘要，且与分页等价", () => {
     const entries: SessionEntry[] = [
       { type: "custom", id: "u1", parentId: null, timestamp: "2026-05-15T10:00:00.000Z", customType: "hob.user", data: { text: "纯文字问题" } } as unknown as SessionEntry,

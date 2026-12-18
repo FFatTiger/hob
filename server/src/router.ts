@@ -3953,6 +3953,7 @@ export class RouterManager {
       runningThinking: running ? state?.thinkingText : undefined,
       cwd,
       ...(contextPercent !== undefined ? { contextPercent } : {}),
+      ...(state ? { runningModel: this.currentModelRef(state) } : {}),
       mcpServers: pluginToolDisplayNames(this.runtime.plugins),
       resolvePath: (path) => resolveMovedPath(this.runtime.home, path),
       memory: this.runtime.memory,

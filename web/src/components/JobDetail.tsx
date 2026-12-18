@@ -7,7 +7,7 @@ import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { Job, JobFilesView, JobStatus, JobStep, ModelInfo } from "../../../shared/types.ts";
+import type { Job, JobFilesView, JobStatus, JobStep } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { isPreviewImage } from "../image-group.ts";
 import { fileIcon } from "../file-icons.ts";
@@ -19,7 +19,6 @@ import {
   closePanelPages,
   fetchFileMeta,
   loadJobFiles,
-  loadModels,
   loadWorklog,
   moreWorklog,
   openFilePreview,
@@ -44,7 +43,7 @@ import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf } from "../panel-stack.ts";
 import { JOB_STATUS, StatusTag, jobStatusIcon, sedimentText } from "./status-meta.tsx";
-import { Details, FileCards, NowHead, ProcessList, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useNow, useProcess } from "./RunPage.tsx";
+import { Details, FileCards, NowHead, ProcessList, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
 import { fmtClock } from "../run-steps.ts";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
 
@@ -184,19 +183,12 @@ const JobDetail = memo(function JobDetail({
   const shownSteps = stepsReady ? steps : undefined;
   // 在跑的任务打开时停在最新一步；已结束的从头看（结果排在最前）
   const pinned = useRef(round === undefined && (job ? active(job) : true));
-  const [models, setModels] = useState<ModelInfo[] | null>(null);
   const [showDesktop, setShowDesktop] = useState(false);
   // 查看桌面看的是这个任务所属助手的那块屏幕，不是默认的主助手
   const desktop = useDesktopScreens();
   // 续做过的任务：看第几轮。没点过就跟着最新一轮；从对话里的卡点进来，就是那张卡那一轮
   const [picked, setPicked] = useState(round);
 
-  useEffect(() => {
-    if (!stepsReady) return;
-    let live = true;
-    void loadModels().then((view) => { if (live) setModels(view?.models ?? null); });
-    return () => { live = false; };
-  }, [stepsReady]);
 
   // 在跑时自动跟到底部；往上翻过就不强拉
   useEffect(() => {
@@ -239,7 +231,6 @@ const JobDetail = memo(function JobDetail({
 
   const owner = s.assistants.find((a) => a.id === job.assistantId);
   const group = job.groupId ? s.groups.find((g) => g.id === job.groupId) : undefined;
-  const modelName = job.model ? (models?.find((model) => model.ref === job.model)?.name ?? job.model) : "";
   const usage = job.usage;
   const full = s.full;
   const jobDesktop = job.desktop;
@@ -291,7 +282,6 @@ const JobDetail = memo(function JobDetail({
   const when = ended && partJob.endedAt && partJob.durationMs !== undefined ? `${startLabel} – ${clock(new Date(partJob.endedAt))}` : startLabel;
   const who = [owner?.name ?? job.assistantName, job.groupId ? (group ? t("来自「{name}」", { name: group.name }) : t("来自已结束的群")) : ""].filter(Boolean).join(" · ");
   const info = [
-    modelName,
     job.thinking ? t("思考 {level}", { level: thinkingLabel(job.thinking) }) : "",
     job.modelReason ?? "",
     usage ? `${t("输入 {input} · 输出 {output}", { input: fmtTokens(usage.input), output: fmtTokens(usage.output) })}${usage.cost > 0 ? ` · $${usage.cost.toFixed(4)}` : ""}` : "",
@@ -364,6 +354,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const sedimentSteps = part.steps && sedimentIndex >= 0 ? part.steps.slice(sedimentIndex + 1) : undefined;
   const rows = useMemo(() => procRows(mainSteps, startedAt, running), [mainSteps, startedAt, running]);
   const ctx = useAppSelect((s) => s.jobContext?.[job.id]);
+  const model = useModelName(job.model);
   const process = useProcess(!ended);
   const [open, setOpen] = useState<{ report?: boolean; brief?: boolean }>({});
   useEffect(() => {
@@ -387,7 +378,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
     return (
       <>
         {running ? (
-          <Summary head={<NowHead label={now_.label} obj={now_.obj} mono={now_.mono} />} time={fmtClock(elapsedMs)} count={tool} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)}>
+          <Summary head={<NowHead label={now_.label} obj={now_.obj} mono={now_.mono} />} time={fmtClock(elapsedMs)} count={tool} model={model} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)}>
             {bars}
           </Summary>
         ) : (
@@ -409,6 +400,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
         note={reason}
         noteTone={job.status === "failed" ? "bad" : undefined}
         count={tool}
+        model={model}
         contextPercent={job.contextPercent}
       >
         {bars}
@@ -466,7 +458,7 @@ function SedimentBlock({ job, steps }: { job: Job; steps?: JobStep[] }) {
   );
 }
 
-/** 更多：模型、思考强度、用量这些次要信息，保留工作目录开关，沉淀成技能。 */
+/** 更多：思考强度、换模型的原因、用量这些次要信息，保留工作目录开关，沉淀成技能。模型名在概要里。 */
 function RunMenu({ job, info }: { job: Job; info: string[] }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);

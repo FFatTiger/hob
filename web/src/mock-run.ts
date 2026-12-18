@@ -125,6 +125,7 @@ export function addRunScene(
       createdAt: at(start, 0),
       endedAt: at(start, 538),
       durationMs: 538_000,
+      contextPercent: 41,
       cwd: "/srv/roster-desk",
       summary: "共合并 1 286 条报名记录，找出 41 组重复登记：\n\n1. 同一学生在两所学校都报了同一个班，其中 29 组是家长分别填的，保留最近一次的登记。\n2. 12 组是身份证号一致、姓名写法不同（如「李」「李子」），已合并并注明。\n3. 有 4 组无法判断，写在 `out/duplicates.csv` 的最后一列，等学校确认。\n\n运行 `node out/check-roster.mjs` 可以复现上面的数字。",
       files: ["/srv/roster-desk/out/roster-report.md", "/srv/roster-desk/out/duplicates.csv", "/srv/roster-desk/out/check-roster.mjs"],
@@ -163,6 +164,7 @@ export function addRunScene(
       createdAt: at(start, 0),
       endedAt: at(start, 255),
       durationMs: 255_000,
+      contextPercent: 23,
       cwd: "/srv/procurement",
     });
     db.runSteps[id] = [
@@ -195,6 +197,7 @@ export function addRunScene(
           startedAt: at(start, 0),
           endedAt: at(start, 900),
           durationMs: 900_000,
+          contextPercent: 34,
           summary: "三条路线的里程和爬升都算好了，卡片还没写。",
           files: ["/srv/trail-cards/out/stats.csv"],
           followUp: "在统计的基础上写三张卡片，注意事项要核对最近的封路公告。",
@@ -209,6 +212,7 @@ export function addRunScene(
       read(second, "r5", 30, "out/stats.csv", { durationMs: 1000 }),
       bash(second, "r6", 50, "node scripts/render-cards.mjs --out out/cards/", { running: true }),
     ];
+    db.jobContext[id] = { contextPercent: 48 };
   }
 
   if (scene === "run-job-compact") {
@@ -296,6 +300,7 @@ export function addRunScene(
       toolCount: 5,
       lastStepAt: at(start, 214),
       cwd: "/srv/shop-stats",
+      contextPercent: 31,
       steps: [
         think(start, "u1", 0, "先把两周的日均订单拉出来，再看哪一天开始偏离。"),
         read(start, "u2", 3, "data/daily/2026-10.csv", { durationMs: 1000 }),

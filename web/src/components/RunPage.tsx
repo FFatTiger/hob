@@ -1,4 +1,4 @@
-// 执行过程页（任务详情和助手回复的执行过程共用）：舞台（头像、标题、正在做什么、柱子）、过程列表、交付文件卡片。
+// 执行过程页（任务详情和助手回复的执行过程共用）：页头（头像、标题）、概要（状态、用时、柱子、步数、上下文）、过程列表、交付文件、折叠的详情。
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { JobStep } from "../../../shared/types.ts";
@@ -67,36 +67,53 @@ export function StageHead({ assistantId, sprite, name, when, title, rounds }: {
   );
 }
 
-/** 进行中：「正在做什么」卡片。停住了（stale）时对象下面写一行警示。 */
-export function NowCard({ label, obj, mono, clock, warn, children }: {
-  label: string;
-  obj?: string;
-  mono?: boolean;
-  clock?: number;
-  warn?: string;
+/** 最上面一块：左上是现在的状态，右上是用时，中间柱子，左下步数，右下上下文。note 是状态下面一行（失败原因、停住的提醒）。 */
+export function Summary({ head, time, note, noteTone, count, contextPercent, compacting, children }: {
+  head: ReactNode;
+  time?: string;
+  note?: string;
+  noteTone?: "bad" | "warn";
+  count?: number;
+  contextPercent?: number;
+  compacting?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <div className="run-now">
-      <span className="run-pulse" aria-hidden="true" />
-      <div className="run-now-what">
-        <b>{label}</b>
-        {obj ? <span className={mono ? "mono" : undefined} title={obj}>{obj}</span> : null}
-        {warn ? <em className="run-warn">{warn}</em> : null}
-        {children}
+    <section className="run-sum">
+      <div className="run-sum-row">
+        <div className="run-sum-what">{head}</div>
+        {time ? <span className="run-sum-time">{time}</span> : null}
       </div>
-      {clock !== undefined ? <div className="run-clock">{fmtClock(clock)}</div> : null}
-    </div>
+      {note ? <div className={`run-sum-note${noteTone ? ` ${noteTone}` : ""}`}>{note}</div> : null}
+      {children}
+      {count || contextPercent !== undefined || compacting ? (
+        <div className="run-sum-row run-sum-foot">
+          <span>{count ? t("{n} 步", { n: count }) : ""}</span>
+          <ContextMeter percent={contextPercent} compacting={compacting} />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/** 进行中：一个跟着呼吸的点 + 在做什么 + 对象。点和正在跑的那根柱子同一个颜色。 */
+export function NowHead({ label, obj, mono }: { label: string; obj?: string; mono?: boolean }) {
+  return (
+    <>
+      <span className="run-pulse" aria-hidden="true" />
+      <b>{label}</b>
+      {obj ? <span className={`run-sum-obj${mono ? " mono" : ""}`} title={obj}>{obj}</span> : null}
+    </>
   );
 }
 
 /** 做完：一行状态。tone 决定颜色：ok 绿、bad 红、mute 灰、text 正文色。 */
-export function DoneLine({ tone, text, icon }: { tone: "ok" | "bad" | "mute" | "text"; text: string; icon?: boolean }) {
+export function StateHead({ tone, text }: { tone: "ok" | "bad" | "mute" | "text"; text: string }) {
   return (
-    <div className={`run-state ${tone}`}>
-      {icon ? <Icon name="check" size={16} w={2} /> : null}
-      <span>{text}</span>
-    </div>
+    <span className={`run-state ${tone}`}>
+      {tone === "ok" || tone === "text" ? <Icon name="check" size={15} w={2} /> : tone === "bad" ? <Icon name="alert" size={15} /> : null}
+      {text}
+    </span>
   );
 }
 
@@ -104,8 +121,11 @@ const KIND_CLASS: Record<StepKind, string> = {
   run: "run", read: "read", list: "read", edit: "edit", write: "edit", search: "search", web: "read", done: "done", think: "read", say: "read", other: "read",
 };
 
-/** 柱子：一步一根，按用时对数缩放，颜色按动作；在跑的那根浅蓝呼吸。onPick 有就是按钮（点了滚到那一步）。 */
-export function StageBars({ rows, elapsedMs, height = 40, onPick }: {
+/**
+ * 柱子：一步一根，按用时对数缩放，颜色按动作，出错的标红；在跑的那根和状态点同色、随用时长高。
+ * 第一次画出来时从左到右依次长出来（整排错开最多 0.7 秒），之后新的一步单独长出来。onPick 有就是按钮（点了打开那一步）。
+ */
+export function StageBars({ rows, elapsedMs, height = 44, onPick }: {
   rows: ProcRow[];
   elapsedMs: number;
   height?: number;
@@ -113,73 +133,40 @@ export function StageBars({ rows, elapsedMs, height = 40, onPick }: {
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const width = useWidth(ref);
+  // 刚画出来的头一刻（量宽度会再画一遍）出现的柱子各记一个错开的延迟，之后一直沿用，免得动画中途被改
+  const born = useRef(0);
+  if (!born.current) born.current = performance.now();
+  const delays = useRef(new Map<string, number>());
+  const early = performance.now() - born.current < 200;
   const bars = mergeBars(barsOf(rows, elapsedMs), barCapacity(width));
   const max = Math.max(0, ...bars.filter((bar) => !bar.ev).map((bar) => bar.ms));
+  const stagger = Math.min(30, 700 / Math.max(1, bars.length));
   return (
-    <div className="run-bars" ref={ref}>
-      {bars.map((bar: Bar) => bar.ev ? (
-        <span key={bar.id} className="run-cut" />
-      ) : onPick ? (
-        <button
-          key={bar.id}
-          type="button"
-          className={`run-bar k-${KIND_CLASS[bar.kind]}${bar.running ? " cur" : ""}`}
-          style={{ height: barHeight(bar.ms, max, height) }}
-          title={bar.label}
-          aria-label={bar.label}
-          onClick={() => onPick(bar.ids[0]!)}
-        />
-      ) : (
-        <span key={bar.id} className={`run-bar k-${KIND_CLASS[bar.kind]}${bar.running ? " cur" : ""}`} style={{ height: barHeight(bar.ms, max, height) }} title={bar.label} />
-      ))}
+    <div className="run-bars" ref={ref} style={{ height }}>
+      {bars.map((bar: Bar, index) => {
+        if (bar.ev) return <span key={bar.id} className="run-cut" />;
+        const className = `run-bar k-${KIND_CLASS[bar.kind]}${bar.running ? " cur" : ""}${bar.bad ? " bad" : ""}`;
+        if (early && !delays.current.has(bar.id)) delays.current.set(bar.id, Math.round(index * stagger));
+        const delay = delays.current.get(bar.id);
+        const style = { height: barHeight(bar.ms, max, height), animationDelay: delay ? `${delay}ms` : undefined };
+        return onPick ? (
+          <button key={bar.id} type="button" className={className} style={style} title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.ids[0]!)} />
+        ) : (
+          <span key={bar.id} className={className} style={style} title={bar.label} />
+        );
+      })}
     </div>
   );
 }
 
-/** 柱子下面一行：左边「N 步」，右边上下文用量（拿不到就不显示）。 */
-export function StageFoot({ count, contextPercent, compacting }: { count: number; contextPercent?: number; compacting?: boolean }) {
-  return (
-    <div className="run-foot">
-      <span>{t("{n} 步", { n: count })}</span>
-      <ContextMeter percent={contextPercent} compacting={compacting} />
-    </div>
-  );
+/** 要花时间读的东西收成一组整行折叠：结论、过程、任务内容、工作目录。 */
+export function Details({ children }: { children: ReactNode }) {
+  return <div className="run-more">{children}</div>;
 }
 
-/** 任务内容：默认只露出一段（底部渐隐），超出才给「展开全文」；短的不出这一行。 */
-export function Instruction({ text }: { text: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const [long, setLong] = useState(false);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el) setLong(el.scrollHeight > 170);
-  }, [text]);
-  return (
-    <div className={`run-brief${long && !open ? " clamp" : ""}`}>
-      <div className="run-brief-body" ref={ref}>
-        <Markdown className="run-brief-md" text={text} />
-      </div>
-      {long ? (
-        <button type="button" className="run-brief-more" onClick={() => setOpen((value) => !value)}>
-          <Icon name="chev" size={14} />
-          {open ? t("收起") : t("展开全文")}
-          <small>{t("约 {n} 字", { n: text.length })}</small>
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-/** 过程默认收起时的一块：整条柱子 + 「N 步 ›」，点开变成列表。 */
-export function ProcessStrip({ rows, elapsedMs, onOpen }: { rows: ProcRow[]; elapsedMs: number; onOpen: () => void }) {
-  const steps = rows.filter((row) => row.type === "tool").length;
-  return (
-    <button type="button" className="run-strip" onClick={onOpen}>
-      <StageBars rows={rows} elapsedMs={elapsedMs} height={28} />
-      <span className="run-strip-n">{t("{n} 步", { n: steps })} <Icon name="chev" size={14} /></span>
-    </button>
-  );
+/** 一段长文的字数，给折叠行右边用。 */
+export function charCount(text: string): string {
+  return t("约 {n} 字", { n: text.length });
 }
 
 /** 展开过程的状态：哪些行展开着、列表是否展开、要滚到哪一步。 */
@@ -326,7 +313,7 @@ export function fileTone(name: string): { label: string; cls: string } {
   return { label, cls: "other" };
 }
 
-/** 交付的文件：每个一张浅灰卡片，点开走文件预览；图片直接给缩略图。 */
+/** 交付的文件：每个一小块（角标、名字、大小），点开走文件预览；图片用缩略图代替角标。 */
 export function FileCards({ files }: { files: { path: string; name: string; size?: number; error?: boolean }[] }) {
   return (
     <div className="run-files">
@@ -335,8 +322,7 @@ export function FileCards({ files }: { files: { path: string; name: string; size
         const image = isPreviewImage(file.path);
         return (
           <button key={file.path} type="button" className="run-file" data-image-path={image ? file.path : undefined} onClick={(event) => openFilePreview(file.path, undefined, { origin: event.currentTarget })}>
-            {image ? <img className="run-file-thumb" src={fileUrl(file.path, { thumb: true })} alt="" /> : null}
-            <span className={`run-ft ${tone.cls}`}>{tone.label}</span>
+            {image ? <img className="run-file-thumb" src={fileUrl(file.path, { thumb: true })} alt="" /> : <span className={`run-ft ${tone.cls}`}>{tone.label}</span>}
             <span className="run-file-text">
               <b>{file.name}</b>
               <small>{file.error ? t("大小读取失败") : file.size !== undefined ? formatBytes(file.size) : ""}</small>

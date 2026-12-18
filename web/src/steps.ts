@@ -116,7 +116,7 @@ export function jobDetailRounds(job: Job, steps: JobStep[] | undefined) {
     const repeat = index > 0 && instruction ? own?.findIndex((step) => step.from === "user" && step.text?.endsWith(instruction.trim())) ?? -1 : -1;
     return {
       // 前几轮没写原因就是没有原因，不能沿用整个任务最后的原因
-      job: { ...job, ...round, statusReason: round.statusReason, sediment: last ? job.sediment : round.sediment, summary: last && ["running", "queued", "waiting"].includes(job.status) ? undefined : round.summary, files: last && ["running", "queued", "waiting"].includes(job.status) ? undefined : round.files },
+      job: { ...job, ...round, statusReason: round.statusReason, contextPercent: round.contextPercent, sediment: last ? job.sediment : round.sediment, summary: last && ["running", "queued", "waiting"].includes(job.status) ? undefined : round.summary, files: last && ["running", "queued", "waiting"].includes(job.status) ? undefined : round.files },
       instruction,
       steps: repeat < 0 ? own : own!.filter((_, at) => at !== repeat),
     };

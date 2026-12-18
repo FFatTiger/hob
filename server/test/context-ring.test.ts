@@ -40,6 +40,21 @@ describe("执行过程的上下文进度条与压缩态（489）", () => {
     }
   });
 
+  it("任务结束时把最后的上下文比例记在任务上，续做时跟着那一轮走", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.faux.setResponses([call("report", { outcome: "done", result: "核对完了" }), text("完成")]);
+      const job = await hob.runtime.jobs.start("hob", { title: "核对清单", instruction: "核对两份清单" });
+      await waitFor(() => hob.runtime.store.job(job.id)?.status === "done", 15_000);
+      const done = hob.runtime.store.job(job.id)!;
+      expect(typeof done.contextPercent).toBe("number");
+      expect(done.contextPercent!).toBeGreaterThanOrEqual(0);
+      expect(done.contextPercent!).toBeLessThanOrEqual(100);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("压缩开始 / 结束时活动状态切到压缩态再切回，标签照实写", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

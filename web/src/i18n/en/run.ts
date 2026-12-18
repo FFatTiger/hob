@@ -1,7 +1,6 @@
 // 执行过程页（任务详情、助手回复的执行过程）：舞台、过程列表、交付文件。动作用词照 docs/copy.md「任务过程里的动作」。
 export const runEn: Record<string, string> = {
   "{when} 开始回复": "{when}, started replying",
-  "展开全文": "Show full text",
   "交付的文件": "Delivered files",
   "已回复": "Replied",
   "思考": "Thinking",

@@ -118,6 +118,8 @@ export interface BarIn {
   kind: StepKind;
   ms: number;
   running?: boolean;
+  /** 这一步出错了：柱子标红 */
+  bad?: boolean;
   label: string;
   ev?: false;
 }
@@ -132,6 +134,7 @@ export interface Bar {
   kind: StepKind;
   ms: number;
   running: boolean;
+  bad?: boolean;
   label: string;
   ev?: boolean;
 }
@@ -154,6 +157,7 @@ export function mergeBars(items: (BarIn | EvIn)[], cap: number): Bar[] {
       kind: top.kind,
       ms: group.reduce((sum, g) => sum + g.ms, 0),
       running: group.some((g) => g.running),
+      bad: group.some((g) => g.bad),
       label: top.label,
     });
     group = [];
@@ -233,7 +237,7 @@ export function rowMs(row: ProcRow, elapsedMs: number): number | undefined {
 export function barsOf(rows: ProcRow[], elapsedMs: number): (BarIn | EvIn)[] {
   const out: (BarIn | EvIn)[] = [];
   for (const row of rows) {
-    if (row.type === "tool") out.push({ id: row.id, kind: row.label.kind, ms: rowMs(row, elapsedMs) ?? 0, running: row.running, label: row.label.obj ? `${row.label.verb} ${row.label.obj}` : row.label.verb });
+    if (row.type === "tool") out.push({ id: row.id, kind: row.label.kind, ms: rowMs(row, elapsedMs) ?? 0, running: row.running, bad: Boolean(row.step.isError), label: row.label.obj ? `${row.label.verb} ${row.label.obj}` : row.label.verb });
     else if (row.type === "event") out.push({ id: row.id, ev: true });
   }
   return out;

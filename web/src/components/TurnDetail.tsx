@@ -19,9 +19,10 @@ import { PanelHead } from "./PanelHead.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { DoneLine, NowCard, ProcessList, StageBars, StageFoot, StageHead, nowOf, useNow, useProcess } from "./RunPage.tsx";
+import { NowHead, ProcessList, StageBars, StageHead, StateHead, Summary, nowOf, useNow, useProcess } from "./RunPage.tsx";
+import { fmtClock } from "../run-steps.ts";
 
-/** 超过该时长无新步骤推进时，「正在做什么」卡片下面写一行提醒。 */
+/** 超过该时长无新步骤推进时，概要的状态下面写一行提醒。 */
 const STALE_FOOT_MS = 2 * 60_000;
 
 const pickNoopTop = (): PanelPage | undefined => undefined;
@@ -144,19 +145,17 @@ const TurnDetail = memo(function TurnDetail({
         ) : (
           <>
             <StageHead assistantId={owner?.id} sprite={owner?.sprite} name={owner?.name} when={when} />
-            {turn.running ? (
-              <NowCard
-                label={current.label}
-                obj={current.obj}
-                mono={current.mono}
-                clock={elapsedMs}
-                warn={stale ? (idleMins >= 1 ? t("上一步 {n} 分钟前", { n: idleMins }) : t("上一步 刚刚")) : undefined}
-              />
-            ) : (
-              <DoneLine tone="text" icon text={`${t("已回复")} · ${t("用时 {duration}", { duration: fmtDuration(elapsedMs) })}`} />
-            )}
-            {tools ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null}
-            <StageFoot count={tools} contextPercent={turn.contextPercent} compacting={compacting} />
+            <Summary
+              head={turn.running ? <NowHead label={current.label} obj={current.obj} mono={current.mono} /> : <StateHead tone="text" text={t("已回复")} />}
+              time={turn.running ? fmtClock(elapsedMs) : fmtDuration(elapsedMs)}
+              note={stale ? (idleMins >= 1 ? t("上一步 {n} 分钟前", { n: idleMins }) : t("上一步 刚刚")) : undefined}
+              noteTone="warn"
+              count={tools}
+              contextPercent={turn.contextPercent}
+              compacting={compacting}
+            >
+              {tools ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null}
+            </Summary>
             <div className="lbl">{t("过程")}</div>
             <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={turn.cwd} process={process} />
           </>

@@ -75,7 +75,7 @@ describe("任务详情回复", () => {
     state.sediment = undefined;
     expect(renderToStaticMarkup(<JobOverlay />)).not.toContain('class="run-menu-item" role="menuitem" disabled=""');
   });
-  it("详情把沉淀步骤放在独立的沉淀技能段", () => {
+  it("详情把沉淀步骤放在独立的沉淀技能折叠行", () => {
     state.status = "done";
     state.sediment = { status: "running" };
     state.steps = [
@@ -84,14 +84,16 @@ describe("任务详情回复", () => {
     ];
     const html = renderToStaticMarkup(<JobOverlay />);
     expect(html).toContain("沉淀技能 · 沉淀技能中…");
-    expect(html).toContain("保存技能");
+    expect(html).toContain("1 步");
     state.steps = undefined;
     state.sediment = undefined;
   });
-  it("结束任务按结论、交付文件、过程、任务内容排列", () => {
+  it("结束任务先给交付文件，结论、过程、任务内容收成折叠行", () => {
     state.status = "done";
     const html = renderToStaticMarkup(<JobOverlay />);
-    const positions = ["报告内容", "结果.md", "过程", "任务内容"].map((text) => html.indexOf(text));
+    // 结论默认收起：只有折叠行，正文点开才挂
+    expect(html).not.toContain("报告内容");
+    const positions = ["结果.md", ">结论<", ">过程<", ">任务内容<"].map((text) => html.indexOf(text));
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(html).toContain("结果.md");

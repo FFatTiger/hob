@@ -1407,6 +1407,7 @@ export interface Job {
   endedAt?: Iso;
   usage?: JobUsage; // 输入/输出 token 和花费
   durationMs?: number; // 用时（结束时间 − 开始时间）
+  contextPercent?: number; // 结束时任务会话用掉的上下文窗口比例（0–100 整数）；拿不到用量时不带
   expect?: { minutes: number; source: "assistant" | "routine" | "default"; runs?: number };
   stats: { reads: number; commands: number; edits: number };
   summary?: string; // report 的完整结果
@@ -1451,6 +1452,7 @@ export interface JobRound {
   startedAt?: Iso;
   endedAt?: Iso;
   durationMs?: number;
+  contextPercent?: number; // 这一轮结束时的上下文比例
   sediment?: SedimentStatus; // 这一轮沉淀出来什么了（续做后回头看这一轮时用）
 }
 

@@ -6,7 +6,7 @@ import { Select } from "./Select.tsx";
 import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Job, JobFilesView, JobStatus, JobStep, ModelInfo } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { isPreviewImage } from "../image-group.ts";
@@ -44,7 +44,8 @@ import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf } from "../panel-stack.ts";
 import { JOB_STATUS, StatusTag, jobStatusIcon, sedimentText } from "./status-meta.tsx";
-import { DoneLine, FileCards, Instruction, NowCard, ProcessList, ProcessStrip, StageBars, StageFoot, StageHead, nowOf, useNow, useProcess } from "./RunPage.tsx";
+import { Details, FileCards, NowHead, ProcessList, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useNow, useProcess } from "./RunPage.tsx";
+import { fmtClock } from "../run-steps.ts";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
 
 function thinkingLabel(level: string): string {
@@ -344,7 +345,7 @@ function AfterList({ ids }: { ids: string[] }) {
   </>;
 }
 
-/** 一轮的内容：舞台（正在做什么 / 做完的一行状态）、结论、文件、过程、任务内容、工作目录。 */
+/** 一轮的内容：概要（状态、用时、柱子、步数、上下文）在最上面；做完后接交付的文件，要花时间读的（结论、过程、任务内容、工作目录）收成一组折叠行。 */
 type RoundProps = { part: { job: Job; instruction?: string; steps?: JobStep[] }; last: boolean; index: number };
 const sameSteps = (a?: JobStep[], b?: JobStep[]) => a === b || (!!a && !!b && a.length === b.length && a.every((step, i) => step === b[i]));
 /** 长任务有几百步：别处一改状态（回首页、别的任务推进度）整页都会重画，这一轮的任务和步骤没变就不重画 */
@@ -364,62 +365,70 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const rows = useMemo(() => procRows(mainSteps, startedAt, running), [mainSteps, startedAt, running]);
   const ctx = useAppSelect((s) => s.jobContext?.[job.id]);
   const process = useProcess(!ended);
+  const [open, setOpen] = useState<{ report?: boolean; brief?: boolean }>({});
   useEffect(() => {
     if (ended) process.setListOpen(false);
   }, [ended]);
   const reason = jobReason(job);
   const tool = rows.filter((row) => row.type === "tool").length;
-  const now_ = running ? nowOf(rows) : undefined;
   const files = useMemo(() => [...new Set(job.files ?? [])], [job.files]);
-  const duration = job.durationMs !== undefined ? t("用时 {duration}", { duration: fmtDuration(job.durationMs) }) : "";
   const tone = JOB_STATUS[job.status].color === "ok" ? "ok" : JOB_STATUS[job.status].color === "bad" ? "bad" : "mute";
-  const instruction = part.instruction ? (
-    <>
-      <div className="lbl">{index === 0 ? t("任务内容") : t("这一轮的要求")}</div>
-      <Instruction text={part.instruction} />
-    </>
+  const loading = <DelayedSkeleton kind="list" compact count={3} />;
+  const bars = part.steps === undefined ? loading : tool ? <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} /> : null;
+  const list = part.steps === undefined ? loading : <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} />;
+  const brief = part.instruction ? (
+    <Disclosure label={index === 0 ? t("任务内容") : t("这一轮的要求")} count={charCount(part.instruction)} open={Boolean(open.brief)} onToggle={() => setOpen((prev) => ({ ...prev, brief: !prev.brief }))}>
+      {() => <Markdown className="run-brief-md" text={part.instruction!} />}
+    </Disclosure>
   ) : null;
 
   if (!ended) {
+    const now_ = nowOf(rows);
     return (
       <>
         {running ? (
-          <>
-            <NowCard label={now_?.label ?? ""} obj={now_?.obj} mono={now_?.mono} clock={elapsedMs} />
-            {part.steps === undefined ? <DelayedSkeleton kind="list" compact count={3} /> : <StageBars rows={rows} elapsedMs={elapsedMs} onPick={process.reveal} />}
-            <StageFoot count={tool} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)} />
-          </>
+          <Summary head={<NowHead label={now_.label} obj={now_.obj} mono={now_.mono} />} time={fmtClock(elapsedMs)} count={tool} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)}>
+            {bars}
+          </Summary>
         ) : (
-          <>
-            <NowCard label={JOB_STATUS[job.status].text} obj={reason} />
-            {job.after?.length ? <AfterList ids={job.after} /> : null}
-          </>
+          <Summary head={<StateHead tone="mute" text={JOB_STATUS[job.status].text} />} note={reason} />
         )}
-        {instruction}
+        {!running && job.after?.length ? <AfterList ids={job.after} /> : null}
+        {brief ? <Details>{brief}</Details> : null}
         <div className="lbl">{t("过程")}</div>
-        {part.steps === undefined ? <DelayedSkeleton kind="list" compact count={4} /> : <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} />}
+        {list}
       </>
     );
   }
 
   return (
     <>
-      <DoneLine tone={tone} text={[JOB_STATUS[job.status].text, duration].filter(Boolean).join(" · ")} icon={job.status === "done"} />
-      {reason ? <div className={`run-reason${job.status === "failed" ? " bad" : ""}`}>{job.status === "failed" ? <Icon name="alert" size={14} /> : null}<span>{reason}</span></div> : null}
-      {job.summary ? <Markdown className="run-report" text={job.summary} /> : null}
+      <Summary
+        head={<StateHead tone={tone} text={JOB_STATUS[job.status].text} />}
+        time={job.durationMs !== undefined ? fmtDuration(job.durationMs) : undefined}
+        note={reason}
+        noteTone={job.status === "failed" ? "bad" : undefined}
+        count={tool}
+        contextPercent={job.contextPercent}
+      >
+        {bars}
+      </Summary>
       {files.length ? <OutputFiles paths={files} /> : null}
-      <div className="run-lbl-row">
-        <div className="lbl">{t("过程")}</div>
-        {process.listOpen ? <button type="button" className="run-lbl-act" onClick={() => process.setListOpen(false)}>{t("收起")}</button> : null}
-      </div>
-      {process.listOpen ? (
-        part.steps === undefined ? <DelayedSkeleton kind="list" compact count={4} /> : <ProcessList rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} />
-      ) : part.steps === undefined ? null : (
-        <ProcessStrip rows={rows} elapsedMs={elapsedMs} onOpen={() => process.setListOpen(true)} />
-      )}
-      {instruction}
-      {sedimentSteps || job.sediment ? <SedimentBlock job={job} steps={sedimentSteps} /> : null}
-      {last ? <WorkSection job={job} /> : null}
+      <Details>
+        {job.summary ? (
+          <Disclosure label={t("结论")} count={charCount(job.summary)} open={Boolean(open.report)} onToggle={() => setOpen((prev) => ({ ...prev, report: !prev.report }))}>
+            {() => <Markdown className="run-report" text={job.summary!} />}
+          </Disclosure>
+        ) : null}
+        {rows.length || part.steps === undefined ? (
+          <Disclosure label={t("过程")} count={tool ? t("{n} 步", { n: tool }) : undefined} open={process.listOpen} onToggle={() => process.setListOpen((value) => !value)}>
+            {() => list}
+          </Disclosure>
+        ) : null}
+        {brief}
+        {sedimentSteps || job.sediment ? <SedimentBlock job={job} steps={sedimentSteps} /> : null}
+        {last ? <WorkSection job={job} /> : null}
+      </Details>
     </>
   );
 }
@@ -445,15 +454,15 @@ function OutputFiles({ paths }: { paths: string[] }) {
   );
 }
 
-/** 沉淀技能是这一轮结束以后接着做的一段：标题写它的状态，过程和正文一样列出来。 */
+/** 沉淀技能是这一轮结束以后接着做的一段：折叠行写它的状态，点开是它的过程。 */
 function SedimentBlock({ job, steps }: { job: Job; steps?: JobStep[] }) {
   const rows = useMemo(() => procRows(steps, job.endedAt ?? job.startedAt ?? job.createdAt, false), [steps, job.endedAt, job.startedAt, job.createdAt]);
-  const process = useProcess(true);
+  const process = useProcess(false);
+  const tools = rows.filter((row) => row.type === "tool").length;
   return (
-    <>
-      <div className="lbl">{t("沉淀技能")}{job.sediment ? ` · ${sedimentText(job.sediment)}` : ""}</div>
-      {steps === undefined ? null : <ProcessList rows={rows} elapsedMs={0} cwd={job.cwd} process={process} />}
-    </>
+    <Disclosure label={`${t("沉淀技能")}${job.sediment ? ` · ${sedimentText(job.sediment)}` : ""}`} count={tools ? t("{n} 步", { n: tools }) : undefined} open={process.listOpen} onToggle={() => process.setListOpen((value) => !value)} disabled={!rows.length}>
+      {() => <ProcessList rows={rows} elapsedMs={0} cwd={job.cwd} process={process} />}
+    </Disclosure>
   );
 }
 
@@ -549,21 +558,21 @@ function formatCleanDate(iso: string): string {
   return new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(date);
 }
 
-/** 最底下一行：工作目录的文件数，点开是目录列表；已清理时写清原因。 */
+/** 折叠组的最后一行：工作目录的文件数，点开是目录树；已清理时写清原因。 */
 function WorkSection({ job }: { job: Job }) {
   const s = useApp();
   const days = cleanupSettings(s.settings?.settings).jobWorkDays;
   return (
-    <div className="jd-work-section">
+    <>
       {job.workCleaned ? (
-        <div className="jd-work-cleaned">
+        <div className="run-more-note">
           {job.workCleaned.reason === "disk"
             ? t("工作目录已在 {date} 清理（磁盘空间不够）", { date: formatCleanDate(job.workCleaned.at) })
             : t("工作目录已在 {date} 清理（任务结束超过 {days} 天）", { date: formatCleanDate(job.workCleaned.at), days })}
         </div>
       ) : null}
       <Directory jobId={job.id} />
-    </div>
+    </>
   );
 }
 
@@ -580,23 +589,28 @@ function Directory({ jobId }: { jobId: string }) {
   }, [jobId, attempt]);
   // 还没建出来或是空的：整行不出现
   if (view && !view.total && !error) return null;
-  return <div className="jd-directory">
+  return <>
     <Disclosure label={t("工作目录")} count={view ? `${view.fileCount} ${t("个文件")}、${view.directoryCount} ${t("个文件夹")}` : undefined} open={open} onToggle={() => setOpen(value => !value)}>
-      {() => (view ? <DirectoryRows jobId={jobId} view={view} /> : null)}
+      {() => (view ? <DirectoryRows jobId={jobId} view={view} depth={0} /> : null)}
     </Disclosure>
-    {error ? <div className="jd-dir-error">{error} <button className="jd-more" onClick={() => setAttempt(attempt + 1)}>{t("重试")}</button></div> : null}
+    {error ? <div className="run-more-note">{error} <button className="jd-more" onClick={() => setAttempt(attempt + 1)}>{t("重试")}</button></div> : null}
+  </>;
+}
+
+/** 目录树：和过程列表同一种行（图标、名字、右边大小），文件夹就地展开，子项往里缩一格。 */
+function DirectoryRows({ jobId, view, depth }: { jobId: string; view: JobFilesView; depth: number }) {
+  const indent = { "--depth": depth } as CSSProperties;
+  return <div className="run-tree" data-image-group={depth === 0 ? "" : undefined}>
+    {view.files.map((entry) => entry.type === "file" ?
+      <button type="button" className="run-tree-row" style={indent} key={entry.rel} data-image-path={isPreviewImage(entry.path) ? entry.path : undefined} onClick={e => openFilePreview(entry.path, entry.name, { origin: e.currentTarget })}>
+        <Icon name={fileIcon(entry.name)} size={16} /><span>{entry.name}</span><small>{fmtBytes(entry.size)}</small>
+      </button> :
+      <DirectoryFolder key={entry.rel} jobId={jobId} entry={entry} depth={depth} />)}
+    {view.total > view.files.length ? <div className="run-tree-note" style={indent}>{t("还有 {n} 项", { n: view.total - view.files.length })}</div> : null}
   </div>;
 }
 
-function DirectoryRows({ jobId, view }: { jobId: string; view: JobFilesView }) {
-  return <div className="jd-files" data-image-group="">{view.files.map((entry) => entry.type === "file" ?
-    <button className="jd-file-row" key={entry.rel} data-image-path={isPreviewImage(entry.path) ? entry.path : undefined} onClick={e => openFilePreview(entry.path, entry.name, { origin: e.currentTarget })}><Icon name={fileIcon(entry.name)} size={18} /><span>{entry.name}</span><small>{fmtBytes(entry.size)}</small></button> :
-    <DirectoryFolder key={entry.rel} jobId={jobId} entry={entry} />)}
-    {view.total > view.files.length ? <div className="jd-dir-more">{t("还有 {n} 项", { n: view.total - view.files.length })}</div> : null}
-  </div>;
-}
-
-function DirectoryFolder({ jobId, entry }: { jobId: string; entry: Extract<JobFilesView["files"][number], { type: "directory" }> }) {
+function DirectoryFolder({ jobId, entry, depth }: { jobId: string; entry: Extract<JobFilesView["files"][number], { type: "directory" }>; depth: number }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<JobFilesView>();
   const [error, setError] = useState("");
@@ -608,11 +622,17 @@ function DirectoryFolder({ jobId, entry }: { jobId: string; entry: Extract<JobFi
     void loadJobFiles(jobId, entry.rel).then((result) => { if (live) setView(result); }).catch((e: unknown) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
   }, [open, view, jobId, entry.rel, attempt]);
-  return <div>
-    <Disclosure className="jd-folder-disclosure" label={<><Icon name="folder" size={18} /><span>{entry.name}</span></>} count={`${entry.count} ${t("项")}`} open={open} onToggle={() => setOpen(value => !value)}>
-      {error ? <div className="jd-dir-error">{error} <button className="jd-more" onClick={() => setAttempt(attempt + 1)}>{t("重试")}</button></div> : view ? <DirectoryRows jobId={jobId} view={view} /> : <div className="jd-dir-more">{t("正在读取…")}</div>}
-    </Disclosure>
-  </div>;
+  const inner = { "--depth": depth + 1 } as CSSProperties;
+  return <>
+    <button type="button" className="run-tree-row folder" style={{ "--depth": depth } as CSSProperties} aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <Icon name="folder" size={16} /><span>{entry.name}</span><small>{`${entry.count} ${t("项")}`}</small><Icon name="down" size={12} className="run-tree-arrow" />
+    </button>
+    {open ? (
+      error ? <div className="run-tree-note" style={inner}>{error} <button className="jd-more" onClick={() => setAttempt(attempt + 1)}>{t("重试")}</button></div>
+        : view ? <DirectoryRows jobId={jobId} view={view} depth={depth + 1} />
+          : <div className="run-tree-note" style={inner}>{t("正在读取…")}</div>
+    ) : null}
+  </>;
 }
 
 export function openWorklogJob(job: Job, hasGroup: boolean, hasOwner: boolean) {

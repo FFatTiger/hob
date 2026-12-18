@@ -10676,7 +10676,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!job) throw new ApiError(404, "任务不存在");
       const base = "/srv/example/reports";
       const file = (rel: string): JobFilesView["files"][number] => ({ type: "file", path: `${base}/${rel}`, rel, name: rel.split("/").pop()!, size: 2048, modifiedAt: job.createdAt, kind: rel.endsWith(".md") ? "markdown" : rel.endsWith(".csv") ? "csv" : "code" });
-      const files: JobFilesView["files"] = jobId === "t-run-done" ? [{ type: "directory", path: "/srv/roster-desk/data", rel: "data", name: "data", count: 3 }, file("README.md")] : jobId !== "t-0927" ? [] : !path ? [
+      const roster = (rel: string, size: number): JobFilesView["files"][number] => ({ type: "file", path: `/srv/roster-desk/${rel}`, rel, name: rel.split("/").pop()!, size, modifiedAt: job.createdAt, kind: rel.endsWith(".md") ? "markdown" : rel.endsWith(".csv") ? "csv" : "code" });
+      const files: JobFilesView["files"] = jobId === "t-run-done" ? (!path ? [
+        { type: "directory", path: "/srv/roster-desk/data", rel: "data", name: "data", count: 3 },
+        { type: "directory", path: "/srv/roster-desk/out", rel: "out", name: "out", count: 3 },
+        { type: "directory", path: "/srv/roster-desk/scripts", rel: "scripts", name: "scripts", count: 2 },
+        roster("README.md", 1830), roster("notes.md", 4210),
+      ] : path === "data" ? [roster("data/school-east.csv", 48_200), roster("data/school-north.csv", 39_900), roster("data/school-west.csv", 52_700)]
+        : path === "out" ? [roster("out/roster-report.md", 6300), roster("out/duplicates.csv", 11_400), roster("out/check-roster.mjs", 2900)]
+        : path === "scripts" ? [roster("scripts/merge.mjs", 3400), roster("scripts/match.mjs", 5100)] : []) : jobId !== "t-0927" ? [] : !path ? [
         { type: "directory", path: `${base}/src`, rel: "src", name: "src", count: 2 },
         file("log-cleanup-1031.md"), file("stats.csv"), file("notes.txt"),
       ] : path === "src" ? [

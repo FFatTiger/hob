@@ -1351,7 +1351,9 @@ export class JobManager {
       const settledJob: Job = latestJob.desktop?.mode === "ephemeral" && primaryDestroyed && !latestJob.desktop.destroyedAt
         ? { ...latestJob, desktop: { ...latestJob.desktop, destroyedAt: new Date().toISOString() } }
         : latestJob;
-      await this.settle(settledJob, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
+      // 会话马上要关：最后的上下文比例记在任务上，做完以后详情页照样显示
+      const contextPercent = contextPercentOf(worker?.session?.getContextUsage());
+      await this.settle(settledJob, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl, contextPercent });
 
       if (worker?.session) {
         worker.session.dispose();
@@ -1368,7 +1370,7 @@ export class JobManager {
   private async settle(
     job: Job,
     status: JobStatus,
-    options: { summary?: string; reason?: string; files?: string[]; lastText?: string; publishedUrl?: string },
+    options: { summary?: string; reason?: string; files?: string[]; lastText?: string; publishedUrl?: string; contextPercent?: number },
   ): Promise<void> {
     const endedAt = new Date().toISOString();
     // 报告原样保留（不压成一行、不截断）：任务详情和 report.md 要完整的；但落盘前统一脱敏 Webhook 密钥
@@ -1404,6 +1406,7 @@ export class JobManager {
       ...(options.summary !== undefined ? { summary: cleanSummary } : {}),
       ...(safeReason ? { statusReason: safeReason } : {}),
       ...(options.summary !== undefined ? { files: options.files ?? [] } : {}),
+      ...(options.contextPercent !== undefined ? { contextPercent: options.contextPercent } : {}),
     };
     this.store.saveJob(next);
     if (status === "done" && next.appPublish?.exportedVersion) {
@@ -1508,7 +1511,7 @@ export class JobManager {
         }
       }
       const cleanedAt = job.workCleaned?.at;
-      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, workCleaned: _workCleaned, ...rest } = job;
+      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, contextPercent, workCleaned: _workCleaned, ...rest } = job;
       let nextDesktop = rest.desktop;
       let ephemeralNote = "";
       let createdEphemeralId: string | undefined;
@@ -1568,7 +1571,7 @@ export class JobManager {
       const used = previous.reduce((sum, round) => ({ input: sum.input + (round.usage?.input ?? 0), output: sum.output + (round.usage?.output ?? 0), cost: sum.cost + (round.usage?.cost ?? 0) }), { input: 0, output: 0, cost: 0 });
       const usage = job.usage && previous.every((round) => round.usage) ? { input: job.usage.input - used.input, output: job.usage.output - used.output, cost: Number((job.usage.cost - used.cost).toFixed(6)) } : undefined;
       // 沉淀结果跟着这一轮走：过去的卡片各写各的
-      const ended: JobRound = { status: job.status, statusReason, startedAt: job.startedAt, endedAt, durationMs, summary, files, usage, reportPath: savedReport, followUp: text, ...(sediment && sediment.status !== "running" ? { sediment } : {}) };
+      const ended: JobRound = { status: job.status, statusReason, startedAt: job.startedAt, endedAt, durationMs, summary, files, usage, reportPath: savedReport, followUp: text, ...(contextPercent !== undefined ? { contextPercent } : {}), ...(sediment && sediment.status !== "running" ? { sediment } : {}) };
       const rounds = [...previous, ended];
       const queued: Job = {
         ...rest,

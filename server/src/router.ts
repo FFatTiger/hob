@@ -301,6 +301,8 @@ interface RouterState {
   turnStepCount?: number;
   /** 这一轮最近一步推进的时间（判断多久无新动作） */
   turnLastStepAt?: string;
+  /** 这一轮模型已经回过消息：之后再来的触发消息（中途插话、排在后面的事件）开始新的一轮 */
+  turnAnswered?: boolean;
   /** 这次思考到目前为止的原文：只用来取最后一段给状态行 */
   thinkingText?: string;
   /** 正在流式的助手消息：条目 id 和 GET /items 推导出来的一致；shown 表示已经在对话里露过面 */
@@ -1759,9 +1761,11 @@ export class RouterManager {
     if (event.type === "agent_start" || (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_start")) {
       state.thinkingText = "";
       if (event.type === "agent_start") {
+        // 同一次回复里，底座出错自动重试、上下文压缩完接着做，都会再开一段运行（再来一次 agent_start）：
+        // 开始时间和步数沿用到 agent_settled；新的一轮从触发它的那条消息算起（见下面的 message_start）
         const startedAt = new Date().toISOString();
-        state.turnStartedAt = startedAt;
-        state.turnStepCount = 0;
+        state.turnStartedAt ??= startedAt;
+        state.turnStepCount ??= 0;
         state.turnLastStepAt = startedAt;
         state.turnCalls = undefined;
         state.turnLastText = undefined;
@@ -1854,7 +1858,22 @@ export class RouterManager {
         void this.scheduleMemoryCompactionRefresh(state);
       }
     }
-    if (event.type === "agent_end" || (event.type === "message_end" && event.message.role === "assistant" && ["error", "aborted"].includes(event.message.stopReason))) this.setActivity(state, null);
+    // 一段运行停了先收起状态行；后面可能还有重试、接着做，这一轮到 agent_settled 才算完
+    if (event.type === "agent_end" || (event.type === "message_end" && event.message.role === "assistant" && ["error", "aborted"].includes(event.message.stopReason))) this.setActivity(state, null, true);
+    if (event.type === "agent_settled") this.setActivity(state, null);
+    if (event.type === "message_end" && event.message.role === "assistant") state.turnAnswered = true;
+    // 模型回过以后再来一条触发消息（中途插的话、排在后面的事件）：新的一轮从这条消息算起，和执行过程面板切分一轮的边界一致。
+    // 还没回过的，是这一轮自己的触发消息：开始时间留在收到它、开始准备的时候
+    if (event.type === "message_start" && (event.message.role === "user" || (event.message.role === "custom" && event.message.customType === EVENT_TYPE))) {
+      if (state.turnAnswered || !state.turnStartedAt) {
+        const at = new Date(event.message.timestamp || Date.now()).toISOString();
+        state.turnStartedAt = at;
+        state.turnStepCount = 0;
+        state.turnLastStepAt = at;
+        if (state.activity) this.setActivity(state, { state: state.activity.state, label: state.activity.label });
+      }
+      state.turnAnswered = false;
+    }
     // 一轮结束：有副作用的调用里没办成、后来也没办成的，各留一行提示
     if (event.type === "agent_end") {
       void this.flushTurnFailures(state).catch((error) => console.error("写失败提示失败：", error));
@@ -2169,6 +2188,7 @@ export class RouterManager {
         state.turnStartedAt = undefined;
         state.turnStepCount = undefined;
         state.turnLastStepAt = undefined;
+        state.turnAnswered = undefined;
       }
       if (!state.activity) return;
       state.activity = null;
@@ -3928,7 +3948,7 @@ export class RouterManager {
     assistantId: string,
     itemId: string,
     place?: Place,
-    extra?: { displayItemId?: string; match?: { text?: string; at?: string } },
+    extra?: { displayItemId?: string; match?: { text?: string; at?: string }; since?: string },
   ): TurnTranscript | null {
     const assistant = this.store.assistant(assistantId);
     if (!assistant) return null;
@@ -3947,6 +3967,7 @@ export class RouterManager {
       itemId,
       ...(extra?.displayItemId ? { displayItemId: extra.displayItemId } : {}),
       ...(extra?.match ? { match: extra.match } : {}),
+      ...(extra?.since ? { since: extra.since } : {}),
       running,
       runningStartedAt: state?.turnStartedAt,
       runningLastStepAt: state?.turnLastStepAt,
@@ -3965,12 +3986,12 @@ export class RouterManager {
    * - itemId === "current"：按成员 + 群定位该成员正在跑的那一轮；
    * - 其他 itemId：先按群时间线条目找到发言成员与会话定位，再复用 turnTranscript 切出那一轮。
    */
-  groupTurnTranscript(groupId: string, itemId: string, assistantId?: string): TurnTranscript | null {
+  groupTurnTranscript(groupId: string, itemId: string, assistantId?: string, since?: string): TurnTranscript | null {
     const group = this.store.group(groupId);
     if (!group) return null;
     if (itemId === "current") {
       if (!assistantId) return null;
-      return this.turnTranscript(assistantId, "current", { groupId });
+      return this.turnTranscript(assistantId, "current", { groupId }, since ? { since } : undefined);
     }
     const item = readGroupWindowFromFile(this.store.groupTimelineFile(groupId), { around: itemId, limit: 5 }).items.find((entry) => entry.id === itemId)
       ?? this.store.groupItems(groupId).find((entry) => entry.id === itemId);

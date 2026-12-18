@@ -1981,7 +1981,8 @@ function applyEventState(ev: HobEvent) {
       const openRunning = state.panelStack.some(
         (page) => page.kind === "turn" && !page.groupId && page.assistantId === ev.assistantId && (page.topicId ?? undefined) === ev.topicId && !page.itemId,
       );
-      if (openRunning) void loadTurnTranscript(ev.assistantId, undefined, { topicId: ev.topicId });
+      // 面板停在已经答完的那一轮上时不用再拉
+      if (openRunning && state.turns[turnKey(ev.assistantId, undefined, { topicId: ev.topicId })]?.running !== false) void loadTurnTranscript(ev.assistantId, undefined, { topicId: ev.topicId });
       break;
     }
     case "assistant_removed":
@@ -2183,7 +2184,7 @@ function applyEventState(ev: HobEvent) {
       const openRunning = state.panelStack.some(
         (page) => page.kind === "turn" && page.groupId === ev.groupId && page.assistantId === ev.speaker && !page.itemId,
       );
-      if (openRunning) void loadTurnTranscript(ev.speaker, undefined, { groupId: ev.groupId });
+      if (openRunning && state.turns[turnKey(ev.speaker, undefined, { groupId: ev.groupId })]?.running !== false) void loadTurnTranscript(ev.speaker, undefined, { groupId: ev.groupId });
       break;
     }
     case "knowledge":
@@ -4572,8 +4573,10 @@ export async function loadTurnTranscript(assistantId: string, itemId?: string, p
     turnLoading: { ...s.turnLoading, [key]: true },
     turnErrors: { ...s.turnErrors, [key]: null },
   }));
+  // 从状态行点开的「当前这一轮」：认准已经在看的那一轮，它答完了面板就停在它上面，不跟到下一轮
+  const since = itemId ? undefined : state.turns[key]?.startedAt;
   try {
-    const turn = await api.turnTranscript(assistantId, itemId ?? "current", place);
+    const turn = await api.turnTranscript(assistantId, itemId ?? "current", place, since);
     if (minWaitMs > 0) {
       const remain = minWaitMs - (performance.now() - started);
       if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
@@ -4592,7 +4595,10 @@ export async function loadTurnTranscript(assistantId: string, itemId?: string, p
 }
 
 export function openTurn(assistantId: string, itemId?: string, place?: { topicId?: string; groupId?: string }) {
+  const key = turnKey(assistantId, itemId, place);
   set((s) => ({
+    // 重新点开「当前这一轮」：从现在在跑的那轮看起，不沿用上次看过的
+    ...(itemId ? {} : { turns: Object.fromEntries(Object.entries(s.turns).filter(([k]) => k !== key)) }),
     panelStack: pushPage(s.panelStack, {
       kind: "turn",
       assistantId,

@@ -580,7 +580,8 @@ export interface HobApi {
   refreshStorage(): Promise<{ stats: StorageStats }>;
   runCleanup(): Promise<{ result: CleanupRunResult; stats: StorageStats | null }>;
   transcript(jobId: string): Promise<JobTranscript>;
-  turnTranscript(assistantId: string, itemId: string, place?: { topicId?: string; groupId?: string }): Promise<TurnTranscript>;
+  /** since：itemId 为 "current" 时面板正在看的那一轮的开始时间，那一轮答完了也照样给它 */
+  turnTranscript(assistantId: string, itemId: string, place?: { topicId?: string; groupId?: string }, since?: string): Promise<TurnTranscript>;
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
   upload(file: File, target: { assistantId?: string; groupId?: string }): Promise<string>;
   groupProfile(groupId: string): Promise<GroupProfile>;
@@ -1058,15 +1059,14 @@ export const realApi: HobApi = {
   refreshStorage: () => req<{ stats: StorageStats }>("api/storage/refresh", { method: "POST" }),
   runCleanup: () => req<{ result: CleanupRunResult; stats: StorageStats | null }>("api/storage/cleanup", { method: "POST" }),
   transcript: (jobId) => req<JobTranscript>(`api/jobs/${encodeURIComponent(jobId)}/transcript`),
-  turnTranscript: (assistantId, itemId, place) => {
-    if (place?.groupId) {
-      const qs = assistantId ? `?assistantId=${encodeURIComponent(assistantId)}` : "";
-      return req<TurnTranscript>(`api/groups/${encodeURIComponent(place.groupId)}/turns/${encodeURIComponent(itemId)}${qs}`);
-    }
+  turnTranscript: (assistantId, itemId, place, since) => {
+    const query = new URLSearchParams({ ...(place?.groupId && assistantId ? { assistantId } : {}), ...(since ? { since } : {}) }).toString();
+    const qs = query ? `?${query}` : "";
+    if (place?.groupId) return req<TurnTranscript>(`api/groups/${encodeURIComponent(place.groupId)}/turns/${encodeURIComponent(itemId)}${qs}`);
     return req<TurnTranscript>(
       place?.topicId
-        ? `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(place.topicId)}/turns/${encodeURIComponent(itemId)}`
-        : `api/assistants/${encodeURIComponent(assistantId)}/turns/${encodeURIComponent(itemId)}`,
+        ? `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(place.topicId)}/turns/${encodeURIComponent(itemId)}${qs}`
+        : `api/assistants/${encodeURIComponent(assistantId)}/turns/${encodeURIComponent(itemId)}${qs}`,
     );
   },
   jobs: (query = {}) => {

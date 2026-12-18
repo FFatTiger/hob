@@ -190,6 +190,56 @@ describe("单轮执行过程切片与接口", () => {
     }
   });
 
+  it("模型出错自动重试仍是同一轮：状态行的开始时间不变，执行过程不清空", async () => {
+    const hob = makeHob();
+    const events: HobEvent[] = [];
+    hob.runtime.bus.subscribe((event) => events.push(event));
+    try {
+      let during: TurnTranscript | null = null;
+      hob.faux.setResponses([
+        fauxAssistantMessage([fauxText("先记一下。"), fauxToolCall("set_rule", { text: "重试测试规则" })], { stopReason: "toolUse" }),
+        // 出错前耗了两秒多：重试开始时离最后一条记录已超过两秒
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 2100));
+          return fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 service unavailable" });
+        },
+        () => {
+          during = hob.runtime.router.turnTranscript("hob", "current");
+          return text("记好了。");
+        },
+      ]);
+      await hob.runtime.router.send("hob", { text: "记一条规则" });
+      await hob.runtime.router.waitIdle("hob");
+      const starts = new Set(events.flatMap((e) => (e.type === "router-activity" && e.activity ? [e.activity.startedAt] : [])));
+      expect(starts.size).toBe(1);
+      expect(during!.running).toBe(true);
+      expect(during!.startedAt).toBe([...starts][0]);
+      expect(during!.steps.some((step) => step.kind === "tool")).toBe(true);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("current 带 since：停在面板正在看的那一轮，后面又开了一轮也不跟过去", () => {
+    const entries: SessionEntry[] = [
+      msgEntry("e1", "2026-05-15T10:00:00.000Z", { role: "user", content: [{ type: "text", text: "查一下库存" }] }),
+      msgEntry("e2", "2026-05-15T10:00:05.000Z", { role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "read", arguments: { path: "/work/stock.csv" } }] }),
+      msgEntry("e3", "2026-05-15T10:00:06.000Z", { role: "toolResult", toolCallId: "tc-1", toolName: "read", content: [{ type: "text", text: "ok" }], isError: false }),
+      msgEntry("e4", "2026-05-15T10:00:10.000Z", { role: "assistant", content: [{ type: "text", text: "查好了" }] }),
+      { type: "custom_message", id: "e5", parentId: null, timestamp: "2026-05-15T10:00:11.000Z", customType: "hob.event", content: "任务结束", display: false } as unknown as SessionEntry,
+    ];
+    const base = { assistantId: "hob", itemId: "current", running: true, runningStartedAt: "2026-05-15T10:00:11.000Z" };
+    expect(deriveTurnTranscript(entries, base)!.startedAt).toBe("2026-05-15T10:00:11.000Z");
+    // 面板记的开始时间早于触发消息（收到消息后先准备了一会儿）也认得出是哪一轮
+    for (const since of ["2026-05-15T10:00:00.000Z", "2026-05-15T09:59:58.500Z"]) {
+      const watched = deriveTurnTranscript(entries, { ...base, since })!;
+      expect(watched).toMatchObject({ running: false, startedAt: "2026-05-15T10:00:00.000Z", itemId: "a-2", toolCount: 1 });
+    }
+    // 正在跑的这一轮从开始准备时算起，和状态行一致
+    const preparing = deriveTurnTranscript(entries.slice(0, 1), { ...base, runningStartedAt: "2026-05-15T09:59:58.500Z" })!;
+    expect(preparing.startedAt).toBe("2026-05-15T09:59:58.500Z");
+  });
+
   it("HTTP 接口可按 item id 与 current 查询单轮步骤，RouterActivity 带开始时间与步数", async () => {
     const hob = makeHob();
     const events: HobEvent[] = [];

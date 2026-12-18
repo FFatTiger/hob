@@ -425,6 +425,8 @@ export interface TurnDeriveOptions extends DeriveOptions {
   contextPercent?: number;
   /** 会话现在的模型（"provider/id"）：正在跑的一轮还没有助手消息时用它 */
   runningModel?: string;
+  /** itemId 为 "current" 时：面板正在看的那一轮的开始时间。给这个时间以后开始的第一轮（答完了也停在它上面），不跟到再后来的一轮 */
+  since?: string;
 }
 
 /** 读取会话 JSONL 文件里的条目，跳过损坏的半行。 */
@@ -589,7 +591,12 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
 
   let target: TurnSlice | undefined;
   const isCurrentQuery = options.itemId === "current";
-  if (isCurrentQuery) {
+  // 正在跑时开始时间可能早于触发消息（见下面 startedAt），所以按「这以后开始的第一轮」找
+  const since = options.since;
+  const watched = isCurrentQuery && since ? turns.find((turn) => turn.triggerAt && turn.triggerAt >= since) : undefined;
+  if (watched) {
+    target = watched;
+  } else if (isCurrentQuery) {
     const last = turns.at(-1);
     const runningStartMs = options.runningStartedAt ? Date.parse(options.runningStartedAt) : NaN;
     const lastEntryMs = last?.lastEntryAt ? Date.parse(last.lastEntryAt) : NaN;
@@ -635,7 +642,8 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
 
   if (!target) return null;
 
-  const isRunning = Boolean(options.running) && target === turns.at(-1) ? true : isCurrentQuery && Boolean(options.running);
+  // 正在跑的是最后一轮；「还没写下条目」的占位那一轮不在 turns 里，也算正在跑
+  const isRunning = Boolean(options.running) && (target === turns.at(-1) || !turns.includes(target));
   const steps = deriveStepsFromEntries(target.entries, options);
 
   if (!isRunning) {
@@ -662,7 +670,10 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
   // 这一轮用的模型：最后一条助手消息记着它是哪个模型回的；正在跑、还没回出消息时用会话现在的模型
   const lastReply = target.entries.findLast((entry) => entry.type === "message" && entry.message?.role === "assistant")?.message;
   const model = lastReply?.provider && lastReply?.model ? `${lastReply.provider}/${lastReply.model}` : isRunning ? options.runningModel : undefined;
-  const startedAt = target.triggerAt ?? steps[0]?.at ?? options.runningStartedAt ?? new Date().toISOString();
+  // 正在跑的这一轮从 Hob 收到消息、开始准备（查记忆、知识库）时算起，比写下触发消息早一点；和状态行用同一个开始时间
+  const triggerAt = target.triggerAt ?? steps[0]?.at;
+  const runningFrom = isRunning ? options.runningStartedAt : undefined;
+  const startedAt = (runningFrom && (!triggerAt || runningFrom < triggerAt) ? runningFrom : triggerAt) ?? new Date().toISOString();
   const endedAt = isRunning ? undefined : (target.lastEntryAt ?? steps.at(-1)?.at ?? startedAt);
   const durationMs = !isRunning && endedAt ? Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)) : undefined;
   const stepLastAt = steps.at(-1)?.at;

@@ -1,5 +1,6 @@
 // 浏览器内的假后端：只有 URL 带 ?mock=1 时才会用它。数据照 docs/design/v2 的 6 张效果图。
 import { appUrl } from "./base-url.ts";
+import { addRunScene, isRunScene, RUN_SCENE_UI, type RunSceneId } from "./mock-run.ts";
 import { configuredBackgroundModels, mergeBackgroundModels } from "../../shared/background.ts";
 import type {
   Approval,
@@ -197,7 +198,7 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen" | RunSceneId
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
@@ -468,6 +469,7 @@ export const SCENE_UI: Record<
   "job-compact": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "job-compact-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "card-icons": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  ...RUN_SCENE_UI,
 };
 
 /** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
@@ -1065,6 +1067,8 @@ interface Db {
   /** 任务会话的上下文比例和压缩态：在跑的演示任务才有（和服务端一样，拿不到就不带） */
   jobContext: Record<string, { contextPercent?: number; compacting?: boolean }>;
   turns: Record<string, TurnTranscript>;
+  /** 执行过程演示：有的任务直接给步骤（带参数、输出），没有就从活动推出来 */
+  runSteps?: Record<string, JobStep[]>;
   delegations: Record<string, Delegation>;
   approvals: Record<string, Approval>;
   drafts: Record<string, Draft>;
@@ -2126,6 +2130,7 @@ cp now.txt "$seen"`,
   // 在跑的演示任务的上下文用量：进度条和压缩态的演示数据，拿不到的整块不带
   const jobContext: Db["jobContext"] = {};
 
+  const runSteps: Record<string, JobStep[]> = {};
   const turns: Record<string, TurnTranscript> = {
     "server::i-s-light-a": {
       assistantId: "server",
@@ -4995,9 +5000,11 @@ cp now.txt "$seen"`,
     assistants.splice(0, assistants.length, ...kept);
   }
 
+  if (isRunScene(scene)) addRunScene(scene, { assistants, items, jobs, jobContext, turns, runSteps });
   return {
     assistants,
     groups,
+    runSteps,
     groupItems: { "g-home": homeItems, "g-dev": devItems, ...readmeTopicItems, ...topicItems },
     items,
     jobs,
@@ -10605,7 +10612,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     transcript: async (jobId) => {
       const job = db.jobs[jobId];
       if (!job) throw new Error(`没有这个任务：${jobId}`);
-      return { job: clone(job), steps: stepsOf(job), ...clone(db.jobContext[jobId] ?? {}) };
+      return { job: clone(job), steps: clone(db.runSteps?.[jobId] ?? stepsOf(job)), ...clone(db.jobContext[jobId] ?? {}) };
     },
     turnTranscript: async (assistantId, itemId, place) => {
       const key = place?.groupId

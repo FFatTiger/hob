@@ -109,42 +109,23 @@ export function fmtClockElapsed(ms: number): string {
 
 const THINKING_ROTATE_MS = 8_000;
 
-/** 通用思考的俏皮说法（服务端照旧发「正在思考…」，前端自己换着花样说）。 */
-export function playfulThinkingList(): string[] {
-  return [
-    t("琢磨中…"),
-    t("盘算中…"),
-    t("捋一捋…"),
-    t("掂量掂量…"),
-    t("抽丝剥茧…"),
-    t("翻箱倒柜…"),
-    t("拼拼图…"),
-    t("打草稿…"),
-    t("理线头…"),
-    t("掰扯掰扯…"),
-    t("头脑风暴…"),
-    t("动动脑筋…"),
-    t("咂摸咂摸…"),
-    t("酝酿中…"),
-    t("搭积木…"),
-    t("推敲中…"),
-  ];
+/** 通用思考的说法（服务端照旧发「正在思考…」，前端换着说，让等待的状态行不显得停住）。 */
+export function thinkingPhraseList(): string[] {
+  return [t("正在思考…"), t("正在分析…"), t("正在梳理…"), t("正在推敲…"), t("正在斟酌…")];
 }
 
-/** 每轮自己的偏移：不同对话从不同的说法开始，免得所有思考都从「琢磨中」起头。 */
+/** 每轮自己的偏移：不同对话从不同的说法开始。 */
 function activitySeed(act: RouterActivity | null | undefined): number {
   let hash = 0;
   for (const ch of act?.startedAt ?? "") hash = (hash * 31 + ch.charCodeAt(0)) | 0;
   return Math.abs(hash);
 }
 
-/** 通用思考的俏皮说法：每 8 秒换一个，不和上一个重复；具体活动和思考摘要不在这里，照旧显示原文。 */
-export function playfulThinkingPhrase(elapsedMs: number | null, seed = 0): string {
-  const phrases = playfulThinkingList();
+/** 通用思考的说法：每 8 秒换下一个（相邻两段一定不同）；具体活动和思考摘要不在这里，照旧显示原文。 */
+export function thinkingPhrase(elapsedMs: number | null, seed = 0): string {
+  const phrases = thinkingPhraseList();
   const slot = elapsedMs === null || elapsedMs < 0 ? 0 : Math.floor(elapsedMs / THINKING_ROTATE_MS);
-  // 步长 5 与 16 互素：相邻两段一定不一样；再加每轮自己的偏移
-  const index = ((5 * slot + seed) % phrases.length + phrases.length) % phrases.length;
-  return phrases[index]!;
+  return phrases[(slot + seed) % phrases.length]!;
 }
 
 function isGenericThinkingActivity(act: RouterActivity | null | undefined): boolean {
@@ -154,14 +135,14 @@ function isGenericThinkingActivity(act: RouterActivity | null | undefined): bool
   return label === t("正在思考…", {}, "zh-CN") || label === t("正在思考…", {}, "en") || label === t("正在思考…");
 }
 
-/** 进行中状态行文案：通用「正在思考…」换成俏皮说法，每 8 秒换一个；具体活动、思考摘要和压缩提示保持原样。 */
+/** 进行中状态行文案：通用「正在思考…」在几种说法间每 8 秒换一个；具体活动、思考摘要和压缩提示保持原样。 */
 export function activityRowLabel(
   act: RouterActivity | null | undefined,
   elapsedMs: number | null,
   speakerName?: string,
 ): string {
   const label = act?.label?.trim();
-  // 压缩提示照实说，不换俏皮话；标签缺席时也补上这一句
+  // 压缩提示照实说，不参与轮换；标签缺席时也补上这一句
   if (act?.state === "compacting") {
     const text = label || t("正在压缩上下文…");
     return speakerName ? t("{name}：{label}", { name: speakerName, label: text }) : text;
@@ -169,7 +150,7 @@ export function activityRowLabel(
   if (!isGenericThinkingActivity(act) && label) {
     return speakerName ? t("{name}：{label}", { name: speakerName, label }) : label;
   }
-  const phrase = playfulThinkingPhrase(elapsedMs, activitySeed(act));
+  const phrase = thinkingPhrase(elapsedMs, activitySeed(act));
   return speakerName ? t("{name} {phrase}", { name: speakerName, phrase }) : phrase;
 }
 

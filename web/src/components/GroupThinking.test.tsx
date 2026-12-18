@@ -132,7 +132,7 @@ vi.mock("react-dom", async (importOriginal) => ({
   createPortal: (node: unknown) => node,
 }));
 
-import { Chat, ChatPage, activityRowLabel, playfulThinkingList } from "./Chat.tsx";
+import { Chat, ChatPage, activityRowLabel, thinkingPhraseList } from "./Chat.tsx";
 
 const at = "2026-11-27T09:00:00Z";
 
@@ -185,19 +185,19 @@ describe("GroupThinking 群成员实时活动", () => {
     expect(html).not.toContain("服务器 正在思考…");
   });
 
-  it("没有具体活动或只有默认思考标签时用俏皮说法（名字在前）", () => {
+  it("没有具体活动或只有默认思考标签时用轮换说法（名字在前）", () => {
     state.groupActivity["g-home"] = {
       server: { state: "thinking", label: "" },
     };
     let html = renderToStaticMarkup(<Chat />);
-    expect(playfulThinkingList().some((p) => html!.includes(`服务器 ${p}`))).toBe(true);
+    expect(thinkingPhraseList().some((p) => html!.includes(`服务器 ${p}`))).toBe(true);
     expect(html).toContain("av-think");
 
     state.groupActivity["g-home"] = {
       server: { state: "thinking", label: "正在思考…" },
     };
     html = renderToStaticMarkup(<Chat />);
-    expect(playfulThinkingList().some((p) => html!.includes(`服务器 ${p}`))).toBe(true);
+    expect(thinkingPhraseList().some((p) => html!.includes(`服务器 ${p}`))).toBe(true);
     expect(html).not.toContain("服务器：正在思考…");
   });
 
@@ -251,13 +251,13 @@ describe("GroupThinking 群成员实时活动", () => {
       server: { state: "tool", label: "Reading: downloads" },
     };
     const html = renderToStaticMarkup(<Chat />);
-    expect(playfulThinkingList().some((p) => html!.includes(`Hob ${p}`))).toBe(true);
+    expect(thinkingPhraseList().some((p) => html!.includes(`Hob ${p}`))).toBe(true);
     expect(html).toContain("Ops: Reading: downloads");
   });
 
-  it("群聊通用思考用俏皮说法（名字在前），具体活动和压缩态不换", () => {
+  it("群聊通用思考用轮换说法（名字在前），具体活动和压缩态不换", () => {
     state.groups[0]!.busy = ["hob", "server"];
-    // 两位成员都在通用思考：说法跟着各自 startedAt 走，属于这组俏皮话
+    // 两位成员都在通用思考：说法跟着各自 startedAt 走，属于这组轮换说法
     state.groupActivity["g-home"] = {
       hob: { state: "thinking", label: "正在思考…", startedAt: "2026-11-27T09:00:51.000Z" },
       server: { state: "thinking", label: "", startedAt: "2026-11-27T09:00:00.000Z" },
@@ -268,13 +268,13 @@ describe("GroupThinking 群成员实时活动", () => {
     for (const id of ["hob", "server"]) {
       const act = state.groupActivity["g-home"]![id]!;
       const phrase = activityRowLabel(act, id === "hob" ? 28_000 : 79_000, id === "hob" ? "Hob" : "服务器");
-      expect(playfulThinkingList().some((p) => phrase.endsWith(p))).toBe(true);
+      expect(thinkingPhraseList().some((p) => phrase.endsWith(p))).toBe(true);
       expect(phrase.startsWith(id === "hob" ? "Hob " : "服务器 ")).toBe(true);
     }
     expect(html).not.toContain("还在想");
     expect(html).not.toContain("想得比较久");
 
-    // 具体活动、工具和压缩态不换俏皮话
+    // 具体活动、工具和压缩态不换轮换说法
     state.groupActivity["g-home"] = {
       hob: { state: "thinking", label: "正在核对备份清单", startedAt: "2026-11-27T09:00:00.000Z" },
       server: { state: "compacting", label: "正在压缩上下文…", startedAt: "2026-11-27T09:00:00.000Z" },
@@ -282,7 +282,7 @@ describe("GroupThinking 群成员实时活动", () => {
     html = renderToStaticMarkup(<Chat />);
     expect(html).toContain("Hob：正在核对备份清单");
     expect(html).toContain("服务器：正在压缩上下文…");
-    expect(playfulThinkingList().every((p) => !html!.includes(p))).toBe(true);
+    expect(thinkingPhraseList().every((p) => !html!.includes(p))).toBe(true);
 
     // 英文界面按英文格式显示
     setLocale("en");
@@ -292,7 +292,7 @@ describe("GroupThinking 群成员实时活动", () => {
       server: { state: "tool", label: "Reading: downloads", startedAt: "2026-11-27T09:00:00.000Z" },
     };
     html = renderToStaticMarkup(<Chat />);
-    expect(playfulThinkingList().some((p) => html!.includes(`Hob ${p}`))).toBe(true);
+    expect(thinkingPhraseList().some((p) => html!.includes(`Hob ${p}`))).toBe(true);
     expect(html).toContain("Ops: Reading: downloads");
   });
 });

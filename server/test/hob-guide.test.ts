@@ -295,8 +295,8 @@ describe("自带技能 hob-guide", () => {
     const text = readFileSync(join(REFERENCES_DIR, "home-and-nav.md"), "utf8");
     const processLine = text.split("\n").find((line) => line.startsWith("- **查看过程**"));
     expect(processLine).toBeTruthy();
-    // 举例的说法真在这组俏皮说法里；已删掉的提醒不再出现在手册里
-    expect(processLine).toContain("琢磨中…");
+    // 举例的说法真在轮换的这组里；已删掉的提醒不再出现在手册里
+    expect(processLine).toContain("正在分析…");
     expect(processLine).not.toContain("还在想");
     expect(processLine).not.toContain("想得比较久");
     // 圆环和压缩提示照代码里的字写

@@ -1062,7 +1062,7 @@ interface Db {
   items: Record<string, Item[]>;
   jobs: Record<string, Job>;
   /** 任务会话的上下文比例和压缩态：在跑的演示任务才有（和服务端一样，拿不到就不带） */
-  jobContext: Record<string, { percent?: number; compacting?: boolean }>;
+  jobContext: Record<string, { contextPercent?: number; compacting?: boolean }>;
   turns: Record<string, TurnTranscript>;
   delegations: Record<string, Delegation>;
   approvals: Record<string, Approval>;
@@ -2553,7 +2553,7 @@ cp now.txt "$seen"`,
     delegations[delegation.id] = delegation;
     jobs["t-delegated"] = { ...jobRunning, id: "t-delegated", assistantId: "server", delegationId: delegation.id, title: "检查服务器状态", instruction: brief, status: status === "waiting" ? "waiting" : status };
     // 在跑的任务带上下文比例；正在压缩的那份再带压缩态，活动流末尾也写明这一句
-    if (status === "running") jobContext["t-delegated"] = scene === "job-compact" || scene === "job-compact-dark" ? { percent: 86, compacting: true } : { percent: 47 };
+    if (status === "running") jobContext["t-delegated"] = scene === "job-compact" || scene === "job-compact-dark" ? { contextPercent: 86, compacting: true } : { contextPercent: 47 };
     if (scene === "job-compact" || scene === "job-compact-dark") {
       jobs["t-delegated"] = { ...jobs["t-delegated"]!, activity: [...jobs["t-delegated"]!.activity, { at: minsAgo(1), verb: "说", text: L("正在压缩上下文…", "Compacting context…") }] };
     }

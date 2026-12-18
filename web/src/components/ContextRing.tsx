@@ -6,12 +6,15 @@ import { t } from "../../../shared/i18n.ts";
 /** 拿不到用量（会话还没开、模型没报窗口、刚压缩完）时整块不出现，不显示假数字。 */
 export function ContextRing({ percent, spinning }: { percent?: number; spinning?: boolean }) {
   const [showInfo, setShowInfo] = useState(false);
-  if (percent === undefined) return null;
+  // 拿不到用量（会话没开、模型没报窗口、刚压缩完）且不在压缩时整块不出现，不显示假数字
+  if (percent === undefined && !spinning) return null;
   const radius = 7;
   const circumference = 2 * Math.PI * radius;
-  const info = t("已用 {n}% 上下文", { n: percent });
+  // 拿不到比例又在压缩时用一小段弧当转动指示（不根数字，悬停写的是压缩提示）
+  const arcPercent = percent ?? 30;
+  const info = t("已用 {n}% 上下文", { n: percent ?? 0 });
   return (
-    <span className={`ctx-ring${spinning ? " spinning" : ""}${percent >= 75 ? " high" : ""}`}>
+    <span className={`ctx-ring${spinning ? " spinning" : ""}${percent !== undefined && percent >= 75 ? " high" : ""}`}>
       <button
         type="button"
         className="ctx-ring-btn"
@@ -29,7 +32,7 @@ export function ContextRing({ percent, spinning }: { percent?: number; spinning?
             fill="none"
             strokeWidth="2.5"
             strokeLinecap="round"
-            strokeDasharray={`${(circumference * percent) / 100} ${circumference}`}
+            strokeDasharray={`${(circumference * arcPercent) / 100} ${circumference}`}
             transform="rotate(-90 9 9)"
           />
         </svg>

@@ -6,9 +6,11 @@ import "../i18n/en/index.ts";
 import { ContextRing } from "./ContextRing.tsx";
 
 describe("ContextRing 上下文圆环", () => {
-  it("拿不到用量时不渲染，不显示假数字", () => {
+  it("拿不到用量时不渲染，不显示假数字；但压缩提示照常显示", () => {
     expect(renderToStaticMarkup(<ContextRing />)).toBe("");
-    expect(renderToStaticMarkup(<ContextRing percent={undefined} spinning />)).toBe("");
+    const spinning = renderToStaticMarkup(<ContextRing spinning />);
+    expect(spinning).toContain("正在压缩上下文…");
+    expect(spinning).not.toContain("% 上下文");
   });
 
   it("有比例时画圆环，悬停 / 点按文案是「已用 {n}% 上下文」", () => {

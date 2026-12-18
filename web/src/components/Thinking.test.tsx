@@ -257,6 +257,7 @@ describe("Thinking 单聊进行中状态行", () => {
     expect(playfulThinkingList().every((phrase) => !html!.includes(phrase))).toBe(true);
 
     expect(activityRowLabel({ state: "compacting", label: "正在压缩上下文…" }, 90_000)).toBe("正在压缩上下文…");
+    expect(activityRowLabel({ state: "compacting", label: "" }, 0)).toBe("正在压缩上下文…");
     setLocale("en");
     expect(activityRowLabel({ state: "compacting", label: "Compacting context…" }, 90_000)).toBe("Compacting context…");
   });

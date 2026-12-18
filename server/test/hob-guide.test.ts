@@ -290,4 +290,18 @@ describe("自带技能 hob-guide", () => {
       );
     }
   });
+
+  it("home-and-nav.md 里写的进行中说法与上下文圆环和代码一致", () => {
+    const text = readFileSync(join(REFERENCES_DIR, "home-and-nav.md"), "utf8");
+    const processLine = text.split("\n").find((line) => line.startsWith("- **查看过程**"));
+    expect(processLine).toBeTruthy();
+    // 举例的说法真在这组俏皮说法里；已删掉的提醒不再出现在手册里
+    expect(processLine).toContain("琢磨中…");
+    expect(processLine).not.toContain("还在想");
+    expect(processLine).not.toContain("想得比较久");
+    // 圆环和压缩提示照代码里的字写
+    expect(processLine).toContain("已用 N% 上下文");
+    expect(processLine).toContain("正在压缩上下文…");
+    expect(readFileSync(join(REFERENCES_DIR, "assistants.md"), "utf8")).not.toContain("正在整理对话…");
+  });
 });

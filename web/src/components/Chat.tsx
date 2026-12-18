@@ -161,6 +161,11 @@ export function activityRowLabel(
   speakerName?: string,
 ): string {
   const label = act?.label?.trim();
+  // 压缩提示照实说，不换俏皮话；标签缺席时也补上这一句
+  if (act?.state === "compacting") {
+    const text = label || t("正在压缩上下文…");
+    return speakerName ? t("{name}：{label}", { name: speakerName, label: text }) : text;
+  }
   if (!isGenericThinkingActivity(act) && label) {
     return speakerName ? t("{name}：{label}", { name: speakerName, label }) : label;
   }

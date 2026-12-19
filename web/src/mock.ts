@@ -7502,6 +7502,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       ],
     },
   ];
+  if (feedMode === "paused") {
+    Object.assign(watchGroups[0]!.items[0]!, { paused: true, lessCount: 2 });
+  }
   const removedWatch = new Map<string, { assistantId: string; assistantName: string; groupIndex: number; itemIndex: number; item: import("../../shared/types.ts").FeedWatchItem }>();
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {

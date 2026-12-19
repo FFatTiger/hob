@@ -84,6 +84,73 @@ describe("动态来源与候选", () => {
     } finally { hob.close(); }
   });
 
+  it("GitHub 当日发满时留队，其他来源仍可判断，次日再取被挡来源", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      seed(hob.home, "posts.jsonl", ["one", "two"].map((target) => ({ id: target, assistantId: "other", at: start.toISOString(), text: target, source: { kind: "github", target: `fiction/${target}` } })));
+      seed(hob.home, "candidates.jsonl", [candidate("release"), candidate("article", "w-rss", "rss")]);
+      const run = vi.spyOn(hob.runtime.feed, "runJudge").mockResolvedValue();
+      await hob.runtime.feed.judge(at(0.03));
+      expect(run.mock.calls[0]![1].map((entry) => entry.id)).toEqual(["article"]);
+      expect(hob.runtime.feed.pendingCandidates(at(0.03)).map((entry) => entry.id)).toContain("release");
+      await hob.runtime.feed.judge(at(1));
+      expect(run.mock.calls[1]![1].map((entry) => entry.id)).toContain("release");
+    } finally { hob.close(); }
+  });
+
+  it("判断工具用候选 id 绑定关注来源，拒绝不存在的 id", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    vi.stubGlobal("fetch", vi.fn(async () => page()));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const entry = candidate("article", "w-rss", "rss");
+      const tool = hob.runtime.feed.postFeedTool("hob", { candidates: [entry] });
+      const invalid = await tool.execute("wrong", { text: "新消息", candidateId: "missing" });
+      expect(invalid).toMatchObject({ isError: true });
+      expect(hob.runtime.feed.posts()).toHaveLength(0);
+      const valid = await tool.execute("right", { text: "新消息", candidateId: entry.id });
+      expect(valid.isError).not.toBe(true);
+      const post = hob.runtime.feed.posts()[0]!;
+      expect(hob.runtime.feed.record(post.id)?.source).toEqual({ kind: entry.kind, target: entry.target });
+    } finally { hob.close(); }
+  });
+
+  it("RSS 链向 GitHub 时保留关注归属，同时计入 GitHub 每日上限", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => page()));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const source = { kind: "rss" as const, target: "https://example.test/feed" };
+      const first = await hob.runtime.feed.addPost("hob", "订阅里的发布", "https://github.com/fiction/one/releases/tag/v1", start, { source, sameSession: true });
+      expect(first.ok).toBe(true);
+      if (first.ok) expect(hob.runtime.feed.record(first.post.id)?.source).toEqual(source);
+      await hob.runtime.feed.addPost("hob", "另一个项目", "https://github.com/fiction/two/releases/tag/v1", start, { sameSession: true });
+      expect(await hob.runtime.feed.addPost("hob", "第三个项目", "https://github.com/fiction/three/releases/tag/v1", start, { sameSession: true })).toMatchObject({ ok: false, blocked: "source" });
+      expect(await hob.runtime.feed.addPost("hob", "同订阅的新文章", "https://example.test/new", at(1), { source })).toMatchObject({ ok: false, blocked: "source" });
+    } finally { hob.close(); }
+  });
+
+  it("主动做的结果不占外部动态额度、来源间隔或 URL 去重", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => page()));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const url = "https://github.com/fiction/compiler/releases/tag/new";
+      seed(hob.home, "posts.jsonl", Array.from({ length: 5 }, (_, index) => ({ id: `done-${index}`, kind: "done", assistantId: "hob", at: start.toISOString(), text: "完成的事", link: { url } })));
+      expect(hob.runtime.feed.postedToday(start)).toBe(0);
+      expect(await hob.runtime.feed.addPost("hob", "外部新消息", url, start)).toMatchObject({ ok: true });
+    } finally { hob.close(); }
+  });
+
+  it("并行抓链接完成后重查来源额度，多个调用不能越过每天两条", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => page()));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const results = await Promise.all(["one", "two", "three"].map((name) => hob.runtime.feed.addPost("hob", "更新", `https://github.com/fiction/${name}/releases/tag/new`, start, { sameSession: true })));
+      expect(results.filter((result) => result.ok)).toHaveLength(2);
+      expect(results.find((result) => !result.ok)).toMatchObject({ blocked: "source" });
+    } finally { hob.close(); }
+  });
+
   it("两次反馈暂停，重复反馈幂等，撤销恢复计数，界面恢复后继续巡查且替换清单保留状态", async () => {
     const fetchMock = vi.fn(async () => new Response("<rss><channel/></rss>"));
     vi.stubGlobal("fetch", fetchMock);

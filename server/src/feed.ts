@@ -1056,7 +1056,8 @@ export class FeedService {
       }
       this.removeCandidates(blockedByInterval ? postedCandidates : new Set(batch.map((candidate) => candidate.id)), now);
     } catch (error) {
-      // 判断没跑完：这一批留着，下一次巡查后再判断
+      // 判断没跑完：已发出的移除，其余留着，下一次巡查后再判断。
+      this.removeCandidates(postedCandidates, now);
       console.error(`动态判断失败（${assistant.id}）：`, error);
     }
   }
@@ -1267,11 +1268,11 @@ export class FeedService {
     }, 0);
   }
 
-  private sourceBlocked(source: { kind: FeedWatchKind; target: string }, now: Date): string | undefined {
+  private sourceBlocked(source: { kind: FeedWatchKind; target: string; url?: string }, now: Date): string | undefined {
     const last = this.watchPostedAt(source);
     if (last && now.getTime() - last < WATCH_POST_INTERVAL_MS) return "同一关注项 7 天内已发过，候选会保留并合并，到期再判断。";
     const today = localDate(this.timezone, now);
-    if (source.kind === "github" && this.records().filter((record) => this.recordSource(record)?.kind === "github" && localDate(this.timezone, new Date(record.at)) === today).length >= GITHUB_DAILY_POSTS) {
+    if ((source.kind === "github" || githubTarget(source.url)) && this.records().filter((record) => !("kind" in record && record.kind === "done") && (this.recordSource(record)?.kind === "github" || githubTarget(record.link?.url)) && localDate(this.timezone, new Date(record.at)) === today).length >= GITHUB_DAILY_POSTS) {
       return `所有助手今天合计已发 ${GITHUB_DAILY_POSTS} 条 GitHub 动态，候选留到后续判断。`;
     }
     return undefined;
@@ -1300,11 +1301,11 @@ export class FeedService {
     const repo = githubTarget(wanted);
     const pending = wanted ? this.candidates(now).find((candidate) => candidate.assistantId === assistantId && candidate.url && sameUrl(candidate.url, wanted)) : undefined;
     const matched = pending ?? this.watchItems(assistantId).find((item) => item.kind === "github" ? repo && sameWatchTarget(item.kind, item.target, repo) : wanted && sameUrl(item.target, wanted));
-    const source = repo ? { kind: "github" as const, target: repo } : options.source ?? (matched ? { kind: matched.kind, target: matched.target } : undefined);
+    const source = options.source ?? (matched ? { kind: matched.kind, target: matched.target } : repo ? { kind: "github" as const, target: repo } : undefined);
     if (source) {
       const paused = this.watchItems(assistantId).some((item) => item.paused && item.kind === source.kind && sameWatchTarget(item.kind, item.target, source.target));
       if (paused) return { ok: false, reason: "这个关注项已因用户反馈暂停，可在关注清单恢复。", blocked: "source" };
-      const blocked = this.sourceBlocked(source, now);
+      const blocked = this.sourceBlocked({ ...source, url: wanted }, now);
       if (blocked) return { ok: false, reason: blocked, blocked: "source" };
     }
     if (wanted) {
@@ -1322,7 +1323,7 @@ export class FeedService {
     }
     // 抓链接期间别的工具调用可能已发布，落盘前重新检查来源上限。
     if (source) {
-      const blocked = this.sourceBlocked(source, now);
+      const blocked = this.sourceBlocked({ ...source, url: wanted }, now);
       if (blocked) return { ok: false, reason: blocked, blocked: "source" };
     }
     const record: FeedRecord = {

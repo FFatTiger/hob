@@ -50,14 +50,16 @@ function WatchItemRow({
                 : t("还没查过")}
         </div>
       </div>
-      {item.paused && <button type="button" className="hob-btn hob-btn-sm" onClick={() => void resumeWatchFeed(assistantId, item.id)}>{t("恢复关注")}</button>}
-      <button
-        type="button"
-        className="hob-btn hob-btn-sm watch-unwatch"
-        onClick={() => onUnwatch(assistantId, item.id)}
-      >
-        {t("取消关注")}
-      </button>
+      <div className="watch-unwatch">
+        {item.paused && <button type="button" className="hob-btn hob-btn-sm" onClick={() => void resumeWatchFeed(assistantId, item.id)}>{t("恢复关注")}</button>}
+        <button
+          type="button"
+          className="hob-btn hob-btn-sm"
+          onClick={() => onUnwatch(assistantId, item.id)}
+        >
+          {t("取消关注")}
+        </button>
+      </div>
     </div>
   );
 }

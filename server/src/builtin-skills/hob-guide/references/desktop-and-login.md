@@ -8,7 +8,7 @@
 
 本机命令用 `bash`，网页和后台服务用 `start_app`（见 `references/apps.md`）。桌面命令用 `desktop_exec`，托管桌面图形程序用 `desktop_app`。未托管程序不会自动重启。
 
-云桌面的 Chrome 按 agent 用浏览器配置，Chrome 自带的凭据、同步、推广和其他提示已关闭；网页自己的 JS 弹框仍由 agent 处理，定位、摄像头、麦克风、剪贴板等权限请求仍由 `desktop_browser_ui` 转成审批卡给用户。
+云桌面的 Chrome 按 agent 用浏览器配置，Chrome 自带的凭据、同步、推广和其他提示已关闭；Chrome 159 Linux 的下载面板会短暂出现但不挡页面，网页自己的 JS 弹框仍由 agent 处理，定位、摄像头、麦克风、剪贴板等权限请求仍由 `desktop_browser_ui` 转成审批卡给用户。
 各屏共享容器权限和 `/data`。独立登录只隔离浏览器登录态，不是容器内进程或磁盘安全隔离。
 
 ## 在哪

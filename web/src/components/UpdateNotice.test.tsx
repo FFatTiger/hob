@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   section: "about" as string | null,
   sub: null,
   update: null as UpdateCheck | null,
+  desktop: undefined as { needsUpdate?: boolean; [key: string]: unknown } | undefined,
   pluginUpdates: [] as PluginUpdate[],
   page: "main",
   feed: [],
@@ -71,6 +72,7 @@ describe("新版本小箭头提示", () => {
   beforeEach(() => {
     state.update = null;
     state.pluginUpdates = [];
+    state.desktop = undefined;
     state.section = "about";
   });
 
@@ -104,6 +106,17 @@ describe("新版本小箭头提示", () => {
     const withUpdate = renderToStaticMarkup(<MobileMe />);
     expect(withUpdate).toMatch(/设置<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0"/);
     expect(withUpdate).toMatch(/插件<span class="update-dot" title="1 个插件有新版本" role="img" aria-label="1 个插件有新版本"/);
+  });
+
+  it("云桌面需要更新时设置入口、云桌面分栏和关于分栏带圆点", () => {
+    state.desktop = { revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true, version: "1.29.0", needsUpdate: true };
+    const rail = renderToStaticMarkup(<Rail />);
+    expect(rail).toContain("rail-settings");
+    expect(rail).toContain("rail-dot");
+
+    const settings = renderToStaticMarkup(<SettingsPage narrow={false} leaving={false} />);
+    expect(settings).toMatch(/云桌面<span class="update-dot"/);
+    expect(settings).toMatch(/关于<span class="update-dot"/);
   });
 
   it("设置页桌面导航和手机列表中「关于」有新版本时带小箭头，没有时不显示", () => {

@@ -4400,6 +4400,7 @@ export class RouterManager {
       approvals: this.store.pendingApprovals().filter((approval) => approval.status === "pending" && approval.source !== "job"),
       delegations: this.store.delegations(),
       settings: this.runtime.settings.get(),
+      desktop: { ...this.runtime.desktop.view(), ...this.runtime.desktopScreens.desktopVersionState() },
       homeSuggestions: this.runtime.homeSuggestions.items(),
       avatars: this.runtime.avatarGen.view(),
       faces: [...this.runtime.faces.list()],

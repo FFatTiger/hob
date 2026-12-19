@@ -73,6 +73,8 @@ import { ModelParamsEditor, ThinkingLevels } from "./ModelParams.tsx";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })) );
 import { SCORE_STAGES, contextText, guessModelScores, scoreLabel, scoreSummary } from "../../../shared/model-note.ts";
 import { t } from "../../../shared/i18n.ts";
+import { REQUIRED_DESKTOP_VERSION } from "../../../shared/desktop-version.ts";
+
 import { thinkingText } from "../../../shared/thinking.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -271,6 +273,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   const visibleGroups = filterSettings(groups, navQuery);
   const current = s.section ?? (narrow ? null : "general");
   const updateVersion = availableVersion(s.update);
+  const desktopUpdate = s.desktop?.needsUpdate === true;
   const primary = (s.assistants ?? []).find((a) => a.primary);
   const canAskPrimary = Boolean(primary && hasConfiguredChatModel(s.settings?.settings?.models));
   // 换分栏、进出子页都从顶上看起
@@ -390,7 +393,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                     <Icon name={item.icon} size={16} className="setitem-ic" />
                     <span className="setitem-label">
                       {item.label}
-                      {item.id === "about" && updateVersion ? <UpdateDot version={updateVersion} /> : null}
+                      {item.id === "desktop" && desktopUpdate ? <UpdateDot label={t("云桌面需要更新")} /> : null}
+                      {item.id === "about" && (updateVersion || desktopUpdate) ? <UpdateDot label={desktopUpdate && !updateVersion ? t("云桌面需要更新") : undefined} version={updateVersion ?? undefined} /> : null}
                     </span>
                     <Icon name="chev" size={15} className="setitem-chev" />
                   </button>
@@ -432,7 +436,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                       <Icon name={item.icon} size={16} className="navrow-ic" />
                       <span className="navrow-label">
                         {item.label}
-                        {item.id === "about" && updateVersion ? <UpdateDot version={updateVersion} /> : null}
+                        {item.id === "desktop" && desktopUpdate ? <UpdateDot label={t("云桌面需要更新")} /> : null}
+                        {item.id === "about" && (updateVersion || desktopUpdate) ? <UpdateDot label={desktopUpdate && !updateVersion ? t("云桌面需要更新") : undefined} version={updateVersion ?? undefined} /> : null}
                       </span>
                     </button>
                   ))}
@@ -616,6 +621,11 @@ function DesktopSection() {
       const profiles = result.health.screens.filter((item) => item.browserRunning).map((item) => item.id).join(t("、"));
       const caps = result.health.capabilities ?? [];
       setTestCapabilities(caps);
+      setView((current) => current ? {
+        ...current,
+        ...(result.health.version ? { version: result.health.version } : { version: undefined }),
+        ...(result.health.needsUpdate !== undefined ? { needsUpdate: result.health.needsUpdate } : {}),
+      } : current);
       const multiReady = ["screen-delete", "screen-isolation", "screen-ephemeral"].every((cap) => caps.includes(cap));
       const multi = multiReady
         ? (typeof result.health.maxScreens === "number"
@@ -688,6 +698,7 @@ function DesktopSection() {
           </Group>
         </>
       )}
+      <DesktopVersionStatus view={view} />
       <DesktopEnvSettings
         view={view}
         testCapabilities={view?.enabled ? testCapabilities : undefined}
@@ -697,6 +708,29 @@ function DesktopSection() {
       />
       {showDesktop ? <Suspense fallback={null}><DesktopScreen initialScreen="hob" takeOver onClose={() => setShowDesktop(false)} /></Suspense> : null}
     </>
+  );
+}
+
+export function DesktopVersionStatus({ view }: { view: DesktopView | null }) {
+  if (!view || (!view.version && view.needsUpdate === undefined)) return null;
+  const current = view.version ?? t("版本未知");
+  return (
+    <Group>
+      <div className="formcard desktop-version-card">
+        <div className="lbl sub">{t("云桌面镜像版本")}</div>
+        <div className="sline mono">{current}</div>
+        {view.needsUpdate ? (
+          <div className="desktop-update-note" role="status">
+            <div className="badline">{t("当前版本 {current}，需要 {required}。", { current, required: REQUIRED_DESKTOP_VERSION })}</div>
+            <div className="note">{t("Hob 不能替你更新，请在部署云桌面的那台机器上执行：")}</div>
+            <code>docker compose pull desktop &amp;&amp; docker compose up -d desktop</code>
+            <div className="note">{t("如果使用单独 docker run 部署，请拉取 ghcr.io/ffattiger/hob-desktop:latest（或对应版本标签），按原来的参数重建容器；数据卷里的登录状态和文件不会丢。")}</div>
+          </div>
+        ) : (
+          <div className="note">{t("云桌面镜像已是最新版本。")}</div>
+        )}
+      </div>
+    </Group>
   );
 }
 
@@ -4864,6 +4898,15 @@ export function AboutView({ about }: { about: AboutInfo | null }) {
         ) : update?.status === "error" ? (
           <div className="kvrow">
             <span className="k update-status update-error">{t("检查更新失败：{reason}", { reason: update.error })}</span>
+          </div>
+        ) : null}
+        {about.desktop ? (
+          <div className="kvrow">
+            <span className="k">{t("云桌面")}</span>
+            <span className="v">
+              {about.desktop.version ?? t("未连接")}
+              {about.desktop.needsUpdate ? <button type="button" className="inline-link" onClick={() => setSection("desktop")}>{t("需要更新 · 去云桌面设置")}</button> : about.desktop.version ? <span className="kv-muted">{t("已是最新")}</span> : null}
+            </span>
           </div>
         ) : null}
         <div className="kvrow">

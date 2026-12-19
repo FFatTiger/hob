@@ -667,7 +667,15 @@ export function updateDesktopProxyPresets(
 export async function testDesktopConnection(ctx: SettingsAreaContext): Promise<DesktopTestResult> {
   try {
     const health = await (await ctx.runtime.desktop.request("/api/health")).json();
-    return { ok: true, health };
+    if (health && typeof health === "object" && !Array.isArray(health)) {
+      ctx.runtime.desktopScreens.updateHealth(health as Record<string, unknown>);
+      const normalized = {
+        ...(health as Record<string, unknown>),
+        ...ctx.runtime.desktopScreens.desktopVersionState(),
+      };
+      return { ok: true, health: normalized as Extract<DesktopTestResult, { ok: true }>["health"] };
+    }
+    return { ok: false, error: "云桌面健康检查返回了无效响应。" };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }

@@ -14191,6 +14191,12 @@ button.run-bar { cursor: pointer; }
 .run-menu-item:hover:not(:disabled) { background: var(--field); }
 .run-menu-item:disabled { color: var(--text3); }
 
+.desktop-update-note { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.desktop-update-note code { display: block; overflow-x: auto; padding: 10px 12px; border-radius: 8px; background: var(--field); color: var(--text); font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+.desktop-version-card .note { margin-top: 4px; }
+.inline-link { margin-left: 10px; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.kv-muted { margin-left: 10px; color: var(--text3); }
+
 
 @media (max-width: 767px) {
   .run-title { font-size: 18px; }

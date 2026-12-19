@@ -32,6 +32,7 @@ const pickRail = (s: State) => ({
   update: s.update,
   pluginUpdates: s.pluginUpdates,
   appUpdates: s.appUpdates,
+  desktop: s.desktop,
 });
 
 export const Sidebar = memo(function Sidebar() {
@@ -99,6 +100,7 @@ export const Rail = memo(function Rail({ fixed }: { fixed?: boolean }) {
     () => Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length,
     [s.approvals],
   );
+  const desktopUpdate = s.desktop?.needsUpdate === true;
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const appUpdateCount = (s.appUpdates ?? []).length;
@@ -120,7 +122,7 @@ export const Rail = memo(function Rail({ fixed }: { fixed?: boolean }) {
       {item("rail-knowledge", s.page === "knowledge", "archive", t("知识库"), openKnowledge)}
       {item("rail-plugins", s.page === "plugins", "plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? "dot" : undefined)}
       <span className="sp" />
-      {item("rail-settings", s.page === "settings", "gear", t("设置"), openSettings, updateVersion ? "dot" : undefined)}
+      {item("rail-settings", s.page === "settings", "gear", t("设置"), openSettings, updateVersion || desktopUpdate ? "dot" : undefined)}
     </nav>
   );
 });

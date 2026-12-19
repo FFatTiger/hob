@@ -485,13 +485,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
   });
 
-  app.get("/api/desktop", (c) => c.json(runtime.desktop.view()));
+  app.get("/api/desktop", (c) => c.json({ ...runtime.desktop.view(), ...runtime.desktopScreens.desktopVersionState() }));
   app.put("/api/desktop", async (c) => {
     if (runtime.desktop.deployed) return c.json({ error: "云桌面由部署配置，不能在此修改。" }, 403);
     const body = await c.req.json().catch(() => ({})) as { revision?: unknown; url?: unknown; enabled?: unknown; token?: unknown };
     if (typeof body.revision !== "number" || typeof body.url !== "string" || typeof body.enabled !== "boolean" || (body.token !== undefined && typeof body.token !== "string")) return c.json({ error: "云桌面配置无效。" }, 400);
     try {
-      return c.json(updateDesktopSettings(settingsCtx, { revision: body.revision, url: body.url, enabled: body.enabled, ...(body.token !== undefined ? { token: body.token } : {}) }));
+      const saved = updateDesktopSettings(settingsCtx, { revision: body.revision, url: body.url, enabled: body.enabled, ...(body.token !== undefined ? { token: body.token } : {}) });
+      return c.json({ ...saved, ...runtime.desktopScreens.desktopVersionState() });
     } catch (error) {
       return settingsErr(c, error);
     }
@@ -2215,10 +2216,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   // 设置 → 关于
   app.get("/api/about", (c) => {
     const update = runtime.update.status();
+    const desktop = runtime.desktopScreens.desktopVersionState();
     const about: AboutInfo = {
       version: runtime.update.currentVersion,
       home: options.home,
       ...(update ? { update } : {}),
+      ...(Object.keys(desktop).length ? { desktop } : {}),
     };
     return c.json(about);
   });

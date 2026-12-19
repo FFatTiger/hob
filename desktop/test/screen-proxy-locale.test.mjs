@@ -689,6 +689,16 @@ test("能力宣告、向后兼容、权限边界、输入校验与无密报错",
   assert.equal(sharedReject2.status, 400);
   assert.equal(sharedReject2.json.error.code, "proxy_requires_isolation");
 
+  // 共享屏只有明确标记为默认来源时才允许带代理启动，并在 health 中标明跟随默认
+  const defaultProxyStart = await srv.req("POST", "/api/screens/shared-default/browser/start", {
+    body: { isolated: false, proxySource: "default", proxyUrl: "http://127.0.0.1:18080" },
+  });
+  assert.equal(defaultProxyStart.status, 200);
+  const defaultScreen = (await srv.req("GET", "/api/health")).json.screens.find((s) => s.id === "shared-default");
+  assert.equal(defaultScreen.proxySource, "default");
+  assert.equal(defaultScreen.proxy.host, "127.0.0.1");
+  assert.equal((await srv.req("POST", "/api/screens/shared-default/stop")).status, 200);
+
   const patchSharedProxy = await srv.req("PATCH", "/api/screens/primary/meta", {
     body: { proxy: { protocol: "http", host: "127.0.0.1", port: 18080, hasAuth: false } },
   });

@@ -60,6 +60,7 @@ const CAPABILITIES = [
   "screen-files",
   "screen-keep-running",
   "screen-proxy",
+  "screen-default-proxy",
   "screen-locale",
   "system-packages",
   "exec",
@@ -553,6 +554,7 @@ const FORBIDDEN_PROXY_META_KEYS = new Set([
   "href",
 ]);
 const ALLOWED_PROXY_META_KEYS = new Set(["protocol", "host", "port", "hasAuth", "presetId", "presetName"]);
+const PROXY_SOURCES = new Set(["default", "screen", "direct"]);
 const ALLOWED_PROXY_PROTOCOLS = new Set(["http", "https", "socks5", "socks5h"]);
 
 function cloneProxyInfo(info) {
@@ -726,6 +728,7 @@ function formatMetaResponse(record) {
     ...(record.timezone ? { timezone: record.timezone } : {}),
     ...(record.lang ? { lang: record.lang } : {}),
     ...(record.proxy ? { proxy: cloneProxyInfo(record.proxy) } : {}),
+    ...(record.proxySource ? { proxySource: record.proxySource } : {}),
   };
 }
 
@@ -846,13 +849,26 @@ function readScreenMeta(id) {
   let proxy = null;
   if (raw.proxy !== undefined && raw.proxy !== null) {
     proxy = parseProxyMeta(raw.proxy, { forDisk: true });
-    if (proxy && !raw.isolated) {
+    if (proxy && !raw.isolated && raw.proxySource !== "default") {
       throw new HttpError(500, "bad_screen_meta", `屏幕元数据中非独立登录屏包含代理配置：${metaFile}`);
+    }
+  }
+  let proxySource = null;
+  if (raw.proxySource !== undefined && raw.proxySource !== null) {
+    if (typeof raw.proxySource !== "string" || !PROXY_SOURCES.has(raw.proxySource)) {
+      throw new HttpError(500, "bad_screen_meta", `屏幕元数据 proxySource 字段不合法：${metaFile}`);
+    }
+    proxySource = raw.proxySource;
+    if (proxySource === "direct" && proxy) {
+      throw new HttpError(500, "bad_screen_meta", `屏幕元数据直连来源不能包含代理配置：${metaFile}`);
+    }
+    if (proxySource === "default" && !proxy) {
+      throw new HttpError(500, "bad_screen_meta", `屏幕元数据默认代理来源缺少代理配置：${metaFile}`);
     }
   }
   const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : null;
   const stoppedAt = typeof raw.stoppedAt === "string" ? raw.stoppedAt : null;
-  return { version: SCREEN_META_VERSION, isolated: raw.isolated, ephemeral: raw.ephemeral, keepRunning, title, timezone, lang, proxy, createdAt, stoppedAt };
+  return { version: SCREEN_META_VERSION, isolated: raw.isolated, ephemeral: raw.ephemeral, keepRunning, title, timezone, lang, proxy, proxySource, createdAt, stoppedAt };
 }
 
 function readScreenMetaSafe(id) {
@@ -871,6 +887,15 @@ function writeScreenMeta(id, meta) {
   const timezone = typeof meta.timezone === "string" && meta.timezone ? meta.timezone : null;
   const lang = typeof meta.lang === "string" && meta.lang ? meta.lang : null;
   const proxy = meta.proxy ? cloneProxyInfo(meta.proxy) : null;
+  const proxySource = meta.proxySource === "default" || meta.proxySource === "screen" || meta.proxySource === "direct"
+    ? meta.proxySource
+    : null;
+  if (proxySource === "direct" && proxy) {
+    throw new HttpError(500, "bad_screen_meta", "直连来源不能包含代理配置");
+  }
+  if (proxySource === "default" && !proxy) {
+    throw new HttpError(500, "bad_screen_meta", "默认代理来源缺少代理配置");
+  }
   const record = {
     version: SCREEN_META_VERSION,
     isolated: Boolean(meta.isolated),
@@ -880,6 +905,7 @@ function writeScreenMeta(id, meta) {
     ...(timezone ? { timezone } : {}),
     ...(lang ? { lang } : {}),
     ...(proxy ? { proxy } : {}),
+    ...(proxySource ? { proxySource } : {}),
     createdAt: typeof meta.createdAt === "string" ? meta.createdAt : new Date().toISOString(),
     stoppedAt: typeof meta.stoppedAt === "string" ? meta.stoppedAt : null,
   };
@@ -900,6 +926,13 @@ function parseStartOptions(body) {
     throw new HttpError(400, "bad_request", "请求体须为 JSON 对象");
   }
   const opts = {};
+  if (Object.hasOwn(body, "proxySource") && body.proxySource !== undefined) {
+    if (typeof body.proxySource !== "string" || !PROXY_SOURCES.has(body.proxySource)) {
+      throw new HttpError(400, "bad_request", "proxySource 须为 default、screen 或 direct");
+    }
+    opts.hasProxySource = true;
+    opts.proxySource = body.proxySource;
+  }
   if (Object.hasOwn(body, "isolated") && body.isolated !== undefined) {
     if (typeof body.isolated !== "boolean") throw new HttpError(400, "bad_request", "isolated 须为布尔值");
     opts.isolated = body.isolated;
@@ -956,6 +989,12 @@ function parseStartOptions(body) {
   }
   if (opts.hasProxy && opts.proxy === null && opts.hasProxyUrl) {
     throw new HttpError(400, "proxy_mismatch", "请求同时指定了 proxy: null 与 proxyUrl，配置矛盾");
+  }
+  if (opts.proxySource === "direct" && (opts.hasProxyUrl || (opts.hasProxy && opts.proxy))) {
+    throw new HttpError(400, "proxy_mismatch", "proxySource=direct 不能同时指定代理");
+  }
+  if (opts.proxySource === "default" && !opts.hasProxy && !opts.hasProxyUrl) {
+    throw new HttpError(400, "proxy_mismatch", "proxySource=default 必须同时指定代理");
   }
   if (opts.hasProxy && opts.proxy !== null && opts.hasProxyUrl && !proxyInfoEqual(opts.proxy, opts.proxyUrlInfo)) {
     throw new HttpError(400, "proxy_mismatch", "proxy 元信息与运行时 proxyUrl 不一致");
@@ -1022,17 +1061,29 @@ function prepareScreenMeta(id, opts = {}) {
   const currentTimezone = running ? running.metaTimezone : (existingMeta ? existingMeta.timezone : null);
   const currentLang = running ? running.metaLang : (existingMeta ? existingMeta.lang : null);
   const currentProxy = running ? running.proxyInfo : (existingMeta ? existingMeta.proxy : null);
+  const currentProxySource = running?.proxySource ?? existingMeta?.proxySource ?? (currentProxy ? "screen" : "direct");
 
   const timezone = opts.hasTimezone ? opts.timezone : currentTimezone;
   const lang = opts.hasLang ? opts.lang : currentLang;
   const requestedProxy = opts.hasProxy ? opts.proxy : (opts.hasProxyUrl ? opts.proxyUrlInfo : undefined);
   const proxy = requestedProxy !== undefined ? cloneProxyInfo(requestedProxy) : cloneProxyInfo(currentProxy);
+  const proxySource = opts.hasProxySource
+    ? opts.proxySource
+    : requestedProxy !== undefined
+      ? "screen"
+      : currentProxySource;
 
-  if ((proxy || opts.hasProxyUrl) && !isolated) {
-    throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理");
+  if (proxySource === "direct" && proxy) {
+    throw new HttpError(400, "proxy_mismatch", "proxySource=direct 不能同时指定代理");
+  }
+  if (proxySource === "default" && !proxy) {
+    throw new HttpError(400, "proxy_mismatch", "proxySource=default 必须同时指定代理");
+  }
+  if ((proxy || opts.hasProxyUrl) && !isolated && proxySource !== "default") {
+    throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理；共享屏幕只能跟随默认出口代理（proxySource=default）");
   }
 
-  const envChanged = timezone !== currentTimezone || lang !== currentLang || !proxyInfoEqual(proxy, currentProxy);
+  const envChanged = timezone !== currentTimezone || lang !== currentLang || proxySource !== currentProxySource || !proxyInfoEqual(proxy, currentProxy);
 
   if (screenAlreadyExists && ephemeral && envChanged) {
     throw new HttpError(409, "screen_ephemeral_immutable", `临时屏幕 ${id} 创建后不能修改代理、时区或语言`);
@@ -1071,6 +1122,8 @@ function prepareScreenMeta(id, opts = {}) {
     || opts.ephemeral !== undefined
     || opts.keepRunning !== undefined
     || opts.hasTitle
+    || opts.hasProxySource
+    || proxySource !== "direct"
     || timezone !== null
     || lang !== null
     || proxy !== null;
@@ -1083,6 +1136,7 @@ function prepareScreenMeta(id, opts = {}) {
     timezone,
     lang,
     proxy,
+    proxySource,
     runtimeProxyUrl,
     proxyUrlDigest,
     existingMeta,
@@ -1097,6 +1151,7 @@ function prepareScreenMeta(id, opts = {}) {
         timezone,
         lang,
         proxy,
+        proxySource,
         createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
         stoppedAt: null,
       });
@@ -1113,6 +1168,7 @@ function screenList() {
     const timezone = s ? s.metaTimezone : (meta?.timezone ?? null);
     const lang = s ? s.metaLang : (meta?.lang ?? null);
     const proxy = s ? s.proxyInfo : (meta?.proxy ?? null);
+    const proxySource = s ? s.proxySource : (meta?.proxySource ?? null);
     return {
       id,
       running: !!s && !s.stopping,
@@ -1125,6 +1181,7 @@ function screenList() {
       ...(timezone ? { timezone } : {}),
       ...(lang ? { lang } : {}),
       ...(proxy ? { proxy: cloneProxyInfo(proxy) } : {}),
+      ...(proxySource ? { proxySource } : {}),
       ...appSummary,
     };
   });
@@ -1232,6 +1289,7 @@ function ensureScreen(id, reqTz = null, opts = {}) {
     metaLang: plan.lang,
     langSetting: LANG_SETTING,
     proxyInfo: plan.proxy ? cloneProxyInfo(plan.proxy) : null,
+    proxySource: plan.proxySource,
     proxyBridge: null,
     localProxyUrl: null,
     localProxyPort: null,
@@ -1309,6 +1367,7 @@ function ensureScreen(id, reqTz = null, opts = {}) {
         timezone: s.metaTimezone,
         lang: s.metaLang,
         proxy: s.proxyInfo,
+        proxySource: s.proxySource,
         createdAt: plan.existingMeta?.createdAt ?? new Date().toISOString(),
         stoppedAt: null,
       });
@@ -2231,8 +2290,9 @@ const server = http.createServer(async (req, res) => {
         const timezone = running ? running.metaTimezone : (existingMeta ? existingMeta.timezone : (options.hasTimezone ? options.timezone : null));
         const lang = running ? running.metaLang : (existingMeta ? existingMeta.lang : (options.hasLang ? options.lang : null));
         const proxy = running ? running.proxyInfo : (existingMeta ? existingMeta.proxy : (options.hasProxy ? cloneProxyInfo(options.proxy) : null));
-        if (proxy && !isolated) {
-          throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理");
+        const proxySource = running?.proxySource ?? existingMeta?.proxySource ?? (proxy ? "screen" : "direct");
+        if (proxy && !isolated && proxySource !== "default") {
+          throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理；共享屏幕只能跟随默认出口代理（proxySource=default）");
         }
         const updated = writeScreenMeta(id, {
           isolated,
@@ -2242,6 +2302,7 @@ const server = http.createServer(async (req, res) => {
           timezone,
           lang,
           proxy,
+          proxySource,
           createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
           stoppedAt: running ? null : (existingMeta?.stoppedAt ?? null),
         });
@@ -2303,7 +2364,11 @@ const server = http.createServer(async (req, res) => {
       }
       const hasProxy = Object.hasOwn(body, "proxy") && body.proxy !== undefined;
       const parsedProxy = hasProxy ? parseProxyMeta(body.proxy) : undefined;
-      const touchesEnvField = hasTimezone || hasLang || hasProxy;
+      const hasProxySource = Object.hasOwn(body, "proxySource") && body.proxySource !== undefined;
+      if (hasProxySource && (typeof body.proxySource !== "string" || !PROXY_SOURCES.has(body.proxySource))) {
+        throw new HttpError(400, "bad_request", "proxySource 须为 default、screen 或 direct");
+      }
+      const touchesEnvField = hasTimezone || hasLang || hasProxy || hasProxySource;
 
       const prevLock = metaUpdatingScreens.get(id);
       let releaseLock;
@@ -2331,17 +2396,30 @@ const server = http.createServer(async (req, res) => {
         const currentTimezone = running ? running.metaTimezone : (existingMeta?.timezone ?? null);
         const currentLang = running ? running.metaLang : (existingMeta?.lang ?? null);
         const currentProxy = running ? running.proxyInfo : (existingMeta?.proxy ?? null);
+        const currentProxySource = running?.proxySource ?? existingMeta?.proxySource ?? (currentProxy ? "screen" : "direct");
 
         const nextTimezone = hasTimezone ? parsedTimezone : currentTimezone;
         const nextLang = hasLang ? parsedLang : currentLang;
         const nextProxy = hasProxy ? parsedProxy : cloneProxyInfo(currentProxy);
+        const nextProxySource = hasProxySource
+          ? body.proxySource
+          : hasProxy
+            ? (nextProxy ? "screen" : "direct")
+            : currentProxySource;
 
-        if (nextProxy && !isolated) {
-          throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理");
+        if (nextProxySource === "direct" && nextProxy) {
+          throw new HttpError(400, "proxy_mismatch", "proxySource=direct 不能同时指定代理");
+        }
+        if (nextProxySource === "default" && !nextProxy) {
+          throw new HttpError(400, "proxy_mismatch", "proxySource=default 必须同时指定代理");
+        }
+        if (nextProxy && !isolated && nextProxySource !== "default") {
+          throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理；共享屏幕只能跟随默认出口代理（proxySource=default）");
         }
 
         const envChanged = nextTimezone !== currentTimezone
           || nextLang !== currentLang
+          || nextProxySource !== currentProxySource
           || !proxyInfoEqual(nextProxy, currentProxy);
 
         if (envChanged) {
@@ -2377,6 +2455,7 @@ const server = http.createServer(async (req, res) => {
           timezone: nextTimezone,
           lang: nextLang,
           proxy: nextProxy,
+          proxySource: nextProxySource,
           createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
           stoppedAt: liveAfter ? null : (stoppedForConfig ? new Date().toISOString() : (existingMeta?.stoppedAt ?? null)),
         });

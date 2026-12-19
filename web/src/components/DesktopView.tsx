@@ -26,6 +26,7 @@ import {
 import { characterKeysym, compositionInput, isPasteShortcut, keyboardKeysym, textInputMethod } from "../desktop-input.ts";
 import { deleteDesktopScreen, setDesktopScreenKeepRunning, startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf, desktopUserWhere } from "../panel-stack.ts";
+import { DesktopAgentGlow } from "./DesktopAgentGlow.tsx";
 import { desktopVncUrl } from "../desktop-vnc.ts";
 import { fmtBytes, fmtWhen } from "../util.ts";
 import type { DesktopScreenFileEntry, DesktopScreenFileList, DesktopScreenFileUploadResult } from "../api.ts";
@@ -73,6 +74,7 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
   const [id] = useState(clientId);
   const [phase, setPhase] = useState<Phase>(MOCK ? "ready" : "connecting");
   const [attempt, setAttempt] = useState(0);
+  const desktop = useDesktopScreens();
 
   useEffect(() => {
     if (MOCK) return;
@@ -102,6 +104,7 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
     <>
       <div className="desktop-canvas" ref={target} />
       {MOCK ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
+      <DesktopAgentGlow screen={screen} taken={false} />
       {phase === "ready" ? null : <div className="now-msg">{phase === "connecting" ? t("正在连接云桌面…") : t("云桌面连接已断开，正在重连…")}</div>}
     </>
   );
@@ -1293,6 +1296,7 @@ export function DesktopView({
               // noVNC 点击时会把焦点抢到它的画布上：画布唤不起输入法，按键也走它自己那套（⌘ 当 Alt）
               if (mine.current && !touch) input.current?.focus({ preventScroll: true });
             }} />
+            <DesktopAgentGlow screen={screen} taken={control.taken} />
             {control.mine ? <textarea
               ref={input}
               className="desktop-input"
@@ -1333,6 +1337,7 @@ export function DesktopView({
               }}
             /> : null}
             {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
+            <DesktopAgentGlow screen={screen} taken={control.taken} />
             {vanished ? (
               <div className="desktop-msg desktop-vanished" role="status">
                 <Icon name="info" size={22} />

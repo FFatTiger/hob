@@ -2938,6 +2938,17 @@ export type HobEvent =
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
   | {
+      type: "desktop-agent-activity";
+      screen: string;
+      active: boolean;
+      at: number;
+      action?: "move" | "click" | "drag" | "scroll" | "other";
+      x?: number;
+      y?: number;
+      screenWidth?: number;
+      screenHeight?: number;
+    }
+  | {
       type: "desktop-screens";
       screens: DesktopScreen[];
       catalog?: DesktopScreenMeta[];

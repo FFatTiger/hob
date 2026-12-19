@@ -31,7 +31,7 @@ import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
 import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets, normalizeProxyPresetId } from "./desktop-proxy.ts";
-import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
+import { PROACTIVE_ACTION_LIMITS, DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import {
   BACKGROUND_MODEL_CATEGORIES,
@@ -291,6 +291,7 @@ function normalizeProactive(raw: unknown, base: ProactiveSettings): ProactiveSet
   return {
     enabled: typeof input.enabled === "boolean" ? input.enabled : base.enabled,
     intervalMinutes: isProactiveInterval(input.intervalMinutes) ? input.intervalMinutes : base.intervalMinutes,
+    actionLimit: typeof input.actionLimit === "number" && PROACTIVE_ACTION_LIMITS.includes(input.actionLimit) ? input.actionLimit : (base.actionLimit ?? 2),
     dailyLimit: isProactiveDailyLimit(input.dailyLimit) ? input.dailyLimit : base.dailyLimit,
     quietStart: isClockTime(input.quietStart) ? input.quietStart : base.quietStart,
     quietEnd: isClockTime(input.quietEnd) ? input.quietEnd : base.quietEnd,
@@ -574,6 +575,9 @@ export class SettingsStore {
       }
       if (proactive.intervalMinutes !== undefined && !isProactiveInterval(proactive.intervalMinutes)) {
         throw new Error("主动联系的间隔只能是 30、60、120、240 分钟。");
+      }
+      if (proactive.actionLimit !== undefined && !PROACTIVE_ACTION_LIMITS.includes(proactive.actionLimit as number)) {
+        throw new Error("每天主动做只能选 0、1、2、4");
       }
       if (proactive.dailyLimit !== undefined && !isProactiveDailyLimit(proactive.dailyLimit)) {
         throw new Error("每天最多主动联系的次数只能是 1、2、3、5 或 0（不限）。");

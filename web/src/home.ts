@@ -566,7 +566,7 @@ export function homeFeedPreview(
   }
   const eligible: HomeFeedPreviewItem[] = [];
   for (const post of s.feed ?? []) {
-    if (post.reaction === "less") continue;
+    if (post.reaction === "less" || post.reaction === "stop") continue;
     if (!post.text?.trim()) continue;
     const assistant = visibleAssistants.get(post.assistantId);
     if (!assistant) continue;

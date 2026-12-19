@@ -64,7 +64,9 @@ interface FeedRecord {
   text: string;
   link?: FeedLink;
   image?: string;
-  reaction?: "less";
+  kind?: "done";
+  jobId?: string;
+  reaction?: FeedPost["reaction"];
   seen?: boolean;
   /** 用户点过「聊聊」几次 */
   chats?: number;
@@ -333,7 +335,8 @@ export class FeedService {
         text: record.text,
         ...(record.link ? { link: record.link } : {}),
         ...(record.image ? { image: record.image } : {}),
-        ...(record.reaction === "less" ? { reaction: "less" as const } : {}),
+        ...(record.kind ? { kind: record.kind, jobId: record.jobId } : {}),
+        ...(record.reaction ? { reaction: record.reaction } : {}),
         ...(starred.has(record.id) ? { starred: true } : {}),
         ...(record.seen ? {} : { unread: true }),
       }));
@@ -341,6 +344,26 @@ export class FeedService {
 
   record(id: string): FeedRecord | undefined {
     return this.records().find((record) => record.id === id);
+  }
+
+  /** 主动做的交付走独立入口，不占外部资讯的条数，也不参与网址去重。 */
+  addActionResult(job: import("../../shared/types.ts").Job): void {
+    const id = `done-${job.id}-${job.rounds?.length ?? 0}`;
+    if (this.record(id)) return;
+    const record: FeedRecord = {
+      id, kind: "done", jobId: job.id, assistantId: job.assistantId,
+      at: job.endedAt ?? new Date().toISOString(),
+      text: `${job.title}\n${job.summary ?? job.statusReason ?? "任务没有交代结果"}`,
+    };
+    const file = postsFile(this.runtime.home);
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, `${JSON.stringify(record)}\n`);
+    this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
+  }
+
+  actionFeedback(): string {
+    const records = this.records().filter((record) => record.kind === "done" && record.reaction).slice(-30);
+    return records.length ? `用户对主动做的反馈：\n${records.map((record) => `[${record.id}] ${record.text}（${this.reactionText(record, new Set())}）`).join("\n")}` : "";
   }
 
   /** 一条动态在收藏里的样子（POST /api/stars 用）。 */
@@ -359,7 +382,7 @@ export class FeedService {
   }
 
   /** 标「不感兴趣」或撤销（null）。 */
-  setReaction(id: string, reaction: "less" | null): FeedPost | undefined {
+  setReaction(id: string, reaction: NonNullable<FeedPost["reaction"]> | null): FeedPost | undefined {
     const post = this.update(id, (record) => {
       const { reaction: _old, ...rest } = record;
       return reaction ? { ...rest, reaction } : rest;
@@ -378,7 +401,7 @@ export class FeedService {
   /** 今天已经发了几条（按设置时区的日历日，所有助手一起算）。 */
   postedToday(now: Date = new Date()): number {
     const today = localDate(this.timezone, now);
-    return this.records().filter((record) => localDate(this.timezone, new Date(record.at)) === today).length;
+    return this.records().filter((record) => record.kind !== "done" && localDate(this.timezone, new Date(record.at)) === today).length;
   }
 
   /**
@@ -1129,6 +1152,8 @@ export class FeedService {
   }
 
   private reactionText(record: FeedRecord, starred: Set<string>): string {
+    if (record.reaction === "useful") return "有用";
+    if (record.reaction === "stop") return "以后别做这类";
     if (record.reaction === "less") return "不感兴趣";
     if (starred.has(record.id)) return "收藏了";
     if ((record.chats ?? 0) > 0) return "拿去聊过";

@@ -8,10 +8,13 @@ export const PROACTIVE_INTERVALS = [30, 60, 120, 240];
 /** 每天最多主动找用户几次：0 表示不限。 */
 export const PROACTIVE_DAILY_LIMITS = [1, 2, 3, 5, 0];
 
+export const PROACTIVE_ACTION_LIMITS = [0, 1, 2, 4];
+
 export const DEFAULT_PROACTIVE: ProactiveSettings = {
   enabled: true,
   intervalMinutes: 60,
   dailyLimit: 3,
+  actionLimit: 2,
   quietStart: "22:00",
   quietEnd: "08:00",
 };
@@ -24,6 +27,7 @@ export function proactiveSettings(general: Pick<GeneralSettings, "proactive">): 
     enabled: typeof saved.enabled === "boolean" ? saved.enabled : DEFAULT_PROACTIVE.enabled,
     intervalMinutes: isProactiveInterval(saved.intervalMinutes) ? saved.intervalMinutes : DEFAULT_PROACTIVE.intervalMinutes,
     dailyLimit: isProactiveDailyLimit(saved.dailyLimit) ? saved.dailyLimit : DEFAULT_PROACTIVE.dailyLimit,
+    actionLimit: typeof saved.actionLimit === "number" && PROACTIVE_ACTION_LIMITS.includes(saved.actionLimit) ? saved.actionLimit : 2,
     quietStart: saved.quietStart || DEFAULT_PROACTIVE.quietStart,
     quietEnd: saved.quietEnd || DEFAULT_PROACTIVE.quietEnd,
   };

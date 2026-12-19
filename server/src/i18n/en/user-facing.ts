@@ -1,6 +1,11 @@
 import type { TranslationEntry } from "../../../../shared/i18n-en.ts";
 /** English translations for server text shown to users. */
 export const userFacingEn: Record<string, TranslationEntry> = {
+  "批准这次主动操作？": "Approve this proactive action?",
+  "工具：{name}。这次操作可能改变外部状态，批准仅对这一次调用有效。": "Tool: {name}. This action may change external state. Approval applies to this call only.",
+  "批准这一次": "Approve once",
+  "暂不执行": "Don't run it",
+  "主动做超过 15 分钟总时长上限": "The proactive task reached its 15-minute total time limit.",
   "这个源已经添加过了": "This source has already been added.",
   "这台机器没有装 git，可以改填索引 JSON 的地址": "Git is not installed on this machine. You can use an index JSON URL instead.",
   "已经装了来自「{source}」的 {name}，先卸载它再装这个": "{name} from “{source}” is already installed. Uninstall it before installing this one.",

@@ -287,6 +287,8 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "1 小时": "1 hour",
   "2 小时": "2 hours",
   "4 小时": "4 hours",
+  "每天主动做": "Proactive tasks per day",
+  "隔一段时间看一遍各处的状态，值得说的时候来找你，也可提前准备资料和草稿，结果放进动态。": "Hob checks in periodically, contacts you when needed, and can prepare research and drafts ahead of time. Results appear in the feed.",
   "每天最多找我几次": "At most per day",
   "不限": "No limit",
   "安静时段": "Quiet hours",

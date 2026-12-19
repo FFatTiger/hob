@@ -1228,7 +1228,7 @@ export interface RoutineChecks {
   hits: number; // 触发了几次
   failing?: string; // 最近一次失败的原因，下次成功就清掉
   lastAt?: Iso; // 上次检查的时间
-  history?: { at: Iso; outcome: "quiet" | "hit" | "failed"; tools: string[] }[]; // 每次检查的工具调用
+  history?: { at: Iso; outcome: "quiet" | "hit" | "failed"; tools: string[]; delivered?: boolean }[]; // 每次检查的工具调用
 }
 
 /** 定时到点（或点「立即运行」）这一次的结果。 */
@@ -1402,6 +1402,7 @@ export interface JobAppPublish {
 }
 
 export interface Job {
+  origin?: "proactive";
   id: string; // "t-" + 4 位以上
   assistantId: string;
   assistantName?: string; // 建任务时的助手名：助手归档后，任务详情里照样显示
@@ -1868,6 +1869,8 @@ export interface BrowserHandoffApproval {
 }
 
 export interface Approval {
+  /** 主动做的精确工具调用审批，只允许消费一次。 */
+  proactiveTool?: { signature: string; used?: boolean };
   id: string;
   assistantId: string; // 提问的助手
   title: string; // 如 "发到公众号吗？"；有 questions 时是整张卡的标题
@@ -1965,6 +1968,8 @@ export interface FeedLink {
 
 /** 首页动态的一条（GET /api/feed）：哪个助手找来的、正文，可以带一个链接块或一张图。 */
 export interface FeedPost {
+  kind?: "done";
+  jobId?: string;
   id: string;
   assistantId: string;
   at: Iso;
@@ -1972,7 +1977,7 @@ export interface FeedPost {
   link?: FeedLink;
   image?: string;
   /** 用户标了「不感兴趣」；下一轮作为事实带给模型 */
-  reaction?: "less";
+  reaction?: "less" | "useful" | "stop";
   /** 用户收藏了（收藏里是 kind "feed" 的一条，itemId 就是这条动态的 id） */
   starred?: boolean;
   /** 用户还没看过；划进画面一半算看过 */
@@ -2344,6 +2349,7 @@ export interface ProactiveSettings {
   enabled: boolean; // 主动看一眼的开关
   intervalMinutes: number; // 多久看一眼（分钟）：30、60、120、240
   dailyLimit: number; // 每天最多主动找用户几次：1、2、3、5，0 = 不限
+  actionLimit?: number; // 每天主动做：0（关闭）、1、2、4；旧设置默认 2
   quietStart: string; // 安静时段开始
   quietEnd: string; // 安静时段结束
 }

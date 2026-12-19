@@ -3565,7 +3565,7 @@ function BackgroundSection() {
           {featureRow(
             "proactive",
             t("主动联系"),
-            t("隔一段时间看一遍各处的状态，值得说的时候来找你。有事要说才调用模型。"),
+            t("隔一段时间看一遍各处的状态，值得说的时候来找你，也可提前准备资料和草稿，结果放进动态。"),
             proactive.enabled,
             () => saveProactive({ ...proactive, enabled: !proactive.enabled }),
             "proactive",
@@ -3602,6 +3602,13 @@ function BackgroundSection() {
                     { value: "0", label: t("不限") },
                   ]}
                 />,
+              )}
+              {detailRow(
+                "proactive-actions",
+                t("每天主动做"),
+                <Select value={String(proactive.actionLimit ?? 2)} disabled={feedback.busy}
+                  onChange={(value) => saveProactive({ ...proactive, actionLimit: Number(value) })}
+                  options={[{ value: "0", label: t("关闭") }, { value: "1", label: "1" }, { value: "2", label: "2" }, { value: "4", label: "4" }]} />,
               )}
               {detailRow(
                 "proactive-quiet",

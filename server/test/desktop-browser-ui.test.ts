@@ -634,13 +634,35 @@ describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
     expect(fedcmSpec.options[0].label).toBe("Continue to sign-in page");
   });
 
-  it("disables intrusive browser bubbles in desktop/chromium-policies.json", () => {
+  it("disables intrusive browser bubbles and prompts in desktop/chromium-policies.json", () => {
     const policyPath = resolve(import.meta.dirname, "../../desktop/chromium-policies.json");
     const policy = JSON.parse(readFileSync(policyPath, "utf8")) as Record<string, unknown>;
-    expect(policy.TranslateEnabled).toBe(false);
+    expect(policy.PasswordLeakDetectionEnabled).toBe(false);
     expect(policy.PasswordManagerEnabled).toBe(false);
-    expect(policy.AutofillAddressEnabled).toBe(false);
-    expect(policy.AutofillCreditCardEnabled).toBe(false);
-    expect(policy.DownloadBubbleEnabled).toBe(false);
+    expect(policy.AutofillSettings).toEqual([{ url_pattern: "*", blocked_types: ["all"] }]);
+    expect(policy.BrowserSignin).toBe(0);
+    expect(policy.SyncDisabled).toBe(true);
+    expect(policy.PromotionsEnabled).toBe(false);
+    expect(policy.FeedbackSurveysEnabled).toBe(false);
+    expect(policy.MetricsReportingEnabled).toBe(false);
+    expect(policy.TranslateEnabled).toBe(false);
+    expect(policy.DefaultBrowserSettingEnabled).toBe(false);
+    expect(policy.CommandLineFlagSecurityWarningsEnabled).toBe(false);
+    expect(policy.DefaultNotificationsSetting).toBe(2);
+    expect(policy.EnableMediaRouter).toBe(false);
+    expect(policy.HighEfficiencyModeEnabled).toBe(false);
+    expect(policy.ShoppingListEnabled).toBe(false);
+    expect(policy.AIModeSettings).toBe(1);
+    expect(policy.AutofillGenAiSettings).toBe(2);
+    expect(policy.HelpMeWriteSettings).toBe(2);
+    expect(policy.SmartTabSharingSettings).toBe(1);
+    expect(policy.SearchContentSharingSettings).toBe(1);
+    expect(policy.ThirdPartyAiChatSettings).toBe(1);
+    expect(policy.GeminiActOnWebSettings).toBe(1);
+    expect(policy.GeminiChromeFileUploadSettings).toBe(1);
+    expect(policy.DevToolsGenAiSettings).toBe(2);
+    expect(policy.DownloadBubbleEnabled).toBeUndefined();
+    expect(policy.GenAiDefaultSettings).toBeUndefined();
+    expect(policy.PrivacySandboxPromptEnabled).toBeUndefined();
   });
 });

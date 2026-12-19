@@ -775,6 +775,9 @@ export function desktopMockScene(): DesktopScene {
   return "none";
 }
 
+function desktopMockUpdate(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop_update") !== "0";
+}
 export function desktopMockKeepError(): boolean {
   return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop_keep_error") === "1";
 }
@@ -1052,9 +1055,9 @@ export function initialMockDesktopScreens(): DesktopScreensView {
 
 const DESKTOP_VIEWS: Record<DesktopScene, DesktopView> = {
   none: { revision: 1, url: "", enabled: false, deployed: false, tokenConfigured: false },
-  ready: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true },
-  deployed: { revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true },
-  failed: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true },
+  ready: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
+  deployed: { revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
+  failed: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
 };
 
 interface Db {
@@ -7217,6 +7220,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   /** 模拟模式里的记忆设置：没配 Lore 时缺省本地记忆。 */
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
+  if (desktopMockScene() !== "none" && !desktopMockUpdate()) {
+    desktop = { ...desktop, version: "1.30.0", needsUpdate: false };
+  }
+
   if (desktopMockMode() === "env" || desktopMockMode() === "legacy" || desktopMockMode() === "locale-only" || desktopMockMode() === "proxy-only") {
     desktop = { ...desktop, proxyPresets: clone(MOCK_ENV_PROXY_PRESETS) };
   } else {
@@ -7931,6 +7938,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       routines: clone(db.routines),
       approvals: clone(Object.values(db.approvals).filter((a) => a.status === "pending")),
       settings: clone(db.settings),
+      desktop: clone(desktop),
       homeSuggestions: clone(homeSuggestions),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
@@ -8514,6 +8522,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         ok: true,
         health: clone({
           ...DESKTOP_HEALTH,
+          version: desktop.version ?? DESKTOP_HEALTH.version,
+          needsUpdate: desktop.needsUpdate,
           screens: clone(mockDesktopState.screens),
           capabilities: mockDesktopState.capabilities ?? DESKTOP_HEALTH.capabilities,
         }),
@@ -8910,6 +8920,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       version: "1.16.0",
       home: "/var/lib/hob",
       update: clone(mockUpdate),
+      desktop: clone(desktop),
     }),
     memory: async () => clone({ ...memory, revision: db.settings.revision }),
     putMemory: async (revision, provider: MemoryProvider) => {

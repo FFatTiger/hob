@@ -64,8 +64,9 @@ export const MobileList = memo(function MobileList() {
 
 /** 「我」：电脑左栏底部那几项，照手机设置页的分组卡片排；插件和设置有新版本时带着小圆点。 */
 export function MobileMe() {
-  const s = useAppSelect((st: State) => ({ update: st.update, pluginUpdates: st.pluginUpdates }), shallow);
+  const s = useAppSelect((st: State) => ({ update: st.update, pluginUpdates: st.pluginUpdates, desktop: st.desktop }), shallow);
   const updateVersion = availableVersion(s.update);
+  const desktopUpdate = s.desktop?.needsUpdate === true;
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const item = (icon: IconName, label: string, open: () => void, dot?: ReactNode) => (
     <button type="button" className="setitem" onClick={open}>
@@ -87,7 +88,7 @@ export function MobileMe() {
         <section className="set-mgroup">
           <div className="set-mgroup-card">
             {item("plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null)}
-            {item("gear", t("设置"), openSettings, updateVersion ? <UpdateDot version={updateVersion} /> : null)}
+            {item("gear", t("设置"), openSettings, updateVersion || desktopUpdate ? <UpdateDot label={desktopUpdate && !updateVersion ? t("云桌面需要更新") : undefined} version={updateVersion ?? undefined} /> : null)}
           </div>
         </section>
       </div>

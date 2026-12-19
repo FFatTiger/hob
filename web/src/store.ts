@@ -45,6 +45,7 @@ import type {
   ClaudeCodeSettings,
   CleanupRunResult,
   Delegation,
+  DesktopView,
   Draft,
   ExportedMarkdown,
   FileMeta,
@@ -352,6 +353,7 @@ export interface State {
   menu: { id: string; x: number; y: number } | null; // 助手右键 / 长按菜单（视口坐标）
   tick: number; // 定时刷新“进行中 · N 分钟”
   update: UpdateCheck | null; // 服务端 npm 版本检查结果
+  desktop: DesktopView | null; // 最近一次云桌面配置与健康版本
   updateReady: boolean; // 新版本装好了，等用户点「刷新」
   loggingIn: boolean;
   desktopLogin: { approvalId: string; assistantId: string; screenId?: string } | null;
@@ -627,7 +629,9 @@ function initial(): State {
     menu: null,
     tick: 0,
     update: null,
+    desktop: null,
     updateReady: false,
+
     loggingIn: false,
     desktopLogin: null,
     deskTake: null,
@@ -1801,6 +1805,7 @@ async function loadBootstrap(reconnect = false) {
       ...(reconnect ? {} : { cards: {} }),
       settings: boot.settings,
       update: boot.update ?? null,
+      desktop: boot.desktop ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
       appUpdates: boot.appUpdates ?? [],
       avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
@@ -1925,6 +1930,13 @@ function applyEventState(ev: HobEvent) {
           cleaning: Boolean(ev.stats.cleaning),
           error: null,
         },
+      }));
+      break;
+    case "desktop-screens":
+      set((s) => ({
+        desktop: s.desktop
+          ? { ...s.desktop, version: ev.version, needsUpdate: ev.needsUpdate }
+          : s.desktop,
       }));
       break;
     case "rules":

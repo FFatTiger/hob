@@ -2921,6 +2921,8 @@ export interface Bootstrap {
   approvals: Approval[]; // pending
   settings: SettingsFile;
   delegations?: Delegation[];
+  desktop?: DesktopView;
+
   update?: UpdateCheck;
   pluginUpdates?: PluginUpdate[];
   appUpdates?: AppUpdate[];
@@ -2951,6 +2953,8 @@ export type HobEvent =
       connected?: boolean;
       maxScreens?: number;
       capabilities?: string[];
+      version?: string;
+      needsUpdate?: boolean;
     }
   | ({ type: "page-live" } & PageLive)
   | { type: "assistant"; assistant: AssistantSummary } // 新建或变化

@@ -12,6 +12,8 @@ export const RUN_SCENE_IDS = [
   "run-job-compact",
   "run-job-150",
   "run-turn-running",
+  "run-turn-thinking-dark",
+  "run-turn-tool-dark",
   "run-turn-done",
 ] as const;
 export type RunSceneId = (typeof RUN_SCENE_IDS)[number];
@@ -26,6 +28,8 @@ export const RUN_SCENE_UI: Record<RunSceneId, { sel: string | null; panel: strin
   "run-job-compact": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "run-job-150": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "run-turn-running": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "run-turn-thinking-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
+  "run-turn-tool-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "run-turn-done": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
 };
 
@@ -290,6 +294,34 @@ export function addRunScene(
     };
   }
 
+  if (scene === "run-turn-thinking-dark" || scene === "run-turn-tool-dark") {
+    const start = now - 84_000;
+    const thinking = scene === "run-turn-thinking-dark";
+    if (hob) {
+      hob.busy = true;
+      hob.activity = { state: thinking ? "thinking" : "tool", label: thinking ? "正在思考…" : "运行 `node scripts/hourly-orders.mjs --date 2026-10-14`", startedAt: at(start, 0), step: 6, lastStepAt: at(start, 54) };
+    }
+    db.turns["hob::current"] = {
+      assistantId: "hob",
+      running: true,
+      startedAt: at(start, 0),
+      toolCount: 4,
+      lastStepAt: at(start, 54),
+      cwd: "/srv/shop-stats",
+      model: "faux/smart",
+      contextPercent: 48,
+      steps: [
+        think(start, "lb1", 0, "先确认订单下降是数据问题还是业务问题，再按小时核对异常日期。"),
+        read(start, "lb2", 4, "data/daily/2026-10.csv", { durationMs: 2_000 }),
+        bash(start, "lb3", 12, "node scripts/daily-orders.mjs --month 2026-10 --around 14", { durationMs: 23_000, output: "10-12  1 042\\n10-13  1 018\\n10-14    612\\n10-15    996" }),
+        think(start, "lb4", 40, "14 号下午的订单明显少，先查支付渠道的维护记录。"),
+        search(start, "lb5", 48, "支付渠道 10 月 14 日 维护公告", { durationMs: 6_000 }),
+        ...(thinking
+          ? [think(start, "lb6", 54, "公告和订单时间已经对上了，再确认小时数据里是否只少了这一段。")]
+          : [bash(start, "lb6", 54, "node scripts/hourly-orders.mjs --date 2026-10-14", { running: true })]),
+      ],
+    };
+  }
   if (scene === "run-turn-done") {
     const start = now - 8 * 60_000;
     db.turns["hob::i-run-done"] = {

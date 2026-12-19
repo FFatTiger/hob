@@ -711,6 +711,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "不用代理（直连）": "No proxy (direct)",
   "当前云桌面镜像不支持默认出口代理，请升级云桌面镜像后可用。": "This cloud desktop image does not support a default exit proxy. Upgrade the image to enable it.",
   "主屏和共享登录屏使用；独立登录屏未选本屏代理时也跟随。": "Used by the primary and shared sign-in screens; isolated screens follow it when they have no screen proxy.",
+  "默认出口代理的地区与全局时区或语言不一致，请核对网站看到的出口、时区和语言。": "The default proxy region does not match the global timezone or language. Check the egress, timezone, and language that websites see.",
   "默认出口代理已保存；空闲屏幕会按新设置重启，使用中的屏幕将在下次启动时生效。": "Default exit proxy saved. Idle screens will restart with the new setting; screens in use will apply it next time they start.",
   "跟随默认出口代理": "Follow default exit proxy",
   "默认：{name}": "Default: {name}",

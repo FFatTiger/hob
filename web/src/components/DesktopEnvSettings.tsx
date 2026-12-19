@@ -815,6 +815,14 @@ export function DesktopEnvSettings({
 
   const namedCount = orderedScreens.filter((item) => item.kind === "named").length;
   const presetMap = useMemo(() => new Map(presets.map((item) => [item.id, item])), [presets]);
+  const defaultProxyPreset = defaultProxyPresetId ? presetMap.get(defaultProxyPresetId) : undefined;
+  const globalTimezone = s.settings.settings.general.timezone;
+  const globalLocale = s.settings.settings.general.locale;
+  const defaultProxyLocaleMismatch = Boolean(
+    defaultProxyPreset
+    && ((defaultProxyPreset.defaultTimezone && globalTimezone && defaultProxyPreset.defaultTimezone !== globalTimezone)
+      || (defaultProxyPreset.defaultLang && globalLocale && defaultProxyPreset.defaultLang.toLowerCase().split("-")[0] !== globalLocale.toLowerCase().split("-")[0])),
+  );
 
   async function saveDefaultProxy(nextId: string) {
     if (!view || defaultProxyCap === "unsupported") return;
@@ -1151,6 +1159,9 @@ export function DesktopEnvSettings({
                 onChange={(next) => void saveDefaultProxy(next)}
               />
               <div className="note">{t("主屏和共享登录屏使用；独立登录屏未选本屏代理时也跟随。")}</div>
+              {defaultProxyLocaleMismatch ? (
+                <div className="note desk-proxy-locale-warning">{t("默认出口代理的地区与全局时区或语言不一致，请核对网站看到的出口、时区和语言。")}</div>
+              ) : null}
             </>
           )}
         </div>
@@ -1612,21 +1623,15 @@ export function DesktopEnvSettings({
                                 <span className="desk-screen-kind">{kindText}</span>
                                 <span className={`desk-screen-state${busyReason ? " busy" : ""}`}>{stateText}</span>
                               </div>
-                              {meta.kind === "primary" ? (
-                                <div className="desk-item-meta">
-                                  <span className="desk-meta-muted">{t("跟随云桌面默认网络、默认出口、全局时区与容器语言，不可修改。")}</span>
-                                </div>
-                              ) : (
-                                <div className="desk-item-meta">
-                                  <span className="desk-endpoint" title={meta.proxy ? formatProxyEndpoint(meta.proxy) : proxyLabel}>{proxyLabel}</span>
-                                  <span className="desk-meta-muted">
-                                    {meta.timezone ? t("时区：{tz}", { tz: meta.timezone }) : t("时区：跟随全局")}
-                                  </span>
-                                  <span className="desk-meta-muted">
-                                    {meta.lang ? t("语言：{lang}", { lang: meta.lang }) : t("语言：跟随默认")}
-                                  </span>
-                                </div>
-                              )}
+                              <div className="desk-item-meta">
+                                <span className="desk-endpoint" title={meta.proxy ? formatProxyEndpoint(meta.proxy) : proxyLabel}>{proxyLabel}</span>
+                                <span className="desk-meta-muted">
+                                  {meta.timezone ? t("时区：{tz}", { tz: meta.timezone }) : t("时区：跟随全局")}
+                                </span>
+                                <span className="desk-meta-muted">
+                                  {meta.lang ? t("语言：{lang}", { lang: meta.lang }) : t("语言：跟随默认")}
+                                </span>
+                              </div>
                               {presetMissing ? (
                                 <div className="badline desk-row-note">{t("引用的代理预设已删除，下次启动将拒绝；请更换预设或改为直连。")}</div>
                               ) : presetNeedsCreds ? (

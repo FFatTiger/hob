@@ -1408,7 +1408,8 @@ describe("P2A-5 代理缺失/更新/删除/引用关系与长期屏更新占用�
     });
     expect(sleepUpdate.isError).toBeUndefined();
     expect(toolText(sleepUpdate)).toContain("休眠状态");
-    expect(toolText(sleepUpdate)).toContain("下次启动");
+    expect(toolText(sleepUpdate)).toContain("用到时自动唤醒");
+    expect(toolText(sleepUpdate)).toContain("下次唤醒");
 
     // 4. 启动该长期屏进入空闲运行态，再更新并清除 lang（验证 PATCH /meta 显式 null 与自动重启生效）
     await hob.runtime.desktopScreens.ensureScreenReady(named.id, "browser");

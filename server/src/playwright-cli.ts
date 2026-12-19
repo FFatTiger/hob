@@ -244,7 +244,7 @@ if (!metadataOnly) {
         process.argv = argv;
       }
       if (failure || exitCode !== exitCodeBefore) {
-        // 接不上（云桌面连不上、屏幕在休眠、别的任务在用）就说原因，原来的命令不跑
+        // 接不上（云桌面连不上、别的任务在用）就说原因，原来的命令不跑；休眠屏由转发入口自动唤醒
         chunks.push(\`浏览器会话不在了，接上云桌面的浏览器失败：\${failure ? failure.message : attachOutput.join("")}\`.trim() + "\\n");
         await flush();
         exit(1);

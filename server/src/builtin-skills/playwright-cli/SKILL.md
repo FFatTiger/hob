@@ -11,7 +11,7 @@ metadata:
 
 # Browser Automation with playwright-cli
 
-Hob 的 `playwright-cli` 接着当前云桌面屏幕里的浏览器。先用 `snapshot` 了解页面，再用快照里的 ref 操作元素；浏览器命令的结果和写入 `.playwright-cli/` 的文件会经过 Hob 的密码抹除流程。
+Hob 的 `playwright-cli` 接着当前云桌面屏幕里的浏览器；屏幕休眠时，转发入口会自动唤醒，已有标签页和登录态保留。先用 `snapshot` 了解页面，再用快照里的 ref 操作元素；浏览器命令的结果和写入 `.playwright-cli/` 的文件会经过 Hob 的密码抹除流程。
 
 ## 高效用法
 

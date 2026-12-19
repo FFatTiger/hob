@@ -1245,7 +1245,7 @@ export class DesktopToolSession {
       label: string,
       description: string,
       parameters: any,
-      run: (params: any, ctx: { screen: string; verifyCurrent: () => void; signal?: AbortSignal }) => Promise<string | { png: Buffer; meta?: DesktopScreenshotMeta }>,
+      run: (params: any, ctx: { screen: string; verifyCurrent: () => void; signal?: AbortSignal }) => Promise<string | { png: Buffer; meta?: DesktopScreenshotMeta; windowNote?: string }>,
     ): ToolDefinition<any, any> => ({
       name, label, description, parameters,
       execute: async (_id, params, signal) => {
@@ -1278,7 +1278,7 @@ export class DesktopToolSession {
             const text = redactDesktopOutput(
               this.runtime,
               screen,
-              formatScreenshotResultText({ path: filePath, meta: value.meta, canSeeImages: seesImages, isRouter: this.router }),
+              formatScreenshotResultText({ path: filePath, meta: value.meta, windowNote: value.windowNote, canSeeImages: seesImages, isRouter: this.router }),
             );
             if (!seesImages) return { content: [{ type: "text" as const, text }], details: undefined };
             return { content: [{ type: "image" as const, data: value.png.toString("base64"), mimeType: "image/png" }, { type: "text" as const, text }], details: undefined };

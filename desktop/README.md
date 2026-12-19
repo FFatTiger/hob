@@ -15,6 +15,13 @@ docker run -d --name hob-desktop -p 127.0.0.1:6080:6080 --shm-size=1g --stop-tim
 
 环境变量：`TZ`（IANA 时区名，默认 `UTC`）、`DESKTOP_LANG`（BCP 47 语言标签，默认 `zh-CN`，如 `en-US`、`ja-JP`）、`DESKTOP_RESOLUTION`（默认 `1280x800`）、`DESKTOP_TOKEN`（自定义令牌）、`DESKTOP_PORT`（容器内端口，默认 6080）、`DESKTOP_IDLE_MINUTES`（空闲回收分钟数，默认 30，允许小数）、`DESKTOP_MAX_SCREENS`（同时运行上限，默认 6）、`DESKTOP_EPHEMERAL_ORPHAN_MINUTES`（孤儿临时屏清理阈值，默认 60 分钟，允许小数）、`DESKTOP_MAX_FILE_BYTES`（单文件上传上限字节数，默认 `104857600` 即 100 MiB）、`DESKTOP_MAX_SCREEN_FILES_BYTES`（单屏文件区总配额字节数，默认 `1073741824` 即 1 GiB）、`DESKTOP_ALLOW_SUDO`（默认 `1`，开启容器内 uid 1000 `hob` 免密 `sudo`；设为 `0`/`false` 时移除 sudoers 并在降权时加 `--no-new-privs` 锁死 setuid 提权）、`DESKTOP_AUTO_RESTORE_PACKAGES`（默认 `1`，容器重启/重建时在后台非阻塞自动补装 `/data/system-packages/manifest.json` 声明的系统包；设为 `0` 关闭）。时区、语言、分辨率一起决定桌面环境：网站会对照 IP 所在地、时区、语言和屏幕，出口不在国内就别把前三项留在默认值。`DESKTOP_LANG` 写法不合法，或镜像里做不出这个语言的 locale 时，容器启动就报错并说明原因，不会退回中文。有观看者或 CDP 连接的屏幕不会被回收；右栏预览（VNC 带 `preview=1`）照常推画面，但不算观看者、不刷新最近活动时间，屏幕到点照样回收，回收时预览一起断开。关闭屏幕保留登录数据；已停止的临时屏（`ephemeral: true`）超过 `DESKTOP_EPHEMERAL_ORPHAN_MINUTES` 后会由后台定时任务（默认每 5 分钟扫描一次）自动清理目录与元数据。可用 `docker compose config` 检查配置。
 
+## 版本与 Hob 发布
+
+desktopd 的版本号只在 `desktop/` 有改动的那次 Hob 发版时更新，并与 `desktop/desktopd/package.json` 同步为该次 Hob 版本；没有改动 `desktop/` 的发版保持两者不变。Hob 发布包中的 `shared/desktop-version.ts` 是同一版本的同步值，发布前的测试会核对三者一致。
+
+云桌面镜像独立于 Hob 更新。Hob 连接并读取健康检查版本后，会在设置 → 云桌面显示当前版本；版本过旧或旧镜像没有版本字段时，页面会给出更新命令。Compose 部署执行 `docker compose pull desktop && docker compose up -d desktop`；单独 `docker run` 部署请拉取 `ghcr.io/ffattiger/hob-desktop:latest`（或对应版本标签）并按原参数重建容器，数据卷中的登录状态和文件会保留。
+
+
 ## 令牌
 
 首次启动自动生成（32 字节随机数，0600 存 `/data/token`）：

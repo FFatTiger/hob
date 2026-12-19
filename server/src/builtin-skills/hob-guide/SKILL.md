@@ -3,8 +3,8 @@ name: hob-guide
 description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。
 metadata:
   title: Hob 使用手册
-  checked: 2026-12-18
-  sources: web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/
+  checked: 2026-12-19
+  sources: web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/desktop-version.ts shared/desktop-version.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/
 ---
 
 按主题读手册；应用、卡片、页面、技能或检查脚本读专门技能。

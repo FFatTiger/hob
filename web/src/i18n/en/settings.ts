@@ -32,6 +32,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "Hob 不能替你更新，请在部署云桌面的那台机器上执行：": "Hob cannot update it for you. Run this on the machine that hosts the cloud desktop:",
   "如果使用单独 docker run 部署，请拉取 ghcr.io/ffattiger/hob-desktop:latest（或对应版本标签），按原来的参数重建容器；数据卷里的登录状态和文件不会丢。": "For a standalone docker run deployment, pull ghcr.io/ffattiger/hob-desktop:latest (or the matching version tag) and recreate the container with the same arguments. Login state and files in the data volume are preserved.",
   "云桌面镜像已是最新版本。": "The cloud desktop image is up to date.",
+  "未连接": "Disconnected",
   "需要更新 · 去云桌面设置": "Update required · Open cloud desktop settings",
   "已是最新": "Up to date",
   "未配置": "Not configured",

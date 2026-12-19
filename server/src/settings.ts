@@ -30,7 +30,7 @@ import { checkTimezone } from "./time.ts";
 import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
-import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets } from "./desktop-proxy.ts";
+import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets, normalizeProxyPresetId } from "./desktop-proxy.ts";
 import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import {
@@ -376,10 +376,18 @@ function normalize(raw: unknown, base: Settings): Settings {
       const proxyPresets = normalizeStoredDesktopProxyPresets(
         input.desktop?.proxyPresets !== undefined ? input.desktop.proxyPresets : base.desktop?.proxyPresets,
       );
+      const rawDefaultProxyPresetId = input.desktop?.defaultProxyPresetId !== undefined
+        ? input.desktop.defaultProxyPresetId
+        : base.desktop?.defaultProxyPresetId;
+      let defaultProxyPresetId: string | undefined;
+      if (typeof rawDefaultProxyPresetId === "string" && rawDefaultProxyPresetId.trim()) {
+        try { defaultProxyPresetId = normalizeProxyPresetId(rawDefaultProxyPresetId); } catch { /* 损坏的默认代理按直连读取，原设置仍可由用户修复 */ }
+      }
       return {
         url: typeof input.desktop?.url === "string" ? input.desktop.url : (base.desktop?.url ?? ""),
         enabled: typeof input.desktop?.enabled === "boolean" ? input.desktop.enabled : (base.desktop?.enabled ?? false),
         ...(proxyPresets.length ? { proxyPresets } : {}),
+        ...(defaultProxyPresetId ? { defaultProxyPresetId } : {}),
       };
     })(),
     claude: {
@@ -689,7 +697,7 @@ export class SettingsStore {
     return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, claude: { ...claude, executable: claude.executable.trim() } } });
   }
 
-  setDesktop(revision: number, desktop: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[] }): SettingsFile | undefined {
+  setDesktop(revision: number, desktop: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[]; defaultProxyPresetId?: string | null }): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
     const prev = this.get().settings.desktop ?? { url: "", enabled: false };
     const nextPresets = desktop.proxyPresets !== undefined
@@ -699,6 +707,13 @@ export class SettingsStore {
       url: desktop.url,
       enabled: desktop.enabled,
       ...(nextPresets.length ? { proxyPresets: nextPresets } : {}),
+      ...(desktop.defaultProxyPresetId === null
+        ? {}
+        : desktop.defaultProxyPresetId
+          ? { defaultProxyPresetId: normalizeProxyPresetId(desktop.defaultProxyPresetId) }
+          : prev.defaultProxyPresetId
+            ? { defaultProxyPresetId: prev.defaultProxyPresetId }
+            : {}),
     };
     return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: nextDesktop } });
   }
@@ -712,6 +727,7 @@ export class SettingsStore {
       url: prev.url,
       enabled: prev.enabled,
       ...(normalized.length ? { proxyPresets: normalized } : {}),
+      ...(prev.defaultProxyPresetId ? { defaultProxyPresetId: prev.defaultProxyPresetId } : {}),
     };
     return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: nextDesktop } });
   }
@@ -734,6 +750,7 @@ export class SettingsStore {
           url: prev.url,
           enabled: prev.enabled,
           ...(normalized.length ? { proxyPresets: normalized } : {}),
+          ...(prev.defaultProxyPresetId ? { defaultProxyPresetId: prev.defaultProxyPresetId } : {}),
         },
       },
     });
@@ -753,6 +770,7 @@ export class SettingsStore {
           url: prev.url,
           enabled: prev.enabled,
           ...(remaining.length ? { proxyPresets: remaining } : {}),
+          ...(prev.defaultProxyPresetId ? { defaultProxyPresetId: prev.defaultProxyPresetId } : {}),
         },
       },
     });

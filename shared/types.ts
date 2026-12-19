@@ -2586,7 +2586,7 @@ export interface Settings {
   image: ImageSettings;
   search: SearchSettings;
   /** 云桌面令牌与出口代理凭据保存在 secrets.json，不包含在设置中。 */
-  desktop?: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[] };
+  desktop?: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[]; defaultProxyPresetId?: string };
   claude?: ClaudeCodeSettings;
   /** 停用的技能，键为来源和技能名。 */
   skills?: { disabled: string[] };
@@ -2620,6 +2620,8 @@ export interface EmbeddingSettingsSaved {
 export type EmbeddingTestResult = { ok: true; dims: number } | { ok: false; error: string };
 
 export type DesktopProxyProtocol = "http" | "https" | "socks5";
+
+export type DesktopScreenProxySource = "default" | "screen" | "direct";
 
 /** 脱敏后的代理展示信息：类型层面就不包含 username / password / 完整含密 URL */
 export interface DesktopScreenProxyInfo {
@@ -2658,6 +2660,7 @@ export interface DesktopView {
   deployed: boolean;
   tokenConfigured: boolean;
   proxyPresets?: DesktopProxyPresetView[];
+  defaultProxyPresetId?: string;
 }
 
 /**
@@ -2684,6 +2687,7 @@ export interface DesktopScreenMeta {
   owner?: DesktopScreenOwner;
   instanceId?: string;
   proxy?: DesktopScreenProxyInfo;
+  proxySource?: DesktopScreenProxySource;
   timezone?: string;
   lang?: string;
   createdAt?: Iso;
@@ -2699,6 +2703,7 @@ export interface DesktopScreen {
   ephemeral?: boolean;
   keepRunning?: boolean;
   proxy?: Pick<DesktopScreenProxyInfo, "protocol" | "host" | "port" | "hasAuth">;
+  proxySource?: DesktopScreenProxySource;
   timezone?: string;
   lang?: string;
   managedAppsRunning?: number;
@@ -2758,6 +2763,7 @@ export interface JobDesktopConfig {
   screenId?: string;
   loginIsolation?: DesktopLoginIsolation;
   proxy?: DesktopScreenProxyInfo;
+  proxySource?: DesktopScreenProxySource;
   timezone?: string;
   lang?: string;
   destroyedAt?: Iso;

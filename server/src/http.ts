@@ -488,10 +488,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.get("/api/desktop", (c) => c.json(runtime.desktop.view()));
   app.put("/api/desktop", async (c) => {
     if (runtime.desktop.deployed) return c.json({ error: "云桌面由部署配置，不能在此修改。" }, 403);
-    const body = await c.req.json().catch(() => ({})) as { revision?: unknown; url?: unknown; enabled?: unknown; token?: unknown };
-    if (typeof body.revision !== "number" || typeof body.url !== "string" || typeof body.enabled !== "boolean" || (body.token !== undefined && typeof body.token !== "string")) return c.json({ error: "云桌面配置无效。" }, 400);
+    const body = await c.req.json().catch(() => ({})) as { revision?: unknown; url?: unknown; enabled?: unknown; token?: unknown; defaultProxyPresetId?: unknown };
+    if (typeof body.revision !== "number" || typeof body.url !== "string" || typeof body.enabled !== "boolean" || (body.token !== undefined && typeof body.token !== "string") || (body.defaultProxyPresetId !== undefined && body.defaultProxyPresetId !== null && typeof body.defaultProxyPresetId !== "string")) return c.json({ error: "云桌面配置无效。" }, 400);
     try {
-      return c.json(updateDesktopSettings(settingsCtx, { revision: body.revision, url: body.url, enabled: body.enabled, ...(body.token !== undefined ? { token: body.token } : {}) }));
+      return c.json(updateDesktopSettings(settingsCtx, {
+        revision: body.revision,
+        url: body.url,
+        enabled: body.enabled,
+        ...(body.token !== undefined ? { token: body.token } : {}),
+        ...(body.defaultProxyPresetId !== undefined ? { defaultProxyPresetId: body.defaultProxyPresetId } : {}),
+      }));
     } catch (error) {
       return settingsErr(c, error);
     }
@@ -500,6 +506,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     c.json({
       revision: runtime.settings.get().revision,
       presets: runtime.desktop.proxyPresetViews(),
+      ...(runtime.desktop.defaultProxyPresetId() ? { defaultProxyPresetId: runtime.desktop.defaultProxyPresetId() } : {}),
     }));
   app.put("/api/desktop/proxies/:id", async (c) => {
     const id = c.req.param("id");

@@ -81,6 +81,15 @@ export class DesktopService {
     };
   }
 
+  defaultProxyPresetId(): string | undefined {
+    return this.settings.settings.desktop?.defaultProxyPresetId;
+  }
+
+  defaultProxyPreset(): DesktopProxyPreset | undefined {
+    const id = this.defaultProxyPresetId();
+    return id ? this.proxyPreset(id) : undefined;
+  }
+
   proxyPresets(): DesktopProxyPreset[] {
     return (this.settings.settings.desktop?.proxyPresets ?? []).map((preset) => ({ ...preset }));
   }
@@ -103,6 +112,7 @@ export class DesktopService {
     return {
       ...view,
       proxyPresets: this.proxyPresetViews(),
+      ...(this.defaultProxyPresetId() ? { defaultProxyPresetId: this.defaultProxyPresetId() } : {}),
     };
   }
 

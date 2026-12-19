@@ -767,7 +767,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 
 多屏幕分配与管理（`server/src/desktop-screen-tools.ts`、`server/src/desktop-screens.ts`）：云桌面启用时，`start_job` 支持可选 `desktop` 选项（`primary` / `ephemeral` / `named`，省略沿用主屏；默认共享登录，独立屏幕隔离属性创建后不可变），`jobs.start` 按实际执行成员校验归属、状态与多屏能力（旧镜像主屏照常，非主屏明确报错不静默降级）并在立即启动的临时屏任务上预分配以复用 `JobManager` 的启动/销毁/续做链路不重复分配；助手（单聊、话题、群聊 via `GROUP_TOOL_NAMES`）与后台任务按权限注册统一 `desktop_screen(list/create/use/update/close)`（不进入 `sediment` 回顾与 `scriptToolList`/`check.script`），Worker 可切换到同助手已有的长期屏，只能创建和关闭自己名下的临时屏。助手可通过 `update` 修改长期屏的环境。助手删除长期屏通过 `Approval.desktopScreenDelete` 确认卡经用户明确确认后在 `actions.ts` 复检占用并执行删除，普通切屏经 `DesktopToolSession.switchScreen` 切换（递增代次并断旧 CDP relay、清旧代次 `playwright-cli` 缓存）且不删数据。独立登录屏（`loginIsolation: "isolated"`）跳过双向 Cookie 同步且关闭共享「以后都允许」（`allowAuto = false`，登录卡隐藏选项 C、服务端拒收永久允许），仅保留同屏同账号同站点 10 分钟短时两步复用；同容器内进程仍共享 `/data` 与容器权限，不构成容器内进程或磁盘安全隔离。
 
-屏幕环境和闲置回收互相独立。用户在「设置 → 云桌面」展开「出口代理预设」和「屏幕区域与网络」后，可更改空闲长期屏的时区、语言和代理。代理只允许独立登录屏使用。凭据单独保存，预设或所需凭据缺失时拒绝启动。代理适用于浏览器和遵循代理环境变量的程序。
+屏幕环境和闲置回收互相独立。用户在「设置 → 云桌面」展开「出口代理预设」和「屏幕区域与网络」后，可更改空闲长期屏的时区、语言和代理。默认出口代理作用于主屏和共享登录屏；独立登录屏可选择本屏代理、跟随默认代理或明确直连。独立屏跟随默认代理时，Hob 在每次启动屏幕时解析当时的默认预设；默认代理变化会重启空闲屏，使用中的屏幕等下次启动生效。预设或凭据缺失时拒绝启动并保持 fail closed，不回退直连。代理适用于浏览器和遵循代理环境变量的程序。
 
 主屏和长期屏可在「更多」切换「保持运行」。Hob 经 `PUT /api/desktop/screens/:id/keep-running` 验证归属并转交桌面服务。镜像声明 `screen-keep-running` 时才显示开关。`keepRunning` 随屏幕保存，保护运行中的屏幕免于空闲回收和满额让位。关闭时重新计时，托管程序的保活规则仍生效。切换开关不启动已停的屏幕，也不改变程序的重启策略。
 

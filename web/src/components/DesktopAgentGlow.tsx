@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { subscribeEvents } from "../store.ts";
 import { desktopMockMode } from "../mock.ts";
+import { Avatar } from "../sprites.tsx";
+import type { SpriteId } from "../../../shared/types.ts";
 import { t } from "../../../shared/i18n.ts";
 
 export type DesktopAgentGlowMode = "a" | "b" | "c";
@@ -8,6 +10,7 @@ export type DesktopAgentGlowMode = "a" | "b" | "c";
 export interface DesktopAgentGlowProps {
   screen: string;
   taken: boolean;
+  avatar?: { id: string; sprite: SpriteId };
 }
 
 interface CursorPoint {
@@ -35,7 +38,7 @@ function demoPoint(index: number): CursorPoint {
   return { x: point.x * 1280, y: point.y * 800, width: 1280, height: 800, action: point.action, key: index };
 }
 
-export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
+export function DesktopAgentGlow({ screen, taken, avatar }: DesktopAgentGlowProps) {
   const [active, setActive] = useState(false);
   const [controlTaken, setControlTaken] = useState(taken);
   const [point, setPoint] = useState<CursorPoint | null>(null);
@@ -97,7 +100,10 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
         <span className="desktop-agent-cursor-dot" />
       </div> : null}
       {visible && point?.action === "click" ? <span className="desktop-agent-click-wave" key={`wave-${wave}`} style={cursorStyle} /> : null}
-      {mode === "c" && visible ? <span className="desktop-agent-label"><b>H</b>{t("助手正在操作")}</span> : null}
+      {mode === "c" && visible ? <span className="desktop-agent-label">
+        {avatar ? <Avatar assistantId={avatar.id} sprite={avatar.sprite} size={20} motion="work" /> : null}
+        <span>{t("助手正在操作")}</span>
+      </span> : null}
     </div>
   );
 }

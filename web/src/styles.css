@@ -384,7 +384,9 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 }
 .desktop-body { position: relative; flex: 1; min-height: 0; display: flex; overflow: hidden; container-type: inline-size; container-name: desktop-body; }
 .desktop-stage { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; padding: var(--sp-10); container-type: size; }
-.desktop-frame { position: relative; aspect-ratio: 16 / 10; width: min(100%, calc(100cqh * 1.6)); max-height: 100%; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px #ffffff14; }
+.desktop-frame { position: relative; aspect-ratio: 16 / 10; width: min(100%, calc(100cqh * 1.6)); max-height: 100%; border-radius: var(--r-lg); overflow: visible; background: #0d0d10; box-shadow: 0 0 0 1px #ffffff14; }
+.desktop-frame > .desktop-canvas,
+.desktop-frame > .desktop-shot { overflow: hidden; border-radius: inherit; }
 .desktop-canvas { width: 100%; height: 100%; }
 .desktop-input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; }
 .desktop-clipboard { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-sm); color: var(--text2); }
@@ -508,26 +510,29 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .now-asleep-row small { flex: none; color: var(--text3); font-size: var(--fs-xs); white-space: nowrap; }
 .now-asleep-row b { flex: none; color: var(--text3); font-weight: 400; font-size: 16px; line-height: 1; }
 @media (hover: hover) { .now-asleep-row:hover { background: var(--sel); } }
-.now-screen { position: relative; aspect-ratio: 16 / 10; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px var(--line); }
+.now-screen { position: relative; aspect-ratio: 16 / 10; border-radius: var(--r-lg); overflow: visible; background: #0d0d10; box-shadow: 0 0 0 1px var(--line); }
+.now-screen > .desktop-canvas,
+.now-screen > .desktop-shot { overflow: hidden; border-radius: inherit; }
 .now-screen .desktop-canvas { position: absolute; inset: 0; }
 .desktop-shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
 /* 助手操作叠加层：只在网页合成，不进入云桌面的 X 显示，也不拦截接管输入。 */
-.desktop-agent-glow { position: absolute; inset: 0; z-index: 5; pointer-events: none; opacity: 0; transition: opacity 220ms var(--ease-out); overflow: hidden; }
+.desktop-agent-glow { position: absolute; inset: 0; z-index: 5; pointer-events: none; opacity: 0; transition: opacity 220ms var(--ease-out); overflow: visible; }
 .desktop-agent-glow.is-active { opacity: 1; }
 .desktop-agent-glow-edge { position: absolute; inset: 0; border: 0 solid transparent; }
 .desktop-agent-cursor { position: absolute; left: var(--agent-x); top: var(--agent-y); width: 28px; height: 28px; transform: translate(-50%, -50%); transition: left 260ms var(--ease-out), top 260ms var(--ease-out); }
 .desktop-agent-cursor-tail { position: absolute; left: 13px; top: 7px; width: 18px; height: 4px; transform: rotate(45deg); transform-origin: left center; border-radius: 99px; background: var(--accent); opacity: .55; }
 .desktop-agent-cursor-dot { position: absolute; inset: 7px; border: 2px solid var(--accent); border-radius: 50%; background: var(--bg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .desktop-agent-click-wave { position: absolute; left: var(--agent-x); top: var(--agent-y); width: 18px; height: 18px; border: 2px solid var(--accent); border-radius: 50%; transform: translate(-50%, -50%); animation: desktop-agent-wave 700ms var(--ease-out) forwards; }
-.desktop-agent-label { position: absolute; top: 14px; right: 14px; display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px 6px 7px; border-radius: 99px; background: color-mix(in srgb, var(--card) 90%, transparent); border: 1px solid var(--line); color: var(--text2); font-size: 11px; box-shadow: 0 5px 18px rgba(0, 0, 0, .12); }
-.desktop-agent-label b { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--bg); font-size: 11px; }
+.desktop-agent-label { position: absolute; top: -38px; right: 8px; display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px 5px 6px; border-radius: 99px; background: color-mix(in srgb, var(--card) 94%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line)); color: var(--text2); font-size: 11px; box-shadow: 0 5px 18px rgba(0, 0, 0, .16); white-space: nowrap; }
+.desktop-agent-label .av { flex: none; width: 20px; height: 20px; }
 @keyframes desktop-agent-wave { from { opacity: .8; transform: translate(-50%, -50%) scale(.4); } to { opacity: 0; transform: translate(-50%, -50%) scale(3.1); } }
 
 /* 方案 A：四边柔光描边 + 呼吸，光标保留一个轻量尾巴。 */
-.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-glow-edge { inset: 2px; border: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 6px; box-shadow: inset 0 0 18px color-mix(in srgb, var(--accent) 16%, transparent), 0 0 16px color-mix(in srgb, var(--accent) 20%, transparent); animation: desktop-agent-breathe 1.9s ease-in-out infinite; }
-.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor-dot { width: 12px; height: 17px; inset: 5px 8px 6px 8px; border: 0; border-radius: 2px 6px 6px 2px; background: var(--accent); box-shadow: 0 1px 7px color-mix(in srgb, var(--accent) 55%, transparent); clip-path: polygon(0 0, 100% 50%, 58% 58%, 76% 100%, 59% 100%, 42% 63%, 0 100%); }
-.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor-tail { left: 10px; top: 17px; width: 18px; height: 3px; background: color-mix(in srgb, var(--accent) 62%, transparent); }
+.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-glow-edge { inset: -12px; border: 5px solid transparent; border-radius: 12px; background: linear-gradient(115deg, var(--accent) 0%, color-mix(in srgb, var(--live) 80%, var(--accent)) 32%, var(--accent) 53%, color-mix(in srgb, var(--live) 72%, var(--accent)) 78%, var(--accent)) border-box; -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; box-shadow: 0 0 14px 4px color-mix(in srgb, var(--accent) 52%, transparent), 0 0 38px 12px color-mix(in srgb, var(--live) 25%, transparent); animation: desktop-agent-breathe 1.9s ease-in-out infinite; }
+.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor { width: 34px; height: 34px; }
+.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor-dot { width: 14px; height: 20px; inset: 6px 10px 7px 10px; border: 0; border-radius: 2px 6px 6px 2px; background: var(--accent); box-shadow: 0 1px 9px color-mix(in srgb, var(--accent) 70%, transparent); clip-path: polygon(0 0, 100% 50%, 58% 58%, 76% 100%, 59% 100%, 42% 63%, 0 100%); }
+.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor-tail { left: 12px; top: 20px; width: 21px; height: 4px; background: color-mix(in srgb, var(--live) 68%, var(--accent)); }
 @keyframes desktop-agent-breathe { 0%, 100% { opacity: .7; } 50% { opacity: 1; } }
 
 /* 方案 B：渐变光带沿边框流动，光标收成圆点，点击波纹更突出。 */

@@ -74,6 +74,10 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
   const [id] = useState(clientId);
   const [phase, setPhase] = useState<Phase>(MOCK ? "ready" : "connecting");
   const [attempt, setAttempt] = useState(0);
+  const desktop = useDesktopScreens();
+  const app = useApp();
+  const miniMeta = desktop.catalog?.find((item) => item.id === screen);
+  const miniAssistant = miniMeta ? app.assistants.find((item) => item.id === miniMeta.assistantId) : undefined;
 
   useEffect(() => {
     if (MOCK) return;
@@ -103,7 +107,7 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
     <>
       <div className="desktop-canvas" ref={target} />
       {MOCK ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
-      <DesktopAgentGlow screen={screen} taken={false} />
+      <DesktopAgentGlow screen={screen} taken={false} avatar={miniAssistant ? { id: miniAssistant.id, sprite: miniAssistant.sprite } : undefined} />
       {phase === "ready" ? null : <div className="now-msg">{phase === "connecting" ? t("正在连接云桌面…") : t("云桌面连接已断开，正在重连…")}</div>}
     </>
   );
@@ -1137,6 +1141,7 @@ export function DesktopView({
   }
 
   const activeUsers = desktop.users[screen] ?? [];
+  const agentAvatar = assistants.find((item) => item.id === currentMeta?.assistantId);
   const liveUsedBy = activeUsers.length > 0
     ? ((activeUsers[0]!.jobId && s.jobs[activeUsers[0]!.jobId]?.title) || desktopUserWhere(activeUsers[0]!, s.groups, s.assistants, s.gsel, s.assistantTopics))
     : (screen === initialScreen ? usedBy : undefined);
@@ -1336,7 +1341,7 @@ export function DesktopView({
               }}
             /> : null}
             {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
-            <DesktopAgentGlow screen={screen} taken={control.taken} />
+            <DesktopAgentGlow screen={screen} taken={control.taken} avatar={agentAvatar ? { id: agentAvatar.id, sprite: agentAvatar.sprite } : undefined} />
             {vanished ? (
               <div className="desktop-msg desktop-vanished" role="status">
                 <Icon name="info" size={22} />

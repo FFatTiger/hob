@@ -689,11 +689,50 @@ test("能力宣告、向后兼容、权限边界、输入校验与无密报错",
   assert.equal(sharedReject2.status, 400);
   assert.equal(sharedReject2.json.error.code, "proxy_requires_isolation");
 
+  // 共享屏只有明确标记为默认来源时才允许带代理启动，并在 health 中标明跟随默认
+  const defaultProxyStart = await srv.req("POST", "/api/screens/shared-default/browser/start", {
+    body: { isolated: false, proxySource: "default", proxyUrl: "http://127.0.0.1:18080" },
+  });
+  assert.equal(defaultProxyStart.status, 200);
+  const defaultScreen = (await srv.req("GET", "/api/health")).json.screens.find((s) => s.id === "shared-default");
+  assert.equal(defaultScreen.proxySource, "default");
+  assert.equal(defaultScreen.proxy.host, "127.0.0.1");
+  assert.equal((await srv.req("POST", "/api/screens/shared-default/stop")).status, 200);
+
   const patchSharedProxy = await srv.req("PATCH", "/api/screens/primary/meta", {
     body: { proxy: { protocol: "http", host: "127.0.0.1", port: 18080, hasAuth: false } },
   });
   assert.equal(patchSharedProxy.status, 400);
   assert.equal(patchSharedProxy.json.error.code, "proxy_requires_isolation");
+
+  // 默认来源必须按每次启动请求重新写入，不能沿用上一次的代理元数据。
+  const transitionId = "shared-default-transition";
+  for (const host of ["proxy-a.example.test", "proxy-b.example.test"]) {
+    const response = await srv.req("POST", `/api/screens/${transitionId}/browser/start`, {
+      body: { isolated: false, proxySource: "default", proxy: { protocol: "http", host, port: 8080, hasAuth: false }, proxyUrl: `http://${host}:8080` },
+    });
+    assert.equal(response.status, 200);
+    const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "screen-meta", `${transitionId}.json`), "utf8"));
+    assert.equal(stored.proxySource, "default");
+    assert.equal(stored.proxy.host, host);
+    await srv.req("POST", `/api/screens/${transitionId}/stop`);
+  }
+  const directTransition = await srv.req("POST", `/api/screens/${transitionId}/browser/start`, {
+    body: { isolated: false, proxySource: "direct", proxy: null },
+  });
+  assert.equal(directTransition.status, 200);
+  const directStored = JSON.parse(fs.readFileSync(path.join(dataDir, "screen-meta", `${transitionId}.json`), "utf8"));
+  assert.equal(directStored.proxySource, "direct");
+  assert.equal(Object.hasOwn(directStored, "proxy"), false);
+  await srv.req("POST", `/api/screens/${transitionId}/stop`);
+  const defaultAgain = await srv.req("POST", `/api/screens/${transitionId}/browser/start`, {
+    body: { isolated: false, proxySource: "default", proxy: { protocol: "http", host: "proxy-a.example.test", port: 8080, hasAuth: false }, proxyUrl: "http://proxy-a.example.test:8080" },
+  });
+  assert.equal(defaultAgain.status, 200);
+  const defaultAgainStored = JSON.parse(fs.readFileSync(path.join(dataDir, "screen-meta", `${transitionId}.json`), "utf8"));
+  assert.equal(defaultAgainStored.proxySource, "default");
+  assert.equal(defaultAgainStored.proxy.host, "proxy-a.example.test");
+  await srv.req("POST", `/api/screens/${transitionId}/stop`);
 
   // 4. 非法参数与凭据零回显校验（含缺少协议前缀的畸形 proxyUrl）
   const badTz = await srv.req("POST", "/api/screens/bad-tz/start", { body: { isolated: true, timezone: "Asia/NoSuchPlace" } });

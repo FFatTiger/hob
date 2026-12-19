@@ -404,17 +404,27 @@ export function updateGlobalRules(ctx: SettingsAreaContext, rulesInput: unknown)
 
 export function updateDesktopSettings(
   ctx: SettingsAreaContext,
-  input: { revision: number; url: string; enabled: boolean; token?: string },
+  input: { revision: number; url: string; enabled: boolean; token?: string; defaultProxyPresetId?: string | null },
 ): DesktopView {
   if (ctx.runtime.desktop.deployed) {
     throw new SettingsActionError("云桌面由部署配置，不能在此修改。", 403);
   }
   const url = checkDesktopUrl(input.url);
-  const saved = ctx.runtime.settings.setDesktop(input.revision, { url, enabled: input.enabled });
+  const previousDefaultProxyPresetId = ctx.runtime.desktop.defaultProxyPresetId();
+  const saved = ctx.runtime.settings.setDesktop(input.revision, {
+    url,
+    enabled: input.enabled,
+    ...(input.defaultProxyPresetId !== undefined ? { defaultProxyPresetId: input.defaultProxyPresetId } : {}),
+  });
   if (!saved) throw new SettingsActionError(CONFLICT_ERROR, 409);
   if (input.token !== undefined) writeSecret(ctx.home, "desktop:token", input.token);
   ctx.releaseSessions();
   ctx.runtime.desktopEvents.restart();
+  if (previousDefaultProxyPresetId !== ctx.runtime.desktop.defaultProxyPresetId()) {
+    void ctx.runtime.desktopScreens.applyDefaultProxyChange().catch((error) => {
+      console.error("默认出口代理变更后的屏幕重启失败：", error instanceof Error ? error.message : String(error));
+    });
+  }
   emitSettingsChanged(ctx);
   return ctx.runtime.desktop.view();
 }
@@ -1887,13 +1897,19 @@ const SKILLS_AREA: SettingsArea = {
 const DESKTOP_AREA: SettingsArea = {
   id: "desktop",
   name: "云桌面",
-  summary: "云桌面服务开关、服务地址与每屏可选出口代理预设。",
+  summary: "云桌面服务开关、服务地址、默认出口代理与每屏可选出口代理预设。",
   where: "设置 → 云桌面",
   editable: true,
   settingsKeys: ["desktop"],
   fields: [
     { name: "enabled", label: "启用状态", type: "boolean", description: "是否启用云桌面" },
     { name: "url", label: "云桌面地址", type: "string", description: "不含路径的 http:// 或 https:// 地址" },
+    {
+      name: "defaultProxyPresetId",
+      label: "默认出口代理",
+      type: "string",
+      description: "主屏、共享登录屏和未显式选择直连的独立屏跟随的代理预设 ID；留空表示直连，引用不存在或缺少凭据时启动会拒绝",
+    },
     {
       name: "proxyPresets",
       label: "出口代理预设",
@@ -1928,7 +1944,7 @@ const DESKTOP_AREA: SettingsArea = {
     const details: string[] = [];
     const notes: string[] = [];
 
-    const wantsConnChange = "url" in changes || "enabled" in changes;
+    const wantsConnChange = "url" in changes || "enabled" in changes || "defaultProxyPresetId" in changes;
     let savedConn = before;
     if (wantsConnChange) {
       const url = "url" in changes ? changes.url : before.url;
@@ -1936,10 +1952,23 @@ const DESKTOP_AREA: SettingsArea = {
       if (typeof url !== "string" || typeof enabled !== "boolean") {
         throw new SettingsActionError("云桌面配置无效。", 400);
       }
-      savedConn = updateDesktopSettings(ctx, { revision: ctx.runtime.settings.get().revision, url, enabled });
+      const defaultProxyPresetId = "defaultProxyPresetId" in changes
+        ? (changes.defaultProxyPresetId === null || changes.defaultProxyPresetId === "" ? null : changes.defaultProxyPresetId)
+        : before.defaultProxyPresetId ?? null;
+      if (defaultProxyPresetId !== null && typeof defaultProxyPresetId !== "string") {
+        throw new SettingsActionError("默认出口代理须为预设 ID 或 null。", 400);
+      }
+      savedConn = updateDesktopSettings(ctx, {
+        revision: ctx.runtime.settings.get().revision,
+        url,
+        enabled,
+        defaultProxyPresetId,
+      });
       if (savedConn.enabled !== before.enabled) changed.push(labelOf("enabled"));
       if (savedConn.url !== before.url) changed.push(labelOf("url"));
+      if (savedConn.defaultProxyPresetId !== before.defaultProxyPresetId) changed.push(labelOf("defaultProxyPresetId"));
       details.push(`云桌面：${savedConn.enabled ? "已启用" : "未启用"}（${savedConn.url || "未填地址"}）`);
+      details.push(`云桌面默认出口代理：${savedConn.defaultProxyPresetId ?? "直连"}`);
     }
 
     if ("proxyPresets" in changes) {
@@ -1956,9 +1985,10 @@ const DESKTOP_AREA: SettingsArea = {
           ),
         );
       }
-      if (res.affectedRunningScreens.length) {
-        notes.push(`已更新的预设正被运行中的屏幕（${res.affectedRunningScreens.join("、")}）引用，需在空闲时停止/重启屏幕后生效。`);
-      }
+    }
+
+    if (savedConn.defaultProxyPresetId !== before.defaultProxyPresetId) {
+      notes.push(`默认出口代理已更改，空闲屏幕会重启应用新设置；正在使用的屏幕将在下次启动时生效。`);
     }
 
     let testResult: string | undefined;

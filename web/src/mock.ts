@@ -839,7 +839,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
         ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-locale"]
         : mode === "proxy-only"
           ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy"]
-          : ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy", "screen-locale", "screen-keep-running"];
+          : ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy", "screen-default-proxy", "screen-locale", "screen-keep-running"];
     return {
       screens: [
         { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
@@ -849,7 +849,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
       ],
       profiles: { hob: "hob", page: "page" },
       catalog: [
-        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", proxySource: "default", proxy: { protocol: "socks5", host: "tokyo-gw.example.test", port: 1080, hasAuth: true, presetId: "jp-tokyo", presetName: "日本东京节点" } },
         {
           id: "sc-jp-idle",
           assistantId: "hob",
@@ -894,6 +894,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
           kind: "named",
           name: "共享登录文档校验屏",
           loginIsolation: "shared",
+          proxySource: "default",
           timezone: "Asia/Singapore",
           lang: "en-US",
           createdAt: minsAgo(60),
@@ -7225,7 +7226,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   }
 
   if (desktopMockMode() === "env" || desktopMockMode() === "legacy" || desktopMockMode() === "locale-only" || desktopMockMode() === "proxy-only") {
-    desktop = { ...desktop, proxyPresets: clone(MOCK_ENV_PROXY_PRESETS) };
+    desktop = {
+      ...desktop,
+      proxyPresets: clone(MOCK_ENV_PROXY_PRESETS),
+      ...(desktopMockMode() === "env" && new URLSearchParams(globalThis.location?.search ?? "").get("default_proxy") !== "off"
+        ? { defaultProxyPresetId: "jp-tokyo" }
+        : {}),
+    };
   } else {
     desktop = { ...desktop, proxyPresets: desktop.proxyPresets ?? [] };
   }
@@ -8512,7 +8519,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { deleted: next.length !== prev.length };
     },
     saveDesktop: async (body) => {
-      desktop = { ...desktop, revision: desktop.revision + 1, url: body.url, enabled: body.enabled, tokenConfigured: desktop.tokenConfigured || Boolean(body.token) };
+      desktop = {
+        ...desktop,
+        revision: desktop.revision + 1,
+        url: body.url,
+        enabled: body.enabled,
+        tokenConfigured: desktop.tokenConfigured || Boolean(body.token),
+        ...(body.defaultProxyPresetId === null ? {} : body.defaultProxyPresetId !== undefined ? { defaultProxyPresetId: body.defaultProxyPresetId } : {}),
+      };
       return clone(desktop);
     },
     testDesktop: async () => {

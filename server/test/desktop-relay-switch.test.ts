@@ -332,14 +332,14 @@ describe("动态 BrowserRelay、切屏路由与防串屏（票 426）", () => {
       expect(await wsEcho(ws2, "ping")).toBe(`${scB.id}:ping`);
       expect(desktopScreenUsers(hob.runtime)).toEqual({ [scB.id]: [{ assistantId: "hob", jobId: "t-sw1", place: {} }] });
       const bStart = desktopd.requests.filter((r) => r.pathname === `/api/screens/${scB.id}/browser/start`).at(-1);
-      expect(bStart?.body).toEqual({ isolated: true, ephemeral: false, title: "客户B" });
+      expect(bStart?.body).toEqual({ isolated: true, ephemeral: false, title: "客户B", proxySource: "direct", proxy: null });
 
       // desktop_screenshot / desktop_action 同步跟随当前屏幕 B 并走 ensureScreenReady
       const tools = session.tools();
       const shot = await tools[0]!.execute("s1", {});
       expect(shot.isError).not.toBe(true);
       const bScreenStart = desktopd.requests.filter((r) => r.pathname === `/api/screens/${scB.id}/start`).at(-1);
-      expect(bScreenStart?.body).toEqual({ isolated: true, ephemeral: false, title: "客户B" });
+      expect(bScreenStart?.body).toEqual({ isolated: true, ephemeral: false, title: "客户B", proxySource: "direct", proxy: null });
       const act = await tools[1]!.execute("a1", { actions: [{ type: "wait", ms: 1 }] });
       expect(act.isError).not.toBe(true);
       expect(desktopd.requests.some((r) => r.pathname === `/api/screens/${scB.id}/input`)).toBe(true);

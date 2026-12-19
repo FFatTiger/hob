@@ -8,6 +8,7 @@ import type {
   DesktopScreenMeta,
   DesktopScreenOwner,
   DesktopScreenProxyInfo,
+  DesktopScreenProxySource,
   Iso,
   Job,
   Place,
@@ -51,9 +52,11 @@ import type { HobRuntime } from "./runtime.ts";
 export const SCREEN_ID_RE = /^[a-z0-9-]{1,64}$/;
 export const MULTI_SCREEN_CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral"] as const;
 export const DESKTOP_KEEP_RUNNING_CAPABILITY = "screen-keep-running";
+export const DESKTOP_DEFAULT_PROXY_CAPABILITY = "screen-default-proxy";
 export const UPGRADE_DESKTOP_IMAGE_ERROR = "当前云桌面镜像版本不支持多屏幕或独立登录，请升级 hob-desktop 镜像。";
-export const PROXY_REQUIRES_ISOLATION_ERROR = "配置出口代理的屏幕必须使用独立登录（isolated: true），不能与主屏共享登录。";
+export const PROXY_REQUIRES_ISOLATION_ERROR = "共享登录屏不能配置本屏独立代理；如需让主屏或共享登录屏走代理，请在「设置 → 云桌面」修改默认出口代理。";
 export const UPGRADE_DESKTOP_KEEP_RUNNING_ERROR = "当前云桌面镜像版本不支持屏幕保持运行，请升级 hob-desktop 镜像。";
+export const UPGRADE_DESKTOP_DEFAULT_PROXY_ERROR = "当前云桌面镜像版本不支持云桌面默认出口代理，请升级 hob-desktop 镜像。";
 
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const ORPHAN_EPHEMERAL_STALE_MS = 5 * 60_000;
@@ -83,6 +86,7 @@ export interface StoredDesktopScreen {
   instanceId?: string;
   /** 仅保存脱敏代理元信息，永不含用户名与密码 */
   proxy?: DesktopScreenProxyInfo;
+  proxySource?: DesktopScreenProxySource;
   timezone?: string;
   lang?: string;
   status: "active" | "deleting";
@@ -109,6 +113,8 @@ export interface CreateDesktopScreenInput {
   proxyPresetId?: string;
   /** 脱敏后的代理信息（与 proxyPresetId 二选一） */
   proxy?: DesktopScreenProxyInfo;
+  /** 未指定代理时跟随默认，或显式选择直连 */
+  proxySource?: DesktopScreenProxySource;
   /** 仅受保护 HTTP 路径可选传入（工具层禁止），用于 named 屏单屏独立认证代理 */
   proxyCredentials?: DesktopProxyCredentials;
   timezone?: string;
@@ -124,6 +130,8 @@ export interface UpdateDesktopScreenPatch {
   proxyPresetId?: string | null;
   /** 传脱敏代理对象切换为直接代理；传 null 清除代理；省略保持不变 */
   proxy?: DesktopScreenProxyInfo | null;
+  /** 设为 default 跟随默认出口，设为 direct 明确直连 */
+  proxySource?: DesktopScreenProxySource;
   /** 仅受保护 HTTP 路径可选传入，用于 named 屏独立认证代理凭据 */
   proxyCredentials?: DesktopProxyCredentials | null;
   /** 传 IANA 时区覆盖；传 null 清除回退全局；省略保持不变 */
@@ -204,6 +212,7 @@ function toMeta(
     ...(keepRunning && record.kind !== "ephemeral" ? { keepRunning: true } : {}),
     ...(record.owner !== undefined ? { owner: cloneOwner(record.owner) } : {}),
     ...(record.instanceId !== undefined ? { instanceId: record.instanceId } : {}),
+    ...(record.proxySource !== undefined ? { proxySource: record.proxySource } : {}),
     ...(proxy !== undefined ? { proxy } : {}),
     ...(record.timezone !== undefined ? { timezone: record.timezone } : {}),
     ...(record.lang !== undefined ? { lang: record.lang } : {}),
@@ -374,6 +383,27 @@ export class DesktopScreenManager {
     return Boolean(view.enabled && view.url && view.tokenConfigured);
   }
 
+  private defaultProxyMeta(): DesktopScreenProxyInfo | undefined {
+    const preset = this.runtime.desktop.defaultProxyPreset();
+    return preset ? {
+      protocol: preset.protocol,
+      host: preset.host,
+      port: preset.port,
+      hasAuth: preset.hasAuth,
+      presetId: preset.id,
+      presetName: preset.name,
+    } : undefined;
+  }
+
+  private proxySourceOf(meta: Pick<DesktopScreenMeta, "proxy" | "proxySource">): DesktopScreenProxySource {
+    if (meta.proxySource === "default") return this.defaultProxyConfigured() ? "default" : "direct";
+    return meta.proxySource ?? (meta.proxy ? "screen" : (this.defaultProxyConfigured() ? "default" : "direct"));
+  }
+
+  private defaultProxyConfigured(): boolean {
+    return Boolean(this.runtime.desktop.defaultProxyPresetId());
+  }
+
   private primaryMeta(assistantId: string): DesktopScreenMeta {
     const id = this.primaryScreenId(assistantId);
     return {
@@ -381,6 +411,8 @@ export class DesktopScreenManager {
       assistantId,
       kind: "primary",
       loginIsolation: "shared",
+      proxySource: this.defaultProxyConfigured() ? "default" : "direct",
+      ...(this.defaultProxyMeta() ? { proxy: this.defaultProxyMeta() } : {}),
       ...(this.keepRunningScreens.has(id) ? { keepRunning: true } : {}),
     };
   }
@@ -409,9 +441,15 @@ export class DesktopScreenManager {
   }
 
   private recordToMeta(record: StoredDesktopScreen): DesktopScreenMeta {
+    const source = this.proxySourceOf(record);
+    const proxy = source === "default"
+      ? this.defaultProxyMeta()
+      : source === "screen"
+        ? this.resolveLiveProxyInfo(record.proxy)
+        : undefined;
     return toMeta(
-      record,
-      this.resolveLiveProxyInfo(record.proxy),
+      { ...record, proxySource: source },
+      proxy,
       record.kind !== "ephemeral" && this.keepRunningScreens.has(record.id),
     );
   }
@@ -590,10 +628,10 @@ export class DesktopScreenManager {
 
   /** 按所需能力集合校验 desktopd 镜像能力；缺项时明确提示升级，绝不静默降级。 */
   async ensureCapabilities(
-    required: { multiScreen?: boolean; proxy?: boolean; locale?: boolean },
+    required: { multiScreen?: boolean; proxy?: boolean; defaultProxy?: boolean; locale?: boolean },
     signal?: AbortSignal,
   ): Promise<void> {
-    if (!required.multiScreen && !required.proxy && !required.locale) return;
+    if (!required.multiScreen && !required.proxy && !required.defaultProxy && !required.locale) return;
     if (!this.healthLoaded) {
       await this.refreshHealth(signal);
     }
@@ -602,6 +640,9 @@ export class DesktopScreenManager {
     }
     if (required.proxy && !this.supportsScreenProxy()) {
       throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_PROXY_ERROR);
+    }
+    if (required.defaultProxy && !this.hasCapability(DESKTOP_DEFAULT_PROXY_CAPABILITY)) {
+      throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_DEFAULT_PROXY_ERROR);
     }
     if (required.locale && !this.supportsScreenLocale()) {
       throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_LOCALE_ERROR);
@@ -641,54 +682,100 @@ export class DesktopScreenManager {
   resolveRuntimeProxyForMeta(meta: DesktopScreenMeta): {
     remoteProxy?: RemoteDesktopProxyMeta;
     runtimeProxyUrl?: string;
+    proxySource: DesktopScreenProxySource;
     redactSecrets: ProxyRedactInput[];
   } {
-    if (!meta.proxy) {
-      return { redactSecrets: [] };
+    const source = this.proxySourceOf(meta);
+    if (source === "direct") {
+      return { proxySource: "direct", redactSecrets: [] };
     }
-    if (meta.kind === "primary" || meta.loginIsolation !== "isolated") {
-      throw new DesktopScreenError(400, "proxy_requires_isolation", PROXY_REQUIRES_ISOLATION_ERROR);
-    }
-    if (meta.proxy.presetId) {
-      const preset = this.runtime.desktop.proxyPreset(meta.proxy.presetId);
+    let proxy = meta.proxy;
+    if (source === "default") {
+      const presetId = this.runtime.desktop.defaultProxyPresetId();
+      const preset = presetId ? this.runtime.desktop.proxyPreset(presetId) : undefined;
       if (!preset) {
-        const label = meta.proxy.presetName ? `「${meta.proxy.presetName}」（${meta.proxy.presetId}）` : `「${meta.proxy.presetId}」`;
         throw new DesktopScreenError(
           409,
-          "proxy_preset_missing",
-          `屏幕引用的出口代理预设${label}已不存在，已拒绝直连启动；请先在「设置 → 云桌面」重新创建该预设，或更新该屏幕的出口代理配置。`,
+          "default_proxy_missing",
+          `云桌面默认出口代理预设${presetId ? `「${presetId}」` : ""}不存在，已拒绝直连启动；请在「设置 → 云桌面」更换默认出口代理或选择直连。`,
         );
+      }
+      proxy = {
+        protocol: preset.protocol,
+        host: preset.host,
+        port: preset.port,
+        hasAuth: preset.hasAuth,
+        presetId: preset.id,
+        presetName: preset.name,
+      };
+    }
+    if (!proxy) {
+      throw new DesktopScreenError(409, "default_proxy_missing", "云桌面默认出口代理未配置，已拒绝直连启动；请在「设置 → 云桌面」选择直连或可用预设。");
+    }
+    if (meta.kind !== "primary" && source === "screen" && meta.loginIsolation !== "isolated") {
+      throw new DesktopScreenError(400, "proxy_requires_isolation", PROXY_REQUIRES_ISOLATION_ERROR);
+    }
+    if (proxy.presetId) {
+      const preset = source === "default" ? this.runtime.desktop.defaultProxyPreset() : this.runtime.desktop.proxyPreset(proxy.presetId);
+      if (!preset) {
+        const label = proxy.presetName ? `「${proxy.presetName}」（${proxy.presetId}）` : `「${proxy.presetId}」`;
+        throw new DesktopScreenError(409, "proxy_preset_missing", `屏幕引用的出口代理预设${label}已不存在，已拒绝直连启动；请在「设置 → 云桌面」修复默认出口代理或屏幕配置。`);
       }
       const remoteProxy = toRemoteDesktopProxyMeta(preset);
       if (preset.hasAuth) {
         const creds = readProxyCredentials(this.runtime.home, proxyPresetSecretKey(preset.id));
         if (!creds) {
-          throw new DesktopScreenError(
-            409,
-            "proxy_credentials_missing",
-            `出口代理预设「${preset.name}」（${preset.id}）缺少认证凭据，已拒绝直连启动；请在「设置 → 云桌面」或通过 request_secret(area="desktop", field="proxy:${preset.id}", reason="...") 填写凭据后再试。`,
-          );
+          throw new DesktopScreenError(409, "proxy_credentials_missing", `出口代理预设「${preset.name}」（${preset.id}）缺少认证凭据，已拒绝直连启动；请在「设置 → 云桌面」填写凭据后再试。`);
         }
         const runtimeProxyUrl = buildRuntimeProxyUrl(remoteProxy, creds);
-        return { remoteProxy, runtimeProxyUrl, redactSecrets: [runtimeProxyUrl, creds] };
+        return { remoteProxy, runtimeProxyUrl, proxySource: source, redactSecrets: [runtimeProxyUrl, creds] };
       }
-      return { remoteProxy, runtimeProxyUrl: buildRuntimeProxyUrl(remoteProxy), redactSecrets: [] };
+      return { remoteProxy, runtimeProxyUrl: buildRuntimeProxyUrl(remoteProxy), proxySource: source, redactSecrets: [] };
     }
-
-    const remoteProxy = toRemoteDesktopProxyMeta(meta.proxy);
-    if (meta.proxy.hasAuth) {
+    const remoteProxy = toRemoteDesktopProxyMeta(proxy);
+    if (proxy.hasAuth) {
       const creds = readProxyCredentials(this.runtime.home, screenProxySecretKey(meta.id));
       if (!creds) {
-        throw new DesktopScreenError(
-          409,
-          "proxy_credentials_missing",
-          `屏幕 ${meta.id} 配置了需要认证的出口代理，但缺少凭据，已拒绝直连启动；请更新该屏幕代理配置或改用命名代理预设。`,
-        );
+        throw new DesktopScreenError(409, "proxy_credentials_missing", `屏幕 ${meta.id} 配置了需要认证的出口代理，但缺少凭据，已拒绝直连启动；请更新该屏幕代理配置。`);
       }
       const runtimeProxyUrl = buildRuntimeProxyUrl(remoteProxy, creds);
-      return { remoteProxy, runtimeProxyUrl, redactSecrets: [runtimeProxyUrl, creds] };
+      return { remoteProxy, runtimeProxyUrl, proxySource: source, redactSecrets: [runtimeProxyUrl, creds] };
     }
-    return { remoteProxy, runtimeProxyUrl: buildRuntimeProxyUrl(remoteProxy), redactSecrets: [] };
+    return { remoteProxy, runtimeProxyUrl: buildRuntimeProxyUrl(remoteProxy), proxySource: source, redactSecrets: [] };
+  }
+
+  /** 默认出口代理改变后，重启空闲且跟随默认的屏幕；被使用的屏幕保留到下次启动。 */
+  async applyDefaultProxyChange(signal?: AbortSignal): Promise<{ restarted: string[]; deferred: string[]; errors: string[] }> {
+    if (!this.isDesktopConfigured()) return { restarted: [], deferred: [], errors: [] };
+    const health = await this.refreshHealth(signal);
+    const users = desktopScreenUsers(this.runtime);
+    const restarted: string[] = [];
+    const deferred: string[] = [];
+    const errors: string[] = [];
+    for (const meta of this.catalog()) {
+      if (this.proxySourceOf(meta) !== "default") continue;
+      const live = (health.screens ?? this.runtime.desktopEvents.screens).find((screen) => screen.id === meta.id);
+      if (!live?.running) continue;
+      const busy = (live.viewers ?? 0) > 0
+        || this.hasActiveJobOnScreen(meta.id)
+        || activeDesktopScreenConnections(this.runtime, meta.id).length > 0
+        || this.runtime.desktopControl.state("", meta.id).taken
+        || this.hasPendingLoginApproval(meta.id)
+        || (live.managedAppsRunning ?? 0) > 0
+        || (users[meta.id]?.length ?? 0) > 0;
+      if (busy) {
+        deferred.push(meta.id);
+        continue;
+      }
+      try {
+        await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(meta.id)}/stop`, { method: "POST", signal });
+        await this.ensureScreenReady(meta.id, live.browserRunning ? "browser" : "screen", signal);
+        restarted.push(meta.id);
+      } catch (error) {
+        errors.push(`${meta.id}：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return { restarted, deferred, errors };
   }
 
   /** 是否已完成至少一次健康探测（用于工具展示镜像能力状态）。 */
@@ -883,6 +970,7 @@ export class DesktopScreenManager {
     }
 
     let resolvedProxy: DesktopScreenProxyInfo | undefined;
+    let proxySource: DesktopScreenProxySource = input.proxySource ?? (this.defaultProxyConfigured() ? "default" : "direct");
     let presetDefaultTimezone: string | undefined;
     let presetDefaultLang: string | undefined;
     let directCredentials: DesktopProxyCredentials | undefined;
@@ -918,6 +1006,7 @@ export class DesktopScreenManager {
         presetId: preset.id,
         presetName: preset.name,
       };
+      proxySource = "screen";
       presetDefaultTimezone = preset.defaultTimezone;
       presetDefaultLang = preset.defaultLang;
     } else if (input.proxy !== undefined) {
@@ -926,6 +1015,7 @@ export class DesktopScreenManager {
       } catch (error) {
         throw new DesktopScreenError(400, "invalid_proxy", error instanceof Error ? error.message : String(error));
       }
+      proxySource = "screen";
       if (resolvedProxy.hasAuth) {
         if (input.kind !== "named") {
           throw new DesktopScreenError(400, "proxy_auth_preset_required", "临时屏幕使用带认证代理时请通过命名代理预设引用，不能单独保存单屏凭据。");
@@ -959,6 +1049,12 @@ export class DesktopScreenManager {
       lang = presetDefaultLang;
     }
 
+    if (proxySource !== "default" && proxySource !== "direct" && proxySource !== "screen") {
+      throw new DesktopScreenError(400, "invalid_proxy_source", "proxySource 只能是 default、screen 或 direct。");
+    }
+    if (proxySource === "direct" && resolvedProxy) {
+      throw new DesktopScreenError(400, "invalid_proxy_combo", "proxySource=direct 不能同时配置代理。");
+    }
     if (resolvedProxy && input.loginIsolation === "shared") {
       throw new DesktopScreenError(400, "proxy_requires_isolation", PROXY_REQUIRES_ISOLATION_ERROR);
     }
@@ -969,7 +1065,8 @@ export class DesktopScreenManager {
     await this.ensureCapabilities(
       {
         multiScreen: true,
-        proxy: Boolean(resolvedProxy),
+        proxy: proxySource !== "direct",
+        defaultProxy: proxySource === "default",
         locale: Boolean(timezone || lang),
       },
       signal,
@@ -1064,6 +1161,7 @@ export class DesktopScreenManager {
       ...(input.owner !== undefined ? { owner: cloneOwner(input.owner) } : {}),
       ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
       ...(resolvedProxy !== undefined ? { proxy: resolvedProxy } : {}),
+      ...(proxySource !== "direct" || input.proxySource !== undefined ? { proxySource } : {}),
       ...(timezone !== undefined ? { timezone } : {}),
       ...(lang !== undefined ? { lang } : {}),
       status: "active",
@@ -1104,6 +1202,9 @@ export class DesktopScreenManager {
     if (patch.proxyPresetId !== undefined && patch.proxy !== undefined) {
       throw new DesktopScreenError(400, "invalid_proxy_combo", "proxyPresetId 与 proxy 不能同时传入，请二选一。");
     }
+    if (patch.proxySource !== undefined && patch.proxySource !== "default" && patch.proxySource !== "screen" && patch.proxySource !== "direct") {
+      throw new DesktopScreenError(400, "invalid_proxy_source", "proxySource 只能是 default、screen 或 direct。");
+    }
 
     let nextName = initialRecord.name;
     if (patch.name !== undefined) {
@@ -1134,13 +1235,24 @@ export class DesktopScreenManager {
 
     const prevProxy = initialRecord.proxy;
     let nextProxy: DesktopScreenProxyInfo | undefined = prevProxy ? { ...prevProxy } : undefined;
+    let nextProxySource: DesktopScreenProxySource = this.proxySourceOf(initialMeta);
     let nextDirectCredentials: DesktopProxyCredentials | null | undefined;
     let explicitProxyTouch = false;
+
+    if (patch.proxySource !== undefined) {
+      explicitProxyTouch = true;
+      nextProxySource = patch.proxySource;
+      if (nextProxySource !== "screen") {
+        nextProxy = undefined;
+        nextDirectCredentials = null;
+      }
+    }
 
     if (patch.proxyPresetId !== undefined) {
       explicitProxyTouch = true;
       if (patch.proxyPresetId === null || patch.proxyPresetId === "") {
         nextProxy = undefined;
+        nextProxySource = patch.proxySource === "default" ? "default" : "direct";
         nextDirectCredentials = null;
       } else {
         if (initialRecord.loginIsolation !== "isolated") {
@@ -1175,12 +1287,14 @@ export class DesktopScreenManager {
           presetId: preset.id,
           presetName: preset.name,
         };
+        nextProxySource = "screen";
         nextDirectCredentials = null;
       }
     } else if (patch.proxy !== undefined) {
       explicitProxyTouch = true;
       if (patch.proxy === null) {
         nextProxy = undefined;
+        nextProxySource = patch.proxySource === "default" ? "default" : "direct";
         nextDirectCredentials = null;
       } else {
         if (initialRecord.loginIsolation !== "isolated") {
@@ -1191,6 +1305,7 @@ export class DesktopScreenManager {
         } catch (error) {
           throw new DesktopScreenError(400, "invalid_proxy", error instanceof Error ? error.message : String(error));
         }
+        nextProxySource = "screen";
         if (nextProxy.presetId) {
           throw new DesktopScreenError(400, "invalid_proxy", "引用命名预设请使用 proxyPresetId，不要通过 proxy 对象传 presetId。");
         }
@@ -1210,6 +1325,7 @@ export class DesktopScreenManager {
         throw new DesktopScreenError(400, "invalid_proxy", "当前屏幕未配置独立单屏代理，不能直接修改单屏代理凭据。");
       }
       explicitProxyTouch = true;
+      nextProxySource = "screen";
       if (patch.proxyCredentials === null) {
         nextProxy = { ...prevProxy, hasAuth: false };
         nextDirectCredentials = null;
@@ -1259,19 +1375,22 @@ export class DesktopScreenManager {
       nextProxy = this.resolveLiveProxyInfo(prevProxy);
     }
 
-    const prevRemoteProxy = prevProxy ? toRemoteDesktopProxyMeta(prevProxy) : null;
-    const nextRemoteProxy = nextProxy ? toRemoteDesktopProxyMeta(nextProxy) : null;
+    const prevRemoteProxy = prevProxy ? toRemoteDesktopProxyMeta(prevProxy) : (initialRecord.proxySource === "default" ? (this.defaultProxyMeta() ? toRemoteDesktopProxyMeta(this.defaultProxyMeta()!) : null) : null);
+    const effectiveNextProxy = nextProxySource === "default" ? this.defaultProxyMeta() : nextProxy;
+    const nextRemoteProxy = effectiveNextProxy ? toRemoteDesktopProxyMeta(effectiveNextProxy) : null;
     const remoteProxyChanged = !remoteProxyMetaEqual(prevRemoteProxy, nextRemoteProxy);
     const proxyRefChanged = (prevProxy?.presetId ?? undefined) !== (nextProxy?.presetId ?? undefined);
+    const proxySourceChanged = nextProxySource !== this.proxySourceOf(initialMeta);
     const titleChanged = nextName !== initialRecord.name;
     const envChanged = remoteProxyChanged
       || proxyRefChanged
+      || proxySourceChanged
       || timezoneChanged
       || langChanged
       || nextDirectCredentials !== undefined
       || (explicitProxyTouch && Boolean(nextProxy?.presetId));
 
-    const needsProxyCap = Boolean(nextProxy || (prevProxy && patch.proxy !== undefined) || (prevProxy && patch.proxyPresetId !== undefined));
+    const needsProxyCap = nextProxySource !== "direct" || Boolean(nextProxy || (prevProxy && patch.proxy !== undefined) || (prevProxy && patch.proxyPresetId !== undefined));
     const needsLocaleCap = Boolean(nextTimezone || nextLang || timezoneChanged || langChanged);
 
     let liveScreen: DesktopScreen | undefined;
@@ -1342,9 +1461,11 @@ export class DesktopScreenManager {
       patch.proxyPresetId !== undefined
       || patch.proxy !== undefined
       || patch.proxyCredentials !== undefined
+      || patch.proxySource !== undefined
       || remoteProxyChanged
     ) {
       remotePatch.proxy = nextRemoteProxy;
+      if (patch.proxySource !== undefined) remotePatch.proxySource = nextProxySource;
     }
 
     let remoteStoppedByPatch = false;
@@ -1356,7 +1477,7 @@ export class DesktopScreenManager {
           body: JSON.stringify(remotePatch),
           signal: options.signal,
         });
-        if (wasRunning && (remoteProxyChanged || timezoneChanged || langChanged)) {
+        if (wasRunning && (remoteProxyChanged || proxySourceChanged || timezoneChanged || langChanged)) {
           remoteStoppedByPatch = true;
         }
       } catch (error) {
@@ -1393,8 +1514,11 @@ export class DesktopScreenManager {
     finalRecord.name = nextName;
     if (nextPurpose !== undefined) finalRecord.purpose = nextPurpose;
     else delete finalRecord.purpose;
-    if (nextProxy !== undefined) finalRecord.proxy = nextProxy;
+    if (nextProxySource === "default") delete finalRecord.proxy;
+    else if (nextProxy !== undefined) finalRecord.proxy = nextProxy;
     else delete finalRecord.proxy;
+    if (patch.proxySource !== undefined || nextProxySource !== "direct") finalRecord.proxySource = nextProxySource;
+    else delete finalRecord.proxySource;
     if (nextTimezone !== undefined) finalRecord.timezone = nextTimezone;
     else delete finalRecord.timezone;
     if (nextLang !== undefined) finalRecord.lang = nextLang;
@@ -1521,7 +1645,8 @@ export class DesktopScreenManager {
     await this.ensureCapabilities(
       {
         multiScreen: meta.kind !== "primary" || meta.loginIsolation === "isolated",
-        proxy: Boolean(meta.proxy),
+        proxy: this.proxySourceOf(meta) !== "direct",
+        defaultProxy: this.proxySourceOf(meta) === "default",
         locale: Boolean(meta.timezone || meta.lang),
       },
       signal,
@@ -1539,6 +1664,9 @@ export class DesktopScreenManager {
     const path = kind === "browser"
       ? `/api/screens/${encodeURIComponent(screenId)}/browser/start`
       : `/api/screens/${encodeURIComponent(screenId)}/start`;
+    const sendProxySource = this.hasCapability(DESKTOP_DEFAULT_PROXY_CAPABILITY)
+      || runtimeProxy.proxySource === "default"
+      || (runtimeProxy.proxySource === "direct" && meta.proxySource !== undefined);
     const bodyObj: Record<string, unknown> = {
       isolated: meta.loginIsolation === "isolated",
       ephemeral: meta.kind === "ephemeral",
@@ -1546,7 +1674,7 @@ export class DesktopScreenManager {
       title: this.screenTitle(meta),
       ...(meta.timezone !== undefined ? { timezone: meta.timezone } : {}),
       ...(meta.lang !== undefined ? { lang: meta.lang } : {}),
-      ...(runtimeProxy.remoteProxy ? { proxy: runtimeProxy.remoteProxy } : {}),
+      ...(sendProxySource ? { proxySource: runtimeProxy.proxySource, proxy: runtimeProxy.remoteProxy ?? null } : runtimeProxy.remoteProxy ? { proxy: runtimeProxy.remoteProxy } : {}),
       ...(runtimeProxy.runtimeProxyUrl ? { proxyUrl: runtimeProxy.runtimeProxyUrl } : {}),
     };
     const payload = JSON.stringify(bodyObj);

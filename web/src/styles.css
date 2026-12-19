@@ -13728,8 +13728,16 @@ main.home { align-items: flex-start; }
   font-size: var(--fs-md);
   color: var(--text3);
 }
-.desk-feedback {
-  font-size: var(--fs-sm);
+.desk-default-proxy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-4) 0 var(--sp-5);
+  border-bottom: 1px solid color-mix(in srgb, var(--text) var(--tint-1), transparent);
+}
+.desk-default-proxy .field,
+.desk-default-proxy .select {
+  max-width: 420px;
 }
 .desk-warn-note {
   color: var(--text2);

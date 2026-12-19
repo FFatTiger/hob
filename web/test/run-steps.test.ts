@@ -129,11 +129,44 @@ describe("过程的行", () => {
     expect(rows[1]!.text).toContain("12");
   });
 
-  it("在跑的工具用总用时算到现在；柱子和列表用同一个数", () => {
-    const rows = procRows([tool("r", 10, { running: true })], START, true);
-    expect(rowMs(rows[0]!, 70_000)).toBe(60_000);
-    expect(barsOf(rows, 70_000)).toEqual([expect.objectContaining({ id: "r", ms: 60_000, running: true })]);
+  it("在运行中给末尾空档加正在思考的柱子，并让它接上上一步", () => {
+    const endedTool = procRows([tool("a", 0, { durationMs: 5_000 })], START, true);
+    expect(barsOf(endedTool, 10_000, true)).toEqual([
+      expect.objectContaining({ id: "a", ms: 5_000, running: false }),
+      expect.objectContaining({ kind: "think", ms: 5_000, running: true }),
+    ]);
+
+    const thinking = procRows([tool("a", 0, { durationMs: 5_000 }), { id: "k", kind: "thinking", at: at(5), text: "继续判断" }], START, true);
+    const thoughtBars = barsOf(thinking, 10_000, true);
+    expect(thoughtBars).toHaveLength(2);
+    expect(thoughtBars[1]).toMatchObject({ id: "k", kind: "think", ms: 5_000, running: true });
   });
+
+  it("正在想变成正在跑的工具时保留柱子位置和 key", () => {
+    const thinking = procRows([tool("a", 0, { durationMs: 5_000 }), { id: "k", kind: "thinking", at: at(5), text: "继续判断" }], START, true);
+    const runningTool = procRows([tool("a", 0, { durationMs: 5_000 }), tool("b", 5, { name: "bash", title: "运行检查", args: { command: "check" }, running: true })], START, true);
+    const thoughtBars = barsOf(thinking, 10_000, true);
+    const toolBars = barsOf(runningTool, 10_000, true);
+    expect(toolBars).toHaveLength(2);
+    expect(toolBars[1]).toMatchObject({ id: "b", kind: "run", ms: 5_000, running: true });
+    expect(toolBars[1]!.key).toBe(thoughtBars[1]!.key);
+    expect(toolBars[1]!.id).not.toBe(thoughtBars[1]!.id);
+  });
+
+  it("末尾正在跑的工具不再另加思考柱，结束后也不加", () => {
+    const runningTool = procRows([tool("a", 5, { running: true })], START, true);
+    expect(barsOf(runningTool, 10_000, true)).toHaveLength(1);
+
+    const ended = procRows([tool("a", 0, { durationMs: 5_000 }), { id: "k", kind: "thinking", at: at(5), text: "已经结束" }], START, false);
+    expect(barsOf(ended, 10_000, false)).toEqual([expect.objectContaining({ id: "a", ms: 5_000 })]);
+  });
+
+  it("没有工具时从回复开始计时，并在记录时刻偏晚时不往回缩", () => {
+    expect(barsOf([], 7_000, true)).toEqual([expect.objectContaining({ kind: "think", ms: 7_000, running: true })]);
+    const rows = procRows([tool("a", 8, { running: true })], START, true);
+    expect(barsOf(rows, 10_000, true)[0]).toMatchObject({ ms: 10_000, running: true });
+  });
+
 
   it("正在做的那一步：在跑的工具优先，其次末尾的思考", () => {
     const toolRunning = procRows([tool("a", 0, { running: true })], START, true);

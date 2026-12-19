@@ -217,13 +217,13 @@ export function StageBars({ rows, elapsedMs, height = 44, onPick }: {
       {bars.map((bar, index) => {
         if (bar.ev) return <span key={bar.id} className="run-cut" />;
         const className = `run-bar k-${KIND_CLASS[bar.kind]}${bar.running ? " cur" : ""}${bar.bad ? " bad" : ""}`;
-        if (early && !delays.current.has(bar.id)) delays.current.set(bar.id, Math.round(Math.max(0, index - hidden) * stagger));
-        const delay = delays.current.get(bar.id);
+        if (early && !delays.current.has(bar.key)) delays.current.set(bar.key, Math.round(Math.max(0, index - hidden) * stagger));
+        const delay = delays.current.get(bar.key);
         const style = { height: barHeight(bar.ms, max, height), animationDelay: delay ? `${delay}ms` : undefined };
         return onPick ? (
-          <button key={bar.id} type="button" className={className} style={style} title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.id)} />
+          <button key={bar.key} type="button" className={className} style={style} title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.id)} />
         ) : (
-          <span key={bar.id} className={className} style={style} title={bar.label} />
+          <span key={bar.key} className={className} style={style} title={bar.label} />
         );
       })}
     </div>

@@ -1236,7 +1236,7 @@ export const desktopScreenFileDownloadUrl = (screenId: string, relPath: string) 
   api.desktopScreenFileDownloadUrl(screenId, relPath);
 export const deleteDesktopScreenFile = (screenId: string, relPath: string) =>
   api.deleteDesktopScreenFile(screenId, relPath);
-export async function saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }) {
+export async function saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string; defaultProxyPresetId?: string | null }) {
   const view = await api.saveDesktop(body);
   set({ settings: await api.settings() });
   return view;

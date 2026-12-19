@@ -173,6 +173,7 @@ export interface DesktopScreenFileUploadOptions {
 export interface DesktopProxyPresetsView {
   revision: number;
   presets: DesktopProxyPresetView[];
+  defaultProxyPresetId?: string;
 }
 export interface SaveDesktopProxyPresetBody {
   revision?: number;
@@ -202,6 +203,7 @@ export interface DeleteDesktopProxyPresetResult {
 export interface UpdateDesktopScreenBody {
   name?: string;
   purpose?: string | null;
+  proxySource?: "default" | "screen" | "direct";
   proxyPresetId?: string | null;
   proxy?: null | {
     protocol: DesktopProxyProtocol;
@@ -399,7 +401,7 @@ export interface HobApi {
   desktopScreenFileDownloadUrl(screenId: string, relPath: string): string;
   deleteDesktopScreenFile(screenId: string, relPath: string): Promise<{ deleted: boolean }>;
 
-  saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
+  saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string; defaultProxyPresetId?: string | null }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
   openDesktopBrowser(target: string | { assistantId?: string; screen?: string; url?: string }): Promise<{ ok: true }>;
   plugins(): Promise<PluginsView>;

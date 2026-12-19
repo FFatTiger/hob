@@ -14,6 +14,7 @@ import {
   deleteDesktopProxyPreset,
   loadDesktopProxyPresets,
   saveDesktopProxyPreset,
+  saveDesktop,
   updateDesktopScreen,
   useApp,
 } from "../store.ts";
@@ -727,13 +728,14 @@ export function DesktopEnvSettings({
 }: {
   view: DesktopView | null;
   testCapabilities?: string[];
-  onViewRevision?: (revision: number, presets: DesktopProxyPresetView[]) => void;
+  onViewRevision?: (revision: number, presets: DesktopProxyPresetView[], defaultProxyPresetId?: string) => void;
 }) {
   const s = useApp();
   const desktop = useDesktopScreens();
 
   const [presets, setPresets] = useState<DesktopProxyPresetView[]>(() => view?.proxyPresets ?? []);
   const [revision, setRevision] = useState<number>(() => view?.revision ?? 0);
+  const [defaultProxyPresetId, setDefaultProxyPresetId] = useState<string>(() => view?.defaultProxyPresetId ?? "");
   const [proxiesOpen, setProxiesOpen] = useState(false);
   const [screensOpen, setScreensOpen] = useState(false);
 
@@ -751,6 +753,7 @@ export function DesktopEnvSettings({
   useEffect(() => {
     if (!view) return;
     setRevision(view.revision);
+    setDefaultProxyPresetId(view.defaultProxyPresetId ?? "");
     if (Array.isArray(view.proxyPresets)) {
       setPresets(view.proxyPresets);
     }
@@ -766,6 +769,9 @@ export function DesktopEnvSettings({
     : desktop.connected && desktop.capabilities !== undefined
       ? desktop.capabilities
       : effectiveTestCaps;
+  const defaultProxyCap: CapState = effectiveCaps === undefined
+    ? "unknown"
+    : effectiveCaps.includes("screen-default-proxy") ? "supported" : "unsupported";
   const proxyCap: CapState = effectiveCaps === undefined
     ? "unknown"
     : effectiveCaps.includes("screen-proxy") ? "supported" : "unsupported";
@@ -809,6 +815,26 @@ export function DesktopEnvSettings({
 
   const namedCount = orderedScreens.filter((item) => item.kind === "named").length;
   const presetMap = useMemo(() => new Map(presets.map((item) => [item.id, item])), [presets]);
+
+  async function saveDefaultProxy(nextId: string) {
+    if (!view || defaultProxyCap === "unsupported") return;
+    setDefaultProxyPresetId(nextId);
+    try {
+      const saved = await saveDesktop({
+        revision,
+        url: view.url,
+        enabled: view.enabled,
+        defaultProxyPresetId: nextId || null,
+      });
+      setRevision(saved.revision);
+      setDefaultProxyPresetId(saved.defaultProxyPresetId ?? "");
+      onViewRevision?.(saved.revision, presets, saved.defaultProxyPresetId);
+      setPresetNotice({ ok: true, text: t("默认出口代理已保存；空闲屏幕会按新设置重启，使用中的屏幕将在下次启动时生效。") });
+    } catch (error) {
+      setDefaultProxyPresetId(view.defaultProxyPresetId ?? "");
+      setPresetNotice({ ok: false, text: formatApiFailure(error) });
+    }
+  }
 
   function closePresetForm() {
     setPresetDraft(null);
@@ -955,13 +981,16 @@ export function DesktopEnvSettings({
   }
 
   function openScreenEditor(meta: DesktopScreenMeta) {
-    const choice = !meta.proxy
-      ? "direct"
-      : meta.proxy.presetId && presetMap.has(meta.proxy.presetId)
-        ? `preset:${meta.proxy.presetId}`
-        : meta.proxy.presetId
-          ? `missing:${meta.proxy.presetId}`
-          : "custom";
+    const source = meta.proxySource ?? (meta.proxy ? "screen" : "direct");
+    const choice = source === "default"
+      ? "default"
+      : !meta.proxy
+        ? "direct"
+        : meta.proxy.presetId && presetMap.has(meta.proxy.presetId)
+          ? `preset:${meta.proxy.presetId}`
+          : meta.proxy.presetId
+            ? `missing:${meta.proxy.presetId}`
+            : "custom";
     setScreenError(null);
     setScreenNotice(null);
     setScreenDraft({
@@ -981,17 +1010,24 @@ export function DesktopEnvSettings({
     let hasChange = false;
 
     if (proxyCap !== "unsupported" && meta.loginIsolation === "isolated") {
-      const prevChoice = !meta.proxy
-        ? "direct"
-        : meta.proxy.presetId && presetMap.has(meta.proxy.presetId)
-          ? `preset:${meta.proxy.presetId}`
-          : meta.proxy.presetId
-            ? `missing:${meta.proxy.presetId}`
-            : "custom";
+      const source = meta.proxySource ?? (meta.proxy ? "screen" : "direct");
+      const prevChoice = source === "default"
+        ? "default"
+        : !meta.proxy
+          ? "direct"
+          : meta.proxy.presetId && presetMap.has(meta.proxy.presetId)
+            ? `preset:${meta.proxy.presetId}`
+            : meta.proxy.presetId
+              ? `missing:${meta.proxy.presetId}`
+              : "custom";
 
       if (screenDraft.proxyChoice !== prevChoice) {
         if (screenDraft.proxyChoice === "direct") {
           patch.proxy = null;
+          patch.proxySource = "direct";
+          hasChange = true;
+        } else if (screenDraft.proxyChoice === "default") {
+          patch.proxySource = "default";
           hasChange = true;
         } else if (screenDraft.proxyChoice.startsWith("preset:")) {
           const presetId = screenDraft.proxyChoice.slice("preset:".length);
@@ -1084,6 +1120,10 @@ export function DesktopEnvSettings({
             <div className="desk-cap-inline" data-desktop-proxy-unsupported="1">
               <div className="desk-cap-title">{t("出口代理预设")}</div>
               <div className="note">{t("当前云桌面镜像不支持每屏出口代理（缺少 screen-proxy 能力），请升级云桌面镜像；主屏不受影响。")}</div>
+              <div className="desk-default-proxy" data-desktop-default-proxy="1">
+                <div className="desk-cap-title">{t("默认出口代理")}</div>
+                <div className="note">{t("当前云桌面镜像不支持默认出口代理，请升级云桌面镜像后可用。")}</div>
+              </div>
             </div>
           ) : (
             <Disclosure
@@ -1094,9 +1134,27 @@ export function DesktopEnvSettings({
               onToggle={() => setProxiesOpen((open) => !open)}
             >
               <div className="desk-env-body">
-                <div className="note">
-                  {t("仅用于独立登录屏幕的浏览器与命令出口，不影响 Hob 主进程网络；认证凭据仅存于本机密钥库，不回显、不进日志。")}
-                </div>
+                <div className="desk-default-proxy" data-desktop-default-proxy="1">
+          <div className="desk-cap-title">{t("默认出口代理")}</div>
+          {defaultProxyCap === "unsupported" ? (
+            <div className="note">{t("当前云桌面镜像不支持默认出口代理，请升级云桌面镜像后可用。")}</div>
+          ) : (
+            <>
+              <Select
+                value={defaultProxyPresetId}
+                disabled={presetBusy || defaultProxyCap === "unknown"}
+                aria-label={t("默认出口代理")}
+                options={[
+                  { value: "", label: t("不用代理（直连）") },
+                  ...presets.map((preset) => ({ value: preset.id, label: `${preset.name}${preset.hasAuth && !preset.credentialsConfigured ? `（${t("缺少凭据")}）` : ""}` })),
+                ]}
+                onChange={(next) => void saveDefaultProxy(next)}
+              />
+              <div className="note">{t("主屏和共享登录屏使用；独立登录屏未选本屏代理时也跟随。")}</div>
+            </>
+          )}
+        </div>
+
                 {presetNotice ? (
                   <div className={presetNotice.ok ? "okline desk-feedback" : "badline desk-feedback"} role={presetNotice.ok ? "status" : "alert"}>
                     {presetNotice.text}
@@ -1505,6 +1563,7 @@ export function DesktopEnvSettings({
                       const proxyOptions = (() => {
                         const opts: { value: string; label: string; meta?: string }[] = [
                           { value: "direct", label: t("不使用出口代理（直连）") },
+                          { value: "default", label: t("跟随默认出口代理") },
                         ];
                         if (meta.proxy && !meta.proxy.presetId) {
                           opts.push({
@@ -1538,6 +1597,12 @@ export function DesktopEnvSettings({
                         && (selectedPresetInDraft.defaultTimezone || selectedPresetInDraft.defaultLang),
                       );
 
+                      const proxyLabel = (meta.proxySource ?? (meta.proxy ? "screen" : "direct")) === "default"
+                        ? t("默认：{name}", { name: meta.proxy?.presetName ?? t("预设缺失") })
+                        : (meta.proxySource ?? (meta.proxy ? "screen" : "direct")) === "screen" && meta.proxy
+                          ? t("本屏：{name}", { name: meta.proxy.presetName ?? formatProxyEndpoint(meta.proxy) })
+                          : t("直连");
+
                       return (
                         <div className="desk-item" key={meta.id} data-desktop-screen-row={meta.id}>
                           <div className="desk-item-row">
@@ -1549,19 +1614,11 @@ export function DesktopEnvSettings({
                               </div>
                               {meta.kind === "primary" ? (
                                 <div className="desk-item-meta">
-                                  <span className="desk-meta-muted">{t("跟随云桌面默认网络、全局时区与容器语言，不可修改。")}</span>
+                                  <span className="desk-meta-muted">{t("跟随云桌面默认网络、默认出口、全局时区与容器语言，不可修改。")}</span>
                                 </div>
                               ) : (
                                 <div className="desk-item-meta">
-                                  {meta.proxy ? (
-                                    <span className="desk-endpoint" title={formatProxyEndpoint(meta.proxy)}>
-                                      {meta.proxy.presetName
-                                        ? t("代理：{name}（{endpoint}）", { name: meta.proxy.presetName, endpoint: formatProxyEndpoint(meta.proxy) })
-                                        : t("代理：{endpoint}", { endpoint: formatProxyEndpoint(meta.proxy) })}
-                                    </span>
-                                  ) : (
-                                    <span className="desk-meta-muted">{t("代理：直连")}</span>
-                                  )}
+                                  <span className="desk-endpoint" title={meta.proxy ? formatProxyEndpoint(meta.proxy) : proxyLabel}>{proxyLabel}</span>
                                   <span className="desk-meta-muted">
                                     {meta.timezone ? t("时区：{tz}", { tz: meta.timezone }) : t("时区：跟随全局")}
                                   </span>

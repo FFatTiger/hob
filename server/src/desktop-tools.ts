@@ -21,6 +21,7 @@ import type { HobRuntime } from "./runtime.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
+import { desktopActionPoint, emitDesktopAgentActivity, browserViewportToScreenPoint, type BrowserViewportGeometry } from "./desktop-agent-glow.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
 import {
   detectPlaywrightOutputNativeUiHints,
@@ -320,6 +321,11 @@ class BrowserRelay {
   private readonly unsubscribe: () => void;
   private port?: number;
   private closed = false;
+  private browserGeometry?: BrowserViewportGeometry;
+  private geometryRequest?: number;
+  private readonly internalCommandStart = 1_000_000_000;
+  private internalCommandId = this.internalCommandStart;
+  private mouseDown = false;
 
   constructor(
     private readonly runtime: HobRuntime,
@@ -339,6 +345,72 @@ class BrowserRelay {
 
   private currentPath(): string {
     return `/cdp/${this.getScreen()}/g${this.getGeneration()}`;
+  }
+
+  private refreshBrowserGeometry(upstream: WebSocket, sessionId?: string): void {
+    if (this.geometryRequest !== undefined || upstream.readyState !== WebSocket.OPEN) return;
+    const id = ++this.internalCommandId;
+    this.geometryRequest = id;
+    const command: Record<string, unknown> = {
+      id,
+      method: "Runtime.evaluate",
+      params: {
+        expression: "({ x: screenX, y: screenY, offsetX: (outerWidth - innerWidth) / 2, offsetY: outerHeight - innerHeight, dpr: devicePixelRatio, width: screen.width, height: screen.height })",
+        returnByValue: true,
+      },
+    };
+    if (sessionId) command.sessionId = sessionId;
+    try { upstream.send(JSON.stringify(command)); }
+    catch { this.geometryRequest = undefined; }
+  }
+
+  /** Watches relayed CDP traffic for agent pointer input. Only messages that can matter get parsed:
+   * upstream traffic carries large screenshot payloads, and the relay must not slow the action down. */
+  private observeBrowserMessage(raw: unknown, upstream: WebSocket | undefined, fromClient: boolean): boolean {
+    if (!upstream || (!Buffer.isBuffer(raw) && typeof raw !== "string")) return false;
+    if (fromClient ? !raw.includes("Input.dispatchMouseEvent") : this.geometryRequest === undefined || !raw.includes(`"id":${this.geometryRequest}`)) return false;
+    let message: { id?: unknown; sessionId?: unknown; method?: unknown; params?: Record<string, unknown>; result?: { result?: { value?: unknown } } };
+    try { message = JSON.parse(Buffer.isBuffer(raw) ? raw.toString() : raw) as typeof message; }
+    catch { return false; }
+    if (message.id === this.geometryRequest) {
+      this.geometryRequest = undefined;
+      const value = message.result?.result?.value;
+      if (value && typeof value === "object") {
+        const data = value as Record<string, unknown>;
+        const x = Number(data.x);
+        const y = Number(data.y);
+        const offsetX = Number(data.offsetX);
+        const offsetY = Number(data.offsetY);
+        const dpr = Number(data.dpr);
+        if ([x, y, offsetX, offsetY, dpr].every(Number.isFinite) && dpr > 0) {
+          const width = Number(data.width);
+          const height = Number(data.height);
+          this.browserGeometry = {
+            window: { x, y },
+            contentOffset: { x: offsetX, y: offsetY },
+            devicePixelRatio: dpr,
+            ...(Number.isFinite(width) && Number.isFinite(height) ? { screen: { width, height } } : {}),
+          };
+        }
+      }
+      return true;
+    }
+    if (message.method !== "Input.dispatchMouseEvent" || !message.params) return false;
+    const type = message.params.type;
+    const x = Number(message.params.x);
+    const y = Number(message.params.y);
+    if (typeof type !== "string" || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (!this.browserGeometry) {
+      this.refreshBrowserGeometry(upstream, typeof message.sessionId === "string" ? message.sessionId : undefined);
+      return false;
+    }
+    const action = type === "mousePressed" ? "click" : type === "mouseMoved" ? (this.mouseDown ? "drag" : "move") : undefined;
+    if (type === "mousePressed") this.mouseDown = true;
+    if (type === "mouseReleased") this.mouseDown = false;
+    if (!action) return false;
+    const point = browserViewportToScreenPoint({ x, y }, this.browserGeometry);
+    emitDesktopAgentActivity(this.runtime, this.getScreen(), action, point, this.browserGeometry.screen);
+    return false;
   }
 
   async start(): Promise<{ endpoint: string; token: string }> {
@@ -477,9 +549,11 @@ class BrowserRelay {
           upstream?.close();
         };
         client.on("message", (data, binary) => {
+          this.observeBrowserMessage(data, upstream, true);
           if (upstream?.readyState === WebSocket.OPEN) upstream.send(data, { binary });
         });
         upstream?.on("message", (data, binary) => {
+          if (this.observeBrowserMessage(data, upstream, false)) return;
           if (client.readyState === WebSocket.OPEN) client.send(data, { binary });
         });
         client.once("close", close);

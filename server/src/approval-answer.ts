@@ -41,6 +41,9 @@ export async function deliverApprovalAnswer(
       : "提这个问题的任务已经不在了，答复交给你：";
     return await runtime.router.answerEvent(approval.assistantId, `${where}\n${reply}`, placeOf(approval), deliveryId);
   }
+  if (approval.proactiveTool) {
+    return await runtime.router.event(approval.assistantId, reply, { proactive: true, userInitiated: true, workDone: false, deliveryId }, placeOf(approval));
+  }
   const delegationId = options.delegationId ?? resumeApprovalDelegation(runtime, approval);
   if (delegationId) {
     // 转交回合：答案回到发起转交的助手，它接着办完才回流（不等它这一轮跑完，和以前一样）

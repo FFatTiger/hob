@@ -174,7 +174,12 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
           {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
         <p className="hf-text">{post.text}</p>
-        {post.jobId ? <a className="hf-link" href={`#/job/${encodeURIComponent(post.jobId)}`}>{t("查看任务和产出")}</a> : null}
+        {post.jobId ? <a className="hf-link" href={`#/chat/${encodeURIComponent(post.assistantId)}/job/${encodeURIComponent(post.jobId)}`} onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          void select(post.assistantId, true, false, true);
+          openJob(post.jobId!);
+        }}>{t("查看任务和产出")}</a> : null}
         {post.image ? <img className="hf-img" src={appUrl(post.image)} alt="" loading="lazy" /> : null}
         {post.link ? (
           <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">

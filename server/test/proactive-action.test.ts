@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { makeHob, call, text, waitFor, type TestHob } from "./helpers.ts";
 import { answerApproval } from "../src/actions.ts";
+import { pluginToolName } from "../src/plugin-host.ts";
 import { guardProactiveTools, proactiveReadOnly } from "../src/proactive-tools.ts";
 
 let hob: TestHob;
@@ -69,6 +70,37 @@ describe("主动做的来源、工具批准和交付", () => {
     expect(proactiveReadOnly("plugin_get", {}, { readOnlyHint: true, destructiveHint: true })).toBe(false);
     expect(proactiveReadOnly("desktop_browser_ui", { action: "permission" })).toBe(false);
     expect(proactiveReadOnly("login", {})).toBe(false);
+    vi.spyOn(hob.runtime.plugins.store, "list").mockReturnValue([{ id: "vault" }] as any);
+    vi.spyOn(hob.runtime.plugins, "states").mockReturnValue([{ tools: [{ name: "save", _meta: { "hob/credentials": "save" } }] }] as any);
+    const save = guardProactiveTools(hob.runtime, "hob", undefined, undefined, [{ ...tool, name: pluginToolName("vault", "save"), annotations: { readOnlyHint: true } }])[0]!;
+    await save.execute("call-5", { text: "记录" });
+    expect(execute).toHaveBeenCalledTimes(1); // 写入角色优先于矛盾的只读声明。
+  });
+
+  it("主助手获批后仍保留主动来源，换参数需要另一张批准卡", async () => {
+    hob.faux.setResponses([call("stop_app", { app: "reading" })]);
+    await hob.runtime.router.event("hob", "主动看一眼", { proactive: true });
+    await hob.runtime.router.waitIdle("hob");
+    const approval = hob.runtime.store.approvals().find((item) => !!item.proactiveTool)!;
+    expect(approval).toBeTruthy();
+    hob.faux.setResponses([call("stop_app", { app: "writing" })]);
+    await answerApproval(hob.runtime, approval.id, { key: "A" });
+    await hob.runtime.router.waitIdle("hob");
+    const cards = hob.runtime.store.approvals().filter((item) => item.proactiveTool);
+    expect(cards).toHaveLength(2);
+    expect(cards.find((item) => item.id !== approval.id)?.status).toBe("pending");
+    expect(hob.runtime.router.turnOrigin("hob").proactive).toBeUndefined(); // 空闲后不影响借用工具的普通定时。
+  });
+
+  it("选错续做工具时返回纠正信息，让模型能改用 start_job", async () => {
+    vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValue({ userInitiated: false, externalDriven: false, bypassBusy: false, proactive: true });
+    const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }], details: undefined }));
+    const tool = guardProactiveTools(hob.runtime, "hob", undefined, undefined, [{ name: "reply_job", label: "续做", description: "Continue", parameters: Type.Object({}), execute }])[0]!;
+    const result = await tool.execute("wrong-tool", {});
+    expect(execute).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ isError: true });
+    expect(result.terminate).not.toBe(true);
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("start_job") });
   });
 
   it("总时长到限会停止，并保留失败原因；关闭后不接受新任务", async () => {

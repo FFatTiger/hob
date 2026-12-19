@@ -10,6 +10,7 @@ import { agoText } from "./time.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { assistantTodosPath, assistantTopicTodosPath, groupTodosPath, systemDir } from "./config.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { readTodoBook } from "./todos.ts";
 import { newId } from "./ids.ts";
 
 /** 推迟送的一条：助手自己设的跟进，碰在安静时段里就推到结束再送。 */
@@ -550,13 +551,21 @@ export class ProactiveService {
   }
 
   /** 事实清单：每条都带所在的对话，方便模型说清是哪个助手、哪个话题。 */
-  collectFacts(now: Date = new Date(), lastLookAt?: string): ProactiveFact[] {
+  collectFacts(now: Date = new Date(), lastLookAt?: string, options: { includeAssistantSteps?: boolean } = {}): ProactiveFact[] {
     const facts: ProactiveFact[] = [];
     const conversations = this.conversations();
 
     for (const conversation of conversations) {
       const where = conversation.label;
-      // 待办书只记录助手的执行步骤，没有委托来源或等待用户的字段，不能据此推断用户还有什么没办。
+      // 首页推荐仍可引用执行步骤；主动联系不把它们当成用户未办事项。
+      if (options.includeAssistantSteps) {
+        const book = readTodoBook(conversation.todoPath);
+        for (const item of book.items) {
+          if (item.status === "done") continue;
+          const bucket = book.updatedAt ? durationBucket(now.getTime() - Date.parse(book.updatedAt)) : { key: "unknown", idle: "有一阵没动" };
+          facts.push({ key: `todo:${conversation.key}:${item.text}`, group: "todos", assistantId: conversation.assistantId, where, body: item.text, label: `${item.status === "doing" ? "做到一半" : "还没开始"}，${bucket.idle}`, fingerprint: `${item.status}|${bucket.key}` });
+        }
+      }
 
       // 助手问过用户、超过半天没回
       const last = [...conversation.items].reverse().find((item) => item.kind === "user" || item.kind === "assistant");

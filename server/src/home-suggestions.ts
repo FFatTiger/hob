@@ -147,7 +147,7 @@ function closingRequest(latestUser: string | undefined): string {
  * 清单空、对话也没有可说的，返回 undefined：不调模型，也不出推荐。
  */
 export function homeMaterial(runtime: HobRuntime, now: Date = new Date()): HomeMaterial | undefined {
-  const facts: ProactiveFact[] = runtime.proactive.collectFacts(now, new Date(now.getTime() - CHECK_LOOKBACK_MS).toISOString());
+  const facts: ProactiveFact[] = runtime.proactive.collectFacts(now, new Date(now.getTime() - CHECK_LOOKBACK_MS).toISOString(), { includeAssistantSteps: true });
   const conversations = recentConversations(runtime, runtime.store.assistants(), now);
   if (!facts.length && !conversations.length) return undefined;
   const assistantIds = [...new Set([...facts.map((fact) => fact.assistantId), ...conversations.map((conversation) => conversation.assistantId)])];

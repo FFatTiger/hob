@@ -38,7 +38,7 @@ describe("动态一整页", () => {
     const html = renderToStaticMarkup(<FeedPage />);
     expect(html).toContain("替你做了");
     expect(html).toContain("查看任务和产出");
-    expect(html).toContain("#/job/t-guide");
+    expect(html).toContain("#/chat/hob/job/t-guide");
     expect(html).toContain("有用");
     expect(html).toContain("以后别做这类");
     expect(html).not.toContain("不感兴趣");

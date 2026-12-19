@@ -969,7 +969,7 @@ export class JobManager {
     const previousToolGate = opened.session.agent.beforeToolCall;
     opened.session.agent.beforeToolCall = async (context, signal) => {
       const reason = await proactiveToolGate(this.runtime, job.assistantId, placeOf(job), job.id, context.toolCall.name, context.toolCall.arguments, customTools.find((tool) => tool.name === context.toolCall.name)?.annotations, signal);
-      if (reason) return { block: true, reason };
+      if (reason) return { block: true, reason: reason.reason };
       return previousToolGate?.(context, signal);
     };
     workerSession = opened.session;

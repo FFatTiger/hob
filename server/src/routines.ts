@@ -269,6 +269,7 @@ export class RoutineScheduler {
       routineTrigger: { id: routine.id, name: routine.name },
     };
     const checkedAt = output === undefined ? undefined : this.runtime.store.routine(routine.id)?.checks?.history?.[0]?.at;
+    this.markCheckDelivery(routine.id, checkedAt, false);
     const accepted = checkedAt
       ? await this.runtime.router.event(routine.assistantId, text, details, place.topicId ? place : undefined, (outcome) => this.markCheckDelivery(routine.id, checkedAt, !outcome.error))
       : place.topicId ? await this.runtime.router.event(routine.assistantId, text, details, place) : await this.runtime.router.event(routine.assistantId, text, details);
@@ -376,9 +377,11 @@ export class RoutineScheduler {
     const item = this.runtime.groups.appendItem(gid, group.ownerId, { kind: "note", icon: "routine", text: this.dueNote(routine), routineId: routine.id, request: text });
     this.recordHanded(routine);
     const checkedAt = output === undefined ? undefined : this.runtime.store.routine(routine.id)?.checks?.history?.[0]?.at;
+    this.markCheckDelivery(routine.id, checkedAt, false);
     void this.runtime.groups
-      .deliverEvent(gid, group.ownerId, text, item.id, { workDone: true, bypassBusy: true })
-      .then(() => this.markCheckDelivery(routine.id, checkedAt, true))
+      .deliverEvent(gid, group.ownerId, text, item.id, { workDone: true, bypassBusy: true,
+        ...(checkedAt ? { deliveryId: `routine-check:${routine.id}:${checkedAt}`, onDelivered: () => this.markCheckDelivery(routine.id, checkedAt, true) } : {}),
+      })
       .catch((error) => { this.markCheckDelivery(routine.id, checkedAt, false); console.error("定时事件没送到：", error); });
     return { outcome: "handed" };
   }

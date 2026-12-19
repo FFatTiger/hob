@@ -1533,7 +1533,7 @@ export class RouterManager {
         };
       }
       const reason = await proactiveToolGate(this.runtime, assistant.id, place, undefined, context.toolCall.name, context.toolCall.arguments, tools.find((tool) => tool.name === context.toolCall.name)?.annotations, signal);
-      if (reason) return { block: true, reason, terminate: true };
+      if (reason) return { block: true, reason: reason.reason, ...(reason.waiting ? { terminate: true } : {}) };
       return prevBeforeToolCall?.(context, signal);
     };
     const prevFinishTurn = agent.finishTurn;
@@ -1888,6 +1888,7 @@ export class RouterManager {
     }
     // 用户中途插话：从这条起是回用户的话（和刷新后推导的分界一致）
     if (event.type === "message_start" && event.message.role === "user") {
+      if (state.turnProactive) state.turnOnOutcome?.({ error: "用户接手了这一轮", workDone: false, dispatched: false, silent: true, userInitiated: true, externalDriven: false, bypassBusy: false, delegation: false });
       state.turnProactive = false;
       state.turnProactiveSilent = false;
       state.eventTurn = undefined;
@@ -3341,10 +3342,14 @@ export class RouterManager {
   /** 读取当前正在进行的轮次来源（open_topic 转入话题及 Webhook 安全边界检查沿用）。 */
   turnOrigin(assistantId: string, place?: Place): { userInitiated: boolean; bypassBusy: boolean; externalDriven: boolean; proactive?: true } {
     const state = this.routers.get(sessionKey(assistantId, place));
+    // 恢复中断回合时也保留事件来源；真正的用户消息以 hob.user 留下边界，内部续跑提示不冒充用户授权。
+    const boundary = state?.running && !state.turnUserInitiated && !state.turnProactive ? state.manager?.getEntries().findLast((entry) =>
+      (entry.type === "custom" && entry.customType === USER_TYPE) || (entry.type === "custom_message" && entry.customType === EVENT_TYPE)) : undefined;
+    const proactive = state?.turnProactive || (boundary?.type === "custom_message" && (boundary.details as EventDetails | undefined)?.proactive);
     return {
       userInitiated: Boolean(state?.turnUserInitiated),
       bypassBusy: Boolean(state?.turnBypassBusy),
-      ...(state?.turnProactive ? { proactive: true as const } : {}),
+      ...(proactive ? { proactive: true as const } : {}),
       externalDriven: Boolean(state?.turnExternalDriven),
     };
   }

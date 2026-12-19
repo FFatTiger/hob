@@ -2657,6 +2657,10 @@ export interface DesktopView {
   enabled: boolean;
   deployed: boolean;
   tokenConfigured: boolean;
+  /** 最近一次健康检查读到的 desktopd 版本；未连接或旧镜像缺字段时省略。 */
+  version?: string;
+  /** 健康检查已成功时存在；版本缺失或低于 Hob 所需版本时为 true。 */
+  needsUpdate?: boolean;
   proxyPresets?: DesktopProxyPresetView[];
 }
 
@@ -2767,7 +2771,8 @@ export type DesktopTestResult =
   | {
       ok: true;
       health: {
-        version: string;
+        version?: string;
+        needsUpdate?: boolean;
         display: { width: number; height: number };
         screens: DesktopScreen[];
         maxScreens?: number;
@@ -2854,6 +2859,7 @@ export interface AboutInfo {
   version: string; // Hob 的版本（package.json）
   home: string; // 数据目录
   update?: UpdateCheck; // 最近一次版本检查结果（尚未检查完成时省略）
+  desktop?: Pick<DesktopView, "version" | "needsUpdate">; // 最近一次云桌面健康检查结果
 }
 
 /** 文件预览的种类（按扩展名判定，见 shared/files.ts）；不认识的扩展名服务端嗅探内容后归成 code/text/other。 */

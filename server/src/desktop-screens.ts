@@ -44,6 +44,7 @@ import {
   type DesktopToolSession,
 } from "./desktop-tools.ts";
 import { clearLoginScreenCache } from "./login.ts";
+import { needsDesktopUpdate } from "./desktop-version.ts";
 import { placeOf, sessionKey } from "./place.ts";
 import type { HobRuntime } from "./runtime.ts";
 
@@ -298,6 +299,8 @@ export class DesktopScreenManager {
   private _capabilities?: string[];
   private _maxScreens?: number;
   private _fileLimits?: DesktopFileLimits;
+  private _desktopVersion?: string;
+  private _desktopNeedsUpdate?: boolean;
   private reconcileInFlight?: Promise<void>;
   private pendingReconcileScreens?: DesktopScreen[];
   private reconcileQueued = false;
@@ -510,9 +513,11 @@ export class DesktopScreenManager {
     if (this.sessionBindings.delete(sessionKey)) this.save();
   }
 
-  /** 同步 desktopd /api/health 返回的能力集、最大并发屏幕上限与文件传输配额。 */
-  updateHealth(health: { capabilities?: unknown; maxScreens?: unknown; limits?: unknown }): void {
+  /** 同步 desktopd /api/health 返回的版本、能力集、最大并发屏幕上限与文件传输配额。 */
+  updateHealth(health: { version?: unknown; capabilities?: unknown; maxScreens?: unknown; limits?: unknown }): void {
     this.healthLoaded = true;
+    this._desktopVersion = typeof health.version === "string" && health.version.trim() ? health.version.trim() : undefined;
+    this._desktopNeedsUpdate = needsDesktopUpdate(health.version);
     this._capabilities = Array.isArray(health.capabilities)
       ? health.capabilities.filter((item): item is string => typeof item === "string")
       : [];
@@ -540,6 +545,15 @@ export class DesktopScreenManager {
     this._capabilities = undefined;
     this._maxScreens = undefined;
     this._fileLimits = undefined;
+    this._desktopVersion = undefined;
+    this._desktopNeedsUpdate = undefined;
+  }
+
+  desktopVersionState(): { version?: string; needsUpdate?: boolean } {
+    return {
+      ...(this._desktopVersion !== undefined ? { version: this._desktopVersion } : {}),
+      ...(this._desktopNeedsUpdate !== undefined ? { needsUpdate: this._desktopNeedsUpdate } : {}),
+    };
   }
 
   capabilities(): string[] | undefined {
@@ -785,7 +799,7 @@ export class DesktopScreenManager {
   }
 
   /** 主动拉取一次 desktopd /api/health 刷新能力与上限缓存。 */
-  async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number; limits?: DesktopFileLimits }> {
+  async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number; limits?: DesktopFileLimits; version?: string; needsUpdate: boolean }> {
     signal?.throwIfAborted();
     const response = await this.runtime.desktop.request("/api/health", { signal });
     signal?.throwIfAborted();
@@ -795,17 +809,20 @@ export class DesktopScreenManager {
       throw new Error("云桌面健康检查返回了无效响应。");
     }
     const data = raw as {
+      version?: unknown;
       capabilities?: unknown;
       maxScreens?: unknown;
       limits?: unknown;
       screens?: unknown;
     };
-    this.updateHealth({ capabilities: data.capabilities, maxScreens: data.maxScreens, limits: data.limits });
+    this.updateHealth({ version: data.version, capabilities: data.capabilities, maxScreens: data.maxScreens, limits: data.limits });
     return {
       screens: Array.isArray(data.screens) ? data.screens as DesktopScreen[] : undefined,
       capabilities: this.capabilities() ?? [],
       maxScreens: this._maxScreens,
       ...(this._fileLimits ? { limits: this.fileLimits() } : {}),
+      ...this.desktopVersionState(),
+      needsUpdate: this._desktopNeedsUpdate === true,
     };
   }
 

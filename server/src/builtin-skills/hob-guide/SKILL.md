@@ -4,7 +4,7 @@ description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要�
 metadata:
   title: Hob 使用手册
   checked: 2026-12-20
-  sources: web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts desktop/
+  sources: server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/jobs.ts shared/proactive.ts shared/types.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts desktop/
 ---
 
 按主题读手册；应用、卡片、页面、技能或检查脚本读专门技能。
@@ -24,7 +24,7 @@ metadata:
 - 云桌面与登录：多屏、代理、文件、登录 `references/desktop-and-login.md`
 - 插件与市场：安装、MCP、服务商、市场源 `references/plugins-and-market.md`
 - 应用：长期服务、网页、环境变量、市场 `references/apps.md`
-- 动态与主动联系：动态、关注、安静时段 `references/feed-and-proactive.md`
+- 动态与主动联系：动态、关注、主动准备与额度、反馈、安静时段 `references/feed-and-proactive.md`
 - 外观与头像：主题配色、语言、头像 `references/appearance.md`
 - 通知与主屏幕：推送、设备、主屏幕 `references/notifications-and-pwa.md`
 - 消耗、清理与备份：花费、清理、备份恢复 `references/usage-storage-backup.md`

@@ -1,22 +1,31 @@
 {
   "PasswordLeakDetectionEnabled": false,
   "PasswordManagerEnabled": false,
-  "AutofillAddressEnabled": false,
-  "AutofillCreditCardEnabled": false,
+  "AutofillSettings": [
+    {
+      "url_pattern": "*",
+      "blocked_types": ["all"]
+    }
+  ],
   "BrowserSignin": 0,
   "SyncDisabled": true,
-  "PromotionalTabsEnabled": false,
-  "PrivacySandboxPromptEnabled": false,
+  "PromotionsEnabled": false,
   "FeedbackSurveysEnabled": false,
   "MetricsReportingEnabled": false,
   "TranslateEnabled": false,
   "DefaultBrowserSettingEnabled": false,
   "CommandLineFlagSecurityWarningsEnabled": false,
-  "DownloadBubbleEnabled": false,
   "DefaultNotificationsSetting": 2,
   "EnableMediaRouter": false,
   "HighEfficiencyModeEnabled": false,
   "ShoppingListEnabled": false,
   "AIModeSettings": 1,
-  "GenAiDefaultSettings": 2
+  "AutofillGenAiSettings": 2,
+  "HelpMeWriteSettings": 2,
+  "SmartTabSharingSettings": 1,
+  "SearchContentSharingSettings": 1,
+  "ThirdPartyAiChatSettings": 1,
+  "GeminiActOnWebSettings": 1,
+  "GeminiChromeFileUploadSettings": 1,
+  "DevToolsGenAiSettings": 2
 }

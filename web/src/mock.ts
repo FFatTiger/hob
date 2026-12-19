@@ -7596,6 +7596,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "feed-watch" });
       return { groups: clone(watchGroups) };
     },
+    resumeWatchFeed: async (assistantId, itemId) => {
+      const item = watchGroups.find((group) => group.assistantId === assistantId)?.items.find((entry) => entry.id === itemId);
+      if (!item) throw new ApiError(404, "这条关注已不在");
+      item.paused = false;
+      emit({ type: "feed-watch" });
+      return { groups: clone(watchGroups) };
+    },
     restoreWatchFeed: async (assistantId, itemId) => {
       const key = `${assistantId}\0${itemId}`;
       const stashed = removedWatch.get(key);

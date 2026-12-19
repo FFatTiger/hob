@@ -1999,6 +1999,10 @@ export interface FeedWatchItem {
   error?: string;
   /** 最近一次巡查失败的时间；成功后清掉 */
   failedAt?: Iso;
+  /** 两次「不感兴趣」后暂停巡查，用户可恢复。 */
+  paused?: boolean;
+  /** 这个关注项当前累计的「不感兴趣」次数。 */
+  lessCount?: number;
 }
 
 /** 设置 → 后台功能 → 动态里「正在关注」的一组：一个助手和它的清单。 */

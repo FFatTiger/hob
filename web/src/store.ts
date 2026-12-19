@@ -5174,6 +5174,16 @@ async function restoreUnwatchedFeed(
 }
 
 /** 立刻取消关注某一项，并在底部提示条提供 6 秒撤销；点撤销放回原位置且不丢巡查状态。 */
+export async function resumeWatchFeed(assistantId: string, itemId: string): Promise<void> {
+  const seq = ++feedWatchSeq;
+  try {
+    const view = await queueFeedWatchWrite(() => api.resumeWatchFeed(assistantId, itemId));
+    if (seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
+  } catch (error) {
+    setNotice(t("恢复关注失败：{error}", { error: errText(error) }));
+  }
+}
+
 export async function unwatchFeed(assistantId: string, itemId: string): Promise<boolean> {
   const current = state.feedWatch;
   if (!current) return false;

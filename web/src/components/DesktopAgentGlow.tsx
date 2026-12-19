@@ -121,10 +121,8 @@ export function DesktopAgentGlow({ screen, taken, avatar, portalLabel = false }:
       <div ref={glowRef} className={`desktop-agent-glow${visible ? " is-active" : ""}`} data-agent-glow-mode={mode} aria-hidden="true">
       <div className="desktop-agent-glow-edge" />
       {visible && point ? <div className="desktop-agent-cursor" style={cursorStyle} data-agent-action={point.action ?? "other"} key={point.key}>
-        <span className="desktop-agent-cursor-tail" />
-        <span className="desktop-agent-cursor-dot">
-          {mode === "c" && avatar ? <Avatar assistantId={avatar.id} sprite={avatar.sprite} size={22} motion="work" /> : null}
-        </span>
+        <span className="desktop-agent-cursor-arrow" />
+        {avatar ? <span className="desktop-agent-cursor-avatar"><Avatar assistantId={avatar.id} sprite={avatar.sprite} size={22} motion="work" /></span> : null}
       </div> : null}
       {visible && point?.action === "click" ? <span className="desktop-agent-click-wave" key={`wave-${wave}`} style={cursorStyle} /> : null}
       {mode === "c" && visible && !portalLabel ? <span className="desktop-agent-label">

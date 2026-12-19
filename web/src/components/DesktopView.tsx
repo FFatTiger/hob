@@ -76,8 +76,8 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
   const [attempt, setAttempt] = useState(0);
   const desktop = useDesktopScreens();
   const app = useApp();
-  const miniMeta = desktop.catalog?.find((item) => item.id === screen);
-  const miniAssistant = miniMeta ? app.assistants.find((item) => item.id === miniMeta.assistantId) : undefined;
+  const miniUser = desktop.users[screen]?.[0];
+  const miniAssistant = miniUser ? app.assistants.find((item) => item.id === miniUser.assistantId) : undefined;
 
   useEffect(() => {
     if (MOCK) return;

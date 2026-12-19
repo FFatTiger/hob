@@ -9,7 +9,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browserShellEnv, desktopScreenUsers, DesktopToolSession } from "../src/desktop-tools.ts";
 import { createApp } from "../src/http.ts";
-import { ensurePlaywrightCli, filterPlaywrightSnapshot, wrapPlaywrightCode } from "../src/playwright-cli.ts";
+import { ensurePlaywrightCli, filterPlaywrightSnapshot, formatPlaywrightSnapshotNotice, wrapPlaywrightCode } from "../src/playwright-cli.ts";
 import { browserCommandLabel } from "../src/transcript.ts";
 import { activityLabel } from "../src/router-activity.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
@@ -34,6 +34,7 @@ describe("playwright-cli", () => {
     expect(result.snapshot).not.toContain("[ref=e3]");
     expect(result.snapshot).not.toContain("[ref=e4]");
     expect(result.outside).toBe(2);
+    expect(formatPlaywrightSnapshotNotice(result.outside)).toContain("playwright-cli snapshot --full");
   });
 
   it("run-code 在结束和抛错后恢复原来的动作与导航超时", async () => {

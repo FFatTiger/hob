@@ -48,6 +48,10 @@ export function wrapPlaywrightCode(code: string): string {
   return "async page => { const previousActionTimeout = page._timeoutSettings.timeout(); const previousNavigationTimeout = page._timeoutSettings.navigationTimeout(); page.setDefaultTimeout(3000); page.setDefaultNavigationTimeout(30000); try { return await (" + code + ")(page); } finally { page.setDefaultTimeout(previousActionTimeout); page.setDefaultNavigationTimeout(previousNavigationTimeout); } }";
 }
 
+export function formatPlaywrightSnapshotNotice(outside: number): string {
+  return `视口外还有 ${outside} 个元素；要看完整页面请运行 \`playwright-cli snapshot --full\`，或滚动后再次 snapshot。`;
+}
+
 /**
  * Hob's engine prepends its bin directory to every shell's PATH. Keep one
  * launcher there so commands in the assistant, a job, or a script all use the
@@ -70,6 +74,7 @@ export function ensurePlaywrightCli(engineDir: string): void {
   const helpPath = join(PLAYWRIGHT_CLI_DIR, "help.json");
   const snapshotFilterSource = filterPlaywrightSnapshot.toString();
   const timeoutWrapperSource = wrapPlaywrightCode.toString();
+  const snapshotNoticeSource = formatPlaywrightSnapshotNotice.toString();
   const source = `#!/usr/bin/env node
 const command = process.argv[2];
 const metadataOnly = ["--version", "-v", "--help", "-h"].includes(command);
@@ -98,6 +103,7 @@ const [{ minimist }, { existsSync, readFileSync, readdirSync, statSync, writeFil
 timing("imports");
 const filterPlaywrightSnapshot = ${snapshotFilterSource};
 const wrapPlaywrightCode = ${timeoutWrapperSource};
+const formatPlaywrightSnapshotNotice = ${snapshotNoticeSource};
 const help = JSON.parse(readFileSync(${JSON.stringify(helpPath)}, "utf8"));
 const args = minimist(process.argv.slice(2), { boolean: [...help.booleanOptions, "all", "full", "g", "help", "json", "raw", "version"], string: ["_"] });
 if (args._?.[0] === "kill-all" && !args.help && !args.h && !args.version && !args.v) {
@@ -132,7 +138,7 @@ if (!metadataOnly) {
   const write = process.stdout.write.bind(process.stdout);
   process.stdout.write = (chunk) => { buffer.push(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk)); return true; };
   let flushing;
-  const snapshotNotice = () => "视口外还有 " + snapshotOutside + " 个元素；要看完整页面请运行 \`playwright-cli snapshot --full\`，或滚动后再次 snapshot。";
+  const snapshotNotice = () => formatPlaywrightSnapshotNotice(snapshotOutside);
   const transformSnapshotText = (value) => {
     if (!snapshotViewport || snapshotFull) return value;
     const fenced = /(\`\`\`yaml\\n)([\\s\\S]*?)(\\n\`\`\`)/.exec(value);

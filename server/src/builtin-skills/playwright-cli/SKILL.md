@@ -135,7 +135,7 @@ diff before.yml after.yml
 
 默认 snapshot 适合当前视口里的交互。它保留可见元素的 ref，并保留必要的祖先来说明层级；末尾的视口外统计是事实提示。长页面需要全量阅读、搜索或比较时用 `snapshot --full`，需要操作页面下方内容时先滚动再拍一张新的 snapshot。`find` 和 `run-code` 不受默认视口过滤影响。
 
-`--boxes` 会在元素后附上 viewport-relative 的包围盒，适合检查元素是否在当前视口。大结果可以用 `--filename` 写入 `.playwright-cli/`，文件仍然会经过 Hob 的输出抹除流程。
+默认 snapshot 不带包围盒；`--boxes` 会在元素后附上 viewport-relative 的包围盒，适合检查元素是否在当前视口。大结果可以用 `--filename` 写入 `.playwright-cli/`，文件仍然会经过 Hob 的输出抹除流程。
 
 ## 会话和安全
 

@@ -1341,7 +1341,7 @@ export function DesktopView({
               }}
             /> : null}
             {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
-            <DesktopAgentGlow screen={screen} taken={control.taken} avatar={agentAvatar ? { id: agentAvatar.id, sprite: agentAvatar.sprite } : undefined} />
+            <DesktopAgentGlow screen={screen} taken={control.taken} portalLabel avatar={agentAvatar ? { id: agentAvatar.id, sprite: agentAvatar.sprite } : undefined} />
             {vanished ? (
               <div className="desktop-msg desktop-vanished" role="status">
                 <Icon name="info" size={22} />

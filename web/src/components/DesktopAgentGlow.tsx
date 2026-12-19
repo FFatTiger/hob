@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { subscribeEvents } from "../store.ts";
 import { desktopMockMode } from "../mock.ts";
 import { Avatar } from "../sprites.tsx";
@@ -11,6 +12,7 @@ export interface DesktopAgentGlowProps {
   screen: string;
   taken: boolean;
   avatar?: { id: string; sprite: SpriteId };
+  portalLabel?: boolean;
 }
 
 interface CursorPoint {
@@ -38,12 +40,14 @@ function demoPoint(index: number): CursorPoint {
   return { x: point.x * 1280, y: point.y * 800, width: 1280, height: 800, action: point.action, key: index };
 }
 
-export function DesktopAgentGlow({ screen, taken, avatar }: DesktopAgentGlowProps) {
+export function DesktopAgentGlow({ screen, taken, avatar, portalLabel = false }: DesktopAgentGlowProps) {
   const [active, setActive] = useState(false);
   const [controlTaken, setControlTaken] = useState(taken);
   const [point, setPoint] = useState<CursorPoint | null>(null);
   const [wave, setWave] = useState(0);
+  const [labelPosition, setLabelPosition] = useState<{ top: number; right: number } | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  const glowRef = useRef<HTMLDivElement>(null);
   const mode = desktopAgentGlowMode();
   const demo = desktopMockMode() === "glow";
 
@@ -87,13 +91,34 @@ export function DesktopAgentGlow({ screen, taken, avatar }: DesktopAgentGlowProp
   }, [demo, screen]);
 
   const visible = active && !taken && !controlTaken;
+
+  useEffect(() => {
+    if (mode !== "c" || !visible) {
+      setLabelPosition(null);
+      return;
+    }
+    const update = () => {
+      const rect = glowRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setLabelPosition({ top: Math.max(8, rect.top - 34), right: Math.max(8, window.innerWidth - rect.right + 8) });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [mode, screen, visible]);
+
   const cursorStyle = point ? {
     "--agent-x": `${Math.max(0, Math.min(100, point.x / point.width * 100))}%`,
     "--agent-y": `${Math.max(0, Math.min(100, point.y / point.height * 100))}%`,
   } as CSSProperties : undefined;
 
   return (
-    <div className={`desktop-agent-glow${visible ? " is-active" : ""}`} data-agent-glow-mode={mode} aria-hidden="true">
+    <>
+      <div ref={glowRef} className={`desktop-agent-glow${visible ? " is-active" : ""}`} data-agent-glow-mode={mode} aria-hidden="true">
       <div className="desktop-agent-glow-edge" />
       {visible && point ? <div className="desktop-agent-cursor" style={cursorStyle} data-agent-action={point.action ?? "other"} key={point.key}>
         <span className="desktop-agent-cursor-tail" />
@@ -102,10 +127,18 @@ export function DesktopAgentGlow({ screen, taken, avatar }: DesktopAgentGlowProp
         </span>
       </div> : null}
       {visible && point?.action === "click" ? <span className="desktop-agent-click-wave" key={`wave-${wave}`} style={cursorStyle} /> : null}
-      {mode === "c" && visible ? <span className="desktop-agent-label">
+      {mode === "c" && visible && !portalLabel ? <span className="desktop-agent-label">
         {avatar ? <Avatar assistantId={avatar.id} sprite={avatar.sprite} size={20} motion="work" /> : null}
         <span>{t("助手正在操作")}</span>
       </span> : null}
-    </div>
+      </div>
+      {mode === "c" && visible && portalLabel && labelPosition && typeof document !== "undefined" ? createPortal(
+        <span className="desktop-agent-label portal" style={{ top: labelPosition.top, right: labelPosition.right }}>
+          {avatar ? <Avatar assistantId={avatar.id} sprite={avatar.sprite} size={20} motion="work" /> : null}
+          <span>{t("助手正在操作")}</span>
+        </span>,
+        document.body,
+      ) : null}
+    </>
   );
 }

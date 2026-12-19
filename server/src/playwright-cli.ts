@@ -9,7 +9,7 @@ const PLAYWRIGHT_CLI_MODULE = join(PLAYWRIGHT_CLI_DIR, "program.js");
 const PLAYWRIGHT_ACTION_TIMEOUT_MS = 3_000;
 const PLAYWRIGHT_NAVIGATION_TIMEOUT_MS = 30_000;
 
-export function filterPlaywrightSnapshot(snapshot: string, viewport: { width: number; height: number }): { snapshot: string; outside: number } {
+export function filterPlaywrightSnapshot(snapshot: string, viewport: { width: number; height: number }, keepBoxes = false): { snapshot: string; outside: number } {
   const lines = snapshot.split("\n");
   const nodes: Array<{ line: number; indent: number; parent?: number; children: number[]; visible: boolean; keep: boolean; box?: [number, number, number, number] }> = [];
   const stack: number[] = [];
@@ -38,12 +38,12 @@ export function filterPlaywrightSnapshot(snapshot: string, viewport: { width: nu
   const kept = lines.filter((_, line) => {
     const owner = owners[line];
     return owner === undefined || nodes[owner].keep;
-  });
+  }).map((line) => keepBoxes ? line : line.replace(/ \[box=[^\]]*\]/, ""));
   return { snapshot: kept.join("\n"), outside: nodes.filter((node) => node.box && !node.visible).length };
 }
 
 export function wrapPlaywrightCode(code: string): string {
-  return "async page => { const previousActionTimeout = page._timeoutSettings.timeout(); const previousNavigationTimeout = page._timeoutSettings.navigationTimeout(); page.setDefaultTimeout(3000); page.setDefaultNavigationTimeout(30000); try { return await (" + code + ")(page); } finally { page.setDefaultTimeout(previousActionTimeout); page.setDefaultNavigationTimeout(previousNavigationTimeout); } }";
+  return "async page => { const previousActionTimeout = page._timeoutSettings.defaultTimeout(); const previousNavigationTimeout = page._timeoutSettings.defaultNavigationTimeout(); page.setDefaultTimeout(3000); page.setDefaultNavigationTimeout(30000); try { return await (" + code + ")(page); } finally { page.setDefaultTimeout(previousActionTimeout); page.setDefaultNavigationTimeout(previousNavigationTimeout); } }";
 }
 
 export function formatPlaywrightSnapshotNotice(outside: number): string {
@@ -114,8 +114,9 @@ const exitToken = Symbol("hob-exit");
 const snapshotCommand = args._?.[0] === "snapshot";
 const runCodeCommand = args._?.[0] === "run-code" && typeof args._?.[1] === "string";
 const snapshotFull = snapshotCommand && args.full === true;
+const userBoxes = process.argv.includes("--boxes");
 const commandArgv = snapshotCommand
-  ? process.argv.filter((arg) => arg !== "--full").concat(!snapshotFull && !process.argv.includes("--boxes") ? ["--boxes"] : [])
+  ? process.argv.filter((arg) => arg !== "--full").concat(!snapshotFull && !userBoxes ? ["--boxes"] : [])
   : runCodeCommand
     ? process.argv.map((arg, index) => index >= 3 && arg === args._[1] ? wrapPlaywrightCode(arg) : arg)
     : process.argv;
@@ -140,13 +141,13 @@ if (!metadataOnly) {
   const snapshotNotice = () => formatPlaywrightSnapshotNotice(snapshotOutside);
   const transformSnapshotText = (value) => {
     if (snapshotFull || !snapshotViewport) return value;
-    const result = filterPlaywrightSnapshot(value, snapshotViewport);
+    const result = filterPlaywrightSnapshot(value, snapshotViewport, userBoxes);
     snapshotOutside = Math.max(snapshotOutside, result.outside);
     return result.snapshot + "\\n\\n" + snapshotNotice();
   };
   const transformSnapshotFile = (value) => {
     if (!snapshotViewport || snapshotFull) return value;
-    const result = filterPlaywrightSnapshot(value, snapshotViewport);
+    const result = filterPlaywrightSnapshot(value, snapshotViewport, userBoxes);
     snapshotOutside = Math.max(snapshotOutside, result.outside);
     return result.snapshot + "\\n\\n" + snapshotNotice() + "\\n";
   };
@@ -259,7 +260,7 @@ if (snapshotCommand && !snapshotFull) {
   const viewportExitCode = exitCode;
   let viewportFailure;
   buffer = viewportOutput;
-  process.argv = [viewportArgv[0], viewportArgv[1], "--raw", "run-code", "async page => ({ width: await page['evaluate'](() => window.innerWidth), height: await page['evaluate'](() => window.innerHeight) })"];
+  process.argv = [viewportArgv[0], viewportArgv[1], "-s=" + (args.session ?? args.s ?? process.env.PLAYWRIGHT_CLI_SESSION ?? "default"), "--raw", "run-code", "async page => page['evaluate'](() => ({ width: window.innerWidth, height: window.innerHeight }))"];
   inProgram = true;
   try {
     await program();

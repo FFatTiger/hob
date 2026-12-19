@@ -34,15 +34,17 @@ describe("playwright-cli", () => {
     expect(result.snapshot).not.toContain("[ref=e3]");
     expect(result.snapshot).not.toContain("[ref=e4]");
     expect(result.outside).toBe(2);
+    expect(result.snapshot).not.toContain("[box=");
+    expect(filterPlaywrightSnapshot(snapshot, { width: 100, height: 100 }, true).snapshot).toContain("[box=10,10,20,20]");
     expect(formatPlaywrightSnapshotNotice(result.outside)).toContain("playwright-cli snapshot --full");
   });
 
   it("run-code 在结束和抛错后恢复原来的动作与导航超时", async () => {
-    const wrapped = wrapPlaywrightCode("async page => { page.events.push([page._timeoutSettings.timeout(), page._timeoutSettings.navigationTimeout()]); throw new Error(\"stop\"); }");
+    const wrapped = wrapPlaywrightCode("async page => { page.events.push([page._timeoutSettings.defaultTimeout(), page._timeoutSettings.defaultNavigationTimeout()]); throw new Error(\"stop\"); }");
     const run = new Function(`return (${wrapped});`)() as (page: unknown) => Promise<unknown>;
     const page = {
       events: [],
-      _timeoutSettings: { timeout: () => 7_000, navigationTimeout: () => 42_000 },
+      _timeoutSettings: { defaultTimeout: () => 7_000, defaultNavigationTimeout: () => 42_000 },
       setDefaultTimeout(value: number) { this.events.push(["action", value]); },
       setDefaultNavigationTimeout(value: number) { this.events.push(["navigation", value]); },
     };

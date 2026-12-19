@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { t } from "../../shared/i18n.ts";
 import { DesktopHttpError } from "./desktop.ts";
 import { DesktopScreenError } from "./desktop-screens.ts";
+import { desktopActionPoint, emitDesktopAgentActivity } from "./desktop-agent-glow.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 export const DESKTOP_WINDOWS_CAPABILITY = "windows";
@@ -620,6 +621,12 @@ export async function executeDesktopAction(
   verifyCurrent();
   ensureDesktopScreenKnown(runtime, screenId);
   signal?.throwIfAborted();
+  if (coordSpace !== "window") {
+    for (const action of mappedActions) {
+      const signal = desktopActionPoint(action);
+      emitDesktopAgentActivity(runtime, screenId, signal.action, signal.point);
+    }
+  }
 
   const body: Record<string, unknown> = { actions: mappedActions };
   if (windowId) body.windowId = windowId;

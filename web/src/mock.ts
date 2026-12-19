@@ -752,11 +752,11 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
 
 /** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed，或 ?mock_desktop=multi/keep/keep-legacy/env/legacy/locale-only/proxy-only。 */
 type DesktopScene = "none" | "ready" | "deployed" | "failed";
-type DesktopMockMode = "" | "multi" | "keep" | "keep-legacy" | "env" | "legacy" | "locale-only" | "proxy-only";
+type DesktopMockMode = "" | "multi" | "keep" | "keep-legacy" | "env" | "legacy" | "locale-only" | "proxy-only" | "glow";
 
 export function desktopMockMode(): DesktopMockMode {
   const value = new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop");
-  if (value === "multi" || value === "keep" || value === "keep-legacy" || value === "env" || value === "legacy" || value === "locale-only" || value === "proxy-only") return value;
+  if (value === "multi" || value === "keep" || value === "keep-legacy" || value === "env" || value === "legacy" || value === "locale-only" || value === "proxy-only" || value === "glow") return value;
   return "";
 }
 

@@ -187,6 +187,20 @@ function formatAssistantSwitchableScreensHint(
 }
 
 /**
+ * proxy、proxy_preset、timezone、lang 为了 update 时能传 null 清除而允许 null，所以 null 会穿过通用的空参数清理；
+ * 新建屏时 null 没有「清除」的意思，当作没传。
+ */
+const OPTIONAL_CREATE_KEYS = ["proxy_preset", "proxy", "timezone", "lang"];
+function withoutEmptyOptions(obj: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...obj };
+  for (const key of OPTIONAL_CREATE_KEYS) if (out[key] === null || out[key] === "") delete out[key];
+  return out;
+}
+
+/** 值真的填了（不是 undefined、null 或 ""）。 */
+const filled = (value: unknown) => value !== undefined && value !== null && value !== "";
+
+/**
  * 解析并校验 start_job 工具的 desktop 参数（仅做形状与组合校验；归属与镜像能力由 validateStartJobDesktopConfig 校验）。
  */
 export function parseStartJobDesktopOption(raw: unknown): { config?: StartJobDesktopInput } | { error: string } {
@@ -804,6 +818,7 @@ function parseCreateEnvOptions(input: Record<string, unknown>): {
   autoIsolated: boolean;
   loginIsolation: DesktopLoginIsolation;
 } | { error: string } {
+  input = withoutEmptyOptions(input);
   if (input.proxy_preset !== undefined && input.proxy !== undefined) {
     return { error: "proxy_preset 与 proxy 不能同时传入，请二选一。" };
   }
@@ -996,7 +1011,7 @@ export function buildRouterDesktopScreenTool(
             if (meta.kind === "ephemeral") {
               return fail("临时屏幕创建后环境与配置不可修改；如需不同代理、时区或语言，请新建临时屏幕。");
             }
-            if (input.proxy_preset !== undefined && input.proxy !== undefined) {
+            if (filled(input.proxy_preset) && filled(input.proxy)) {
               return fail("proxy_preset 与 proxy 不能同时传入，请二选一。");
             }
 

@@ -2442,6 +2442,13 @@ describe("ticket 433: irrelevant args run as usual; only conflicting intent stil
       expect(created.isError).toBeFalsy();
       const ephId = extractScreenId(resultText(created), "ep-");
 
+      // create：模型把用不上的代理、时区、语言都填成 null（schema 为 update 清除而允许 null），当作没传
+      const createdWithNulls = await runTool("r-create-null", {
+        action: "create", kind: "ephemeral", switch: false, isolated: false, name: "", purpose: "演示录制",
+        proxy: null, proxy_preset: null, timezone: null, lang: null,
+      });
+      expect(createdWithNulls.isError).toBeFalsy();
+
       // list：填满可选参数照常执行（list 不做多余参数检查）
       const listed = await runTool("r-list", {
         action: "list", kind: "ephemeral", name: "", purpose: "", isolated: false,

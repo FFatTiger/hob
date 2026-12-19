@@ -722,7 +722,8 @@ test("能力宣告、向后兼容、权限边界、输入校验与无密报错",
   });
   assert.equal(directTransition.status, 200);
   const directStored = JSON.parse(fs.readFileSync(path.join(dataDir, "screen-meta", `${transitionId}.json`), "utf8"));
-  assert.equal(directStored.proxySource, "direct");
+  // 直连不单独记：没有代理、也没有 default 来源就是直连
+  assert.equal(Object.hasOwn(directStored, "proxySource"), false);
   assert.equal(Object.hasOwn(directStored, "proxy"), false);
   await srv.req("POST", `/api/screens/${transitionId}/stop`);
   const defaultAgain = await srv.req("POST", `/api/screens/${transitionId}/browser/start`, {

@@ -905,7 +905,8 @@ function writeScreenMeta(id, meta) {
     ...(timezone ? { timezone } : {}),
     ...(lang ? { lang } : {}),
     ...(proxy ? { proxy } : {}),
-    ...(proxySource ? { proxySource } : {}),
+    // "screen" and "direct" follow from whether a proxy is set; only a followed default needs recording
+    ...(proxySource === "default" ? { proxySource } : {}),
     createdAt: typeof meta.createdAt === "string" ? meta.createdAt : new Date().toISOString(),
     stoppedAt: typeof meta.stoppedAt === "string" ? meta.stoppedAt : null,
   };
@@ -1181,7 +1182,7 @@ function screenList() {
       ...(timezone ? { timezone } : {}),
       ...(lang ? { lang } : {}),
       ...(proxy ? { proxy: cloneProxyInfo(proxy) } : {}),
-      ...(proxySource ? { proxySource } : {}),
+      ...(proxySource === "default" ? { proxySource } : {}),
       ...appSummary,
     };
   });

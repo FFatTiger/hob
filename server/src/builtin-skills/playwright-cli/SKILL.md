@@ -30,7 +30,7 @@ playwright-cli run-code "async page => {
 
 网站 JavaScript 对话框用两条命令处理：先执行会触发对话框的 `click`，再执行 `dialog-accept` 或 `dialog-dismiss`。不要在 `run-code` 里监听 dialog；这样对话框的处理顺序和结果更清楚。
 
-要读大量行或链接时，用 `run-code` 在页面内循环，只返回紧凑 JSON（例如 `{items: [{title, href}]}`），不要把每个节点的完整 HTML 带回模型。需要页面所有内容时使用 `snapshot --full`；默认 snapshot 只保留当前视口内的元素及理解结构所需的祖先，并在末尾说明还有多少元素在视口外。滚动到下一段后再 snapshot，或显式使用 `--full`。
+要读大量行或链接时，用 `run-code` 在页面内循环，只返回紧凑 JSON（例如 `{items: [{title, href}]}`），不要把每个节点的完整 HTML 带回模型。需要页面所有内容时使用 `snapshot --full`；默认 snapshot 只保留当前视口内的元素及理解结构所需的祖先，并在末尾说明还有多少元素在视口外。Hob 读取当前页面的 window 视口尺寸来做这个判断，因此接入已有浏览器时也按实际窗口过滤。滚动到下一段后再 snapshot，或显式使用 `--full`；测量或需要比较包围盒时可以组合 `--full --boxes`。
 
 动作和普通等待的默认超时是 3 秒，跳转和点击触发的导航等待是 30 秒。Hob 不额外等待固定的动作 settle 时间；页面确实需要异步结果时，在脚本里等待对应的元素或状态。找不到元素时会尽快报错，错误通常表示页面已经变化；按提示重新 snapshot。`run-code` 里的单个等待可以按确实需要的范围显式传 `timeout`。
 

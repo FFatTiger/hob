@@ -30,13 +30,11 @@ export function filterPlaywrightSnapshot(snapshot: string, viewport: { width: nu
       owners[line] = stack.at(-1);
     }
   }
-  const keep = (index: number): boolean => {
+  for (let index = nodes.length - 1; index >= 0; index--) {
     const node = nodes[index];
-    const childKept = node.children.some(keep);
-    node.keep = node.visible || childKept;
-    return node.keep;
-  };
-  for (let index = 0; index < nodes.length; index++) if (nodes[index].parent === undefined) keep(index);
+    node.keep = node.visible || node.keep;
+    if (node.keep && node.parent !== undefined) nodes[node.parent].keep = true;
+  }
   const kept = lines.filter((_, line) => {
     const owner = owners[line];
     return owner === undefined || nodes[owner].keep;
@@ -76,6 +74,7 @@ export function ensurePlaywrightCli(engineDir: string): void {
   const timeoutWrapperSource = wrapPlaywrightCode.toString();
   const snapshotNoticeSource = formatPlaywrightSnapshotNotice.toString();
   const source = `#!/usr/bin/env node
+;(async () => {
 const command = process.argv[2];
 const metadataOnly = ["--version", "-v", "--help", "-h"].includes(command);
 const timingEnabled = process.env.HOB_PW_TIMING === "1";
@@ -140,12 +139,10 @@ if (!metadataOnly) {
   let flushing;
   const snapshotNotice = () => formatPlaywrightSnapshotNotice(snapshotOutside);
   const transformSnapshotText = (value) => {
-    if (!snapshotViewport || snapshotFull) return value;
-    const fenced = /(\`\`\`yaml\\n)([\\s\\S]*?)(\\n\`\`\`)/.exec(value);
-    if (!fenced) return value;
-    const result = filterPlaywrightSnapshot(fenced[2], snapshotViewport);
+    if (snapshotFull || !snapshotViewport) return value;
+    const result = filterPlaywrightSnapshot(value, snapshotViewport);
     snapshotOutside = Math.max(snapshotOutside, result.outside);
-    return value.slice(0, fenced.index) + fenced[1] + result.snapshot + fenced[3] + "\\n\\n" + snapshotNotice() + value.slice(fenced.index + fenced[0].length);
+    return result.snapshot + "\\n\\n" + snapshotNotice();
   };
   const transformSnapshotFile = (value) => {
     if (!snapshotViewport || snapshotFull) return value;
@@ -165,7 +162,7 @@ if (!metadataOnly) {
         : [];
       let contents = files.map((path) => readFileSync(path, "utf8"));
       if (!text && !contents.length) return;
-      if (snapshotCommand && !snapshotFull && snapshotViewport) {
+      if (snapshotCommand && !snapshotFull) {
         text = transformSnapshotText(text);
         contents = contents.map(transformSnapshotFile);
         if (text && !text.includes("视口外还有")) text += "\\n\\n" + snapshotNotice() + "\\n";
@@ -217,6 +214,18 @@ if (!metadataOnly) {
       // 查不了会话表就照原样执行，命令自己会说浏览器没开
     }
     if (!open) {
+      try {
+        const statusUrl = new URL(endpoint);
+        statusUrl.protocol = statusUrl.protocol === "wss:" ? "https:" : "http:";
+        const status = await fetch(statusUrl, { headers: relay.headers, signal: AbortSignal.timeout(5_000) });
+        if (!status.ok) {
+          console.error(await status.text());
+          exit(1);
+        }
+      } catch (error) {
+        if (error instanceof Error && /当前会话已切换云桌面屏幕/.test(error.message)) throw error;
+        // 连接失败留给 attach 报出更具体的浏览器错误。
+      }
       const attachOutput = [];
       const argv = process.argv;
       process.argv = [argv[0], argv[1], ...(args.session !== undefined ? [\`--session=\${args.session}\`] : args.s !== undefined ? [\`-s=\${args.s}\`] : []), "attach", \`--cdp=\${endpoint}\`];
@@ -243,7 +252,6 @@ if (!metadataOnly) {
     }
   }
   if (attached) console.error("浏览器命令会话在上一轮结束时断开了，已重新接上云桌面里当前的标签页；上一轮快照里的 ref 可能对不上，对不上就先 snapshot。");
-}
 process.argv = commandArgv;
 if (snapshotCommand && !snapshotFull) {
   const viewportOutput = [];
@@ -251,7 +259,7 @@ if (snapshotCommand && !snapshotFull) {
   const viewportExitCode = exitCode;
   let viewportFailure;
   buffer = viewportOutput;
-  process.argv = [viewportArgv[0], viewportArgv[1], "--raw", "run-code", "async page => page.viewportSize()"];
+  process.argv = [viewportArgv[0], viewportArgv[1], "--raw", "run-code", "async page => ({ width: await page['evaluate'](() => window.innerWidth), height: await page['evaluate'](() => window.innerHeight) })"];
   inProgram = true;
   try {
     await program();
@@ -265,6 +273,7 @@ if (snapshotCommand && !snapshotFull) {
   if (!viewportFailure && exitCode === viewportExitCode) {
     try { snapshotViewport = JSON.parse(viewportOutput.join("").trim()); } catch { /* 保留完整快照，避免丢结果 */ }
   }
+}
 }
 const timingCommandStartedAt = Date.now();
 timing("daemon-command-start", timingCommandStartedAt);
@@ -283,6 +292,7 @@ try {
 }
 await flush();
 if (exitCode !== undefined) exit(exitCode);
+})();
 `;
   mkdirSync(binDir, { recursive: true });
   if (!existsSync(target) || readFileSync(target, "utf8") !== source) writeFileSync(target, source, { mode: 0o755 });

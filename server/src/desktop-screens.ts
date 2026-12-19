@@ -53,7 +53,7 @@ export const MULTI_SCREEN_CAPABILITIES = ["screen-delete", "screen-isolation", "
 export const DESKTOP_KEEP_RUNNING_CAPABILITY = "screen-keep-running";
 export const DESKTOP_DEFAULT_PROXY_CAPABILITY = "screen-default-proxy";
 export const UPGRADE_DESKTOP_IMAGE_ERROR = "当前云桌面镜像版本不支持多屏幕或独立登录，请升级 hob-desktop 镜像。";
-export const PROXY_REQUIRES_ISOLATION_ERROR = "配置出口代理的屏幕必须使用独立登录（isolated: true），不能与主屏共享登录。";
+export const PROXY_REQUIRES_ISOLATION_ERROR = "共享登录屏不能配置本屏独立代理；如需让主屏或共享登录屏走代理，请在「设置 → 云桌面」修改默认出口代理。";
 export const UPGRADE_DESKTOP_KEEP_RUNNING_ERROR = "当前云桌面镜像版本不支持屏幕保持运行，请升级 hob-desktop 镜像。";
 export const UPGRADE_DESKTOP_DEFAULT_PROXY_ERROR = "当前云桌面镜像版本不支持云桌面默认出口代理，请升级 hob-desktop 镜像。";
 

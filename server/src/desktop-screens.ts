@@ -1363,7 +1363,7 @@ export class DesktopScreenManager {
     const nextRemoteProxy = effectiveNextProxy ? toRemoteDesktopProxyMeta(effectiveNextProxy) : null;
     const remoteProxyChanged = !remoteProxyMetaEqual(prevRemoteProxy, nextRemoteProxy);
     const proxyRefChanged = (prevProxy?.presetId ?? undefined) !== (nextProxy?.presetId ?? undefined);
-    const proxySourceChanged = nextProxySource !== (initialRecord.proxySource ?? (prevProxy ? "screen" : "default"));
+    const proxySourceChanged = nextProxySource !== this.proxySourceOf(initialMeta);
     const titleChanged = nextName !== initialRecord.name;
     const envChanged = remoteProxyChanged
       || proxyRefChanged

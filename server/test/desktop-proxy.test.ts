@@ -841,6 +841,19 @@ describe("默认出口代理与屏幕重启", () => {
     await hob.runtime.desktopScreens.ensureScreenReady(isolated.id, "screen");
     expect(sim.requests.at(-1)?.body).toMatchObject({ proxySource: "direct", proxy: null });
   });
+
+  it("没有默认代理的独立屏只改名字不重启", async () => {
+    const hob = makeTempHob();
+    const sim = await startSimDesktopd({ capabilities: [...FULL_CAPABILITIES, DESKTOP_DEFAULT_PROXY_CAPABILITY] });
+    hob.runtime.settings.setDesktop(hob.runtime.settings.get().revision, { url: sim.url, enabled: true, proxyPresets: [], defaultProxyPresetId: null });
+    writeSecret(hob.home, "desktop:token", sim.token);
+    const screen = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "named", name: "原名称", loginIsolation: "isolated" });
+    await hob.runtime.desktopScreens.ensureScreenReady(screen.id, "screen");
+    sim.requests.length = 0;
+    const result = await hob.runtime.desktopScreens.updateScreen(screen.id, { name: "新名称" });
+    expect(result.restarted).toBe(false);
+    expect(sim.requests.map((request) => request.path)).toEqual([`/api/screens/${screen.id}/meta`]);
+  });
 });
 
 describe("P2A-5 desktop_screen 与 start_job 代理预设、时区语言、隔离与能力校验", () => {

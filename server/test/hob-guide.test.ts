@@ -103,7 +103,7 @@ describe("自带技能 hob-guide", () => {
     try {
       const tools = buildRouterTools(hob.runtime, "hob");
       const readTool = tools.find((tool) => tool.name === "read") as {
-        execute: (id: string, params: { path: string }) => Promise<{ content: Array<{ type: string; text?: string }> }>;
+        execute: (id: string, params: { path: string; offset?: number }) => Promise<{ content: Array<{ type: string; text?: string }> }>;
       };
       expect(readTool).toBeDefined();
 
@@ -112,8 +112,17 @@ describe("自带技能 hob-guide", () => {
 
       for (const name of actualFiles) {
         const refPath = join(REFERENCES_DIR, name);
-        const res = await readTool.execute(`r-${name}`, { path: refPath });
-        const text = res.content[0]?.text ?? "";
+        let text = "";
+        let offset = 1;
+        while (true) {
+          const res = await readTool.execute(`r-${name}-${offset}`, { path: refPath, offset });
+          const page = res.content[0]?.text ?? "";
+          text += page;
+          const next = /接着读用 offset=(\d+)/.exec(page);
+          if (!next) break;
+          expect(Number(next[1])).toBeGreaterThan(offset);
+          offset = Number(next[1]);
+        }
         expect(text.length, `${name} should not be empty`).toBeGreaterThan(100);
         for (const section of REQUIRED_SECTIONS) {
           expect(text, `${name} missing section ${section}`).toContain(section);

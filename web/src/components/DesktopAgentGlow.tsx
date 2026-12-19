@@ -97,7 +97,9 @@ export function DesktopAgentGlow({ screen, taken, avatar }: DesktopAgentGlowProp
       <div className="desktop-agent-glow-edge" />
       {visible && point ? <div className="desktop-agent-cursor" style={cursorStyle} data-agent-action={point.action ?? "other"} key={point.key}>
         <span className="desktop-agent-cursor-tail" />
-        <span className="desktop-agent-cursor-dot" />
+        <span className="desktop-agent-cursor-dot">
+          {mode === "c" && avatar ? <Avatar assistantId={avatar.id} sprite={avatar.sprite} size={22} motion="work" /> : null}
+        </span>
       </div> : null}
       {visible && point?.action === "click" ? <span className="desktop-agent-click-wave" key={`wave-${wave}`} style={cursorStyle} /> : null}
       {mode === "c" && visible ? <span className="desktop-agent-label">

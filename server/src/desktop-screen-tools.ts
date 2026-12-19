@@ -651,7 +651,7 @@ function formatScreenList(
     const remote = remoteById.get(meta.id);
     const runState = remote?.running
       ? (remote.browserRunning ? "浏览器运行中" : "运行中")
-      : "已休眠/未启动";
+      : "休眠中或尚未启动（用到时自动唤醒，已有标签页、登录态和文件保留）";
     const source = meta.proxySource ?? (meta.proxy ? "screen" : "direct");
     const proxySummary = source === "default"
       ? `跟随默认${runtime.desktop.defaultProxyPreset()?.name ? `：${runtime.desktop.defaultProxyPreset()!.name}` : ""}`
@@ -1060,7 +1060,7 @@ export function buildRouterDesktopScreenTool(
                 ? "名称/用途信息已立即更新。"
                 : result.restartError
                   ? `新配置已保存并已停止原屏幕，但自动重启失败（${result.restartError}）；新配置将在下次启动该屏幕时生效。`
-                  : "当前屏幕处于休眠状态，新配置将在下次启动该屏幕时生效。";
+                  : "当前屏幕处于休眠状态，用到时自动唤醒，已有标签页、登录态和文件保留；新配置将在下次唤醒时生效。";
             return ok(`已更新${describeMeta(result.meta, runtime)}。${effectNote}`);
           }
 

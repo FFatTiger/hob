@@ -310,6 +310,37 @@ function extractScreenId(message: string, prefix: "sc-" | "ep-"): string {
   return match![1]!;
 }
 
+describe("screen list wake-up facts", () => {
+  it.each(["router", "worker"] as const)("%s distinguishes sleeping, running and browser-running screens", async (role) => {
+    const hob = makeHob();
+    const desktop = new DesktopToolSession(hob.runtime, "hob", role === "router", "屏幕状态测试");
+    try {
+      enableDesktop(hob, "http://127.0.0.1:31998", "test-token");
+      hob.runtime.store.saveJob({ id: "t-screen-list", assistantId: "hob", title: "查看屏幕", status: "running" } as never);
+      const tool = role === "router"
+        ? buildRouterTools(hob.runtime, "hob").find((t) => t.name === "desktop_screen")!
+        : registerDesktopScreenTool(hob.runtime, "t-screen-list", desktop);
+      for (const state of [undefined, { running: false, browserRunning: false }, { running: true, browserRunning: false }, { running: true, browserRunning: true }]) {
+        hob.runtime.desktopEvents.screens = state ? [{ id: "hob", viewers: 0, lastActiveAt: null, ...state }] : [];
+        const result = await tool.execute("list", { action: "list" });
+        expect(result.isError).not.toBe(true);
+        const output = resultText(result);
+        expect(output).toContain("[当前]");
+        if (!state?.running) {
+          expect(output).toContain("用到时自动唤醒，已有标签页、登录态和文件保留");
+          expect(output).not.toContain("已休眠/未启动");
+        } else {
+          expect(output).toContain(state.browserRunning ? "浏览器运行中" : "运行中");
+          expect(output).not.toContain("休眠");
+        }
+      }
+    } finally {
+      await desktop.dispose();
+      hob.close();
+    }
+  });
+});
+
 describe("ticket 428: start_job desktop option", () => {
   it("keeps omitted desktop unchanged when desktop is disabled and omits desktop schema/tool", async () => {
     const hob = makeHob();

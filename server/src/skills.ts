@@ -106,6 +106,7 @@ function builtinSkills(desktop: boolean, abilities: Partial<NonNullable<Assistan
   const out: VisibleSkill[] = [];
   const root = hobBuiltinSkillsDir();
   for (const name of listSubdirs(root).sort((a, b) => a.localeCompare(b))) {
+    if (name === "playwright-cli" && !(desktop && abilities.exec !== false)) continue;
     const file = join(root, name, "SKILL.md");
     if (!isFilePath(file)) continue;
     let requires: unknown;
@@ -114,7 +115,7 @@ function builtinSkills(desktop: boolean, abilities: Partial<NonNullable<Assistan
     out.push(...builtinSkill(join(root, name), file));
   }
   const playwright = bundledPlaywrightSkillDir();
-  if (desktop && abilities.exec !== false && isDirectoryPath(playwright)) out.push(...builtinSkill(playwright, join(playwright, "SKILL.md")));
+  if (desktop && abilities.exec !== false && isDirectoryPath(playwright) && !isDirectoryPath(join(root, "playwright-cli"))) out.push(...builtinSkill(playwright, join(playwright, "SKILL.md")));
   return out;
 }
 

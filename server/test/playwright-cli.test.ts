@@ -13,7 +13,7 @@ import { ensurePlaywrightCli } from "../src/playwright-cli.ts";
 import { browserCommandLabel } from "../src/transcript.ts";
 import { activityLabel } from "../src/router-activity.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
-import { bundledPlaywrightSkillDir } from "../src/skills.ts";
+import { hobBuiltinSkillFile } from "../src/skills.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
 import { writeSecret } from "../src/secrets.ts";
 
@@ -85,7 +85,7 @@ describe("playwright-cli", () => {
       const send = buildRouterTools(hob.runtime, "hob", undefined, opened[0].cwd).find((tool) => tool.name === "send_file")!;
       expect((await send.execute("send", { path: "notes.txt" })).isError).not.toBe(true);
       expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "file" && item.path === join(opened[0].cwd, "notes.txt"))).toBe(true);
-      expect((await read.execute("skill", { path: join(bundledPlaywrightSkillDir(), "SKILL.md") })).content[0].text).toContain("Browser Automation with playwright-cli");
+      expect(readFileSync(hobBuiltinSkillFile("playwright-cli"), "utf8")).toContain("Browser Automation with playwright-cli");
     } finally { hob.close(); }
   });
 

@@ -718,7 +718,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "本屏：{name}": "This screen: {name}",
   "直连": "Direct",
   "预设缺失": "Preset missing",
-  "跟随云桌面默认网络、默认出口、全局时区与容器语言，不可修改。": "Uses the default cloud desktop network, default exit, global timezone, and container language (read-only).",
   "时区：{tz}": "Timezone: {tz}",
   "时区：跟随全局": "Timezone: global default",
   "语言：{lang}": "Language: {lang}",

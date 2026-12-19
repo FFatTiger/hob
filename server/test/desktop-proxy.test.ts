@@ -778,7 +778,7 @@ describe("默认出口代理与屏幕重启", () => {
     expect(hob.runtime.desktopScreens.resolve(screen.id)?.proxySource).toBe("direct");
     const directStart = sim.requests.at(-1);
     expect(directStart?.body.proxySource).toBe("direct");
-    expect(directStart?.body.proxy).toBeUndefined();
+    expect(directStart?.body.proxy).toBeNull();
 
     hob.runtime.settings.setDesktop(hob.runtime.settings.get().revision, {
       url: sim.url,
@@ -793,6 +793,53 @@ describe("默认出口代理与屏幕重启", () => {
       loginIsolation: "shared",
     });
     await expect(hob.runtime.desktopScreens.ensureScreenReady(followDefault.id, "screen")).rejects.toMatchObject({ code: "default_proxy_missing" });
+  });
+  it("默认预设切换和直连切换每次都发送完整代理状态，跟随默认的独立屏也能清除旧代理", async () => {
+    const hob = makeTempHob();
+    const sim = await startSimDesktopd({ capabilities: [...FULL_CAPABILITIES, DESKTOP_DEFAULT_PROXY_CAPABILITY] });
+    const presetA = { id: "default-a", name: "默认 A", protocol: "http" as const, host: "a.example.net", port: 8080, hasAuth: false };
+    const presetB = { id: "default-b", name: "默认 B", protocol: "http" as const, host: "b.example.net", port: 8080, hasAuth: false };
+    const setDefault = (defaultProxyPresetId: string | null) => {
+      hob.runtime.settings.setDesktop(hob.runtime.settings.get().revision, {
+        url: sim.url,
+        enabled: true,
+        proxyPresets: [presetA, presetB],
+        defaultProxyPresetId,
+      });
+    };
+    writeSecret(hob.home, "desktop:token", sim.token);
+
+    setDefault(presetA.id);
+    const shared = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "named", name: "默认跟随共享屏", loginIsolation: "shared" });
+    await hob.runtime.desktopScreens.ensureScreenReady(shared.id, "screen");
+    expect(sim.requests.at(-1)?.body).toMatchObject({ proxySource: "default", proxy: { host: "a.example.net" } });
+    sim.screens.get(shared.id)!.running = false;
+    sim.screens.get(shared.id)!.browserRunning = false;
+
+    setDefault(presetB.id);
+    await hob.runtime.desktopScreens.ensureScreenReady(shared.id, "screen");
+    expect(sim.requests.at(-1)?.body).toMatchObject({ proxySource: "default", proxy: { host: "b.example.net" } });
+    sim.screens.get(shared.id)!.running = false;
+    sim.screens.get(shared.id)!.browserRunning = false;
+
+    setDefault(null);
+    await hob.runtime.desktopScreens.ensureScreenReady(shared.id, "screen");
+    expect(sim.requests.at(-1)?.body).toMatchObject({ proxySource: "direct", proxy: null });
+    sim.screens.get(shared.id)!.running = false;
+    sim.screens.get(shared.id)!.browserRunning = false;
+
+    setDefault(presetA.id);
+    await hob.runtime.desktopScreens.ensureScreenReady(shared.id, "screen");
+    expect(sim.requests.at(-1)?.body).toMatchObject({ proxySource: "default", proxy: { host: "a.example.net" } });
+
+    const isolated = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "named", name: "跟随默认独立屏", loginIsolation: "isolated" });
+    await hob.runtime.desktopScreens.ensureScreenReady(isolated.id, "screen");
+    expect(sim.requests.at(-1)?.body).toMatchObject({ proxySource: "default", proxy: { host: "a.example.net" } });
+    sim.screens.get(isolated.id)!.running = false;
+    sim.screens.get(isolated.id)!.browserRunning = false;
+    setDefault(null);
+    await hob.runtime.desktopScreens.ensureScreenReady(isolated.id, "screen");
+    expect(sim.requests.at(-1)?.body).toMatchObject({ proxySource: "direct", proxy: null });
   });
 });
 
@@ -916,6 +963,7 @@ describe("P2A-5 desktop_screen 与 start_job 代理预设、时区语言、隔�
         port: 1080,
         hasAuth: true,
       },
+      proxySource: "screen",
       proxyUrl: `socks5://${encodeURIComponent(pUser)}:${encodeURIComponent(pPass)}@jp-exit.example.net:1080`,
     });
 

@@ -393,6 +393,7 @@ export class DesktopScreenManager {
   }
 
   private proxySourceOf(meta: Pick<DesktopScreenMeta, "proxy" | "proxySource">): DesktopScreenProxySource {
+    if (meta.proxySource === "default") return this.defaultProxyConfigured() ? "default" : "direct";
     return meta.proxySource ?? (meta.proxy ? "screen" : (this.defaultProxyConfigured() ? "default" : "direct"));
   }
 
@@ -407,7 +408,7 @@ export class DesktopScreenManager {
       assistantId,
       kind: "primary",
       loginIsolation: "shared",
-      proxySource: this.defaultProxyConfigured() ? "default" : undefined,
+      proxySource: this.defaultProxyConfigured() ? "default" : "direct",
       ...(this.defaultProxyMeta() ? { proxy: this.defaultProxyMeta() } : {}),
       ...(this.keepRunningScreens.has(id) ? { keepRunning: true } : {}),
     };
@@ -438,9 +439,13 @@ export class DesktopScreenManager {
 
   private recordToMeta(record: StoredDesktopScreen): DesktopScreenMeta {
     const source = this.proxySourceOf(record);
-    const proxy = source === "default" && !record.proxy ? this.defaultProxyMeta() : this.resolveLiveProxyInfo(record.proxy);
+    const proxy = source === "default"
+      ? this.defaultProxyMeta()
+      : source === "screen"
+        ? this.resolveLiveProxyInfo(record.proxy)
+        : undefined;
     return toMeta(
-      record.proxySource ? { ...record, proxySource: source } : record,
+      { ...record, proxySource: source },
       proxy,
       record.kind !== "ephemeral" && this.keepRunningScreens.has(record.id),
     );
@@ -1642,6 +1647,9 @@ export class DesktopScreenManager {
     const path = kind === "browser"
       ? `/api/screens/${encodeURIComponent(screenId)}/browser/start`
       : `/api/screens/${encodeURIComponent(screenId)}/start`;
+    const sendProxySource = this.hasCapability(DESKTOP_DEFAULT_PROXY_CAPABILITY)
+      || runtimeProxy.proxySource === "default"
+      || (runtimeProxy.proxySource === "direct" && meta.proxySource !== undefined);
     const bodyObj: Record<string, unknown> = {
       isolated: meta.loginIsolation === "isolated",
       ephemeral: meta.kind === "ephemeral",
@@ -1649,10 +1657,7 @@ export class DesktopScreenManager {
       title: this.screenTitle(meta),
       ...(meta.timezone !== undefined ? { timezone: meta.timezone } : {}),
       ...(meta.lang !== undefined ? { lang: meta.lang } : {}),
-      ...(runtimeProxy.remoteProxy ? { proxy: runtimeProxy.remoteProxy } : {}),
-      ...(runtimeProxy.proxySource === "default" || (runtimeProxy.proxySource === "direct" && meta.proxySource !== undefined)
-        ? { proxySource: runtimeProxy.proxySource }
-        : {}),
+      ...(sendProxySource ? { proxySource: runtimeProxy.proxySource, proxy: runtimeProxy.remoteProxy ?? null } : runtimeProxy.remoteProxy ? { proxy: runtimeProxy.remoteProxy } : {}),
       ...(runtimeProxy.runtimeProxyUrl ? { proxyUrl: runtimeProxy.runtimeProxyUrl } : {}),
     };
     const payload = JSON.stringify(bodyObj);

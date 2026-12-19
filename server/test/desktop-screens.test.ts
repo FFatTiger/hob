@@ -271,8 +271,8 @@ describe("DesktopScreenManager 注册表与生命周期（票 425）", () => {
       // 单屏初始状态不落盘冗余文件，主屏隐式派生
       expect(existsSync(desktopScreensPath(hob.home))).toBe(false);
       expect(mgr.primaryScreenId("hob")).toBe(desktopProfile("hob"));
-      expect(mgr.resolve("hob")).toEqual({ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" });
-      expect(mgr.listForAssistant("hob")).toEqual([{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }]);
+      expect(mgr.resolve("hob")).toEqual({ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", proxySource: "direct" });
+      expect(mgr.listForAssistant("hob")).toEqual([{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", proxySource: "direct" }]);
       const initialCatalog = mgr.catalog().map((m) => `${m.assistantId}:${m.id}:${m.kind}`);
       expect(initialCatalog).toContain("hob:hob:primary");
       expect(initialCatalog).toContain("ops:ops:primary");
@@ -457,7 +457,7 @@ describe("DesktopScreenManager 注册表与生命周期（票 425）", () => {
       expect(fake.requests.some((r) => r.method === "DELETE")).toBe(false);
       // 确认透传了 { isolated, ephemeral, title }
       const targetStart = fake.requests.filter((r) => r.method === "POST" && r.pathname === `/api/screens/${scTarget.id}/browser/start`).at(-1);
-      expect(targetStart?.body).toEqual({ isolated: true, ephemeral: false, title: "目标新屏" });
+      expect(targetStart?.body).toEqual({ isolated: true, ephemeral: false, title: "目标新屏", proxySource: "direct", proxy: null });
       // scIdleOld profile 仍在目录中（仅休眠）
       expect(mgr.resolve(scIdleOld.id)?.id).toBe(scIdleOld.id);
 

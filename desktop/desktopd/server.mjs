@@ -1503,6 +1503,7 @@ function chromiumArgs(profile, userDir, noSandbox, screen = null) {
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-crash-reporter",
+    "--hide-crash-restore-bubble",
     // --lang 是界面语言；--accept-lang 是发给网站的 Accept-Language 和 navigator.languages
     // （两者都传，已有的 profile 也按部署或单屏配置，用户在浏览器设置里改的会被盖掉）。
     `--lang=${langSetting.tag}`,

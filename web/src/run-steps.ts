@@ -133,11 +133,12 @@ export interface EvIn {
   ev: true;
 }
 
-export type ProcRow =
+export type ProcRow = (
   | { type: "tool"; id: string; offsetMs: number; durMs?: number; running: boolean; step: JobStep; label: StepLabel }
   | { type: "think"; id: string; offsetMs: number; durMs?: number; running: boolean; text: string; label: StepLabel }
   | { type: "say"; id: string; offsetMs: number; durMs?: number; running: false; text: string; label: StepLabel }
-  | { type: "event"; id: string; offsetMs: number; durMs?: undefined; running: false; text: string; label: string };
+  | { type: "event"; id: string; offsetMs: number; durMs?: undefined; running: false; text: string; label: string }
+) & { live?: boolean };
 
 /** 有动作标签的行（工具、思考、说话）：事件行没有标签 */
 export type LabeledRow = Exclude<ProcRow, { type: "event" }>;
@@ -179,6 +180,7 @@ export function procRows(steps: JobStep[] | undefined, startedAt: string, live: 
   }
   // 思考的时间已经算在紧接着的那一步里，不单独标；末尾没有下文的那段在跑时标正在进行，实时计时
   const last = rows.at(-1);
+  if (live && last) last.live = true;
   if (live && last?.type === "think") last.running = true;
   return rows;
 }
@@ -196,7 +198,7 @@ export function rowMs(row: ProcRow, elapsedMs: number): number | undefined {
 }
 
 /** 工具步骤的柱子输入（思考、说话、事件不占柱子）；live 时末尾的空档显示为正在思考的柱子。 */
-export function barsOf(rows: ProcRow[], elapsedMs: number, live = rows.some((row) => row.running)): (BarIn | EvIn)[] {
+export function barsOf(rows: ProcRow[], elapsedMs: number, live = rows.some((row) => row.running || row.live)): (BarIn | EvIn)[] {
   const out: (BarIn | EvIn)[] = [];
   let barIndex = 0;
   let lastToolEnd = 0;

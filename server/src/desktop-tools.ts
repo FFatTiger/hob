@@ -364,8 +364,11 @@ class BrowserRelay {
     catch { this.geometryRequest = undefined; }
   }
 
-  private observeBrowserMessage(raw: unknown, upstream: WebSocket): boolean {
-    if (!Buffer.isBuffer(raw) && typeof raw !== "string") return false;
+  /** Watches relayed CDP traffic for agent pointer input. Only messages that can matter get parsed:
+   * upstream traffic carries large screenshot payloads, and the relay must not slow the action down. */
+  private observeBrowserMessage(raw: unknown, upstream: WebSocket | undefined, fromClient: boolean): boolean {
+    if (!upstream || (!Buffer.isBuffer(raw) && typeof raw !== "string")) return false;
+    if (fromClient ? !raw.includes("Input.dispatchMouseEvent") : this.geometryRequest === undefined || !raw.includes(`"id":${this.geometryRequest}`)) return false;
     let message: { id?: unknown; sessionId?: unknown; method?: unknown; params?: Record<string, unknown>; result?: { result?: { value?: unknown } } };
     try { message = JSON.parse(Buffer.isBuffer(raw) ? raw.toString() : raw) as typeof message; }
     catch { return false; }
@@ -546,11 +549,11 @@ class BrowserRelay {
           upstream?.close();
         };
         client.on("message", (data, binary) => {
-          this.observeBrowserMessage(data, upstream!);
+          this.observeBrowserMessage(data, upstream, true);
           if (upstream?.readyState === WebSocket.OPEN) upstream.send(data, { binary });
         });
         upstream?.on("message", (data, binary) => {
-          if (this.observeBrowserMessage(data, upstream!)) return;
+          if (this.observeBrowserMessage(data, upstream, false)) return;
           if (client.readyState === WebSocket.OPEN) client.send(data, { binary });
         });
         client.once("close", close);

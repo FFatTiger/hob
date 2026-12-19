@@ -522,7 +522,9 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .desktop-agent-glow.is-active .desktop-agent-glow-edge { animation: desktop-agent-breathe 3s ease-in-out infinite; }
 .desktop-agent-glow-edge { position: absolute; inset: 0; border: 1px solid color-mix(in srgb, var(--live) 40%, transparent); box-shadow: inset 0 0 20px color-mix(in srgb, var(--live) 20%, transparent); }
 .desktop-agent-cursor { position: absolute; left: 0; top: 0; width: 0; height: 0; transform: translate(0, 0); transition: transform 300ms var(--ease-out); }
-.desktop-agent-cursor-arrow { display: block; width: calc(var(--agent-size) * .75); height: var(--agent-size); overflow: visible; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .18)); }
+/* 箭头尖下面一圈柔和光晕：箭头随画面缩得很小时也一眼找得到；缩略图里不小于 28px。 */
+.desktop-agent-cursor::before { content: ""; position: absolute; left: 0; top: 0; width: max(28px, calc(var(--agent-size) * 2.6)); aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%); background: radial-gradient(circle, color-mix(in srgb, var(--live) 40%, transparent) 0, color-mix(in srgb, var(--live) 18%, transparent) 45%, transparent 70%); }
+.desktop-agent-cursor-arrow { position: relative; display: block; width: calc(var(--agent-size) * .75); height: var(--agent-size); overflow: visible; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .18)); }
 .desktop-agent-cursor-arrow path { fill: #050505; stroke: #fff; stroke-width: 1.5px; stroke-linejoin: round; }
 .desktop-agent-click-wave { position: absolute; left: 0; top: 0; width: calc(var(--agent-size) * 1.35); height: calc(var(--agent-size) * 1.35); border: 1.25px solid color-mix(in srgb, currentColor 45%, transparent); border-radius: 50%; transform: translate(0, 0) translate(-50%, -50%); animation: desktop-agent-wave 500ms var(--ease-out) forwards; mix-blend-mode: difference; }
 @keyframes desktop-agent-breathe { 0%, 100% { opacity: .6; } 50% { opacity: 1; } }

@@ -1,8 +1,5 @@
-import type { DesktopScreenUser, HobEvent } from "../../shared/types.ts";
+import type { HobEvent } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-
-/** A short action window keeps a connected but idle browser from looking active. */
-export const DESKTOP_AGENT_IDLE_MS = 2_400;
 
 export type DesktopAgentAction = "move" | "click" | "drag" | "scroll" | "other";
 
@@ -25,17 +22,6 @@ export function browserViewportToScreenPoint(point: DesktopAgentPoint, geometry:
     x: Math.round(geometry.window.x + geometry.contentOffset.x + point.x * scale),
     y: Math.round(geometry.window.y + geometry.contentOffset.y + point.y * scale),
   };
-}
-
-/** Connected users alone are not activity: the last agent input must still be recent and the user must not own the screen. */
-export function isDesktopAgentOperating(
-  users: readonly DesktopScreenUser[],
-  taken: boolean,
-  lastActionAt: number | undefined,
-  now = Date.now(),
-  idleMs = DESKTOP_AGENT_IDLE_MS,
-): boolean {
-  return users.length > 0 && !taken && lastActionAt !== undefined && now - lastActionAt <= idleMs;
 }
 
 export function emitDesktopAgentActivity(

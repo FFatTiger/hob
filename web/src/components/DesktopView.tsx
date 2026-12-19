@@ -74,7 +74,6 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
   const [id] = useState(clientId);
   const [phase, setPhase] = useState<Phase>(MOCK ? "ready" : "connecting");
   const [attempt, setAttempt] = useState(0);
-  const desktop = useDesktopScreens();
 
   useEffect(() => {
     if (MOCK) return;
@@ -1296,7 +1295,6 @@ export function DesktopView({
               // noVNC 点击时会把焦点抢到它的画布上：画布唤不起输入法，按键也走它自己那套（⌘ 当 Alt）
               if (mine.current && !touch) input.current?.focus({ preventScroll: true });
             }} />
-            <DesktopAgentGlow screen={screen} taken={control.taken} />
             {control.mine ? <textarea
               ref={input}
               className="desktop-input"

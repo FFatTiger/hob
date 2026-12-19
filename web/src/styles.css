@@ -384,7 +384,7 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 }
 .desktop-body { position: relative; flex: 1; min-height: 0; display: flex; overflow: hidden; container-type: inline-size; container-name: desktop-body; }
 .desktop-stage { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; padding: var(--sp-10); container-type: size; }
-.desktop-frame { position: relative; aspect-ratio: 16 / 10; width: min(100%, calc(100cqh * 1.6)); max-height: 100%; border-radius: var(--r-lg); overflow: visible; background: #0d0d10; box-shadow: 0 0 0 1px #ffffff14; }
+.desktop-frame { position: relative; aspect-ratio: 16 / 10; width: min(100%, calc(100cqh * 1.6)); max-height: 100%; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px #ffffff14; }
 .desktop-frame > .desktop-canvas,
 .desktop-frame > .desktop-shot { overflow: hidden; border-radius: inherit; }
 .desktop-canvas { width: 100%; height: 100%; }
@@ -510,70 +510,28 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .now-asleep-row small { flex: none; color: var(--text3); font-size: var(--fs-xs); white-space: nowrap; }
 .now-asleep-row b { flex: none; color: var(--text3); font-weight: 400; font-size: 16px; line-height: 1; }
 @media (hover: hover) { .now-asleep-row:hover { background: var(--sel); } }
-.now-screen { position: relative; aspect-ratio: 16 / 10; border-radius: var(--r-lg); overflow: visible; background: #0d0d10; box-shadow: 0 0 0 1px var(--line); }
+.now-screen { position: relative; aspect-ratio: 16 / 10; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px var(--line); }
 .now-screen > .desktop-canvas,
 .now-screen > .desktop-shot { overflow: hidden; border-radius: inherit; }
 .now-screen .desktop-canvas { position: absolute; inset: 0; }
 .desktop-shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
 /* 助手操作叠加层：只在网页合成，不进入云桌面的 X 显示，也不拦截接管输入。 */
-.desktop-agent-glow { position: absolute; inset: 0; z-index: 5; pointer-events: none; opacity: 0; transition: opacity 220ms var(--ease-out); overflow: visible; }
+.desktop-agent-glow { position: absolute; inset: 0; z-index: 5; pointer-events: none; opacity: 0; transition: opacity 300ms var(--ease-out); overflow: hidden; }
 .desktop-agent-glow.is-active { opacity: 1; }
-.desktop-agent-glow-edge { position: absolute; inset: 0; border: 0 solid transparent; }
-.desktop-agent-cursor { position: absolute; left: var(--agent-x); top: var(--agent-y); width: 48px; height: 48px; transform: none; transition: left 260ms var(--ease-out), top 260ms var(--ease-out); }
-.desktop-agent-cursor-arrow { position: absolute; left: 0; top: 0; width: 22px; height: 29px; background: var(--accent); filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--accent) 70%, transparent)); clip-path: polygon(0 0, 100% 44%, 58% 57%, 78% 100%, 60% 100%, 40% 62%, 0 100%); }
-.desktop-agent-cursor-avatar { position: absolute; left: 18px; top: 19px; width: 22px; height: 22px; display: grid; place-items: center; overflow: hidden; border: 2px solid var(--bg); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent), 0 3px 9px rgba(0, 0, 0, .22); }
-.desktop-agent-cursor-avatar .av { width: 22px; height: 22px; }
-.desktop-agent-click-wave { position: absolute; left: var(--agent-x); top: var(--agent-y); width: 18px; height: 18px; border: 2px solid var(--accent); border-radius: 50%; transform: translate(-50%, -50%); animation: desktop-agent-wave 700ms var(--ease-out) forwards; }
-.desktop-agent-label { position: absolute; z-index: var(--z-toast); top: -38px; right: 8px; display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px 5px 6px; border-radius: 99px; background: color-mix(in srgb, var(--card) 94%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line)); color: var(--text2); font-size: 11px; box-shadow: 0 5px 18px rgba(0, 0, 0, .16); white-space: nowrap; }
-.desktop-agent-label .av { flex: none; width: 20px; height: 20px; }
-.desktop-agent-label.portal { position: fixed; top: auto; right: auto; }
-@keyframes desktop-agent-wave { from { opacity: .8; transform: translate(-50%, -50%) scale(.4); } to { opacity: 0; transform: translate(-50%, -50%) scale(3.1); } }
-
-/* 方案 A：四边柔光描边 + 呼吸，光标保留一个轻量尾巴。 */
-.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-glow-edge { inset: -12px; border: 5px solid transparent; border-radius: 12px; background: linear-gradient(115deg, var(--accent) 0%, color-mix(in srgb, var(--live) 80%, var(--accent)) 32%, var(--accent) 53%, color-mix(in srgb, var(--live) 72%, var(--accent)) 78%, var(--accent)) border-box; -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; box-shadow: 0 0 14px 4px color-mix(in srgb, var(--accent) 52%, transparent), 0 0 38px 12px color-mix(in srgb, var(--live) 25%, transparent); animation: desktop-agent-breathe 1.9s ease-in-out infinite; }
-.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor { width: 48px; height: 48px; }
-.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor-arrow { background: var(--accent); box-shadow: 2px 2px 0 color-mix(in srgb, var(--live) 45%, transparent); }
-.desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor-avatar { left: 18px; top: 19px; border-color: var(--accent); }
-@keyframes desktop-agent-breathe { 0%, 100% { opacity: .7; } 50% { opacity: 1; } }
-
-/* 方案 B：渐变光带沿边框流动，光标收成圆点，点击波纹更突出。 */
-.desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-glow-edge { inset: -12px; border: 6px solid transparent; border-radius: 12px; background: linear-gradient(110deg, color-mix(in srgb, var(--accent) 22%, transparent) 0%, color-mix(in srgb, var(--live) 95%, var(--accent)) 24%, color-mix(in srgb, var(--accent) 88%, white) 38%, color-mix(in srgb, var(--live) 88%, transparent) 49%, color-mix(in srgb, var(--accent) 22%, transparent) 72%, color-mix(in srgb, var(--accent) 22%, transparent) 100%) 0 0 / 300% 300% border-box; -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; box-shadow: 0 0 12px 4px color-mix(in srgb, var(--live) 42%, transparent), 0 0 34px 10px color-mix(in srgb, var(--accent) 25%, transparent); animation: desktop-agent-flow 2.4s linear infinite, desktop-agent-breathe 1.8s ease-in-out infinite; filter: drop-shadow(0 0 7px color-mix(in srgb, var(--live) 45%, transparent)); }
-.desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-cursor { width: 50px; height: 50px; }
-.desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-cursor-arrow { background: color-mix(in srgb, var(--accent) 88%, white); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--live) 80%, transparent)); }
-.desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-cursor-avatar { left: 19px; top: 20px; width: 20px; height: 20px; border-width: 2px; border-color: var(--live); box-shadow: 0 0 0 2px color-mix(in srgb, var(--live) 42%, transparent), 0 3px 12px rgba(0, 0, 0, .25); }
-.desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-cursor-avatar .av { width: 20px; height: 20px; }
-.desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-click-wave { width: 30px; height: 30px; border-width: 3px; box-shadow: 0 0 0 6px color-mix(in srgb, var(--live) 18%, transparent), 0 0 20px color-mix(in srgb, var(--accent) 35%, transparent); animation-duration: 850ms; }
-@keyframes desktop-agent-flow { from { background-position: 0 0; } to { background-position: 220% 0; } }
-
-/* 方案 C：只照亮四角和内侧边缘，并明确标出助手状态；小屏下内容占用最少。 */
-.desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-glow-edge { inset: -8px; border: 4px solid color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 10px; background: linear-gradient(var(--accent), transparent) left top / 4px 150px no-repeat, linear-gradient(90deg, var(--accent), transparent) left top / 150px 4px no-repeat, linear-gradient(var(--accent), transparent) right top / 4px 150px no-repeat, linear-gradient(270deg, var(--accent), transparent) right top / 150px 4px no-repeat, linear-gradient(0deg, var(--accent), transparent) left bottom / 4px 150px no-repeat, linear-gradient(90deg, var(--accent), transparent) left bottom / 150px 4px no-repeat, linear-gradient(0deg, var(--accent), transparent) right bottom / 4px 150px no-repeat, linear-gradient(270deg, var(--accent), transparent) right bottom / 150px 4px no-repeat; box-shadow: inset 0 0 34px color-mix(in srgb, var(--accent) 14%, transparent), 0 0 18px 5px color-mix(in srgb, var(--live) 34%, transparent), 0 0 38px 12px color-mix(in srgb, var(--accent) 18%, transparent); animation: desktop-agent-breathe 2.1s ease-in-out infinite; }
-.desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-cursor { width: 52px; height: 52px; }
-.desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-cursor-arrow { background: var(--accent); filter: drop-shadow(1px 1px 0 var(--bg)) drop-shadow(0 2px 4px color-mix(in srgb, var(--accent) 70%, transparent)); }
-.desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-cursor-avatar { left: 20px; top: 21px; width: 22px; height: 22px; border-width: 2px; border-color: var(--bg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 65%, transparent), 0 4px 14px rgba(0, 0, 0, .25); }
-.desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-cursor-avatar .av { width: 22px; height: 22px; }
-.desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-label { animation: desktop-agent-label-in 220ms var(--ease-out); }
-@keyframes desktop-agent-label-in { from { opacity: 0; transform: translateY(-4px); } }
-
-@media (max-width: 700px) {
-  .desktop-agent-glow .desktop-agent-cursor { width: 38px; height: 38px; }
-  .desktop-agent-glow .desktop-agent-cursor-arrow { width: 18px; height: 24px; }
-  .desktop-agent-glow .desktop-agent-cursor-avatar { left: 14px; top: 15px; width: 18px; height: 18px; }
-  .desktop-agent-glow .desktop-agent-cursor-avatar .av { width: 18px; height: 18px; }
-  .desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-cursor-avatar { left: 14px; top: 15px; }
-  .desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-cursor-avatar { left: 15px; top: 16px; width: 17px; height: 17px; }
-  .desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-cursor-avatar .av { width: 17px; height: 17px; }
-  .desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-cursor-avatar { left: 15px; top: 16px; width: 19px; height: 19px; }
-  .desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-cursor-avatar .av { width: 19px; height: 19px; }
-
-  .desktop-agent-glow[data-agent-glow-mode="a"] .desktop-agent-glow-edge { inset: 3px; border-width: 3px; box-shadow: inset 0 0 18px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 10px 2px color-mix(in srgb, var(--accent) 35%, transparent); }
-  .desktop-agent-glow[data-agent-glow-mode="b"] .desktop-agent-glow-edge { inset: 3px; border-width: 4px; box-shadow: inset 0 0 14px color-mix(in srgb, var(--live) 18%, transparent), 0 0 12px 3px color-mix(in srgb, var(--live) 30%, transparent); }
-  .desktop-agent-glow[data-agent-glow-mode="c"] .desktop-agent-glow-edge { inset: 5px; border-width: 3px; background-size: 4px 80px, 80px 4px, 4px 80px, 80px 4px, 4px 80px, 80px 4px, 4px 80px, 80px 4px; box-shadow: inset 0 0 22px color-mix(in srgb, var(--accent) 17%, transparent), 0 0 12px 3px color-mix(in srgb, var(--live) 27%, transparent); }
-}
+.desktop-agent-glow.is-active .desktop-agent-glow-edge { animation: desktop-agent-breathe 3s ease-in-out infinite; }
+.desktop-agent-glow-edge { position: absolute; inset: 0; border: 1px solid color-mix(in srgb, var(--live) 40%, transparent); box-shadow: inset 0 0 20px color-mix(in srgb, var(--live) 20%, transparent); }
+.desktop-agent-cursor { position: absolute; left: 0; top: 0; width: 0; height: 0; transform: translate(0, 0); transition: transform 300ms var(--ease-out); }
+.desktop-agent-cursor-arrow { display: block; width: calc(var(--agent-size) * .75); height: var(--agent-size); overflow: visible; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .18)); }
+.desktop-agent-cursor-arrow path { fill: #050505; stroke: #fff; stroke-width: 1.5px; stroke-linejoin: round; }
+.desktop-agent-click-wave { position: absolute; left: 0; top: 0; width: calc(var(--agent-size) * 1.35); height: calc(var(--agent-size) * 1.35); border: 1.25px solid color-mix(in srgb, currentColor 45%, transparent); border-radius: 50%; transform: translate(0, 0) translate(-50%, -50%); animation: desktop-agent-wave 500ms var(--ease-out) forwards; mix-blend-mode: difference; }
+@keyframes desktop-agent-breathe { 0%, 100% { opacity: .6; } 50% { opacity: 1; } }
+@keyframes desktop-agent-wave { from { opacity: .7; transform: translate(0, 0) translate(-50%, -50%) scale(.65); } to { opacity: 0; transform: translate(0, 0) translate(-50%, -50%) scale(1); } }
 
 @media (prefers-reduced-motion: reduce) {
   .desktop-agent-glow, .desktop-agent-cursor { transition: none; }
-  .desktop-agent-click-wave { animation: none; opacity: .55; transform: translate(-50%, -50%); }
+  .desktop-agent-glow.is-active .desktop-agent-glow-edge { animation: none; }
+  .desktop-agent-click-wave { animation: none; opacity: .55; transform: translate(0, 0) translate(-50%, -50%); }
 }
 
 .now-hit { position: absolute; inset: 0; z-index: var(--z-base); cursor: zoom-in; }

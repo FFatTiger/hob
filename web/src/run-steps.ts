@@ -116,6 +116,9 @@ export function barHeight(ms: number, maxMs: number, max = 40): number {
 }
 
 export interface BarIn {
+  /** 柱子在这一轮中的位置；思考态变成工具态时沿用，避免重新挂载。 */
+  key: string;
+  /** 对应步骤 id，点柱子时仍用它定位过程行。 */
   id: string;
   kind: StepKind;
   ms: number;
@@ -192,16 +195,26 @@ export function rowMs(row: ProcRow, elapsedMs: number): number | undefined {
   return row.running ? Math.max(0, elapsedMs - row.offsetMs) : undefined;
 }
 
-/** 工具步骤的柱子输入（思考、说话、事件不占柱子） */
-export function barsOf(rows: ProcRow[], elapsedMs: number): (BarIn | EvIn)[] {
+/** 工具步骤的柱子输入（思考、说话、事件不占柱子）；live 时末尾的空档显示为正在思考的柱子。 */
+export function barsOf(rows: ProcRow[], elapsedMs: number, live = rows.some((row) => row.running)): (BarIn | EvIn)[] {
   const out: (BarIn | EvIn)[] = [];
+  let barIndex = 0;
+  let lastToolEnd = 0;
   for (const row of rows) {
     if (row.type === "tool") {
+      const rawMs = rowMs(row, elapsedMs) ?? 0;
+      // step.at 是模型开始想这一步的时刻；如果记录的时刻稍晚，沿用上一步结束处的时长，避免柱子往回缩。
+      const ms = row.running ? Math.max(rawMs, elapsedMs - lastToolEnd) : rawMs;
       const label = row.label.obj ? `${row.label.verb} ${row.label.obj}` : row.label.verb;
       const split = stepSplit(row.step);
-      out.push({ id: row.id, kind: row.label.kind, ms: rowMs(row, elapsedMs) ?? 0, running: row.running, bad: Boolean(row.step.isError), label: split ? `${label}\n${split}` : label });
+      out.push({ key: `bar-${barIndex++}`, id: row.id, kind: row.label.kind, ms, running: row.running, bad: Boolean(row.step.isError), label: split ? `${label}\n${split}` : label });
+      lastToolEnd = Math.max(lastToolEnd, row.offsetMs + (row.durMs ?? ms));
     }
     else if (row.type === "event") out.push({ id: row.id, ev: true });
+  }
+  const last = rows.at(-1);
+  if (live && !(last?.type === "tool" && last.running)) {
+    out.push({ key: `bar-${barIndex}`, id: last?.id ?? "thinking", kind: "think", ms: Math.max(0, elapsedMs - lastToolEnd), running: true, label: t("正在思考") });
   }
   return out;
 }

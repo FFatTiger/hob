@@ -521,14 +521,15 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .desktop-agent-glow { position: absolute; inset: 0; z-index: 5; pointer-events: none; opacity: 0; transition: opacity 300ms var(--ease-out); overflow: hidden; }
 .desktop-agent-glow.is-active { opacity: 1; }
 .desktop-agent-glow.is-active .desktop-agent-glow-edge { animation: desktop-agent-breathe 3s ease-in-out infinite; }
-.desktop-agent-glow-edge { position: absolute; inset: 0; border: 1px solid color-mix(in srgb, var(--live) 40%, transparent); box-shadow: inset 0 0 20px color-mix(in srgb, var(--live) 20%, transparent); }
+/* 常亮在网页白底上也要看得出：细边 + 向内约 30px 的淡晕，呼吸只在 .55～1 之间。 */
+.desktop-agent-glow-edge { position: absolute; inset: 0; border: 1.5px solid color-mix(in srgb, var(--live) 60%, transparent); box-shadow: inset 0 0 32px 4px color-mix(in srgb, var(--live) 32%, transparent); }
 .desktop-agent-cursor { position: absolute; left: 0; top: 0; width: 0; height: 0; transform: translate(0, 0); transition: transform 300ms var(--ease-out); }
 /* 箭头尖下面一圈柔和光晕：箭头随画面缩得很小时也一眼找得到；缩略图里不小于 36px。 */
 .desktop-agent-cursor::before { content: ""; position: absolute; left: 0; top: 0; width: max(36px, calc(var(--agent-size) * 3)); aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%); background: radial-gradient(circle, color-mix(in srgb, var(--live) 55%, transparent) 0, color-mix(in srgb, var(--live) 32%, transparent) 40%, transparent 70%); }
 .desktop-agent-cursor-arrow { position: relative; display: block; width: calc(var(--agent-size) * .75); height: var(--agent-size); overflow: visible; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .18)); }
 .desktop-agent-cursor-arrow path { fill: #050505; stroke: #fff; stroke-width: 1.5px; stroke-linejoin: round; }
 .desktop-agent-click-wave { position: absolute; left: 0; top: 0; width: calc(var(--agent-size) * 1.35); height: calc(var(--agent-size) * 1.35); border: 1.25px solid color-mix(in srgb, currentColor 45%, transparent); border-radius: 50%; transform: translate(0, 0) translate(-50%, -50%); animation: desktop-agent-wave 500ms var(--ease-out) forwards; mix-blend-mode: difference; }
-@keyframes desktop-agent-breathe { 0%, 100% { opacity: .6; } 50% { opacity: 1; } }
+@keyframes desktop-agent-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 @keyframes desktop-agent-wave { from { opacity: .7; transform: translate(0, 0) translate(-50%, -50%) scale(.65); } to { opacity: 0; transform: translate(0, 0) translate(-50%, -50%) scale(1); } }
 
 @media (prefers-reduced-motion: reduce) {

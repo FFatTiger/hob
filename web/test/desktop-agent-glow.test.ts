@@ -48,6 +48,32 @@ async function open() {
 }
 
 describe.skipIf(!findChromeExecutable())("desktop agent theatrics in Chrome", () => {
+  it("synchronizes the 20-second mock page and every toolbar/form action", async () => {
+    const page = await browser.newPage({ locale: "zh-CN" });
+    try {
+      await page.clock.install();
+      await page.goto(`${vite.url}/__agent-glow?mock=1&desktop=ready`);
+      await page.waitForSelector('[data-demo-step="0"]');
+      const sequence = ["navigate", "read", "click", "type", "scroll", "reload", "read", "click", "read", "back", "forward", "read"];
+      const starts = [0, 1_200, 4_000, 5_000, 7_000, 9_000, 10_200, 12_000, 13_000, 15_000, 16_000, 17_000];
+      let elapsed = 0;
+      for (let step = 0; step < sequence.length; step++) {
+        const target = starts[step] + 300;
+        await page.clock.runFor(target - elapsed); elapsed = target;
+        await page.waitForSelector(`[data-demo-step="${step}"]`);
+        expect(await page.locator(".desktop-agent-cursor").getAttribute("data-agent-action")).toBe(sequence[step]);
+        if (step === 0) expect(await page.locator(".desktop-agent-typing").count()).toBe(1);
+        if (step === 4) {
+          expect(await page.locator(".desktop-demo-page").getAttribute("style")).toContain("-260px");
+          expect(await page.locator(".desktop-shot").textContent()).toContain("周末阅读清单");
+        }
+      }
+      await page.clock.runFor(19_500 - elapsed);
+      await waitActive(page, false);
+      expect(await page.locator(".desktop-agent-cursor").count()).toBe(0);
+    } finally { await page.close(); }
+  });
+
   it("draws the arrow on real screens, visits toolbar targets and types after arriving", async () => {
     const page = await open();
     try {

@@ -20,6 +20,14 @@ hands longer work to background jobs, and checks with you when your rules say a 
 
 ![The main assistant hands a request to a job: the side panel follows the job's live steps, and the result comes back into the chat](docs/screenshots/en/assistant.webp)
 
+## Highlights
+
+- **Fast, cheap browser automation.** On the cloud desktop, an assistant reads only the part of the page on screen, batches several steps into one script that uses the elements it just saw, and gets a quick error instead of a 30-second wait when a target is gone. Across 16 real-website tasks run twice, GLM finished all 32 runs in 1,306 s instead of 3,612 s with 79% fewer tokens, and GPT in 994 s instead of 1,738 s.
+- **A browser built for an agent.** Chrome's own pop-ups (leaked-password warnings, translation, Chrome sign-in, download bubbles, crash restore) are off; web page dialogs and permission requests still work. You watch the desktop pointer move to every click and keystroke, and the screen glows while the assistant is at work.
+- **A team, not a chatbot.** Assistants with their own duties, rules and skills hand work to each other, run long jobs in the background and come back with results, cards and files.
+- **It works ahead for you.** The feed brings news on what you care about, and assistants prepare things you will need before you ask; anything that pays, deletes or speaks for you stops at a draft.
+- **Long chats keep their memory.** Smart compaction trims old tool output early and writes bounded summaries, and each run has a page that shows every step, its timing and the context in use.
+
 ## Home
 
 Hob opens on a home page that shows what is going on across your assistants: what waits for your answer, what is running, today's schedules and finished work, your apps, and a few suggestions drawn from the work in flight. **Edit home** chooses and arranges its modules. A narrow rail on the left reaches the feed, apps, favorites, the knowledge base and plugins in one click.
@@ -64,6 +72,8 @@ When you want something that stays up, like a small dashboard or a tool page, th
 ## Cloud desktop
 
 Optional. Each assistant has a main screen with its own browser and can open more: long-term screens that keep their sign-ins, tabs and files, and temporary screens that are cleared when the job ends. Screens share sign-ins by default; a screen can instead keep its own sign-ins, with its own proxy, time zone and language. Besides the browser, assistants can run commands, install software, keep desktop apps running and pass files to and from each screen. All screens live in one container, so separate sign-ins keep browser sessions apart, not files or processes. The side panel shows the desktop live whenever it is awake, and you can watch or take over: the panel expands in place, you click and type on the page yourself, then hand it back. Passwords, two-step codes and passkeys are filled by Hob itself after you approve, so they never pass through the assistant.
+
+The browser tools are built for an agent: snapshots cover what is on screen (a long Wikipedia article drops from about 120,000 characters to about 20,000), a click takes about 120 ms instead of 670 ms, scripts act on elements by the reference the snapshot gave them, actions that cannot find their target fail after 3 seconds while page loads still get 30, and Chrome's own prompts are turned off. While an assistant works, the desktop's own pointer moves to each click, keystroke and scroll, page loads and reloads show as clicks on the toolbar, and the screen edge glows until you take over.
 
 ![The assistant's browser moves in the side panel; Take over expands the panel in place, the user clicks and types on the page, then hands it back](docs/screenshots/en/desktop.webp)
 

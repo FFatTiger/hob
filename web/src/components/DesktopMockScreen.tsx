@@ -23,7 +23,7 @@ export function DesktopMockScreen() {
   const frame = useDesktopDemo(true);
   const clipId = useId();
   const query = t("周末阅读清单");
-  const steps = [t("正在打开页面"), t("选择输入框"), t("填写阅读主题"), t("向下查看选项"), t("创建阅读清单"), t("阅读清单已创建"), t("演示结束")];
+  const steps = [t("正在打开页面"), t("正在阅读页面"), t("选择输入框"), t("填写阅读主题"), t("向下查看选项"), t("正在刷新页面"), t("正在阅读页面"), t("创建阅读清单"), t("阅读清单已创建"), t("返回上一页"), t("前往下一页"), t("正在阅读页面"), t("演示结束")];
   return <svg className="desktop-shot" viewBox="0 0 1280 800" preserveAspectRatio="xMidYMid meet" aria-label={t("云桌面操作演示")} data-demo-step={frame.step}>
     <defs><clipPath id={clipId}><rect y="82" width="1280" height="718" /></clipPath></defs>
     <rect width="1280" height="800" fill="#f6f7f9" />
@@ -42,7 +42,7 @@ export function DesktopMockScreen() {
         <text x="292" y="184" fill="#182330" fontSize="28" fontWeight="600">{t("准备下一份阅读清单")}</text>
         <text x="292" y="222" fill="#7a8390" fontSize="17">{t("选一个主题，留一点时间给自己。")}</text>
         <text x="292" y="279" fill="#505967" fontSize="18">{t("阅读主题")}</text>
-        <rect x="292" y="300" width="696" height="58" rx="10" fill="#fafbfd" stroke={frame.step === 1 || frame.step === 2 ? "#90b9e8" : "#dde2e8"} />
+        <rect x="292" y="300" width="696" height="58" rx="10" fill="#fafbfd" stroke={frame.step === 2 || frame.step === 3 ? "#90b9e8" : "#dde2e8"} />
         <text x="312" y="337" fill={frame.typed ? "#182330" : "#a1a9b3"} fontSize="21">{frame.typed ? query.slice(0, Math.ceil(query.length * frame.typed)) : t("输入一个阅读主题")}</text>
         <text x="292" y="419" fill="#505967" fontSize="18">{t("可选分类")}</text>
         {[t("自然与旅行"), t("设计与生活"), t("科学与发现")].map((label, i) => <g key={label}>
@@ -52,8 +52,8 @@ export function DesktopMockScreen() {
         </g>)}
         <text x="292" y="786" fill="#7a8390" fontSize="18">{t("清单会保存在你的书架中。")}</text>
         <rect x="800" y="852" width="188" height="56" rx="12" fill="#263647" />
-        <text x="894" y="888" textAnchor="middle" fill="#fff" fontSize="20">{frame.step >= 5 ? t("已创建") : t("创建清单")}</text>
-        {frame.step >= 5 ? <text x="292" y="888" fill="#368564" fontSize="20">{t("阅读清单已创建")}</text> : null}
+        <text x="894" y="888" textAnchor="middle" fill="#fff" fontSize="20">{frame.step >= 8 ? t("已创建") : t("创建清单")}</text>
+        {frame.step >= 8 ? <text x="292" y="888" fill="#368564" fontSize="20">{t("阅读清单已创建")}</text> : null}
       </g>
     </g>
     <rect x="1266" y={frame.scrolled ? 370 : 98} width="7" height="290" rx="4" fill="#c3c9d1" />

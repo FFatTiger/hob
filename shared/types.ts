@@ -2764,7 +2764,9 @@ export interface DesktopScreenUser { assistantId: string; jobId?: string; place:
 export interface DesktopAgentActivity {
   active: boolean;
   at: number;
-  action?: "move" | "click" | "drag" | "scroll" | "other";
+  action?: "move" | "click" | "drag" | "scroll" | "navigate" | "reload" | "back" | "forward" | "type" | "read" | "other";
+  /** Browser content bounds in screen coordinates; reading theatrics stay inside this rectangle. */
+  content?: { x: number; y: number; width: number; height: number };
   x?: number;
   y?: number;
   screenWidth?: number;

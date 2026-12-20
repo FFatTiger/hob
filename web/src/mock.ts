@@ -782,14 +782,19 @@ export function desktopMockScene(): DesktopScene {
   return "none";
 }
 
-/** A shared 17-second mock operation, in desktop coordinates; no real browser input. */
+/** A shared 20-second mock operation, in desktop coordinates; no real browser input. */
 export function desktopDemoFrame(elapsed: number): { step: number; typed: number; scrolled: boolean; activity: DesktopAgentActivity } {
-  const ms = Math.max(0, elapsed) % 17_000;
-  const step = ms < 2_000 ? 0 : ms < 4_000 ? 1 : ms < 6_500 ? 2 : ms < 9_500 ? 3 : ms < 12_500 ? 4 : ms < 15_000 ? 5 : 6;
-  const points = [undefined, { x: 400, y: 329, action: "click" }, { x: 680, y: 329, action: "other" },
-    { x: 1110, y: 580, action: "scroll" }, { x: 930, y: 620, action: "click" }, { x: 930, y: 620, action: "other" }, undefined] as const;
-  return { step, typed: step < 2 ? 0 : step === 2 ? Math.min(1, (ms - 4_000) / 1_800) : 1, scrolled: step >= 3,
-    activity: { active: step !== 6, at: Math.floor(elapsed / 17_000) * 7 + step, screenWidth: 1280, screenHeight: 800, ...points[step] } };
+  const ms = Math.max(0, elapsed) % 20_000;
+  const starts = [0, 1_200, 4_000, 5_000, 7_000, 9_000, 10_200, 12_000, 13_000, 15_000, 16_000, 17_000, 19_000];
+  const step = starts.findLastIndex((start) => ms >= start);
+  const points = [{ x: 320, y: 61, action: "navigate" }, { action: "read" },
+    { x: 400, y: 329, action: "click" }, { x: 680, y: 329, action: "type" },
+    { x: 1110, y: 580, action: "scroll" }, { x: 100, y: 61, action: "reload" }, { action: "read" },
+    { x: 930, y: 620, action: "click" }, { action: "read" },
+    { x: 24, y: 61, action: "back" }, { x: 62, y: 61, action: "forward" }, { action: "read" }, {}] as const;
+  return { step, typed: step < 3 ? 0 : step === 3 ? Math.min(1, (ms - 5_000) / 1_500) : 1, scrolled: step >= 4,
+    activity: { active: step !== 12, at: Math.floor(elapsed / 20_000) * starts.length + step,
+      screenWidth: 1280, screenHeight: 800, content: { x: 248, y: 122, width: 784, height: 580 }, ...points[step] } };
 }
 
 function desktopMockUpdate(): boolean {

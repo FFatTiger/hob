@@ -9,6 +9,7 @@ import {
   stopDesktopAgentActivity,
   isBrowserAgentCommand,
   DESKTOP_AGENT_IDLE_MS,
+  parkDesktopPointer,
 } from "../src/desktop-agent-glow.ts";
 
 describe("desktop agent glow signals", () => {
@@ -52,7 +53,7 @@ describe("desktop agent glow signals", () => {
   it("distinguishes agent actions from daemon setup, keepalive and screenshots", () => {
     for (const method of ["Input.insertText", "Input.dispatchKeyEvent", "Input.dispatchMouseEvent", "Page.navigate", "DOM.focus"]) expect(isBrowserAgentCommand(method)).toBe(true);
     expect(isBrowserAgentCommand("Runtime.callFunctionOn", { userGesture: true })).toBe(true);
-    for (const method of ["Browser.getVersion", "Target.getTargets", "Runtime.enable", "Page.enable", "Page.captureScreenshot", "Page.startScreencast", "Page.screencastFrameAck", "Runtime.evaluate", "Runtime.callFunctionOn"]) expect(isBrowserAgentCommand(method)).toBe(false);
+    for (const method of ["Browser.getVersion", "Target.getTargets", "Runtime.enable", "Page.enable", "Page.captureScreenshot", "DOM.getDocument", "DOMSnapshot.captureSnapshot", "Accessibility.getFullAXTree", "Page.startScreencast", "Page.screencastFrameAck", "Runtime.evaluate", "Runtime.callFunctionOn"]) expect(isBrowserAgentCommand(method)).toBe(false);
   });
   it("maps a browser viewport point through window chrome and device scale", () => {
     expect(browserViewportToScreenPoint(
@@ -62,8 +63,36 @@ describe("desktop agent glow signals", () => {
   });
 
 
+  it("parks native-tool entry using desktopd dimensions and suppresses a late move after exit", async () => {
+    const moves: unknown[] = [];
+    let release!: (response: Response) => void;
+    const runtime = { bus: { emit() {} }, desktopControl: { state: () => ({ taken: false }) }, desktop: {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path === "/api/health") return new Promise<Response>((resolve) => { release = resolve; });
+        moves.push(JSON.parse(init!.body!)); return new Response("{}");
+      },
+    } } as unknown as HobRuntime;
+    const owner = {};
+    emitDesktopAgentActivity(runtime, "desk", undefined, undefined, undefined, owner);
+    const parking = parkDesktopPointer(runtime, "desk");
+    await Promise.resolve();
+    release(Response.json({ display: { width: 1600, height: 900 } }));
+    await parking;
+    expect(moves).toEqual([{ actions: [{ type: "move", x: 1599, y: 899 }] }]);
+    await parkDesktopPointer(runtime, "desk");
+    expect(moves).toHaveLength(1);
+    stopDesktopAgentActivity(runtime, owner);
+    emitDesktopAgentActivity(runtime, "desk", undefined, undefined, undefined, owner);
+    const late = parkDesktopPointer(runtime, "desk");
+    await Promise.resolve();
+    stopDesktopAgentActivity(runtime, owner);
+    release(Response.json({ display: { width: 1600, height: 900 } }));
+    await late;
+    expect(moves).toHaveLength(1);
+  });
+
   it("uses the destination for drag and keeps cursor-less actions visible", () => {
     expect(desktopActionPoint({ type: "drag", from: { x: 1, y: 2 }, to: { x: 8, y: 9 } })).toEqual({ action: "drag", point: { x: 8, y: 9 } });
-    expect(desktopActionPoint({ type: "key" })).toEqual({ action: "other" });
+    expect(desktopActionPoint({ type: "key" })).toEqual({ action: "type" });
   });
 });

@@ -3,6 +3,10 @@ import type { TranslationEntry } from "../../../../shared/i18n-en.ts";
 export const conversationEn: Record<string, TranslationEntry> = {
   "周末阅读清单": "Weekend reading list",
   "正在打开页面": "Opening the page",
+  "正在阅读页面": "Reading the page",
+  "正在刷新页面": "Refreshing the page",
+  "返回上一页": "Going back",
+  "前往下一页": "Going forward",
   "选择输入框": "Selecting the input",
   "填写阅读主题": "Entering a reading topic",
   "向下查看选项": "Scrolling through the options",

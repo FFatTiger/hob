@@ -485,8 +485,9 @@ class BrowserRelay {
         };
         client.on("message", (data, binary) => {
           if (upstream?.readyState === WebSocket.OPEN) {
-            upstream.send(data, { binary });
-            observer.observe(data, true);
+            void observer.forward(data, () => {
+              if (upstream?.readyState === WebSocket.OPEN) upstream.send(data, { binary });
+            }).catch(close);
           }
         });
         upstream?.on("message", (data, binary) => {

@@ -1,3 +1,4 @@
+import type { DesktopAgentActivity } from "../../../shared/types.ts";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { subscribeEvents, MOCK } from "../store.ts";
 import { desktopMockScene } from "../mock.ts";
@@ -20,7 +21,7 @@ interface CursorPoint {
   y: number;
   width: number;
   height: number;
-  action?: "move" | "click" | "drag" | "scroll" | "other";
+  action?: DesktopAgentActivity["action"];
   key: number;
 }
 

@@ -50,9 +50,9 @@ describe("desktop agent glow signals", () => {
   });
 
   it("distinguishes agent actions from daemon setup, keepalive and screenshots", () => {
-    for (const method of ["Input.insertText", "Input.dispatchKeyEvent", "Input.dispatchMouseEvent", "Page.navigate", "DOM.focus"]) expect(isBrowserAgentCommand(method)).toBe(true);
+    for (const method of ["Input.insertText", "Input.dispatchKeyEvent", "Input.dispatchMouseEvent", "Page.navigate", "Page.captureScreenshot", "DOM.focus"]) expect(isBrowserAgentCommand(method)).toBe(true);
     expect(isBrowserAgentCommand("Runtime.callFunctionOn", { userGesture: true })).toBe(true);
-    for (const method of ["Browser.getVersion", "Target.getTargets", "Runtime.enable", "Page.enable", "Page.captureScreenshot", "Page.startScreencast", "Page.screencastFrameAck", "Runtime.evaluate", "Runtime.callFunctionOn"]) expect(isBrowserAgentCommand(method)).toBe(false);
+    for (const method of ["Browser.getVersion", "Target.getTargets", "Runtime.enable", "Page.enable", "Page.startScreencast", "Page.screencastFrameAck", "Runtime.evaluate", "Runtime.callFunctionOn"]) expect(isBrowserAgentCommand(method)).toBe(false);
   });
   it("maps a browser viewport point through window chrome and device scale", () => {
     expect(browserViewportToScreenPoint(
@@ -64,6 +64,6 @@ describe("desktop agent glow signals", () => {
 
   it("uses the destination for drag and keeps cursor-less actions visible", () => {
     expect(desktopActionPoint({ type: "drag", from: { x: 1, y: 2 }, to: { x: 8, y: 9 } })).toEqual({ action: "drag", point: { x: 8, y: 9 } });
-    expect(desktopActionPoint({ type: "key" })).toEqual({ action: "other" });
+    expect(desktopActionPoint({ type: "key" })).toEqual({ action: "type" });
   });
 });

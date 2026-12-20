@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import { t } from "../../shared/i18n.ts";
 import { DesktopHttpError } from "./desktop.ts";
 import { DesktopScreenError } from "./desktop-screens.ts";
-import { desktopActionPoint, emitDesktopAgentActivity, type DesktopAgentAction, type DesktopAgentPoint } from "./desktop-agent-glow.ts";
+import { desktopActionPoint, desktopPointerMoved, emitDesktopAgentActivity, type DesktopAgentAction, type DesktopAgentPoint } from "./desktop-agent-glow.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 export const DESKTOP_WINDOWS_CAPABILITY = "windows";
@@ -649,6 +649,8 @@ export async function executeDesktopAction(
   if (windowId) body.windowId = windowId;
   if (coordSpace === "window" || (coordSpace === "screen" && windowId)) body.coordSpace = coordSpace;
 
+  // The next browser command must park again; never move the pointer away after a native action.
+  desktopPointerMoved(runtime, screenId);
   await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/input`, {
     method: "POST",
     headers: { "content-type": "application/json" },

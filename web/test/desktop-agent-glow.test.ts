@@ -9,11 +9,14 @@ const fixture = `<!doctype html><html><body><div id="test" style="position:relat
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { DesktopAgentGlow } from '/src/components/DesktopAgentGlow.tsx';
+import { DesktopMockScreen } from '/src/components/DesktopMockScreen.tsx';
 import { applyEvent } from '/src/store.ts';
 import { refreshDesktopScreensNow } from '/src/desktop-screens.ts';
 import '/src/styles.css';
 const root = createRoot(document.getElementById('test'));
-window.agent = { emit: applyEvent, refresh: refreshDesktopScreensNow, mount: (screen = 'desk', taken = false) => root.render(React.createElement(DesktopAgentGlow, {screen, taken})) };
+window.agent = { emit: applyEvent, refresh: refreshDesktopScreensNow, mount: (screen = 'desk', taken = false) => root.render(React.createElement(React.Fragment, null,
+  location.search.includes('mock=1') ? React.createElement(DesktopMockScreen) : null,
+  React.createElement(DesktopAgentGlow, {screen, taken}))) };
 window.agent.mount();
 </script></body></html>`;
 
@@ -37,6 +40,36 @@ async function waitActive(page: Page, active: boolean) {
 }
 
 describe.skipIf(!findChromeExecutable())("desktop agent glow in Chrome", () => {
+  it("plays a coherent mock form operation with synchronized page content and cursor", async () => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8_000);
+    try {
+      await page.clock.install();
+      await page.goto(`${vite.url}/__agent-glow?mock=1&desktop=ready`);
+      await page.waitForSelector('[data-demo-step="0"]');
+      await waitActive(page, true);
+      expect(await page.locator(".desktop-agent-cursor").count()).toBe(0);
+      await page.clock.fastForward(2_100);
+      await page.waitForSelector('[data-demo-step="1"]');
+      expect(await page.locator(".desktop-agent-cursor").getAttribute("data-agent-action")).toBe("click");
+      await page.clock.fastForward(3_900);
+      await page.waitForSelector('[data-demo-step="2"]');
+      expect(await page.locator(".desktop-shot").textContent()).toContain("周末阅读清单");
+      expect(await page.locator(".desktop-agent-cursor").getAttribute("data-agent-action")).toBe("other");
+      await page.clock.fastForward(1_000);
+      await page.waitForSelector('[data-demo-step="3"]');
+      expect(await page.locator(".desktop-demo-page").getAttribute("style")).toContain("-260px");
+      expect(await page.locator(".desktop-agent-cursor").getAttribute("data-agent-action")).toBe("scroll");
+      await page.clock.fastForward(3_000);
+      await page.waitForSelector('[data-demo-step="4"]');
+      expect(await page.locator(".desktop-agent-cursor").getAttribute("style")).toContain("translate(465px, 310px)");
+      await waitActive(page, true);
+      await page.clock.fastForward(5_500);
+      await page.waitForSelector('[data-demo-step="6"]');
+      await waitActive(page, false);
+    } finally { await page.close(); }
+  });
+
   it("stays lit through pauses, follows input, fades on exit and hides during takeover", async () => {
     const page = await browser.newPage();
     page.setDefaultTimeout(8_000);

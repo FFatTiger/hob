@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { subscribeEvents, MOCK } from "../store.ts";
 import { desktopMockScene } from "../mock.ts";
 import { useDesktopScreens } from "../desktop-screens.ts";
-import type { DesktopAgentActivity } from "../../../shared/types.ts";
+import { useDesktopDemo } from "./DesktopMockScreen.tsx";
 const DEFAULT_DESKTOP_WIDTH = 1280;
 const DEFAULT_DESKTOP_HEIGHT = 800;
 const SYSTEM_CURSOR_HEIGHT = 20;
@@ -37,17 +37,6 @@ export function desktopAgentGlowVisible(active: boolean, taken: boolean, control
   return active && !taken && !controlTaken;
 }
 
-function demoPoint(index: number): CursorPoint {
-  const points = [
-    { x: 0.24, y: 0.32, action: "move" as const },
-    { x: 0.52, y: 0.46, action: "click" as const },
-    { x: 0.72, y: 0.68, action: "drag" as const },
-    { x: 0.42, y: 0.58, action: "scroll" as const },
-  ];
-  const point = points[index % points.length]!;
-  return { x: point.x * DEFAULT_DESKTOP_WIDTH, y: point.y * DEFAULT_DESKTOP_HEIGHT, width: DEFAULT_DESKTOP_WIDTH, height: DEFAULT_DESKTOP_HEIGHT, action: point.action, key: index };
-}
-
 function pointInFrame(point: CursorPoint, displayWidth: number, displayHeight: number): CursorPosition {
   const scale = displayWidth / point.width;
   return {
@@ -67,8 +56,9 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
   const [wave, setWave] = useState(0);
   const frameRef = useRef<HTMLDivElement>(null);
   const snapshot = useDesktopScreens();
-  const activity = snapshot.agentActivity?.[screen];
   const demo = MOCK && desktopMockScene() === "ready";
+  const demoFrame = useDesktopDemo(demo);
+  const activity = demo ? demoFrame.activity : snapshot.agentActivity?.[screen];
 
   useEffect(() => {
     setControlTaken(taken);
@@ -98,31 +88,16 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
   }, [frameSize, point]);
 
   useEffect(() => {
-    const show = (next?: DesktopAgentActivity) => {
-      setActive(next?.active === true);
-      if (!next?.active) {
-        setPoint(null);
-        setCursor(null);
-        setClick(null);
-        return;
-      }
-      if (next.x === undefined || next.y === undefined) return;
-      setPoint({ x: next.x, y: next.y, width: next.screenWidth ?? DEFAULT_DESKTOP_WIDTH,
-        height: next.screenHeight ?? DEFAULT_DESKTOP_HEIGHT, action: next.action, key: next.at });
-    };
-    if (!demo) {
-      show(activity);
+    setActive(activity?.active === true);
+    if (!activity?.active || activity.x === undefined || activity.y === undefined) {
+      setPoint(null);
+      setCursor(null);
+      setClick(null);
       return;
     }
-    let index = 0;
-    const tick = () => {
-      const next = demoPoint(index++);
-      show({ active: true, at: next.key, x: next.x, y: next.y, action: next.action });
-    };
-    tick();
-    const interval = window.setInterval(tick, 1_050);
-    return () => window.clearInterval(interval);
-  }, [activity, demo, screen]);
+    setPoint({ x: activity.x, y: activity.y, width: activity.screenWidth ?? DEFAULT_DESKTOP_WIDTH,
+      height: activity.screenHeight ?? DEFAULT_DESKTOP_HEIGHT, action: activity.action, key: activity.at });
+  }, [activity?.active, activity?.at, activity?.x, activity?.y, activity?.screenWidth, activity?.screenHeight, activity?.action, screen]);
 
   useEffect(() => {
     if (point?.action !== "click") return;

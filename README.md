@@ -10,6 +10,7 @@ hands longer work to background jobs, and checks with you when your rules say a 
 [![npm version](https://img.shields.io/npm/v/hob-bot?color=e8590c)](https://www.npmjs.com/package/hob-bot)
 [![Docker image](https://img.shields.io/badge/docker-ghcr.io%2Fffattiger%2Fhob-2496ed)](https://github.com/FFatTiger/hob/pkgs/container/hob)
 ![Requires Node.js 22 or newer](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
+[![One-click demo on CNB](https://img.shields.io/badge/CNB-30s%20demo-e8590c)](https://cnb.cool/znb/preview/hob)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [Website](https://hob-bot.com) · [WeChat Group](https://github.com/FFatTiger/hob/issues/69) · [中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
@@ -122,6 +123,8 @@ curl -X POST "http://<your Hob address>/api/webhooks/in/wh_xxxx" \
 The host in the URL follows the address you opened Hob at, which also works behind a reverse proxy. To pin another one, set `HOB_WEBHOOK_BASE_URL=https://hob.example.com` and restart Hob.
 
 ## Quick start
+
+**Try it in 30 seconds, no install or API key:** open the [CNB one-click launcher](https://cnb.cool/znb/preview/hob) and click **🚀 一键启动 Hob**. It starts Hob with its cloud desktop and a model bridge, configures the built-in CNB model automatically, and opens a ready-to-use workspace in about 30 seconds. Sign in with `hob123456`.
 
 You need Node.js 22 or newer and an API key for at least one model provider.
 

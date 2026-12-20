@@ -30,6 +30,22 @@ interface Message {
   error?: unknown;
 }
 
+const GLIDE_STEPS = 8;
+// Each step also spawns xdotool (~30ms), so 8 steps land near the halo's 300ms.
+const GLIDE_STEP_MS = 10;
+
+/** Ease-out path for the desktop's own pointer; a jump when the start is unknown or already there. */
+export function pointerGlide(from: DesktopAgentPoint | undefined, to: DesktopAgentPoint): { type: "move" | "wait"; x?: number; y?: number; ms?: number }[] {
+  if (!from || (from.x === to.x && from.y === to.y)) return [{ type: "move", x: to.x, y: to.y }];
+  const actions: { type: "move" | "wait"; x?: number; y?: number; ms?: number }[] = [];
+  for (let step = 1; step <= GLIDE_STEPS; step++) {
+    const t = 1 - (1 - step / GLIDE_STEPS) ** 3;
+    if (step > 1) actions.push({ type: "wait", ms: GLIDE_STEP_MS });
+    actions.push({ type: "move", x: Math.round(from.x + (to.x - from.x) * t), y: Math.round(from.y + (to.y - from.y) * t) });
+  }
+  return actions;
+}
+
 /** One observer per relay connection: internal replies and coordinates never cross connections. */
 export class BrowserAgentObserver {
   private pages = new Map<string, PageState>();
@@ -38,6 +54,9 @@ export class BrowserAgentObserver {
   private request?: { id: number; session: string; focus: boolean; timer: ReturnType<typeof setTimeout> };
   private commandId = INTERNAL_ID_START;
   private closed = false;
+  private pointerNext?: DesktopAgentPoint;
+  private pointerAt?: DesktopAgentPoint;
+  private pointerBusy = false;
 
   constructor(private runtime: HobRuntime, private screen: string, private upstream: WebSocket) {}
 
@@ -48,8 +67,41 @@ export class BrowserAgentObserver {
   }
 
   private emit(action?: DesktopAgentAction, point?: DesktopAgentPoint, geometry?: BrowserViewportGeometry) {
-    emitDesktopAgentActivity(this.runtime, this.screen, action,
-      point && geometry ? browserViewportToScreenPoint(point, geometry) : undefined, geometry?.screen, this);
+    const screenPoint = point && geometry ? browserViewportToScreenPoint(point, geometry) : undefined;
+    emitDesktopAgentActivity(this.runtime, this.screen, action, screenPoint, geometry?.screen, this);
+    if (screenPoint) this.followPointer(screenPoint);
+  }
+
+  /**
+   * CDP input never moves the X pointer, and the viewer stream draws that pointer, so it would sit
+   * apart from the work. Glide it to the latest point (like a person's hand, and in step with the
+   * viewer's 300ms halo); skip while a CDP button is held so a native move cannot interrupt a drag,
+   * and keep one request in flight.
+   */
+  private followPointer(point: DesktopAgentPoint): void {
+    if ([...this.pages.values()].some((page) => page.mouseDown)) return;
+    this.pointerNext = point;
+    if (this.pointerBusy) return;
+    this.pointerBusy = true;
+    void (async () => {
+      while (this.pointerNext && !this.closed) {
+        const to = this.pointerNext;
+        this.pointerNext = undefined;
+        try {
+          const response = await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(this.screen)}/input`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ actions: pointerGlide(this.pointerAt, to) }),
+            signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
+          });
+          await response.body?.cancel();
+        } catch {
+          // Only the viewer's pointer depends on this; the agent's own action already ran.
+        }
+        this.pointerAt = to;
+      }
+      this.pointerBusy = false;
+    })();
   }
 
   private query(session: string, focus: boolean): void {
@@ -120,7 +172,12 @@ export class BrowserAgentObserver {
       const { type, x, y } = message.params;
       const action = type === "mousePressed" ? "click" : type === "mouseWheel" ? "scroll" : type === "mouseMoved" ? (page.mouseDown ? "drag" : "move") : undefined;
       if (type === "mousePressed") page.mouseDown = true;
-      if (type === "mouseReleased") page.mouseDown = false;
+      if (type === "mouseReleased") {
+        page.mouseDown = false;
+        if (page.geometry && typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) {
+          this.followPointer(browserViewportToScreenPoint({ x, y }, page.geometry));
+        }
+      }
       if (action && typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) {
         if (page.geometry) this.emit(action, { x, y }, page.geometry);
         else {

@@ -11,6 +11,8 @@ const MIN_CURSOR_HEIGHT = 9;
 export interface DesktopAgentGlowProps {
   screen: string;
   taken: boolean;
+  /** Draw an arrow only on the mock screen. A real desktop moves its own system pointer to the same point. */
+  arrow?: boolean;
 }
 
 interface CursorPoint {
@@ -49,7 +51,7 @@ export function pointInFrame(point: CursorPoint, displayWidth: number, displayHe
   };
 }
 
-export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
+export function DesktopAgentGlow({ screen, taken, arrow = false }: DesktopAgentGlowProps) {
   const [active, setActive] = useState(false);
   const [controlTaken, setControlTaken] = useState(taken);
   const [point, setPoint] = useState<CursorPoint | null>(null);
@@ -122,9 +124,9 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
     <div ref={frameRef} className={`desktop-agent-glow${visible ? " is-active" : ""}`} aria-hidden="true">
       <div className="desktop-agent-glow-edge" />
       {visible && point && cursor ? <div className="desktop-agent-cursor" style={cursorStyle} data-agent-action={point.action ?? "other"}>
-        <svg className="desktop-agent-cursor-arrow" viewBox="0 0 24 32" aria-hidden="true">
+        {arrow ? <svg className="desktop-agent-cursor-arrow" viewBox="0 0 24 32" aria-hidden="true">
           <path d="M2 2 21 20.5 12.2 21.2 16.4 29.2 12.7 31 8.5 22.7 2 29.2Z" />
-        </svg>
+        </svg> : null}
       </div> : null}
       {visible && click && clickStyle ? <span className="desktop-agent-click-wave" key={`wave-${wave}`} style={clickStyle} /> : null}
     </div>

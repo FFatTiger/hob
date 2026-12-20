@@ -16,7 +16,7 @@ import '/src/styles.css';
 const root = createRoot(document.getElementById('test'));
 window.agent = { emit: applyEvent, refresh: refreshDesktopScreensNow, mount: (screen = 'desk', taken = false) => root.render(React.createElement(React.Fragment, null,
   location.search.includes('mock=1') ? React.createElement(DesktopMockScreen) : null,
-  React.createElement(DesktopAgentGlow, {screen, taken}))) };
+  React.createElement(DesktopAgentGlow, {screen, taken, arrow: location.search.includes('mock=1')}))) };
 window.agent.mount();
 </script></body></html>`;
 
@@ -41,7 +41,8 @@ async function waitActive(page: Page, active: boolean) {
 
 describe.skipIf(!findChromeExecutable())("desktop agent glow in Chrome", () => {
   it("plays a coherent mock form operation with synchronized page content and cursor", async () => {
-    const page = await browser.newPage();
+    // The demo copy follows the browser language; the assertions below read the Chinese original.
+    const page = await browser.newPage({ locale: "zh-CN" });
     page.setDefaultTimeout(8_000);
     try {
       await page.clock.install();
@@ -87,8 +88,10 @@ describe.skipIf(!findChromeExecutable())("desktop agent glow in Chrome", () => {
       await page.clock.fastForward(12_000);
       await waitActive(page, true);
       await emit(page, { ...event, at: 2, x: 200, y: 100, action: "click", screenWidth: 1280, screenHeight: 800 });
-      await page.waitForSelector(".desktop-agent-cursor-arrow");
+      await page.waitForSelector(".desktop-agent-cursor", { state: "attached" });
       expect(await page.locator(".desktop-agent-cursor").getAttribute("style")).toContain("translate(100px, 50px)");
+      // A real desktop shows its own system pointer there; drawing another arrow would show two.
+      expect(await page.locator(".desktop-agent-cursor-arrow").count()).toBe(0);
       await emit(page, { ...event, at: 3, x: 800, y: 600, action: "scroll" });
       await page.waitForFunction(() => document.querySelector(".desktop-agent-cursor")?.getAttribute("style")?.includes("translate(400px, 300px)"));
       await page.clock.fastForward(12_000);
@@ -123,7 +126,7 @@ describe.skipIf(!findChromeExecutable())("desktop agent glow in Chrome", () => {
       await page.waitForSelector(".desktop-agent-glow", { state: "attached" });
       await page.evaluate(() => (window as any).agent.refresh());
       await waitActive(page, true);
-      await page.waitForSelector(".desktop-agent-cursor-arrow");
+      await page.waitForSelector(".desktop-agent-cursor", { state: "attached" });
       expect(await page.locator(".desktop-agent-cursor").getAttribute("style")).toContain("translate(300px, 200px)");
       await page.reload();
       await page.waitForSelector(".desktop-agent-glow", { state: "attached" });

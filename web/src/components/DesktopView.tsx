@@ -103,7 +103,7 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
     <>
       <div className="desktop-canvas" ref={target} />
       {MOCK ? <DesktopMockScreen /> : null}
-      <DesktopAgentGlow screen={screen} taken={false} />
+      <DesktopAgentGlow screen={screen} taken={false} arrow={MOCK} />
       {phase === "ready" ? null : <div className="now-msg">{phase === "connecting" ? t("正在连接云桌面…") : t("云桌面连接已断开，正在重连…")}</div>}
     </>
   );
@@ -1335,7 +1335,7 @@ export function DesktopView({
               }}
             /> : null}
             {MOCK && phase === "ready" && !vanished ? <DesktopMockScreen /> : null}
-            <DesktopAgentGlow screen={screen} taken={control.taken} />
+            <DesktopAgentGlow screen={screen} taken={control.taken} arrow={MOCK} />
             {vanished ? (
               <div className="desktop-msg desktop-vanished" role="status">
                 <Icon name="info" size={22} />

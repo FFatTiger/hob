@@ -23,6 +23,7 @@ interface PageState {
   mouseDown: boolean;
   query?: Promise<void>;
   focusAgain?: boolean;
+  history?: { currentIndex: number; entries: { id: number }[] };
 }
 interface Message {
   id?: number;
@@ -43,12 +44,13 @@ export function browserToolbarPoint(action: DesktopAgentAction, geometry: Browse
 /** One observer per relay; parking is shared per screen. Internal replies never reach Playwright. */
 export class BrowserAgentObserver {
   private pages = new Map<string, PageState>();
-  private completions = new Map<number, string>();
+  private completions = new Map<number, { session: string; sequence: number }>();
+  private historyRequests = new Map<number, string>();
   private requests = new Map<number, (message?: Message) => void>();
   private commandId = INTERNAL_ID_START;
   private generation = 0;
   private closed = false;
-  private forwarding = Promise.resolve();
+  private sequence = 0;
 
   constructor(private runtime: HobRuntime, private screen: string, private upstream: WebSocket) {}
 
@@ -58,7 +60,12 @@ export class BrowserAgentObserver {
     return page;
   }
 
+  private canPresent(generation = this.generation): boolean {
+    return !this.closed && generation === this.generation && !this.runtime.desktopControl?.state("", this.screen).taken;
+  }
+
   private emit(action?: DesktopAgentAction, point?: DesktopAgentPoint, geometry?: BrowserViewportGeometry) {
+    if (!this.canPresent()) return;
     emitDesktopAgentActivity(this.runtime, this.screen, action, point, geometry?.screen, this, geometry?.content);
   }
 
@@ -79,9 +86,10 @@ export class BrowserAgentObserver {
     const page = this.page(session);
     if (page.query) { page.focusAgain ||= focus; return page.query; }
     const generation = this.generation;
+    const sequence = this.sequence;
     page.query = (async () => {
       const reply = await this.query(session, "Runtime.evaluate", { expression: GEOMETRY_AND_FOCUS, returnByValue: true, silent: true, timeout: QUERY_TIMEOUT_MS });
-      if (generation !== this.generation || this.closed) return;
+      if (!this.canPresent(generation)) return;
       const value = reply?.result?.result?.value;
       if (value && [value.x, value.y, value.offsetX, value.offsetY, value.dpr].every(Number.isFinite) && value.dpr > 0) {
         const geometry: BrowserViewportGeometry = { window: { x: value.x, y: value.y }, contentOffset: { x: value.offsetX, y: value.offsetY }, devicePixelRatio: value.dpr,
@@ -90,7 +98,7 @@ export class BrowserAgentObserver {
           geometry.content = { ...browserViewportToScreenPoint({ x: 0, y: 0 }, geometry), width: value.innerWidth * value.dpr, height: value.innerHeight * value.dpr };
         }
         page.geometry = geometry;
-        if (focus && value.focus && [value.focus.x, value.focus.y].every(Number.isFinite)) this.emit("type", browserViewportToScreenPoint(value.focus, geometry), geometry);
+        if (focus && sequence === this.sequence && value.focus && [value.focus.x, value.focus.y].every(Number.isFinite)) this.emit("type", browserViewportToScreenPoint(value.focus, geometry), geometry);
       }
     })().finally(() => {
       page.query = undefined;
@@ -99,45 +107,58 @@ export class BrowserAgentObserver {
     return page.query;
   }
 
-  /** Keep protocol order while parking before the first browser action (or after native input). */
+  /** Send synchronously, unchanged. The returned promise is viewing work only; never await it in the relay. */
   forward(raw: unknown, send: () => void): Promise<void> {
+    send();
     const generation = this.generation;
-    const next = this.forwarding.then(async () => {
-      if (this.closed || generation !== this.generation) return;
+    return Promise.resolve().then(async () => {
+      if (!this.canPresent(generation)) return;
       let message: Message;
-      try { message = JSON.parse(String(raw)); } catch { send(); return; }
-      if (!isBrowserAgentCommand(message.method, message.params)) { send(); return; }
-      if (this.runtime.desktopControl?.state("", this.screen).taken) return;
+      try { message = JSON.parse(String(raw)); } catch { return; }
       const session = message.sessionId ?? "";
+      if (message.method === "Page.getNavigationHistory" && message.id !== undefined) {
+        this.historyRequests.set(message.id, session);
+        return;
+      }
+      if (!isBrowserAgentCommand(message.method, message.params)) return;
+      const sequence = ++this.sequence;
       const page = this.page(session);
       this.emit();
-      if (!page.geometry) await this.geometry(session);
-      if (this.closed || generation !== this.generation || this.runtime.desktopControl?.state("", this.screen).taken) return;
-      await parkDesktopPointer(this.runtime, this.screen, page.geometry?.screen);
-      if (this.closed || generation !== this.generation || this.runtime.desktopControl?.state("", this.screen).taken) return;
+      // Classify in send order, before asynchronous lookups; later replies cannot rewind the cursor.
       let action: DesktopAgentAction = "read";
-      let point: DesktopAgentPoint | undefined;
       const params = message.params ?? {};
       if (message.method === "Input.dispatchMouseEvent") {
         action = params.type === "mousePressed" ? "click" : params.type === "mouseWheel" ? "scroll" : params.type !== "mouseReleased" && page.mouseDown ? "drag" : "move";
         if (params.type === "mousePressed") page.mouseDown = true;
         if (params.type === "mouseReleased") page.mouseDown = false;
-        if (page.geometry && [params.x, params.y].every(Number.isFinite)) point = browserViewportToScreenPoint({ x: params.x, y: params.y }, page.geometry);
       } else if (message.method === "Page.navigate") action = "navigate";
       else if (message.method === "Page.reload") action = "reload";
       else if (message.method === "Page.navigateToHistoryEntry") {
-        const history = (await this.query(session, "Page.getNavigationHistory"))?.result;
-        const target = history?.entries?.findIndex((entry: { id: number }) => entry.id === params.entryId);
-        action = typeof target === "number" && target > history!.currentIndex ? "forward" : "back";
+        // Playwright reads history before navigating. A query after send may already see the destination,
+        // so only the previous snapshot can establish direction; otherwise use the navigation gesture.
+        const history = page.history;
+        const target = history?.entries.findIndex((entry) => entry.id === params.entryId) ?? -1;
+        action = history && target >= 0 && target !== history.currentIndex ? (target > history.currentIndex ? "forward" : "back") : "navigate";
+        if (history && target >= 0) page.history = { ...history, currentIndex: target };
       } else if (["Input.insertText", "Input.dispatchKeyEvent", "DOM.focus"].includes(message.method!)) action = "type";
-      if (this.closed || generation !== this.generation || this.runtime.desktopControl?.state("", this.screen).taken) return;
-      if (page.geometry && ["navigate", "reload", "back", "forward"].includes(action)) point = browserToolbarPoint(action, page.geometry);
+      if (message.id !== undefined && ["Input.insertText", "Input.dispatchKeyEvent", "DOM.focus", "Runtime.callFunctionOn", "Runtime.evaluate"].includes(message.method!)) {
+        this.completions.set(message.id, { session, sequence });
+      }
+      if (!page.geometry) await this.geometry(session);
+      if (!this.canPresent(generation)) return;
+      // Parking is independent of both forwarding and event delivery, including a stalled HTTP request.
+      void parkDesktopPointer(this.runtime, this.screen, page.geometry?.screen, () => {
+        if (!this.canPresent(generation)) throw new Error("Browser viewing activity ended.");
+      }).catch(() => {});
+      if (sequence !== this.sequence) return;
+      let point: DesktopAgentPoint | undefined;
+      if (page.geometry) {
+        if (message.method === "Input.dispatchMouseEvent" && [params.x, params.y].every(Number.isFinite)) {
+          point = browserViewportToScreenPoint({ x: params.x, y: params.y }, page.geometry);
+        } else if (["navigate", "reload", "back", "forward"].includes(action)) point = browserToolbarPoint(action, page.geometry);
+      }
       this.emit(action, point, page.geometry);
-      if (message.id !== undefined && ["Input.insertText", "Input.dispatchKeyEvent", "DOM.focus", "Runtime.callFunctionOn", "Runtime.evaluate"].includes(message.method!)) this.completions.set(message.id, session);
-      send();
-    });
-    this.forwarding = next.catch(() => {});
-    return next;
+    }).catch(() => { /* Observation errors must never close the relay or affect command replies. */ });
   }
 
   /** Return true only for internal replies. Script navigation is reported by Chrome, not inferred from source text. */
@@ -149,10 +170,19 @@ export class BrowserAgentObserver {
       this.requests.get(message.id)?.(message);
       return true;
     }
+    if (message.id !== undefined && this.historyRequests.has(message.id)) {
+      const session = this.historyRequests.get(message.id)!;
+      this.historyRequests.delete(message.id);
+      const history = message.result;
+      if (this.canPresent() && Number.isInteger(history?.currentIndex) && Array.isArray(history?.entries)
+        && history.entries.every((entry: { id?: unknown }) => Number.isInteger(entry?.id))) {
+        this.page(session).history = { currentIndex: history.currentIndex, entries: history.entries };
+      }
+    }
     if (message.id !== undefined && this.completions.has(message.id)) {
-      const session = this.completions.get(message.id)!;
+      const { session, sequence } = this.completions.get(message.id)!;
       this.completions.delete(message.id);
-      if (!message.error) void this.geometry(session, true);
+      if (!message.error && sequence === this.sequence && this.canPresent()) void this.geometry(session, true).catch(() => {});
     }
     if (message.method === "Page.frameRequestedNavigation" && message.params?.reason === "scriptInitiated" && desktopAgentSnapshot(this.runtime)[this.screen]?.active) {
       const geometry = this.page(message.sessionId ?? "").geometry;
@@ -166,6 +196,7 @@ export class BrowserAgentObserver {
     stopDesktopAgentActivity(this.runtime, this);
     for (const finish of this.requests.values()) finish();
     this.completions.clear();
+    this.historyRequests.clear();
     this.pages.clear();
   }
 

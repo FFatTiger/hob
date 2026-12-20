@@ -43,12 +43,10 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
   const [point, setPoint] = useState<CursorPoint | null>(null);
   const [click, setClick] = useState<CursorPoint | null>(null);
   const [typing, setTyping] = useState(false);
-  const [reading, setReading] = useState(false);
   const [reduced, setReduced] = useState(false);
   const [frameSize, setFrameSize] = useState({ width: DEFAULT_DESKTOP_WIDTH, height: DEFAULT_DESKTOP_HEIGHT });
   const frameRef = useRef<HTMLDivElement>(null);
   const lastStarted = useRef(-Infinity);
-  const isReading = useRef(false);
   const snapshot = useDesktopScreens();
   const demo = MOCK && desktopMockScene() === "ready";
   const demoFrame = useDesktopDemo(demo);
@@ -83,9 +81,7 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
   }, []);
 
   useEffect(() => {
-    const interruptedReading = isReading.current;
-    isReading.current = false;
-    setReading(false); setTyping(false); setClick(null);
+    setTyping(false); setClick(null);
     if (!working || !activity) {
       lastStarted.current = -Infinity;
       const fade = setTimeout(() => setPoint(null), 220);
@@ -96,26 +92,8 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
     const width = activity.screenWidth ?? DEFAULT_DESKTOP_WIDTH;
     const height = activity.screenHeight ?? DEFAULT_DESKTOP_HEIGHT;
     const base = { width, height, key: activity.at };
-    let scan = 0;
-    const read = () => {
-      const bounds = activity.content;
-      if (reduced || !bounds) return;
-      // Clip the measured viewport to the screen; never invent a reading area on other apps.
-      const left = Math.max(0, bounds.x), top = Math.max(0, bounds.y);
-      const w = Math.min(width, bounds.x + bounds.width) - left;
-      const h = Math.min(height, bounds.y + bounds.height) - top;
-      if (w <= 0 || h <= 0) return;
-      isReading.current = true; setReading(true); setTyping(false); setClick(null);
-      const row = Math.floor(scan / 3) % 6;
-      const column = scan % 3;
-      setPoint({ ...base, action: "read", x: left + w * [0.18, 0.5, 0.78][column],
-        y: top + h * (0.17 + row * 0.11) + (scan % 9 === 8 ? -Math.min(12, h * 0.02) : 0) });
-      scan++;
-      later(read, scan % 9 === 0 ? 420 : column === 2 ? 240 : 200);
-    };
     const play = () => {
       lastStarted.current = performance.now();
-      if (activity.action === "read" && !reduced) { read(); return; }
       if (activity.x !== undefined && activity.y !== undefined) {
         const target = { ...base, x: activity.x, y: activity.y, action: activity.action };
         setPoint(target);
@@ -127,10 +105,9 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
           }
         }, reduced ? 0 : MOVE_MS);
       }
-      later(read, 1_050);
     };
     // One pending slot: bursts replace the old pending action, never build an unbounded replay.
-    const delay = reduced || interruptedReading ? 0 : Math.max(0, MOVE_MS - (performance.now() - lastStarted.current));
+    const delay = reduced ? 0 : Math.max(0, MOVE_MS - (performance.now() - lastStarted.current));
     if (delay === 0) play(); else later(play, delay);
     return () => timers.forEach(clearTimeout);
   }, [working, reduced, screen, activity?.at, activity?.action, activity?.x, activity?.y,
@@ -142,7 +119,7 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
   };
   return <div ref={frameRef} className={`desktop-agent-glow${visible ? " is-active" : ""}${working ? " is-working" : ""}`} aria-hidden="true">
     <div className="desktop-agent-glow-edge" />
-    {visible && point ? <div className={`desktop-agent-cursor${typing ? " is-typing" : ""}`} style={style(point)} data-agent-action={point.action ?? "other"} data-agent-reading={reading}>
+    {visible && point ? <div className={`desktop-agent-cursor${typing ? " is-typing" : ""}`} style={style(point)} data-agent-action={point.action ?? "other"}>
       <svg className="desktop-agent-cursor-arrow" viewBox="0 0 24 32" aria-hidden="true">
         <path d="M2 2 21 20.5 12.2 21.2 16.4 29.2 12.7 31 8.5 22.7 2 29.2Z" />
       </svg>

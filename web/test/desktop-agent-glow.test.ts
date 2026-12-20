@@ -61,7 +61,9 @@ describe.skipIf(!findChromeExecutable())("desktop agent theatrics in Chrome", ()
         const target = starts[step] + 300;
         await page.clock.runFor(target - elapsed); elapsed = target;
         await page.waitForSelector(`[data-demo-step="${step}"]`);
-        expect(await page.locator(".desktop-agent-cursor").getAttribute("data-agent-action")).toBe(sequence[step]);
+        // Reading steps have no animation: the arrow waits where the last real action left it.
+        const shown = sequence.slice(0, step + 1).filter((action) => action !== "read").at(-1);
+        expect(await page.locator(".desktop-agent-cursor").getAttribute("data-agent-action")).toBe(shown);
         if (step === 0) expect(await page.locator(".desktop-agent-typing").count()).toBe(1);
         if (step === 4) {
           expect(await page.locator(".desktop-demo-page").getAttribute("style")).toContain("-260px");
@@ -103,26 +105,19 @@ describe.skipIf(!findChromeExecutable())("desktop agent theatrics in Chrome", ()
     } finally { await page.close(); }
   });
 
-  it("reads only inside content after a pause and immediately interrupts for a real target", async () => {
+  it("stays at the last real target between actions and moves on the next one", async () => {
     const page = await open();
     try {
       await emit(page, { ...event, action: "click", x: 200, y: 200 });
-      await page.clock.runFor(1_000);
-      expect(await page.locator('[data-agent-reading="true"]').count()).toBe(0);
-      await page.clock.runFor(100);
-      await page.waitForSelector('[data-agent-reading="true"]', { state: "attached" });
-      const positions = [];
-      for (let i = 0; i < 12; i++) {
-        positions.push(await page.locator(".desktop-agent-cursor").evaluate((el) => {
-          const matrix = new DOMMatrix((el as HTMLElement).style.transform); return { x: matrix.e, y: matrix.f };
-        }));
-        await page.clock.runFor(240);
-      }
-      expect(new Set(positions.map((p) => `${p.x},${p.y}`)).size).toBeGreaterThan(5);
-      expect(positions.every((p) => p.x >= 50 && p.x <= 550 && p.y >= 50 && p.y <= 375)).toBe(true);
-      await emit(page, { ...event, at: 2, action: "reload", x: 100, y: 61 });
+      await page.clock.runFor(200);
+      const at = await page.locator(".desktop-agent-cursor").getAttribute("style");
+      await page.clock.runFor(5_000);
+      expect(await page.locator(".desktop-agent-cursor").getAttribute("style")).toBe(at);
+      await emit(page, { ...event, at: 2, action: "read" });
+      await page.clock.runFor(3_000);
+      expect(await page.locator(".desktop-agent-cursor").getAttribute("style")).toBe(at);
+      await emit(page, { ...event, at: 3, action: "reload", x: 100, y: 61 });
       await page.waitForSelector('[data-agent-action="reload"]', { state: "attached" });
-      expect(await page.locator('[data-agent-reading="true"]').count()).toBe(0);
       expect(await page.locator(".desktop-agent-cursor").getAttribute("style")).toContain("translate(50px, 30.5px)");
     } finally { await page.close(); }
   });
@@ -142,13 +137,12 @@ describe.skipIf(!findChromeExecutable())("desktop agent theatrics in Chrome", ()
     } finally { await page.close(); }
   });
 
-  it("disables reading and motion under reduced-motion, keeps ownership glow and hides on takeover", async () => {
+  it("disables motion under reduced-motion, keeps ownership glow and hides on takeover", async () => {
     const page = await open();
     try {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await emit(page, { ...event, action: "move", x: 600, y: 400 });
       await page.clock.runFor(4_000);
-      expect(await page.locator('[data-agent-reading="true"]').count()).toBe(0);
       expect(await page.locator(".desktop-agent-cursor").getAttribute("style")).toContain("translate(300px, 200px)");
       expect(await page.locator(".desktop-agent-cursor").evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("opacity");
       expect(await page.locator(".desktop-agent-glow-edge").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
@@ -167,12 +161,11 @@ describe.skipIf(!findChromeExecutable())("desktop agent theatrics in Chrome", ()
     } finally { await page.close(); }
   });
 
-  it("does not invent content bounds and clears queued motion on exit or screen change", async () => {
+  it("clears queued motion on exit or screen change", async () => {
     const page = await open();
     try {
       await emit(page, { ...event, content: undefined, action: "move", x: 600, y: 400 });
       await page.clock.runFor(2_000);
-      expect(await page.locator('[data-agent-reading="true"]').count()).toBe(0);
       await emit(page, { ...event, at: 2, action: "navigate", x: 320, y: 61 });
       await emit(page, { ...event, at: 3, active: false });
       await page.clock.runFor(2_000);

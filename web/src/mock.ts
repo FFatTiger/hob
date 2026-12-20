@@ -224,6 +224,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "charts-edge-trend" | "charts-edge-bars" | "charts-edge-timeline"
   // 416：卡片三种状态演示（问题卡、快捷提问、活卡片）
   | "card-states" | "card-states-dark"
+  | "choice-kinds" | "choice-kinds-dark"
   // 418：真实模型卡片展示集（每个模型一个对话，浅色/深色各一）
   | "card-showcase-glm" | "card-showcase-glm-dark"
   | "card-showcase-deepseek" | "card-showcase-deepseek-dark"
@@ -284,6 +285,8 @@ export const SCENE_UI: Record<
   "charts-edge-bars": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-edge-timeline": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "card-states": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "choice-kinds": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "choice-kinds-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "card-states-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "card-showcase-glm": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "card-showcase-glm-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
@@ -4469,6 +4472,57 @@ cp now.txt "$seen"`,
       { kind: "user", id: `${scene}-u`, at: minsAgo(6), text: chartsEntry.user },
       { kind: "assistant", id: `${scene}-a`, at: minsAgo(5), text: chartsEntry.reply, cards: ids },
     ];
+  }
+
+  if (scene === "choice-kinds" || scene === "choice-kinds-dark") {
+    // 现有「让用户选」的各种样子：每种一张待答、一张答完
+    const cardOf = (md: string) => parseReply(md).segments.find((segment) => segment.type === "card")!.card;
+    const list: Item[] = [];
+    const add = (id: string, md: string, done?: { buttonText?: string; values?: Record<string, unknown> }) => {
+      cards[id] = { id, owner: { type: "assistant", assistantId: "hob" }, card: cardOf(md), status: done ? "done" : "open", createdAt: minsAgo(1), ...(done ? { updatedAt: minsAgo(1), ...(done.values ? { values: done.values } : {}), result: { action: { tag: done.buttonText ? "button" : "select_static" }, ...(done.buttonText ? { buttonText: done.buttonText } : {}), ...(done.values ? { fields: done.values, values: done.values } : {}) } } : {}) };
+      list.push({ kind: "assistant", id: `ck-${id}`, at: minsAgo(1), text: md, cards: [id] });
+    };
+    const two = '<card title="项目周报 · 第 47 周">\n三件事做完、两件顺到下周。\n<button primary>发到群里</button>\n<button>先别发</button>\n</card>';
+    const three = '<card title="周四评审会订哪间" subtitle="14:00–15:30 · 8 人">\n<button primary>大会议室（12 人）</button>\n<button>二号小会议室（8 人）</button>\n<button>改成线上开</button>\n</card>';
+    const quickShort = '<card title="什么时候去取件">\n<choice name="when" label="选一个时间" options="今天|明天|周末" />\n</card>';
+    const quickLong = '<card title="下周读书会选书">\n<choice name="book" label="选一本" options="《城市的胜利》|《枪炮、病菌与钢铁》|《思考，快与慢》|《人类简史》" />\n</card>';
+    const form = [
+      '<card title="陶艺体验课报名" subtitle="周六 · 城西工作室">',
+      '<choice name="session" label="场次（胶囊）" options="上午|下午|晚上" required />',
+      '<choice name="level" label="基础（单选行）" options="完全没碰过陶土，第一次来|上过一两次体验课|自己会拉坯，想学修坯" required />',
+      '<choice name="clay" label="陶土（下拉菜单）" options="白陶土|红陶土|黑陶土|粗陶土|瓷土|紫砂泥" required />',
+      '<choice name="glaze" label="釉色（多选胶囊）" options="青瓷|哑光白|铁锈红|钴蓝" multiple />',
+      '<choice name="tools" label="自带工具（多选，长的）" options="自己的拉坯工具套装|围裙和袖套|装成品的硬纸盒" multiple />',
+      '<toggle name="photo" label="上课拍照片发给我（开关）" checked />',
+      '<button primary submit>确认报名</button>',
+      '<button>这周先不去</button>',
+      '</card>',
+    ].join("\n");
+    add("k-two", two);
+    add("k-two-done", two, { buttonText: "发到群里" });
+    add("k-three", three);
+    add("k-three-done", three, { buttonText: "二号小会议室（8 人）" });
+    add("k-qs", quickShort);
+    add("k-qs-done", quickShort, { values: { when: "明天" } });
+    add("k-ql", quickLong);
+    add("k-ql-done", quickLong, { values: { book: "《思考，快与慢》" } });
+    add("k-form", form);
+    add("k-form-done", form, { buttonText: "确认报名", values: { session: "下午", level: "上过一两次体验课", clay: "红陶土", glaze: ["青瓷", "钴蓝"], tools: ["围裙和袖套"], photo: true } });
+    const apBase = { assistantId: "hob", source: "router" as const, createdAt: minsAgo(1) };
+    const apOpts: Approval["options"] = [{ key: "A", label: "生成访问密钥" }, { key: "B", label: "先不用" }];
+    approvals["k-ap"] = { ...apBase, id: "k-ap", title: "让有访问密钥的人打开「共读清单」吗？", detail: "有访问密钥的人不用登录 Hob 就能打开。", options: apOpts, recommended: "A", status: "pending" };
+    approvals["k-ap-done"] = { ...apBase, id: "k-ap-done", title: "让有访问密钥的人打开「共读清单」吗？", detail: "有访问密钥的人不用登录 Hob 就能打开。", options: apOpts, recommended: "A", status: "answered", chosen: "B", answeredAt: minsAgo(1) };
+    const questions: ApprovalQuestion[] = [
+      { title: "旧照片怎么处理？", why: "外置盘快满了。", options: [{ key: "A", label: "压缩后保留" }, { key: "B", label: "挪到云盘" }, { key: "C", label: "先不动" }], recommended: "A" },
+      { title: "以后多久备份一次？", options: [{ key: "A", label: "每周" }, { key: "B", label: "每月" }] },
+    ];
+    approvals["k-aq"] = { ...apBase, id: "k-aq", title: "照片库备份的两件事", options: [], questions, status: "pending" };
+    approvals["k-aq-done"] = { ...apBase, id: "k-aq-done", title: "照片库备份的两件事", options: [], questions, answers: [{ key: "B" }, { key: "A" }], status: "answered", answeredAt: minsAgo(1) };
+    for (const id of ["k-ap", "k-ap-done", "k-aq", "k-aq-done"]) list.push({ kind: "question", id: `ck-${id}`, at: minsAgo(1), approvalId: id });
+    items.hob = list;
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
   }
 
   if (scene === "card-states" || scene === "card-states-dark") {

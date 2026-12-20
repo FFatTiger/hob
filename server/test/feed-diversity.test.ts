@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CANDIDATE_SUMMARY_CHARS, mergeCandidates, roundRobinCandidates, type FeedCandidate } from "../src/feed-watch.ts";
+import { FeedService } from "../src/feed.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -218,6 +219,49 @@ describe("动态来源与候选", () => {
       const results = await Promise.all(["one", "two", "three"].map((name) => hob.runtime.feed.addPost("hob", "更新", `https://github.com/fiction/${name}/releases/tag/new`, start, { sameSession: true })));
       expect(results.filter((result) => result.ok)).toHaveLength(2);
       expect(results.find((result) => !result.ok)).toMatchObject({ blocked: "source" });
+    } finally { hob.close(); }
+  });
+
+  it.each([
+    ["github", "fiction/compiler", "Fiction/Compiler"],
+    ["rss", "https://example.test/feed", "https://example.test/feed/#latest"],
+    ["page", "https://example.test/notices", "https://example.test/notices/"],
+  ] as const)("%s 恢复状态按来源保留，清单移除后重建只累计新的负反馈", (kind, target, equivalent) => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const spec = [{ kind, target, why: "关注长期更新" }];
+      hob.runtime.feed.setWatch("hob", spec, start);
+      const originalId = hob.runtime.feed.watchItems("hob")[0]!.id;
+      seed(hob.home, "posts.jsonl", ["old-1", "old-2", "new-1", "new-2"].map((id) => ({ id, assistantId: "hob", at: start.toISOString(), text: id, source: { kind, target } })));
+      hob.runtime.feed.setReaction("old-1", "less");
+      hob.runtime.feed.setReaction("old-2", "less");
+      expect(hob.runtime.feed.watchItems("hob")[0]!.paused).toBe(true);
+      hob.runtime.feed.resumeWatchItem("hob", originalId);
+      hob.runtime.feed.setWatch("hob", [], at(1));
+      // 新服务实例证明恢复基线落盘，而不是只留在旧关注项或内存里。
+      const restarted = new FeedService(hob.runtime);
+      expect(restarted.setWatch("hob", [{ ...spec[0]!, target: equivalent }], at(2)).ok).toBe(true);
+      expect(restarted.watchItems("hob")[0]!.id).not.toBe(originalId);
+      expect(restarted.watchItems("hob")[0]).toMatchObject({ paused: false, lessCount: 2 });
+      restarted.setReaction("old-1", "less");
+      restarted.setReaction("new-1", "less");
+      expect(restarted.watchItems("hob")[0]).toMatchObject({ paused: false, lessCount: 3 });
+      restarted.setReaction("new-2", "less");
+      expect(restarted.watchItems("hob")[0]).toMatchObject({ paused: true, lessCount: 4 });
+      restarted.setReaction("new-2", null);
+      expect(restarted.watchItems("hob")[0]).toMatchObject({ paused: false, lessCount: 3 });
+    } finally { hob.close(); }
+  });
+
+  it("旧关注项上的恢复基线迁移后，整份替换清单仍能保留", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const source = { kind: "rss" as const, target: "https://example.test/feed" };
+      seed(hob.home, "posts.jsonl", ["a", "b"].map((id) => ({ id, assistantId: "hob", at: start.toISOString(), text: id, reaction: "less", source })));
+      writeFileSync(join(hob.home, "feed/watch.json"), JSON.stringify({ assistants: { hob: [{ ...source, id: "old-watch", why: "旧版已恢复", createdAt: start.toISOString(), seen: [], paused: false, lessCount: 2, resumedLessIds: ["a", "b"] }] } }));
+      hob.runtime.feed.setWatch("hob", [], start);
+      new FeedService(hob.runtime).setWatch("hob", [{ ...source, why: "重新加入清单" }], start);
+      expect(hob.runtime.feed.watchItems("hob")[0]).toMatchObject({ paused: false, lessCount: 2 });
     } finally { hob.close(); }
   });
 

@@ -26,7 +26,7 @@ export interface WatchItemState extends FeedWatchItem {
   volatileSkeletons?: string[];
   /** 上次查失败的时间：失败了也等到下一个间隔再查，一直打不开的地址不会每一拍都去撞 */
   failedAt?: string;
-  /** 手动恢复时已存在的反馈，不因重放同一反馈再次暂停。 */
+  /** 旧版存在关注项上的恢复基线；读取时迁到按来源保存的 watch.resumed。 */
   resumedLessIds?: string[];
 }
 

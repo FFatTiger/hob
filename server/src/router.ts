@@ -1532,8 +1532,8 @@ export class RouterManager {
           terminate: true,
         };
       }
-      const reason = await proactiveToolGate(this.runtime, assistant.id, place, undefined, context.toolCall.name, context.toolCall.arguments, tools.find((tool) => tool.name === context.toolCall.name)?.annotations, signal);
-      if (reason) return { block: true, reason: reason.reason, ...(reason.waiting ? { terminate: true } : {}) };
+      const reason = proactiveToolGate(this.runtime, assistant.id, place, undefined, context.toolCall.name);
+      if (reason) return { block: true, reason };
       return prevBeforeToolCall?.(context, signal);
     };
     const prevFinishTurn = agent.finishTurn;

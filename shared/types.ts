@@ -1869,8 +1869,6 @@ export interface BrowserHandoffApproval {
 }
 
 export interface Approval {
-  /** 主动做的精确工具调用审批，只允许消费一次。 */
-  proactiveTool?: { signature: string; used?: boolean };
   id: string;
   assistantId: string; // 提问的助手
   title: string; // 如 "发到公众号吗？"；有 questions 时是整张卡的标题

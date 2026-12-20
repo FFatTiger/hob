@@ -975,8 +975,8 @@ export class JobManager {
     });
     const previousToolGate = opened.session.agent.beforeToolCall;
     opened.session.agent.beforeToolCall = async (context, signal) => {
-      const reason = await proactiveToolGate(this.runtime, job.assistantId, placeOf(job), job.id, context.toolCall.name, context.toolCall.arguments, customTools.find((tool) => tool.name === context.toolCall.name)?.annotations, signal);
-      if (reason) return { block: true, reason: reason.reason };
+      const reason = proactiveToolGate(this.runtime, job.assistantId, placeOf(job), job.id, context.toolCall.name);
+      if (reason) return { block: true, reason };
       return previousToolGate?.(context, signal);
     };
     workerSession = opened.session;
@@ -2003,7 +2003,7 @@ export class JobManager {
   /** Worker 的 ask_user：只交给助手（用户只和助手打交道，不推送、不给用户出卡），把任务标成待确认，阻塞到助手或用户答复。 */
   async askQuestion(
     jobId: string,
-    input: { title: string; detail?: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; ruleText?: string; login?: Approval["login"]; browserUi?: Approval["browserUi"]; browserHandoff?: Approval["browserHandoff"]; proactiveTool?: Approval["proactiveTool"] },
+    input: { title: string; detail?: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; ruleText?: string; login?: Approval["login"]; browserUi?: Approval["browserUi"]; browserHandoff?: Approval["browserHandoff"] },
     signal?: AbortSignal,
   ): Promise<string> {
     const job = this.store.job(jobId);
@@ -2026,7 +2026,6 @@ export class JobManager {
       ...(input.ruleText ? { ruleText: input.ruleText } : {}),
       ...(input.login ? { login: input.login } : {}),
       ...(input.browserUi ? { browserUi: input.browserUi } : {}),
-      ...(input.proactiveTool ? { proactiveTool: input.proactiveTool } : {}),
       ...(input.browserHandoff ? { browserHandoff: input.browserHandoff } : {}),
       createdAt: new Date().toISOString(),
     };
@@ -2070,11 +2069,7 @@ export class JobManager {
       ...(job.webhookId ? { webhookId: job.webhookId } : {}),
     };
     let delivered = false;
-    if (input.proactiveTool) {
-      // 这类批准直接交用户，不能让助手用 reply_job 代答。
-      await this.runtime.router.addItem(job.assistantId, { kind: "question", approvalId: approval.id }, placeOf(job));
-      delivered = true;
-    } else if (delegationId) {
+    if (delegationId) {
       delivered = await this.runtime.router.relay(job.assistantId, text, delegationId, questionDetails).catch((error) => {
         this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);
         return false;

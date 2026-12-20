@@ -24,7 +24,7 @@ export function DesktopMockScreen() {
   const clipId = useId();
   const query = t("周末阅读清单");
   const steps = [t("正在打开页面"), t("选择输入框"), t("填写阅读主题"), t("向下查看选项"), t("创建阅读清单"), t("阅读清单已创建"), t("演示结束")];
-  return <svg className="desktop-shot" viewBox="0 0 1280 800" preserveAspectRatio="xMinYMin slice" aria-label={t("云桌面操作演示")} data-demo-step={frame.step}>
+  return <svg className="desktop-shot" viewBox="0 0 1280 800" preserveAspectRatio="xMidYMid meet" aria-label={t("云桌面操作演示")} data-demo-step={frame.step}>
     <defs><clipPath id={clipId}><rect y="82" width="1280" height="718" /></clipPath></defs>
     <rect width="1280" height="800" fill="#f6f7f9" />
     <rect width="1280" height="40" fill="#e4e9f1" />

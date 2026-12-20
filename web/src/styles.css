@@ -11502,8 +11502,8 @@ main.home { align-items: flex-start; }
 /* 深色下点选中的胶囊也用色调块，不反成白底（深色界面大面积亮色刺眼） */
 .dark .hc .hob-chip.on,
 .dark .hc .hob-chip.active {
-  background: color-mix(in srgb, var(--_siu-text) 22%, var(--_siu-bg));
-  color: var(--_siu-text);
+  background: color-mix(in srgb, var(--_siu-text, var(--text)) 22%, var(--_siu-bg, var(--bg)));
+  color: var(--_siu-text, var(--text));
 }
 /* 卡片宽度：电脑上比气泡略宽（最多 680px），手机上占满对话栏宽度 */
 .hov:has(> .hc) {

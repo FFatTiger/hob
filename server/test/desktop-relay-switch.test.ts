@@ -6,6 +6,8 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { chromium } from "playwright-core";
+import { desktopAgentSnapshot } from "../src/desktop-agent-glow.ts";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Approval, DesktopScreen } from "../../shared/types.ts";
@@ -841,6 +843,65 @@ describeChrome("真实 Chrome + playwright-cli A → B → A 切屏端到端（�
     child.kill("SIGKILL");
     throw new Error(`Chrome 未在预期时间启动（端口 ${port}）`);
   }
+
+  it("tracks real fill and keyboard focus through the relay, snapshots it and ends with its turn or connection", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "hob-activity-chrome-"));
+    tempDirs.push(tmp);
+    const port = await freePort();
+    const chrome = await launchChrome(port, join(tmp, "profile"), "about:blank");
+    const desktopd = await startMockDesktopd({ cdpTargets: new Map([["hob", `http://127.0.0.1:${port}`]]) });
+    const hob = makeHob();
+    enableDesktop(hob, desktopd.url, desktopd.token);
+    await hob.runtime.desktopScreens.refreshHealth();
+    const session = new DesktopToolSession(hob.runtime, "hob");
+    let browser: Awaited<ReturnType<typeof chromium.connectOverCDP>> | undefined;
+    try {
+      const env = await session.preparePlaywrightCli();
+      browser = await chromium.connectOverCDP(env.PLAYWRIGHT_MCP_CDP_ENDPOINT, { headers: relayAuth(env.PLAYWRIGHT_MCP_CDP_HEADERS) });
+      const page = browser.contexts()[0]!.pages()[0]!;
+      await page.goto(`data:text/html,${encodeURIComponent('<input id="first" style="position:absolute;left:120px;top:100px;width:200px;height:40px"><input id="second" style="position:absolute;left:420px;top:300px;width:200px;height:40px">')}`);
+      const measure = () => page.evaluate(() => {
+        const point = (id: string) => {
+          const rect = document.getElementById(id)!.getBoundingClientRect();
+          return { x: Math.round(screenX + (outerWidth - innerWidth) / 2 + (rect.x + rect.width / 2) * devicePixelRatio),
+            y: Math.round(screenY + outerHeight - innerHeight + (rect.y + rect.height / 2) * devicePixelRatio) };
+        };
+        return { first: point("first"), second: point("second") };
+      });
+      session.endActivity();
+      await page.locator("#first").fill("reading list");
+      const expected = await measure();
+      await waitFor(() => desktopAgentSnapshot(hob.runtime).hob?.x === expected.first.x && desktopAgentSnapshot(hob.runtime).hob?.y === expected.first.y);
+      expect(desktopAgentSnapshot(hob.runtime).hob).toMatchObject({ active: true, ...expected.first });
+      await page.keyboard.press("Tab");
+      await waitFor(() => desktopAgentSnapshot(hob.runtime).hob?.x === expected.second.x);
+      expect(desktopAgentSnapshot(hob.runtime).hob).toMatchObject(expected.second);
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const response = await app.request("/api/desktop/screens", { headers: { cookie: login.headers.get("set-cookie")!.split(";")[0]! } });
+      expect((await response.json()).agentActivity.hob).toMatchObject({ active: true, ...expected.second });
+      session.endActivity();
+      expect(desktopAgentSnapshot(hob.runtime)).toEqual({});
+      await page.keyboard.insertText("more");
+      await waitFor(() => desktopAgentSnapshot(hob.runtime).hob?.active === true);
+      await browser.close();
+      await waitFor(() => !desktopAgentSnapshot(hob.runtime).hob);
+      await session.tools().find((tool) => tool.name === "desktop_action")!.execute("action", { actions: [{ type: "click", x: 40, y: 50 }] });
+      expect(desktopAgentSnapshot(hob.runtime).hob).toMatchObject({ active: true, x: 40, y: 50 });
+      await session.dispose();
+      expect(desktopAgentSnapshot(hob.runtime)).toEqual({});
+    } finally {
+      await browser?.close();
+      await session.dispose();
+      await desktopd.close();
+      hob.close();
+      if (chrome.exitCode === null && chrome.signalCode === null) {
+        const exited = once(chrome, "exit");
+        chrome.kill("SIGTERM");
+        await exited;
+      }
+    }
+  }, 60_000);
 
   it("真实 daemon 在 A → B → A 切屏时关闭旧 daemon、删旧 cache、旧 env 报 409、新 env 自动 attach 到目标屏", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "hob-switch-chrome-"));

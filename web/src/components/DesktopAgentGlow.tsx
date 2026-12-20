@@ -37,12 +37,15 @@ export function desktopAgentGlowVisible(active: boolean, taken: boolean, control
   return active && !taken && !controlTaken;
 }
 
-function pointInFrame(point: CursorPoint, displayWidth: number, displayHeight: number): CursorPosition {
-  const scale = displayWidth / point.width;
+export function pointInFrame(point: CursorPoint, displayWidth: number, displayHeight: number): CursorPosition {
+  // noVNC fits and centers its canvas; mobile frames can be much taller than the desktop.
+  const scale = Math.min(displayWidth / point.width, displayHeight / point.height);
+  const offsetX = (displayWidth - point.width * scale) / 2;
+  const offsetY = (displayHeight - point.height * scale) / 2;
   return {
-    x: Math.max(0, Math.min(displayWidth, point.x * scale)),
-    y: Math.max(0, Math.min(displayHeight, point.y * scale)),
-    size: desktopAgentCursorSize(displayWidth, point.width),
+    x: offsetX + Math.max(0, Math.min(point.width, point.x)) * scale,
+    y: offsetY + Math.max(0, Math.min(point.height, point.y)) * scale,
+    size: desktopAgentCursorSize(point.width * scale, point.width),
   };
 }
 

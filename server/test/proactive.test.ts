@@ -142,9 +142,9 @@ describe("主动做的额度与消息额度", () => {
     expect(() => hob.runtime.proactive.reserveAction()).toThrow(/已经有一件/); release();
     hob.runtime.store.saveJob(proactiveJob({ status: "queued", startedAt: undefined }));
     expect(hob.runtime.proactive.actionUnavailable()).toContain("已经有一件");
-    hob.runtime.store.saveJob(proactiveJob());
+    hob.runtime.store.saveJob(proactiveJob({ startedAt: undefined }));
     hob.runtime.proactive.actionStarted("t-1");
-    hob.runtime.store.saveJob(proactiveJob({ id: "t-2" }));
+    hob.runtime.store.saveJob(proactiveJob({ id: "t-2", startedAt: undefined }));
     hob.runtime.proactive.actionStarted("t-2");
     expect(hob.runtime.proactive.actionUnavailable()).toContain("额度已用完");
     vi.setSystemTime(new Date("2026-11-28T01:30:00Z"));

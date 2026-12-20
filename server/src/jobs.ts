@@ -981,7 +981,11 @@ export class JobManager {
   }
 
   private async launch(job: Job, followUp?: string): Promise<void> {
-    if (job.origin === "proactive") this.runtime.proactive.actionStarted(job.id);
+    if (job.origin === "proactive") {
+      const firstStartedAt = job.rounds?.find((round) => round.startedAt)?.startedAt ?? job.startedAt;
+      if (firstStartedAt && Date.now() - Date.parse(firstStartedAt) >= 15 * 60_000) throw new Error(t("主动做超过 15 分钟总时长上限"));
+      this.runtime.proactive.actionStarted(job.id);
+    }
     const running: Job = {
       ...job,
       status: "running",
@@ -2271,7 +2275,8 @@ export class JobManager {
     for (const [jobId, worker] of this.workers) {
       const job = this.store.job(jobId);
       // 总时长包含等待：主动做是有界的准备工作，15 分钟可完成一轮检索或小脚本；更长的交用户决定。
-      if (job?.origin === "proactive" && job.startedAt && now - Date.parse(job.startedAt) >= 15 * 60_000) {
+      const firstStartedAt = job?.rounds?.find((round) => round.startedAt)?.startedAt ?? job?.startedAt;
+      if (job?.origin === "proactive" && firstStartedAt && now - Date.parse(firstStartedAt) >= 15 * 60_000) {
         void this.finish(jobId, "stuck", undefined, t("主动做超过 15 分钟总时长上限"));
         continue;
       }

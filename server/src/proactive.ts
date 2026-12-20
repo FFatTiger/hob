@@ -34,7 +34,7 @@ interface ProactiveState {
   /** 列过的条目：键 → 上次列出时的样子。变了的才再列，不在了就删掉。 */
   items: Record<string, ListedFact>;
   /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算 */
-  actions?: { date: string; count: number };
+  actions?: { date: string; count: number; jobIds?: string[] };
   spoken?: { date: string; count: number };
   deferred: DeferredDelivery[];
 }
@@ -381,13 +381,13 @@ export class ProactiveService {
     return `${this.factsText(facts, this.state().items)}\n\n主动做：${availability ?? "现在可以开始；用 start_job 承接一件事，便于计数、限时和交付结果。"}\n${this.canSpeak(now) ? "" : "今天主动消息额度已用完，这轮文字不展示；主动做仍可在自己的额度内进行。"}\n${this.runtime.feed.actionFeedback()}`;
   }
 
-  actionUnavailable(now = new Date(), startingJobId?: string): string | undefined {
+  actionUnavailable(now = new Date()): string | undefined {
     const settings = this.settings();
     if (!settings.enabled || !settings.actionLimit) return "每天主动做已关闭。";
     if (this.isQuiet(now, settings)) return "现在是安静时段。";
     if (this.isBusy(now)) return "用户最近 15 分钟在说话。";
-    const jobs = this.runtime.store.jobs().filter((job) => job.origin === "proactive" && job.id !== startingJobId);
-    if ((!startingJobId && this.actionStarting) || jobs.some((job) => ["queued", "running", "waiting"].includes(job.status))) return "已经有一件主动做的事在进行。";
+    const jobs = this.runtime.store.jobs().filter((job) => job.origin === "proactive");
+    if (this.actionStarting || jobs.some((job) => ["queued", "running", "waiting"].includes(job.status))) return "已经有一件主动做的事在进行。";
     const actions = this.state().actions;
     const count = actions?.date === localDate(this.timezone, now) ? actions.count : 0;
     if (count >= settings.actionLimit) return "今天主动做的额度已用完。";
@@ -395,12 +395,13 @@ export class ProactiveService {
   }
 
   actionStarted(jobId: string, now = new Date()): void {
-    const reason = this.actionUnavailable(now, jobId);
-    if (reason) throw new Error(reason);
     const state = this.state();
+    const job = this.runtime.store.job(jobId);
+    // 接受任务时已查过开始门禁；启动只记账。日期切换或重启后也按同一任务的首轮识别续做。
+    if (state.actions?.jobIds?.includes(jobId) || job?.startedAt || job?.rounds?.some((round) => round.startedAt)) return;
     const date = localDate(this.timezone, now);
-    const count = state.actions?.date === date ? state.actions.count : 0;
-    this.save({ ...state, actions: { date, count: count + 1 } });
+    const today = state.actions?.date === date ? state.actions : undefined;
+    this.save({ ...state, actions: { date, count: (today?.count ?? 0) + 1, jobIds: [...(today?.jobIds ?? []), jobId] } });
   }
 
   reserveAction(): () => void {

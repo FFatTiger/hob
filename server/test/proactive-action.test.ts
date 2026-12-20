@@ -11,7 +11,53 @@ beforeEach(() => {
 });
 afterEach(() => { hob.close(); vi.restoreAllMocks(); });
 
+const finishWork = (context: any) => context.messages.at(-1)?.role === "toolResult"
+  ? text("完成") : call("report", { outcome: "done", result: "已整理" });
+
 describe("主动做的来源、工具批准和交付", () => {
+  it("同一主动任务续做只计一次，额度满时仍能续做", async () => {
+    vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { proactive: { ...hob.runtime.settings.settings.general.proactive!, actionLimit: 1 } } });
+    hob.faux.setResponses(Array.from({ length: 12 }, () => finishWork));
+    const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "整理资料", instruction: "整理" });
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    await hob.runtime.jobs.reply(job.id, "补充一项", "router");
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    expect(hob.runtime.store.job(job.id)?.status, hob.runtime.store.job(job.id)?.statusReason).toBe("done");
+    expect(hob.runtime.proactive.state().actions?.count).toBe(1);
+    expect(hob.runtime.proactive.actionUnavailable()).toContain("额度已用完");
+  });
+
+  it.each(["isQuiet", "isBusy"] as const)("已接受的排队任务不因 %s 改变而失败", async (gate) => {
+    vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    hob.runtime.settings.patch(hob.runtime.settings.get().revision, { work: { maxJobs: 1 } });
+    hob.faux.setResponses(Array.from({ length: 12 }, () => finishWork));
+    await hob.runtime.jobs.start("hob", { title: "当前工作", instruction: "整理" });
+    const queued = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "稍后整理", instruction: "整理" });
+    expect(hob.runtime.store.job(queued.id)?.status).toBe("queued");
+    vi.spyOn(hob.runtime.proactive, gate).mockReturnValue(true);
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    expect(hob.runtime.store.job(queued.id)?.status, hob.runtime.store.job(queued.id)?.statusReason).toBe("done");
+    expect(hob.runtime.proactive.state().actions?.count).toBe(1);
+  });
+
+  it("续做不重置第一次启动起算的 15 分钟总时长", async () => {
+    vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    hob.faux.setResponses(Array.from({ length: 6 }, () => finishWork));
+    const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "核对资料", instruction: "核对" });
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    const completed = hob.runtime.store.job(job.id)!;
+    const first = Date.parse(completed.startedAt!) - 14 * 60_000;
+    hob.runtime.store.saveJob({ ...completed, startedAt: new Date(first).toISOString() });
+    hob.faux.setResponses([call("stop_app", { app: "reading" }), text("NO_REPLY")]);
+    await hob.runtime.jobs.reply(job.id, "核对另一份", "router");
+    await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting");
+    hob.runtime.jobs.checkStalls(first + 15 * 60_000);
+    await waitFor(() => hob.runtime.store.job(job.id)?.status === "stuck");
+    await hob.runtime.jobs.waitIdle();
+    expect(hob.runtime.store.job(job.id)?.statusReason).toBe("主动做超过 15 分钟总时长上限");
+  });
+
   it("后台任务先出卡，批准前不执行；同一工具的用户任务照常运行", async () => {
     const app = { id: "reading", assistantId: "hob", name: "阅读资料", dir: hob.home, running: true } as any;
     hob.runtime.apps.save(app);
@@ -104,7 +150,7 @@ describe("主动做的来源、工具批准和交付", () => {
   });
 
   it("总时长到限会停止，并保留失败原因；关闭后不接受新任务", async () => {
-    hob.faux.setResponses([call("ask_user", { title: "需要哪份资料？", options: [{ label: "第一份" }, { label: "第二份" }] }), text("NO_REPLY")]);
+    hob.faux.setResponses([call("stop_app", { app: "reading" }), text("NO_REPLY")]);
     const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "核对资料", instruction: "核对" });
     await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting");
     hob.runtime.jobs.checkStalls(Date.now() + 16 * 60_000);

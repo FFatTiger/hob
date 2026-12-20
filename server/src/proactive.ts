@@ -1,5 +1,5 @@
 // 主动联系：隔一段时间由主助手主动看一眼各处的状态；安静时段内的轮次直接跳过。
-// 事实从现有的待办、审批、任务、定时、检查记录和对话里收集；清单是空的不调用模型。
+// 主动事实来自审批、任务、定时、检查记录和对话；没有新事实时，只在近期用户对话值得回看且有工作额度时看一轮。
 // 助手自己设的跟进碰到安静时段要往后推，推迟记在 HOB_HOME/system/proactive.json，重启后照原样补送。
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -33,8 +33,9 @@ interface ProactiveState {
   lastLookAt?: string;
   /** 列过的条目：键 → 上次列出时的样子。变了的才再列，不在了就删掉。 */
   items: Record<string, ListedFact>;
-  /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算 */
-  actions?: { date: string; count: number };
+  /** 今天首次启动的主动任务；ID 用于同日重复回调去重，续做另由任务首轮记录识别。 */
+  actions?: { date: string; count: number; jobIds?: string[] };
+  /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算。 */
   spoken?: { date: string; count: number };
   deferred: DeferredDelivery[];
 }
@@ -47,7 +48,7 @@ const FACT_HEADINGS: Record<FactGroup, string> = {
   waiting: "在等用户回答或确认：",
   blocked: "受阻或失败、用户还没看到：",
   scheduled: "今天和明天要到点的定时和跟进：",
-  checks: "上次主动看之后，定时检查命中过：",
+  checks: "尚未处理或用户未读的检查命中：",
   asked: "问过用户、超过半天没回：",
 };
 
@@ -328,7 +329,7 @@ export class ProactiveService {
     await this.runtime.routines.fire(routine.id);
   }
 
-  /** 到点看一眼：先收集事实，清单里没有新东西就结束，不调用模型。 */
+  /** 到点看一眼：收集新事实，或在有工作额度时回看近期用户对话。 */
   async look(now: Date = new Date()): Promise<void> {
     const settings = this.settings();
     if (!settings.enabled || this.looking || this.isQuiet(now, settings) || this.isBusy(now)) return;
@@ -336,7 +337,7 @@ export class ProactiveService {
     const today = localDate(this.timezone, now);
     const spokenToday = state.spoken?.date === today ? state.spoken.count : 0;
     if (settings.dailyLimit > 0 && spokenToday >= settings.dailyLimit && this.actionUnavailable(now)) return;
-    const facts = this.collectFacts(now, state.lastLookAt);
+    const facts = this.collectFacts(now);
     const liveKeys = new Set(facts.map((fact) => fact.key));
     const retained = Object.fromEntries(Object.entries(state.items).filter(([key]) => liveKeys.has(key)));
     if (Object.keys(retained).length !== Object.keys(state.items).length) this.save({ ...state, items: retained });
@@ -349,7 +350,7 @@ export class ProactiveService {
     this.looking = true;
     const keys = fresh.map((fact) => fact.key);
     try {
-      const accepted = await this.runtime.router.event(primary.id, this.prepareLook(keys, now), { proactive: true, proactiveFacts: keys, ...(!this.canSpeak(now) ? { proactiveSilent: true as const } : {}) }, undefined, (outcome) => {
+      const accepted = await this.runtime.router.event(primary.id, "主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。", { proactive: true, proactiveFacts: keys, ...(!this.canSpeak(now) ? { proactiveSilent: true as const } : {}) }, undefined, (outcome) => {
         this.looking = false;
         if (outcome.error) return;
         const latest = this.state();
@@ -375,19 +376,20 @@ export class ProactiveService {
   }
 
   /** 排队结束、真正交给模型之前重新取状态。 */
-  prepareLook(keys: string[], now = new Date()): string {
+  prepareLook(keys: string[], now = new Date(), prefix?: string): string | undefined {
     const facts = this.collectFacts(now).filter((fact) => keys.includes(fact.key));
+    if (keys.length && !facts.length) return;
     const availability = this.actionUnavailable(now);
-    return `${this.factsText(facts, this.state().items)}\n\n主动做：${availability ?? "现在可以开始；用 start_job 承接一件事，便于计数、限时和交付结果。"}\n${this.canSpeak(now) ? "" : "今天主动消息额度已用完，这轮文字不展示；主动做仍可在自己的额度内进行。"}\n${this.runtime.feed.actionFeedback()}`;
+    return `${this.factsText(facts, this.state().items, prefix)}\n\n主动做：${availability ?? "现在可以开始；用 start_job 承接一件事，便于计数、限时和交付结果。"}\n${this.canSpeak(now) ? "" : "今天主动消息额度已用完，这轮不展示文字或找用户的卡片；主动做仍可在自己的额度内进行。"}`;
   }
 
-  actionUnavailable(now = new Date(), startingJobId?: string): string | undefined {
+  actionUnavailable(now = new Date()): string | undefined {
     const settings = this.settings();
     if (!settings.enabled || !settings.actionLimit) return "每天主动做已关闭。";
     if (this.isQuiet(now, settings)) return "现在是安静时段。";
     if (this.isBusy(now)) return "用户最近 15 分钟在说话。";
-    const jobs = this.runtime.store.jobs().filter((job) => job.origin === "proactive" && job.id !== startingJobId);
-    if ((!startingJobId && this.actionStarting) || jobs.some((job) => ["queued", "running", "waiting"].includes(job.status))) return "已经有一件主动做的事在进行。";
+    const jobs = this.runtime.store.jobs().filter((job) => job.origin === "proactive");
+    if (this.actionStarting || jobs.some((job) => ["queued", "running", "waiting"].includes(job.status))) return "已经有一件主动做的事在进行。";
     const actions = this.state().actions;
     const count = actions?.date === localDate(this.timezone, now) ? actions.count : 0;
     if (count >= settings.actionLimit) return "今天主动做的额度已用完。";
@@ -395,12 +397,13 @@ export class ProactiveService {
   }
 
   actionStarted(jobId: string, now = new Date()): void {
-    const reason = this.actionUnavailable(now, jobId);
-    if (reason) throw new Error(reason);
     const state = this.state();
+    const job = this.runtime.store.job(jobId);
+    // 接受任务时已查过开始门禁；启动只记账。日期切换或重启后也按同一任务的首轮识别续做。
+    if (state.actions?.jobIds?.includes(jobId) || job?.startedAt || job?.rounds?.some((round) => round.startedAt)) return;
     const date = localDate(this.timezone, now);
-    const count = state.actions?.date === date ? state.actions.count : 0;
-    this.save({ ...state, actions: { date, count: count + 1 } });
+    const today = state.actions?.date === date ? state.actions : undefined;
+    this.save({ ...state, actions: { date, count: (today?.count ?? 0) + 1, jobIds: [...(today?.jobIds ?? []), jobId] } });
   }
 
   reserveAction(): () => void {
@@ -450,8 +453,8 @@ export class ProactiveService {
     return false;
   }
 
-  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>): string {
-    const lines = ["主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"];
+  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>, prefix = "主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"): string {
+    const lines = [prefix];
     const line = (fact: ProactiveFact) => {
       const previous = listed[fact.key];
       if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.where}：${fact.body}（上次提到时：${previous.label}；现在：${fact.label}）[${fact.key}]`;
@@ -470,7 +473,6 @@ export class ProactiveService {
     const store = this.runtime.store;
     const out: ConversationRef[] = [];
     for (const assistant of store.assistants()) {
-      const main: Place | undefined = undefined;
       out.push({
         key: `assistant:${assistant.id}`,
         assistantId: assistant.id,
@@ -551,7 +553,7 @@ export class ProactiveService {
   }
 
   /** 事实清单：每条都带所在的对话，方便模型说清是哪个助手、哪个话题。 */
-  collectFacts(now: Date = new Date(), lastLookAt?: string, options: { includeAssistantSteps?: boolean } = {}): ProactiveFact[] {
+  collectFacts(now: Date = new Date(), options: { includeAssistantSteps?: boolean } = {}): ProactiveFact[] {
     const facts: ProactiveFact[] = [];
     const conversations = this.conversations();
 
@@ -658,11 +660,11 @@ export class ProactiveService {
       }
     }
 
-    // 上次主动看之后，定时检查命中过的
+    // 近期命中：投递/处理中的先不列，失败的或用户尚未读到的保留。
     const since = now.getTime() - UNSEEN_JOB_DAYS * 24 * 60 * 60 * 1000;
     for (const routine of this.runtime.store.routines()) {
       for (const entry of routine.checks?.history ?? []) {
-        if (entry.outcome !== "hit") continue;
+        if (entry.outcome !== "hit" || this.runtime.routines.isDelivering(routine.id, entry.at)) continue;
         if (!(Date.parse(entry.at) > since)) continue;
         const seenAt = readAt.get(this.placeKey(routine.assistantId, routine));
         const conversation = conversations.find((item) => item.key === this.placeKey(routine.assistantId, routine));

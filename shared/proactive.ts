@@ -27,7 +27,7 @@ export function proactiveSettings(general: Pick<GeneralSettings, "proactive">): 
     enabled: typeof saved.enabled === "boolean" ? saved.enabled : DEFAULT_PROACTIVE.enabled,
     intervalMinutes: isProactiveInterval(saved.intervalMinutes) ? saved.intervalMinutes : DEFAULT_PROACTIVE.intervalMinutes,
     dailyLimit: isProactiveDailyLimit(saved.dailyLimit) ? saved.dailyLimit : DEFAULT_PROACTIVE.dailyLimit,
-    actionLimit: typeof saved.actionLimit === "number" && PROACTIVE_ACTION_LIMITS.includes(saved.actionLimit) ? saved.actionLimit : 2,
+    actionLimit: typeof saved.actionLimit === "number" && PROACTIVE_ACTION_LIMITS.includes(saved.actionLimit) ? saved.actionLimit : DEFAULT_PROACTIVE.actionLimit,
     quietStart: saved.quietStart || DEFAULT_PROACTIVE.quietStart,
     quietEnd: saved.quietEnd || DEFAULT_PROACTIVE.quietEnd,
   };

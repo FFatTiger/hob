@@ -1,4 +1,4 @@
-import { guardProactiveTools, proactiveToolGate } from "./proactive-tools.ts";
+import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "./proactive-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant } from "./plugin-host.ts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
@@ -2768,6 +2768,8 @@ export class RouterManager {
   }
 
   async addCard(assistantId: string, record: CardRecord, place?: Place): Promise<Item> {
+    const blocked = proactiveContactReason(this.runtime, assistantId, place);
+    if (blocked) throw new Error(blocked);
     const card: CardRecord = redactDeep({ ...record, version: record.version ?? 1, ...placeFields(place) });
     this.store.saveCard(card);
     const item = await this.addItem(assistantId, { kind: "card", cardId: card.id }, place);
@@ -2798,6 +2800,8 @@ export class RouterManager {
    * 记录 id 由会话里的 hob.item.update 对应到回复的第几张卡片（见 session-tail 的 walk）。
    */
   recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"], source?: CardRecord["source"]): { ok: true; id: string } | { ok: false; error: string } {
+    const blocked = proactiveContactReason(this.runtime, assistantId, place);
+    if (blocked) return { ok: false, error: blocked };
     const validated = validateCard(card);
     if (!validated.ok) return { ok: false, error: validated.error.error };
     const prepared = prepareCardActions(validated.value.card);
@@ -3036,7 +3040,6 @@ export class RouterManager {
 
   /** 任务事件进会话前，检查任务是否已经进入下一轮；旧结果只留一条事实说明。 */
   private eventText(text: string, details?: EventDetails): string {
-    if (details?.proactiveFacts) return this.runtime.proactive.prepareLook(details.proactiveFacts);
     const event = details?.job;
     if (!event) return text;
     const job = this.store.job(event.id);
@@ -3190,7 +3193,12 @@ export class RouterManager {
       }
       if (details?.proactive && !this.runtime.proactive.canSpeak()) details = { ...details, proactiveSilent: true };
       const cardChanges = this.peekCardValueChanges(assistantId, state.place);
-      const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${this.eventText(text, details)}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
+      const body = details?.proactiveFacts ? this.runtime.proactive.prepareLook(details.proactiveFacts, new Date(), text) : this.eventText(text, details);
+      if (body === undefined) {
+        onOutcome?.({ error: "主动事实已失效，取消本轮。", workDone: false, dispatched: false, silent: true, userInitiated: false, externalDriven: false, bypassBusy: false, delegation: false });
+        return false;
+      }
+      const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${body}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
       const content = await eventContent(prompt, details?.files, session.model, this.safeImageFiles(details?.files));
       const message = { customType: EVENT_TYPE, content, display: false, details };
       if (session.isStreaming) {

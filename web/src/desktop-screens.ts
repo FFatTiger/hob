@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { DesktopScreen, DesktopScreenKeepRunningResult, DesktopScreenMeta, DesktopScreenUser } from "../../shared/types.ts";
+import type { DesktopAgentActivity, DesktopScreen, DesktopScreenKeepRunningResult, DesktopScreenMeta, DesktopScreenUser } from "../../shared/types.ts";
 import { desktopMockKeepDelayMs, desktopMockKeepError, desktopMockScene, initialMockDesktopScreens } from "./mock.ts";
 import { realApi as api } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
@@ -7,6 +7,7 @@ import { appUrl } from "./base-url.ts";
 import { t } from "../../shared/i18n.ts";
 
 export interface DesktopScreensSnapshot {
+  agentActivity?: Record<string, DesktopAgentActivity>;
   screens: DesktopScreen[];
   profiles: Record<string, string>;
   catalog?: DesktopScreenMeta[];
@@ -25,6 +26,7 @@ let shared: DesktopScreensSnapshot = EMPTY;
 let mockState: DesktopScreensSnapshot | null = null;
 // 推送来的屏幕版本：拉快照期间收到推送，就留着推送的屏幕
 let version = 0;
+let activityVersion = 0;
 // 最近一次拉快照的序号：先发的请求晚回来，不覆盖后发的
 let latest = 0;
 // 实时连接断一次加一：断开前发出的请求晚回来，不把断线时清掉的屏幕又填回去
@@ -40,12 +42,14 @@ function setShared(update: DesktopScreensSnapshot | ((old: DesktopScreensSnapsho
 async function refreshShared() {
   const seq = ++latest;
   const pushed = version;
+  const activityPushed = activityVersion;
   const at = epoch;
   const stale = () => seq !== latest || at !== epoch;
   try {
     const result = await api.desktopScreens();
     if (stale()) return;
     setShared((old) => ({
+      agentActivity: activityVersion === activityPushed ? result.agentActivity : old.agentActivity,
       profiles: result.profiles,
       screens: version === pushed ? result.screens : old.screens,
       catalog: version === pushed ? result.catalog : old.catalog,
@@ -63,9 +67,18 @@ async function refreshShared() {
 function attachShared() {
   if (stopSubscriptions || typeof subscribeEvents !== "function" || typeof subscribeConnection !== "function") return;
   const unsubEvents = subscribeEvents((value) => {
-    if (value.type === "desktop-screens" && Array.isArray(value.screens)) {
+    if (value.type === "desktop-agent-activity") {
+      activityVersion++;
+      setShared((old) => {
+        const agentActivity = { ...old.agentActivity };
+        if (value.active) agentActivity[value.screen] = value;
+        else delete agentActivity[value.screen];
+        return { ...old, agentActivity };
+      });
+    } else if (value.type === "desktop-screens" && Array.isArray(value.screens)) {
       version++;
       setShared((old) => ({
+        agentActivity: old.agentActivity,
         profiles: old.profiles,
         screens: value.screens,
         catalog: Array.isArray(value.catalog) ? value.catalog : old.catalog,
@@ -82,7 +95,7 @@ function attachShared() {
     if (status === "down") {
       // 断线时跟不上屏幕变化，先当都没在跑、也当不知道云桌面通不通；助手到屏幕的对应不变，留着
       epoch++;
-      setShared((old) => ({ ...old, screens: [], users: {}, connected: false }));
+      setShared((old) => ({ ...old, agentActivity: {}, screens: [], users: {}, connected: false }));
     } else void refreshShared();
   });
   stopSubscriptions = () => {
@@ -100,6 +113,7 @@ export function resetDesktopScreensForTest(): void {
   shared = EMPTY;
   mockState = null;
   version = 0;
+  activityVersion = 0;
   latest = 0;
   epoch = 0;
   listeners.clear();

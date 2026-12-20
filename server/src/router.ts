@@ -1743,6 +1743,7 @@ export class RouterManager {
     // 整轮结束（包括重试）：模型一直没答成就明说一句，用户和下一轮都看得到；
     // 答成了的这一轮，手上没活的待办在这里收起（出错的那一轮留到下一轮）
     if (event.type === "agent_settled") {
+      state.desktop?.endActivity();
       state.lastTurnEndedAt = Date.now();
       const failed = Boolean(state.turnError || state.turnTruncated || (state.overflowCompactionError && !state.turnLastText));
       if (state.turnError) state.turnFailure = state.turnError;

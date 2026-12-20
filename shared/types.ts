@@ -2751,8 +2751,19 @@ export interface DesktopAppSummary {
 
 export interface DesktopScreenUser { assistantId: string; jobId?: string; place: Place }
 
+export interface DesktopAgentActivity {
+  active: boolean;
+  at: number;
+  action?: "move" | "click" | "drag" | "scroll" | "other";
+  x?: number;
+  y?: number;
+  screenWidth?: number;
+  screenHeight?: number;
+}
+
 /** GET /api/desktop/screens：返回运行态快照、主屏映射与全量屏幕元数据，connected 是 Hob 当刻有没有连着 desktopd。 */
 export interface DesktopScreensView {
+  agentActivity?: Record<string, DesktopAgentActivity>;
   screens: DesktopScreen[];
   profiles: Record<string, string>;
   catalog: DesktopScreenMeta[];
@@ -2951,17 +2962,7 @@ export type HobEvent =
   | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
-  | {
-      type: "desktop-agent-activity";
-      screen: string;
-      active: boolean;
-      at: number;
-      action?: "move" | "click" | "drag" | "scroll" | "other";
-      x?: number;
-      y?: number;
-      screenWidth?: number;
-      screenHeight?: number;
-    }
+  | ({ type: "desktop-agent-activity"; screen: string } & DesktopAgentActivity)
   | {
       type: "desktop-screens";
       screens: DesktopScreen[];

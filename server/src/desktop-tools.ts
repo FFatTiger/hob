@@ -21,7 +21,7 @@ import type { HobRuntime } from "./runtime.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
-import { desktopActionPoint, emitDesktopAgentActivity, browserViewportToScreenPoint, type BrowserViewportGeometry } from "./desktop-agent-glow.ts";
+import { desktopActionPoint, emitDesktopAgentActivity, stopDesktopAgentActivity, isBrowserAgentCommand, browserViewportToScreenPoint, type BrowserViewportGeometry } from "./desktop-agent-glow.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
 import {
   detectPlaywrightOutputNativeUiHints,
@@ -368,7 +368,7 @@ class BrowserRelay {
    * upstream traffic carries large screenshot payloads, and the relay must not slow the action down. */
   private observeBrowserMessage(raw: unknown, upstream: WebSocket | undefined, fromClient: boolean): boolean {
     if (!upstream || (!Buffer.isBuffer(raw) && typeof raw !== "string")) return false;
-    if (fromClient ? !raw.includes("Input.dispatchMouseEvent") : this.geometryRequest === undefined || !raw.includes(`"id":${this.geometryRequest}`)) return false;
+    if (fromClient ? !["Input.", "Page.", "DOM.", "Runtime."].some((method) => raw.includes(method)) : this.geometryRequest === undefined || !raw.includes(`"id":${this.geometryRequest}`)) return false;
     let message: { id?: unknown; sessionId?: unknown; method?: unknown; params?: Record<string, unknown>; result?: { result?: { value?: unknown } } };
     try { message = JSON.parse(Buffer.isBuffer(raw) ? raw.toString() : raw) as typeof message; }
     catch { return false; }
@@ -395,6 +395,9 @@ class BrowserRelay {
       }
       return true;
     }
+    if (fromClient && isBrowserAgentCommand(message.method, message.params)) {
+      emitDesktopAgentActivity(this.runtime, this.getScreen(), undefined, undefined, undefined, this);
+    }
     if (message.method !== "Input.dispatchMouseEvent" || !message.params) return false;
     const type = message.params.type;
     const x = Number(message.params.x);
@@ -409,7 +412,7 @@ class BrowserRelay {
     if (type === "mouseReleased") this.mouseDown = false;
     if (!action) return false;
     const point = browserViewportToScreenPoint({ x, y }, this.browserGeometry);
-    emitDesktopAgentActivity(this.runtime, this.getScreen(), action, point, this.browserGeometry.screen);
+    emitDesktopAgentActivity(this.runtime, this.getScreen(), action, point, this.browserGeometry.screen, this);
     return false;
   }
 
@@ -545,6 +548,7 @@ class BrowserRelay {
         const close = () => {
           if (!this.sockets.delete(connectionState)) return;
           connectionState.release();
+          if (!this.sockets.size) this.endActivity();
           client.close();
           upstream?.close();
         };
@@ -569,7 +573,12 @@ class BrowserRelay {
     }
   }
 
+  endActivity(): void {
+    stopDesktopAgentActivity(this.runtime, this);
+  }
+
   closeConnections(reason = TAKEN): void {
+    this.endActivity();
     for (const connection of [...this.pending]) {
       connection.release();
       connection.socket?.destroy();
@@ -778,6 +787,7 @@ export class DesktopToolSession {
     if (meta.id === this.currentScreenId) return;
 
     const prevCacheDir = this.cacheDir;
+    this.endActivity();
     this.currentScreenId = meta.id;
     this.generation += 1;
     this.trackedCacheDirs.add(this.cacheDir);
@@ -1267,6 +1277,7 @@ export class DesktopToolSession {
             verifyCurrent();
             release = this.claim(screen);
             signal?.throwIfAborted();
+            if (name === "desktop_window") emitDesktopAgentActivity(this.runtime, screen, undefined, undefined, undefined, this);
             const value = await run(params ?? {}, { screen, verifyCurrent, signal });
             signal?.throwIfAborted();
             if (typeof value === "string") {
@@ -1320,6 +1331,7 @@ export class DesktopToolSession {
         desktopActionParams,
         async (params: DesktopActionParamsInput, { screen, verifyCurrent, signal }) => {
           return await executeDesktopAction(this.runtime, screen, params, {
+            onActivity: (action, point) => emitDesktopAgentActivity(this.runtime, screen, action, point, undefined, this),
             ensureScreen: async () => {
               await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
             },
@@ -1622,8 +1634,15 @@ export class DesktopToolSession {
     };
   }
 
+  /** End the working turn without closing the reusable browser session. */
+  endActivity(): void {
+    stopDesktopAgentActivity(this.runtime, this);
+    this.relay?.endActivity();
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
+    this.endActivity();
     if (this.relay) {
       try { this.lastCliEnv = this.cliEnvironment(); } catch { /* relay 未启动 */ }
     }

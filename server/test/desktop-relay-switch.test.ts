@@ -243,7 +243,10 @@ function freePort(): Promise<number> {
 
 const tempDirs: string[] = [];
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+  for (const dir of tempDirs.splice(0)) {
+    // Chrome 的子进程退出得比主进程晚，偶尔还在往 profile 里写；清不掉的临时目录留给系统，不算测试失败。
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); } catch {}
+  }
 });
 
 describe("动态 BrowserRelay、切屏路由与防串屏（票 426）", () => {

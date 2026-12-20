@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { HobRuntime } from "../src/runtime.ts";
 import { BrowserAgentObserver } from "../src/desktop-browser-activity.ts";
@@ -33,6 +33,27 @@ function setup() {
 }
 
 describe("browser activity observation", () => {
+  it.each([false, true])("does not parse large replies or frames, pending viewing request: %s", async (pending) => {
+    const f = setup();
+    f.hold();
+    const work = pending ? f.command("Page.navigate") : Promise.resolve();
+    await Promise.resolve();
+    const data = "x".repeat(3 * 1024 * 1024);
+    const messages = [
+      JSON.stringify({ id: 42, result: { data } }),
+      JSON.stringify({ id: 12345, result: { snapshot: data } }),
+      JSON.stringify({ method: "Page.screencastFrame", params: { data } }),
+    ];
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      for (const message of messages) {
+        expect(f.observer.observe(message)).toBe(false);
+        expect(f.observer.observe(Buffer.from(message))).toBe(false);
+      }
+      expect(parse).not.toHaveBeenCalled();
+    } finally { parse.mockRestore(); f.observer.dispose(); await work; }
+  });
+
   it("sends synchronously in original order while geometry, parking and history never reply", async () => {
     const f = setup();
     f.hold(); f.holdParking();

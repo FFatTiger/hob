@@ -164,6 +164,17 @@ export class BrowserAgentObserver {
   /** Return true only for internal replies. Script navigation is reported by Chrome, not inferred from source text. */
   observe(raw: unknown, _fromClient = false): boolean {
     if (this.closed || (!Buffer.isBuffer(raw) && typeof raw !== "string")) return false;
+    // Chrome puts the envelope id/method first. Inspect only a bounded header: screenshot and
+    // snapshot replies, or streaming frames, must not decode/parse megabytes for cursor viewing.
+    const header = Buffer.isBuffer(raw) ? raw.subarray(0, 256).toString("utf8") : raw.slice(0, 256);
+    const idMatch = /^\s*\{\s*"id"\s*:\s*(\d+)/.exec(header);
+    const id = idMatch ? Number(idMatch[1]) : undefined;
+    const internal = id !== undefined && id > INTERNAL_ID_START && id <= this.commandId;
+    if (id !== undefined && !internal && !this.completions.has(id) && !this.historyRequests.has(id)) return false;
+    const method = /^\s*\{\s*"method"\s*:\s*"([^"]+)"/.exec(header)?.[1];
+    if (method && method !== "Page.frameRequestedNavigation") return false;
+    if (!this.requests.size && !this.completions.size && !this.historyRequests.size && !internal
+      && !raw.includes("Page.frameRequestedNavigation")) return false;
     let message: Message;
     try { message = JSON.parse(raw.toString()); } catch { return false; }
     if (typeof message.id === "number" && message.id > INTERNAL_ID_START && message.id <= this.commandId) {

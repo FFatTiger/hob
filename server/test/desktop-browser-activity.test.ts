@@ -103,7 +103,7 @@ describe("browser activity observation", () => {
   it("ignores setup and heartbeats and reports toolbar positions after sending commands", async () => {
     const f = setup();
     try {
-      for (const method of ["Browser.getVersion", "Target.setAutoAttach", "Runtime.enable", "Runtime.evaluate", "Page.screencastFrameAck"]) await f.command(method);
+      for (const method of ["Browser.getVersion", "Target.setAutoAttach", "Runtime.enable", "Runtime.evaluate", "Page.screencastFrameAck", "Page.captureScreenshot", "DOM.getDocument", "DOMSnapshot.captureSnapshot", "Accessibility.getFullAXTree"]) await f.command(method);
       expect(f.state()).toBeUndefined();
       await f.command("Page.navigate", { url: "https://example.org" });
       expect(f.sent[0]).toMatchObject({ method: "Runtime.evaluate", sessionId: "page-a" });
@@ -119,6 +119,23 @@ describe("browser activity observation", () => {
       expect(f.state()).toMatchObject({ action: "back", x: 132, y: 261 });
       await f.command("Page.navigateToHistoryEntry", { entryId: 30 });
       expect(f.state()).toMatchObject({ action: "forward", x: 170, y: 261 });
+      expect(f.moves).toHaveLength(1);
+    } finally { f.observer.dispose(); }
+  });
+
+  it("forwards read traffic without starting or refreshing viewing activity", async () => {
+    const f = setup();
+    const reads = ["Page.captureScreenshot", "DOM.getDocument", "DOMSnapshot.captureSnapshot", "Accessibility.getFullAXTree"];
+    try {
+      for (const method of reads) await f.command(method);
+      expect(f.state()).toBeUndefined();
+      expect(f.sent).toHaveLength(0);
+      expect(f.moves).toHaveLength(0);
+      await f.command("Page.navigate");
+      const before = f.state();
+      for (const method of reads) await f.command(method);
+      expect(f.state()).toEqual(before);
+      expect(f.forwarded).toHaveLength(9);
       expect(f.moves).toHaveLength(1);
     } finally { f.observer.dispose(); }
   });

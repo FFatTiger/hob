@@ -81,10 +81,10 @@ export function stopDesktopAgentActivity(runtime: HobRuntime, owner: object): vo
   }
 }
 
-/** Only forwarded agent commands count; protocol setup, heartbeats and streaming frame acknowledgements do not. */
+/** Only explicit input/navigation and user-gesture execution count; read methods may also be daemon work. */
 export function isBrowserAgentCommand(method: unknown, params?: Record<string, unknown>): boolean {
   if (typeof method !== "string") return false;
-  return method.startsWith("Input.") || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry", "Page.captureScreenshot", "DOM.getDocument", "DOMSnapshot.captureSnapshot", "Accessibility.getFullAXTree", "DOM.focus", "DOM.setFileInputFiles"].includes(method)
+  return method.startsWith("Input.") || ["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry", "DOM.focus", "DOM.setFileInputFiles"].includes(method)
     || ((method === "Runtime.callFunctionOn" || method === "Runtime.evaluate") && params?.userGesture === true);
 }
 

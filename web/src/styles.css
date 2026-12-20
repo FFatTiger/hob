@@ -384,7 +384,7 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 }
 .desktop-body { position: relative; flex: 1; min-height: 0; display: flex; overflow: hidden; container-type: inline-size; container-name: desktop-body; }
 .desktop-stage { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; padding: var(--sp-10); container-type: size; }
-.desktop-frame { position: relative; aspect-ratio: 16 / 10; width: min(100%, calc(100cqh * 1.6)); max-height: 100%; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px #ffffff14; }
+.desktop-frame { position: relative; isolation: isolate; aspect-ratio: 16 / 10; width: min(100%, calc(100cqh * 1.6)); max-height: 100%; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px #ffffff14; }
 .desktop-frame > .desktop-canvas,
 .desktop-frame > .desktop-shot { overflow: hidden; border-radius: inherit; }
 .desktop-canvas { width: 100%; height: 100%; }
@@ -510,7 +510,8 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .now-asleep-row small { flex: none; color: var(--text3); font-size: var(--fs-xs); white-space: nowrap; }
 .now-asleep-row b { flex: none; color: var(--text3); font-weight: 400; font-size: 16px; line-height: 1; }
 @media (hover: hover) { .now-asleep-row:hover { background: var(--sel); } }
-.now-screen { position: relative; aspect-ratio: 16 / 10; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px var(--line); }
+/* isolation：里面的叠加层（光效 z-index 5）只在这块屏里排序，右栏翻到别的页时不会透出来盖在上面。 */
+.now-screen { position: relative; isolation: isolate; aspect-ratio: 16 / 10; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px var(--line); }
 .now-screen > .desktop-canvas,
 .now-screen > .desktop-shot { overflow: hidden; border-radius: inherit; }
 .now-screen .desktop-canvas { position: absolute; inset: 0; }

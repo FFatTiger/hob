@@ -7,7 +7,7 @@ metadata:
   # 434 核过：登录仍只供对话和任务使用，例行检查脚本不提供云桌面工具。
   # 441 核过：router-tools.ts 只把建话题时的工作目录锁换成归属树判断，和检查脚本无关。
   # 2026-12-16 核过：router-tools.ts 挂载 search_market_apps，不进入 scriptToolList，检查脚本工具集合无变化。
-  # 499 核过：检查投递记录补充成功/失败状态供主动联系去重，群检查以实际入会话的回执记送达；脚本接口与工具集合不变。
+  # 499 二审：检查排队与处理中暂不进入主动事实；整轮结束才记送达，失败恢复可重试；脚本接口不变。
   checked: 2026-12-20
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---

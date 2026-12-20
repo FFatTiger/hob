@@ -41,7 +41,6 @@ const CONVERSATION_DAYS = 7;
 /** 最多带几段对话：挑最近说过的，剩下的留给下一轮。 */
 const MAX_CONVERSATIONS = 8;
 /** 事实清单里定时检查命中只看最近这么久的。 */
-const CHECK_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
 /** 一次生成用的材料：给模型看的文字、材料的指纹、能推荐的助手 id，以及用户最近说的一句话。 */
 export interface HomeMaterial {
@@ -147,7 +146,7 @@ function closingRequest(latestUser: string | undefined): string {
  * 清单空、对话也没有可说的，返回 undefined：不调模型，也不出推荐。
  */
 export function homeMaterial(runtime: HobRuntime, now: Date = new Date()): HomeMaterial | undefined {
-  const facts: ProactiveFact[] = runtime.proactive.collectFacts(now, new Date(now.getTime() - CHECK_LOOKBACK_MS).toISOString(), { includeAssistantSteps: true });
+  const facts: ProactiveFact[] = runtime.proactive.collectFacts(now, { includeAssistantSteps: true });
   const conversations = recentConversations(runtime, runtime.store.assistants(), now);
   if (!facts.length && !conversations.length) return undefined;
   const assistantIds = [...new Set([...facts.map((fact) => fact.assistantId), ...conversations.map((conversation) => conversation.assistantId)])];

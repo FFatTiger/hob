@@ -3036,7 +3036,6 @@ export class RouterManager {
 
   /** 任务事件进会话前，检查任务是否已经进入下一轮；旧结果只留一条事实说明。 */
   private eventText(text: string, details?: EventDetails): string {
-    if (details?.proactiveFacts) return this.runtime.proactive.prepareLook(details.proactiveFacts);
     const event = details?.job;
     if (!event) return text;
     const job = this.store.job(event.id);
@@ -3190,7 +3189,12 @@ export class RouterManager {
       }
       if (details?.proactive && !this.runtime.proactive.canSpeak()) details = { ...details, proactiveSilent: true };
       const cardChanges = this.peekCardValueChanges(assistantId, state.place);
-      const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${this.eventText(text, details)}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
+      const body = details?.proactiveFacts ? this.runtime.proactive.prepareLook(details.proactiveFacts, new Date(), text) : this.eventText(text, details);
+      if (body === undefined) {
+        onOutcome?.({ error: "主动事实已失效，取消本轮。", workDone: false, dispatched: false, silent: true, userInitiated: false, externalDriven: false, bypassBusy: false, delegation: false });
+        return false;
+      }
+      const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${body}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
       const content = await eventContent(prompt, details?.files, session.model, this.safeImageFiles(details?.files));
       const message = { customType: EVENT_TYPE, content, display: false, details };
       if (session.isStreaming) {

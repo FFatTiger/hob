@@ -19,7 +19,14 @@ export function proactiveJob(overrides: Partial<Job> = {}): Job {
   return { id: "t-1", assistantId: "hob", title: "整理观测资料", instruction: "整理观测资料", origin: "proactive", status: "done", createdAt: NOW, startedAt: NOW, endedAt: NOW, stats: { reads: 0, commands: 0, edits: 0 }, activity: [], ...overrides };
 }
 function spyEvent(hob: TestHob, outcome = result()) {
-  return vi.spyOn(hob.runtime.router, "event").mockImplementation(async (_id, _text, _details, _place, done) => { done?.(outcome); return true; });
+  const deliveredTexts: string[] = [];
+  const event = vi.spyOn(hob.runtime.router, "event").mockImplementation(async (_id, prefix, details, _place, done) => {
+    const body = details?.proactiveFacts ? hob.runtime.proactive.prepareLook(details.proactiveFacts, new Date(), prefix) : prefix;
+    if (body === undefined) return false;
+    deliveredTexts.push(body);
+    done?.(outcome); return true;
+  });
+  return Object.assign(event, { deliveredTexts });
 }
 let hob: TestHob;
 beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(NOW)); hob = makeHob({}, { memory: "off" }); });
@@ -55,6 +62,64 @@ describe("主动联系设置和调度", () => {
 });
 
 describe("事实输入", () => {
+  it("反馈只列一次，新一轮别的事实不夹带旧反馈", async () => {
+    hob.runtime.feed.addActionResult(proactiveJob({ summary: "整理了星图对比清单" }));
+    const post = hob.runtime.feed.posts()[0]!;
+    hob.runtime.feed.setReaction(post.id, "useful");
+    const bodies: string[] = [];
+    vi.spyOn(hob.runtime.router, "event").mockImplementation(async (_id, prefix, details, _place, done) => {
+      bodies.push(hob.runtime.proactive.prepareLook(details!.proactiveFacts!, new Date(), prefix)!);
+      done?.(result()); return true;
+    });
+    await hob.runtime.proactive.look();
+    expect(bodies[0]?.match(/整理了星图对比清单/g)).toHaveLength(1);
+    hob.runtime.store.saveApproval(approval());
+    await hob.runtime.proactive.look();
+    expect(bodies[1]).not.toContain("整理了星图对比清单");
+  });
+
+  it("投递前事实全部失效就不调用模型，且不会锁住下一拍", async () => {
+    hob.runtime.store.saveApproval(approval());
+    const ready = vi.spyOn(hob.runtime.router, "event").mockImplementation(async (_id, prefix, details, _place, done) => {
+      hob.runtime.store.saveApproval(approval({ status: "expired" }));
+      ready.mockRestore();
+      return hob.runtime.router.event("hob", prefix, details, undefined, done);
+    });
+    hob.faux.setResponses([text("不该运行")]);
+    await hob.runtime.proactive.look(); await hob.runtime.router.waitIdle("hob");
+    expect(hob.runtime.router.allItems("hob").some((item) => item.kind === "assistant")).toBe(false);
+    expect(hob.runtime.proactive.prepareLook(["approval:q-1"])).toBeUndefined();
+    hob.runtime.store.saveApproval(approval({ id: "q-2" }));
+    hob.faux.setResponses([text("有效事实")]);
+    await hob.runtime.proactive.look(); await hob.runtime.router.waitIdle("hob");
+    expect(hob.runtime.router.allItems("hob").some((item) => item.kind === "assistant" && item.text === "有效事实")).toBe(true);
+  });
+
+  it("检查交给助手处理期间不重复列，失败后再列", async () => {
+    const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    const routine = hob.runtime.routines.create({ assistantId: "hob", name: "材料检查", instruction: "核对新材料", schedules: ["0 9 * * *"], check: { script: "echo 新材料", then: "job" } });
+    await hob.runtime.routines.runNow(routine.id);
+    expect(hob.runtime.proactive.collectFacts().filter((fact) => fact.group === "checks")).toEqual([]);
+    expect(hob.runtime.store.routine(routine.id)?.checks?.history?.[0]?.delivered).toBe(false);
+    event.mock.calls[0]?.[4]?.(result({ error: "模型失败" }));
+    expect(hob.runtime.proactive.collectFacts().filter((fact) => fact.group === "checks")).toHaveLength(1);
+  });
+  it("群检查收到回执后仍等整轮结束才记送达", async () => {
+    const group = hob.runtime.groups.create({ name: "材料核对", purpose: "协作核对", ownerId: "hob", members: ["hob"] });
+    let finish!: () => void;
+    const turn = new Promise<void>((resolve) => { finish = resolve; });
+    vi.spyOn(hob.runtime.groups, "deliverEvent").mockImplementation(async (_gid, _aid, _text, _trigger, options) => {
+      if (typeof options === "object") options.onDelivered?.();
+      await turn;
+    });
+    const routine = hob.runtime.routines.create({ assistantId: "hob", groupId: group.id, name: "群材料检查", instruction: "核对材料", schedules: ["0 9 * * *"], check: { script: "echo 新材料", then: "job" } });
+    await hob.runtime.routines.runNow(routine.id);
+    expect(hob.runtime.store.routine(routine.id)?.checks?.history?.[0]?.delivered).toBe(false);
+    expect(hob.runtime.proactive.collectFacts().filter((fact) => fact.group === "checks")).toEqual([]);
+    finish(); await turn; await Promise.resolve(); await Promise.resolve();
+    expect(hob.runtime.store.routine(routine.id)?.checks?.history?.[0]?.delivered).toBe(true);
+  });
+
   it("排除助手自己的待办，无论正在做还是久未更新", () => {
     writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "查资料", status: "doing" }, { text: "整理结果", status: "todo" }]);
     expect(hob.runtime.proactive.collectFacts(new Date("2026-12-01T01:30:00Z"))).toEqual([]);
@@ -87,12 +152,12 @@ describe("事实输入", () => {
     hob.runtime.store.saveApproval(approval());
     hob.runtime.store.saveJob(proactiveJob({ status: "waiting", endedAt: undefined }));
     const keys = hob.runtime.proactive.collectFacts().map((fact) => fact.key);
+    expect(hob.runtime.proactive.prepareLook(keys, new Date(), "额外的投递说明")).toContain("额外的投递说明");
     expect(hob.runtime.proactive.prepareLook(keys)).toContain("[approval:q-1]");
     expect(hob.runtime.proactive.prepareLook(keys)).toContain("[job-wait:t-1]");
     hob.runtime.store.saveApproval(approval({ status: "answered", answeredAt: NOW }));
     hob.runtime.store.saveJob(proactiveJob());
-    expect(hob.runtime.proactive.prepareLook(keys)).not.toContain("[approval:q-1]");
-    expect(hob.runtime.proactive.prepareLook(keys)).not.toContain("[job-wait:t-1]");
+    expect(hob.runtime.proactive.prepareLook(keys)).toBeUndefined();
   });
   it("模型报错不丢事实；下一拍重试，成功后才去重", async () => {
     hob.runtime.store.saveApproval(approval());
@@ -123,7 +188,7 @@ describe("事实输入", () => {
     expect(event).toHaveBeenCalledTimes(1);
     vi.setSystemTime(new Date("2026-11-28T01:30:00Z"));
     await hob.runtime.proactive.look();
-    expect(event.mock.calls[1]?.[1]).toContain("上次提到时：等你确认，等了不到半天；现在：等你确认，已等一天");
+    expect(event.deliveredTexts[1]).toContain("上次提到时：等你确认，等了不到半天；现在：等你确认，已等一天");
     hob.runtime.store.saveApproval(approval({ status: "answered" }));
     await hob.runtime.proactive.look(); expect(hob.runtime.proactive.state().items).toEqual({});
   });

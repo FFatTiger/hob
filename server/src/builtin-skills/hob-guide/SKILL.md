@@ -5,10 +5,10 @@ metadata:
   title: Hob 使用手册
   # 499 验收：主动看一眼过滤执行步骤，首页推荐仍保留自己的待办输入；结果入口兼容手机导航。
   checked: 2026-12-20
-  sources: server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/jobs.ts shared/proactive.ts shared/types.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts desktop/
+  sources: server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/feed-watch.ts server/src/jobs.ts shared/proactive.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/desktop-tools.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts desktop/
 ---
 
-按主题读手册；应用、卡片、页面、技能或检查脚本读专门技能。
+应用、卡片、页面、技能、脚本另读专门技能。
 
 - 首页与导航：布局、搜索、收藏 `references/home-and-nav.md`
 - 服务商与模型：服务商、导入、思考档 `references/models-and-providers.md`

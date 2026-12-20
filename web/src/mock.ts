@@ -7515,6 +7515,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       ],
     },
   ];
+  if (feedMode === "paused") {
+    Object.assign(watchGroups[0]!.items[0]!, { paused: true, lessCount: 2 });
+  }
   const removedWatch = new Map<string, { assistantId: string; assistantName: string; groupIndex: number; itemIndex: number; item: import("../../shared/types.ts").FeedWatchItem }>();
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {
@@ -7606,6 +7609,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const [removed] = group.items.splice(itemIndex, 1);
       removedWatch.set(`${assistantId}\0${itemId}`, { assistantId, assistantName: group.assistantName, groupIndex, itemIndex, item: removed! });
       if (!group.items.length) watchGroups.splice(groupIndex, 1);
+      emit({ type: "feed-watch" });
+      return { groups: clone(watchGroups) };
+    },
+    resumeWatchFeed: async (assistantId, itemId) => {
+      const item = watchGroups.find((group) => group.assistantId === assistantId)?.items.find((entry) => entry.id === itemId);
+      if (!item) throw new ApiError(404, "这条关注已不在");
+      item.paused = false;
       emit({ type: "feed-watch" });
       return { groups: clone(watchGroups) };
     },

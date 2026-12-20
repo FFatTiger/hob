@@ -450,6 +450,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!result) return c.json({ error: "这条关注已无法撤销" }, 404);
     return c.json(result.view);
   });
+  app.post("/api/feed/watch/:assistantId/:id/resume", (c) => {
+    const view = runtime.feed.resumeWatchItem(c.req.param("assistantId"), c.req.param("id"));
+    if (!view) return c.json({ error: "这条关注已不在" }, 404);
+    return c.json(view);
+  });
   app.post("/api/feed/:id/reaction", async (c) => {
     const body = await c.req.json().catch(() => null) as { reaction?: unknown } | null;
     const reaction = body?.reaction;

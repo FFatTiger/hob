@@ -524,18 +524,29 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .desktop-agent-glow.is-active .desktop-agent-glow-edge { animation: desktop-agent-breathe 3s ease-in-out infinite; }
 /* 常亮在网页白底上也要看得出：细边 + 向内约 30px 的淡晕，呼吸只在 .55～1 之间。 */
 .desktop-agent-glow-edge { position: absolute; inset: 0; border: 1.5px solid color-mix(in srgb, var(--live) 60%, transparent); box-shadow: inset 0 0 32px 4px color-mix(in srgb, var(--live) 32%, transparent); }
-.desktop-agent-cursor { position: absolute; left: 0; top: 0; width: 0; height: 0; transform: translate(0, 0); transition: transform 300ms var(--ease-out); }
+.desktop-agent-cursor { position: absolute; left: 0; top: 0; width: 0; height: 0; opacity: 0; transform: translate(0, 0); transition: transform 180ms cubic-bezier(.4, 0, .2, 1), opacity 220ms ease-out; }
+.desktop-agent-glow.is-working .desktop-agent-cursor { opacity: 1; }
+.desktop-agent-cursor.is-typing .desktop-agent-cursor-arrow { animation: desktop-agent-type 110ms ease-in-out 5; }
+.desktop-agent-cursor[data-agent-action="scroll"] .desktop-agent-cursor-arrow { animation: desktop-agent-scroll 240ms ease-in-out 3; }
+.desktop-agent-typing { position: absolute; left: calc(var(--agent-size) * .9); top: 0; display: flex; align-items: center; gap: 3px; height: var(--agent-size); }
+.desktop-agent-typing i { width: 2px; height: calc(var(--agent-size) * .5); background: #050505; animation: desktop-agent-type 120ms ease-in-out alternate infinite; }
+.desktop-agent-typing i:nth-child(2) { animation-delay: 50ms; }
+.desktop-agent-typing i:nth-child(3) { animation-delay: 100ms; }
+.desktop-agent-typing i:nth-child(4) { animation-delay: 150ms; }
+@keyframes desktop-agent-type { 50% { translate: 0 2px; } }
+@keyframes desktop-agent-scroll { 25% { translate: 0 -4px; } 75% { translate: 0 4px; } }
 /* 箭头尖下面一圈柔和光晕：箭头随画面缩得很小时也一眼找得到；缩略图里不小于 36px。 */
 .desktop-agent-cursor::before { content: ""; position: absolute; left: 0; top: 0; width: max(36px, calc(var(--agent-size) * 3)); aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%); background: radial-gradient(circle, color-mix(in srgb, var(--live) 55%, transparent) 0, color-mix(in srgb, var(--live) 32%, transparent) 40%, transparent 70%); }
 .desktop-agent-cursor-arrow { position: relative; display: block; width: calc(var(--agent-size) * .75); height: var(--agent-size); overflow: visible; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .18)); }
 .desktop-agent-cursor-arrow path { fill: #050505; stroke: #fff; stroke-width: 1.5px; stroke-linejoin: round; }
 .desktop-agent-click-wave { position: absolute; left: 0; top: 0; width: calc(var(--agent-size) * 1.35); height: calc(var(--agent-size) * 1.35); border: 1.25px solid color-mix(in srgb, currentColor 45%, transparent); border-radius: 50%; transform: translate(0, 0) translate(-50%, -50%); animation: desktop-agent-wave 500ms var(--ease-out) forwards; mix-blend-mode: difference; }
 @keyframes desktop-agent-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
-@keyframes desktop-agent-wave { from { opacity: .7; transform: translate(0, 0) translate(-50%, -50%) scale(.65); } to { opacity: 0; transform: translate(0, 0) translate(-50%, -50%) scale(1); } }
+@keyframes desktop-agent-wave { from { opacity: .7; scale: .65; } to { opacity: 0; scale: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
   .desktop-agent-glow, .desktop-agent-cursor, .desktop-demo-page { transition: none; }
-  .desktop-agent-glow.is-active .desktop-agent-glow-edge { animation: none; }
+  .desktop-agent-glow.is-active .desktop-agent-glow-edge,
+  .desktop-agent-cursor .desktop-agent-cursor-arrow, .desktop-agent-typing i { animation: none; }
   .desktop-agent-click-wave { animation: none; opacity: .55; transform: translate(0, 0) translate(-50%, -50%); }
 }
 

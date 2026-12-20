@@ -8,7 +8,7 @@ import { assistantTodosPath } from "../src/config.ts";
 import { writeTodos } from "../src/todos.ts";
 import { ProactiveService, intervalCron } from "../src/proactive.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
-import { makeHob, text, type TestHob } from "./helpers.ts";
+import { makeHob, call, text, type TestHob } from "./helpers.ts";
 
 const NOW = "2026-11-27T01:30:00.000Z";
 const result = (overrides: Partial<TurnOutcome> = {}): TurnOutcome => ({ workDone: true, dispatched: false, silent: true, userInitiated: false, externalDriven: false, bypassBusy: false, delegation: false, ...overrides });
@@ -238,9 +238,10 @@ describe("主动做的额度与消息额度", () => {
   it("消息额度用完仍可判断主动做，超额文字实时和刷新后都不展示", async () => {
     writeFileSync(join(hob.home, "system/proactive.json"), JSON.stringify({ items: {}, deferred: [], spoken: { date: "2026-11-27", count: 3 } }));
     hob.runtime.store.saveApproval(approval());
-    hob.faux.setResponses([text("这句超额消息不应显示")]);
+    hob.faux.setResponses([call("ask_user", { title: "额度外的问题", options: [{ label: "甲" }, { label: "乙" }] }), text("这句超额消息不应显示")]);
     await hob.runtime.proactive.look(); await hob.runtime.router.waitIdle("hob");
     expect(hob.runtime.router.allItems("hob").some((item) => item.kind === "assistant" && item.text.includes("超额消息"))).toBe(false);
+    expect(hob.runtime.store.approvals()).toHaveLength(1);
     expect(hob.runtime.proactive.state().spoken?.count).toBe(3);
     expect(hob.runtime.proactive.actionUnavailable()).toBeUndefined();
   });

@@ -2,7 +2,7 @@ import type { TranslationEntry } from "../../../../shared/i18n-en.ts";
 /** English translations for server text shown to users. */
 export const userFacingEn: Record<string, TranslationEntry> = {
   "批准这次主动操作？": "Approve this proactive action?",
-  "工具：{name}。这次操作可能改变外部状态，批准仅对这一次调用有效。": "Tool: {name}. This action may change external state. Approval applies to this call only.",
+  "工具：{name}。这次操作可能改变外部状态或你的设置、数据，批准仅对这一次调用有效，答复后 5 分钟内可用。": "Tool: {name}. This action may change external state, your settings, or your data. Approval applies to this call only and expires five minutes after your answer.",
   "批准这一次": "Approve once",
   "暂不执行": "Don't run it",
   "主动做超过 15 分钟总时长上限": "The proactive task reached its 15-minute total time limit.",

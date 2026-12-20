@@ -1,4 +1,4 @@
-import { guardProactiveTools, proactiveToolGate } from "./proactive-tools.ts";
+import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "./proactive-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant } from "./plugin-host.ts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
@@ -2768,6 +2768,8 @@ export class RouterManager {
   }
 
   async addCard(assistantId: string, record: CardRecord, place?: Place): Promise<Item> {
+    const blocked = proactiveContactReason(this.runtime, assistantId, place);
+    if (blocked) throw new Error(blocked);
     const card: CardRecord = redactDeep({ ...record, version: record.version ?? 1, ...placeFields(place) });
     this.store.saveCard(card);
     const item = await this.addItem(assistantId, { kind: "card", cardId: card.id }, place);
@@ -2798,6 +2800,8 @@ export class RouterManager {
    * 记录 id 由会话里的 hob.item.update 对应到回复的第几张卡片（见 session-tail 的 walk）。
    */
   recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"], source?: CardRecord["source"]): { ok: true; id: string } | { ok: false; error: string } {
+    const blocked = proactiveContactReason(this.runtime, assistantId, place);
+    if (blocked) return { ok: false, error: blocked };
     const validated = validateCard(card);
     if (!validated.ok) return { ok: false, error: validated.error.error };
     const prepared = prepareCardActions(validated.value.card);

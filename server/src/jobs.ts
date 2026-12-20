@@ -1,4 +1,4 @@
-import { guardProactiveTools, proactiveToolGate } from "./proactive-tools.ts";
+import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "./proactive-tools.ts";
 import { homedir } from "node:os";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
@@ -640,6 +640,11 @@ export class JobManager {
       const id = this.queue.shift()!;
       const job = this.store.job(id);
       if (!job || job.status !== "queued") continue;
+      // 主动任务续做也占同一个并发名额；已经接受的任务排队等待，不在 launch 时判失败。
+      if (job.origin === "proactive" && [...this.active.values()].some((other) => other.origin === "proactive" && (other.status === "running" || other.status === "waiting"))) {
+        held.push(id);
+        continue;
+      }
       // 前置没做完：留在队里等，不占并发名额
       if (!this.afterDone(job)) {
         held.push(id);
@@ -871,6 +876,8 @@ export class JobManager {
     // 插件要用户确认时：卡进这个任务的会话，任务标成在等；卡了结后接着跑
     const elicitation: Required<Pick<PluginToolOptions, "onElicitation" | "onElicitationDone">> = {
       onElicitation: async (payload) => {
+        const blocked = proactiveContactReason(this.runtime, job.assistantId, placeOf(job), job.id);
+        if (blocked) throw new Error(blocked);
         const worker = this.workers.get(job.id);
         if (worker) this.beginWait(worker);
         try { return await this.runtime.router.addPluginCard(job.assistantId, placeOf(job), payload); }
@@ -2023,6 +2030,8 @@ export class JobManager {
       ...(input.browserHandoff ? { browserHandoff: input.browserHandoff } : {}),
       createdAt: new Date().toISOString(),
     };
+    const blocked = proactiveContactReason(this.runtime, job.assistantId, placeOf(job), job.id);
+    if (blocked) return blocked;
     this.store.saveApproval(approval);
     // 任务里问的卡也要当场出现在界面上（自己登录卡还要靠这条事件开始盯浏览器）
     this.bus.emit({ type: "approval", approval });

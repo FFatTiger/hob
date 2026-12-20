@@ -143,10 +143,10 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
     return () => observer.disconnect();
   }, [active, post.id, post.unread]);
 
-  if (post.reaction === "less") {
+  if (post.reaction === "less" || post.reaction === "stop") {
     return (
       <div className="hf hf-less" ref={ref as RefObject<HTMLDivElement>}>
-        <span className="hf-less-text">{t("已减少这类推荐")}</span>
+        <span className="hf-less-text">{post.reaction === "stop" ? t("已反馈：以后别做这类") : t("已减少这类推荐")}</span>
         <span className="hf-less-dot">·</span>
         <button className="hf-undo" onClick={() => void reactFeed(post.id, null)}>{t("撤销")}</button>
       </div>
@@ -158,7 +158,8 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
     <>
       <button onClick={() => void chatFeed(post)}>{page ? <Icon name="chat" size={16} /> : null}{t("聊聊")}</button>
       <button className={post.starred ? "on" : ""} onClick={() => void starFeed(post)}>{page ? <Icon name={post.starred ? "starFilled" : "star"} size={16} /> : null}{post.starred ? t("已收藏") : tIn("动态", "收藏")}</button>
-      <button onClick={() => void reactFeed(post.id, "less")}>{page ? <Icon name="eyeoff" size={16} /> : null}{t("不感兴趣")}</button>
+      {post.kind === "done" ? <button className={post.reaction === "useful" ? "on" : ""} onClick={() => void reactFeed(post.id, post.reaction === "useful" ? null : "useful")}>{t("有用")}</button> : null}
+      <button onClick={() => void reactFeed(post.id, post.kind === "done" ? "stop" : "less")}>{page ? <Icon name="eyeoff" size={16} /> : null}{post.kind === "done" ? t("以后别做这类") : t("不感兴趣")}</button>
     </>
   );
   return (
@@ -167,11 +168,18 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
       <div className="hf-body">
         <div className="hf-meta">
           <span className="hf-name">{owner?.name ?? post.assistantId}</span>
+          {post.kind === "done" ? <span className="hf-time">{t("替你做了")}</span> : null}
           <span className="hf-time">{fmtWhen(post.at)}</span>
           {fresh || post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
           {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
         <p className="hf-text">{post.text}</p>
+        {post.jobId ? <a className="hf-link" href={`#/chat/${encodeURIComponent(post.assistantId)}/job/${encodeURIComponent(post.jobId)}`} onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          void select(post.assistantId, true, false, true);
+          openJob(post.jobId!);
+        }}>{t("查看任务和产出")}</a> : null}
         {post.image ? <img className="hf-img" src={appUrl(post.image)} alt="" loading="lazy" /> : null}
         {post.link ? (
           <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">

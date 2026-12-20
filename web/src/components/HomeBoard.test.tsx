@@ -33,6 +33,18 @@ const renderFeed = () => {
 };
 
 describe("动态一整页", () => {
+  it("主动做结果标明来源、任务入口和两种反馈", () => {
+    feed.posts = [{ id: "f-done", kind: "done", jobId: "t-guide", assistantId: "hob", at, text: "整理了观测条件对比。" }];
+    const html = renderToStaticMarkup(<FeedPage />);
+    expect(html).toContain("替你做了");
+    expect(html).toContain("查看任务和产出");
+    expect(html).toContain("#/chat/hob/job/t-guide");
+    expect(html).toContain("有用");
+    expect(html).toContain("以后别做这类");
+    expect(html).not.toContain("不感兴趣");
+    feed.posts = [{ ...feed.posts[0], reaction: "stop" }];
+    expect(renderToStaticMarkup(<FeedPage />)).toContain("已反馈：以后别做这类");
+  });
   it("每张卡片底下有三个动作；不感兴趣的收成一行，可以撤销", () => {
     const html = renderFeed();
     expect(html).toContain("hf-foot");

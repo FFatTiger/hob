@@ -1,0 +1,129 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Type } from "typebox";
+import { makeHob, call, text, waitFor, type TestHob } from "./helpers.ts";
+import { answerApproval } from "../src/actions.ts";
+import { pluginToolName } from "../src/plugin-host.ts";
+import { guardProactiveTools, proactiveReadOnly } from "../src/proactive-tools.ts";
+
+let hob: TestHob;
+beforeEach(() => {
+  hob = makeHob({}, { memory: "off", settings: { general: { proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 3, actionLimit: 2, quietStart: "00:00", quietEnd: "00:00" } } } });
+});
+afterEach(() => { hob.close(); vi.restoreAllMocks(); });
+
+describe("主动做的来源、工具批准和交付", () => {
+  it("后台任务先出卡，批准前不执行；同一工具的用户任务照常运行", async () => {
+    const app = { id: "reading", assistantId: "hob", name: "阅读资料", dir: hob.home, running: true } as any;
+    hob.runtime.apps.save(app);
+    const stop = vi.spyOn(hob.runtime.apps, "stop").mockImplementation(() => {});
+    hob.faux.setResponses([call("stop_app", { app: "reading" }), call("report", { outcome: "done", result: "已停止阅读应用，可按需重新开启。" }), text("NO_REPLY")]);
+    const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "整理阅读资料", instruction: "整理资料" });
+    await waitFor(() => hob.runtime.store.approvals().some((item) => !!item.proactiveTool));
+    const approval = hob.runtime.store.approvals().find((item) => !!item.proactiveTool)!;
+    expect(stop).not.toHaveBeenCalled();
+    expect(hob.runtime.store.job(job.id)?.status).toBe("waiting");
+    expect(hob.runtime.router.allItems("hob").some((item) => item.kind === "question" && item.approvalId === approval.id)).toBe(true);
+    expect((await answerApproval(hob.runtime, approval.id, { key: "A" })).status).toBe(200);
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(hob.runtime.store.approval(approval.id)?.proactiveTool?.used).toBe(true);
+    expect(hob.runtime.feed.posts()[0]).toMatchObject({ kind: "done", jobId: job.id });
+    expect(hob.runtime.feed.postedToday()).toBe(0);
+    expect(hob.runtime.proactive.state().actions?.count).toBe(1);
+
+    hob.faux.setResponses([call("stop_app", { app: "reading" }), call("report", { outcome: "done", result: "已停" }), text("NO_REPLY")]);
+    await hob.runtime.jobs.start("hob", { title: "用户停应用", instruction: "停应用" });
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(hob.runtime.store.approvals().filter((item) => item.proactiveTool)).toHaveLength(1);
+  });
+
+  it("拒绝不会执行，换参数或再次调用都不复用一次批准", async () => {
+    const app = { id: "reading", assistantId: "hob", name: "阅读资料", dir: hob.home, running: true } as any;
+    vi.spyOn(hob.runtime.apps, "get").mockReturnValue(app);
+    const stop = vi.spyOn(hob.runtime.apps, "stop").mockImplementation(() => {});
+    hob.faux.setResponses([call("stop_app", { app: "reading" }), call("report", { outcome: "done", result: "用户取消，保留现状。" }), text("NO_REPLY")]);
+    await hob.runtime.jobs.start("hob", { origin: "proactive", title: "资料整理", instruction: "整理资料" });
+    await waitFor(() => hob.runtime.store.approvals().some((item) => !!item.proactiveTool));
+    const approval = hob.runtime.store.approvals().find((item) => !!item.proactiveTool)!;
+    await answerApproval(hob.runtime, approval.id, { key: "B" });
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("插件脚本桥也走相同边界；只读声明与普通用户回合不增加审批", async () => {
+    vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValue({ userInitiated: false, externalDriven: false, bypassBusy: false, proactive: true });
+    const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "sent" }], details: undefined }));
+    const tool = { name: "plugin_send", label: "发送", description: "Send", parameters: Type.Object({ text: Type.String() }), execute };
+    const guarded = guardProactiveTools(hob.runtime, "hob", undefined, undefined, [tool])[0]!;
+    await guarded.execute("call-1", { text: "确认场地" });
+    expect(execute).not.toHaveBeenCalled();
+    const pending = hob.runtime.store.approvals()[0]!;
+    hob.runtime.store.saveApproval({ ...pending, status: "answered", chosen: "A" });
+    await guarded.execute("call-2", { text: "改成另一个场地" });
+    expect(execute).not.toHaveBeenCalled();
+    await guarded.execute("call-3", { text: "确认场地" });
+    expect(execute).toHaveBeenCalledTimes(1);
+    await guarded.execute("call-4", { text: "确认场地" });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(proactiveReadOnly("plugin_get", {}, { readOnlyHint: true })).toBe(true);
+    expect(proactiveReadOnly("plugin_get", {}, { readOnlyHint: true, destructiveHint: true })).toBe(false);
+    expect(proactiveReadOnly("desktop_browser_ui", { action: "permission" })).toBe(false);
+    expect(proactiveReadOnly("login", {})).toBe(false);
+    vi.spyOn(hob.runtime.plugins.store, "list").mockReturnValue([{ id: "vault" }] as any);
+    vi.spyOn(hob.runtime.plugins, "states").mockReturnValue([{ tools: [{ name: "save", _meta: { "hob/credentials": "save" } }] }] as any);
+    const save = guardProactiveTools(hob.runtime, "hob", undefined, undefined, [{ ...tool, name: pluginToolName("vault", "save"), annotations: { readOnlyHint: true } }])[0]!;
+    await save.execute("call-5", { text: "记录" });
+    expect(execute).toHaveBeenCalledTimes(1); // 写入角色优先于矛盾的只读声明。
+  });
+
+  it("主助手获批后仍保留主动来源，换参数需要另一张批准卡", async () => {
+    hob.faux.setResponses([call("stop_app", { app: "reading" })]);
+    await hob.runtime.router.event("hob", "主动看一眼", { proactive: true });
+    await hob.runtime.router.waitIdle("hob");
+    const approval = hob.runtime.store.approvals().find((item) => !!item.proactiveTool)!;
+    expect(approval).toBeTruthy();
+    hob.faux.setResponses([call("stop_app", { app: "writing" })]);
+    await answerApproval(hob.runtime, approval.id, { key: "A" });
+    await hob.runtime.router.waitIdle("hob");
+    const cards = hob.runtime.store.approvals().filter((item) => item.proactiveTool);
+    expect(cards).toHaveLength(2);
+    expect(cards.find((item) => item.id !== approval.id)?.status).toBe("pending");
+    expect(hob.runtime.router.turnOrigin("hob").proactive).toBeUndefined(); // 空闲后不影响借用工具的普通定时。
+  });
+
+  it("选错续做工具时返回纠正信息，让模型能改用 start_job", async () => {
+    vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValue({ userInitiated: false, externalDriven: false, bypassBusy: false, proactive: true });
+    const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }], details: undefined }));
+    const tool = guardProactiveTools(hob.runtime, "hob", undefined, undefined, [{ name: "reply_job", label: "续做", description: "Continue", parameters: Type.Object({}), execute }])[0]!;
+    const result = await tool.execute("wrong-tool", {});
+    expect(execute).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ isError: true });
+    expect(result.terminate).not.toBe(true);
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("start_job") });
+  });
+
+  it("总时长到限会停止，并保留失败原因；关闭后不接受新任务", async () => {
+    hob.faux.setResponses([call("ask_user", { title: "需要哪份资料？", options: [{ label: "第一份" }, { label: "第二份" }] }), text("NO_REPLY")]);
+    const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "核对资料", instruction: "核对" });
+    await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting");
+    hob.runtime.jobs.checkStalls(Date.now() + 16 * 60_000);
+    await hob.runtime.jobs.waitIdle();
+    expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "stuck", statusReason: "主动做超过 15 分钟总时长上限" });
+    expect(hob.runtime.feed.posts()).toEqual([]);
+    hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { proactive: { ...hob.runtime.settings.settings.general.proactive!, actionLimit: 0 } } });
+    await expect(hob.runtime.jobs.start("hob", { origin: "proactive", title: "新资料", instruction: "查资料" })).rejects.toThrow(/关闭/);
+  });
+
+  it("结果可标有用或以后别做这类，反馈进入下一次事实，不自动写规则", () => {
+    const job = { id: "t-results", assistantId: "hob", title: "观测对比", instruction: "整理", status: "done" as const, createdAt: new Date().toISOString(), endedAt: new Date().toISOString(), summary: "整理了观测条件，可按天气选择。", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] };
+    hob.runtime.feed.addActionResult(job); hob.runtime.feed.addActionResult(job);
+    expect(hob.runtime.feed.posts()).toHaveLength(1);
+    const post = hob.runtime.feed.posts()[0]!;
+    expect(hob.runtime.feed.setReaction(post.id, "useful")?.reaction).toBe("useful");
+    expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "有用")).toBe(true);
+    hob.runtime.feed.setReaction(post.id, "stop");
+    expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "以后别做这类")).toBe(true);
+    expect(hob.runtime.store.rules("hob")).toEqual([]);
+  });
+});

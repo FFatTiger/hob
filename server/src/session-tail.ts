@@ -61,6 +61,7 @@ export interface GroupHeadInfo {
 }
 
 export interface WalkInitialState {
+  proactiveSilent?: boolean;
   assistantIndex: number;
   inEvent: boolean;
   routine?: RoutineTag;
@@ -71,6 +72,7 @@ export interface WalkInitialState {
 }
 
 type BoundaryState = {
+  proactiveSilent?: boolean;
   inEvent: boolean;
   lead: boolean;
   routine: RoutineTag | undefined;
@@ -281,18 +283,21 @@ export function walkSessionEntries(
   {
     let assistantIndex = initial?.assistantIndex ?? 0;
     let inEvent = initial?.inEvent ?? false;
+    let proactiveSilent = initial?.proactiveSilent ?? false;
     for (const entry of entries) {
       if (isUserMessageEntry(entry)) {
         inEvent = false;
+        proactiveSilent = false;
         continue;
       }
       if (isEventEntry(entry)) {
         inEvent = true;
+        proactiveSilent = Boolean((entry.details as { proactiveSilent?: boolean } | undefined)?.proactiveSilent);
         continue;
       }
       if (!isAssistantEntry(entry)) continue;
       assistantIndex += 1;
-      if (inEvent && !errorEcho(entry.message) && saysNoReply(messageText(entry.message.content))) {
+      if (proactiveSilent || (inEvent && !errorEcho(entry.message) && saysNoReply(messageText(entry.message.content)))) {
         silent.add(assistantIndex);
       }
     }
@@ -413,6 +418,7 @@ function resolveBoundaryState(
   reachedFileStart: boolean,
 ): BoundaryState | undefined {
   let inEvent: boolean | undefined;
+  let proactiveSilent = false;
   let lead: boolean | undefined;
   let routineResolved = false;
   let routine: RoutineTag | undefined;
@@ -423,8 +429,9 @@ function resolveBoundaryState(
   for (let i = startIdx - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
     if (isEventEntry(entry)) {
-      const details = entry.details as { routine?: RoutineTag; cont?: true } | undefined;
+      const details = entry.details as { routine?: RoutineTag; cont?: true; proactiveSilent?: boolean } | undefined;
       if (inEvent === undefined) {
+        proactiveSilent = Boolean(details?.proactiveSilent);
         inEvent = true;
         turnStartedAt = entry.timestamp;
       }
@@ -462,6 +469,7 @@ function resolveBoundaryState(
     if (inEvent !== undefined && lead !== undefined && routineResolved) {
       return {
         inEvent,
+        proactiveSilent,
         lead,
         routine,
         ...(turnTools > 0 ? { turnTools } : {}),
@@ -473,6 +481,7 @@ function resolveBoundaryState(
   if (!reachedFileStart) return undefined;
   return {
     inEvent: inEvent ?? false,
+    proactiveSilent,
     lead: lead ?? false,
     routine: routineResolved ? routine : undefined,
     ...(turnTools > 0 ? { turnTools } : {}),

@@ -1,3 +1,4 @@
+import { guardProactiveTools, proactiveToolGate } from "./proactive-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant } from "./plugin-host.ts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
@@ -208,6 +209,8 @@ export interface EventDetails {
   urgent?: boolean;
   /** 主动看一眼的事实清单 */
   proactive?: true;
+  proactiveFacts?: string[];
+  proactiveSilent?: true;
   /** 卡片答案事件的稳定投递 id（用于接收端按 id 去重与确认入会话后清掉待投递标记） */
   deliveryId?: string;
 }
@@ -358,6 +361,8 @@ interface RouterState {
   /** 本轮是否由用户主动触发（或中途被用户插话） */
   turnUserInitiated: boolean;
   /** 本轮是否混入了外部/Webhook 事件（一旦为 true，整轮结束前不可清除，即便同队列合并或被插话） */
+  turnProactive?: boolean;
+  turnProactiveSilent?: boolean;
   turnExternalDriven: boolean;
   /** 本轮是否可跳过“仍有其他在跑任务/转交”抑制（用户主动、失败/受阻任务回流、定时汇报） */
   turnBypassBusy: boolean;
@@ -1502,7 +1507,7 @@ export class RouterManager {
             });
             for (const tool of livePlugins) reserved.add(tool.name);
             const commandTools = pluginCommandToolsForAssistant(this.runtime.plugins, assistant.id, reserved);
-            return scriptToolList(tools, !!(await boundKnowledge(this.runtime, assistant.id)).length, livePlugins, commandTools);
+            return guardProactiveTools(this.runtime, assistant.id, place, undefined, scriptToolList(tools, !!(await boundKnowledge(this.runtime, assistant.id)).length, livePlugins, commandTools));
           },
           onCall: (tool) => this.setActivity(state, { state: "tool", label: tool.label }),
         });
@@ -1527,6 +1532,8 @@ export class RouterManager {
           terminate: true,
         };
       }
+      const reason = await proactiveToolGate(this.runtime, assistant.id, place, undefined, context.toolCall.name, context.toolCall.arguments, tools.find((tool) => tool.name === context.toolCall.name)?.annotations, signal);
+      if (reason) return { block: true, reason: reason.reason, ...(reason.waiting ? { terminate: true } : {}) };
       return prevBeforeToolCall?.(context, signal);
     };
     const prevFinishTurn = agent.finishTurn;
@@ -1881,6 +1888,9 @@ export class RouterManager {
     }
     // 用户中途插话：从这条起是回用户的话（和刷新后推导的分界一致）
     if (event.type === "message_start" && event.message.role === "user") {
+      if (state.turnProactive) state.turnOnOutcome?.({ error: "用户接手了这一轮", workDone: false, dispatched: false, silent: true, userInitiated: true, externalDriven: false, bypassBusy: false, delegation: false });
+      state.turnProactive = false;
+      state.turnProactiveSilent = false;
       state.eventTurn = undefined;
       state.turnOnOutcome = undefined;
       if (state.place.groupId) {
@@ -1916,6 +1926,8 @@ export class RouterManager {
       state.turnDelegation ||= Boolean(delegationId);
       state.turnWorkDone ||= details?.workDone !== false;
       state.turnUserInitiated = Boolean(details?.userInitiated);
+      state.turnProactiveSilent = Boolean(details?.proactiveSilent);
+      state.turnProactive = Boolean(details?.proactive);
       state.turnExternalDriven = Boolean(details?.externalDriven || details?.webhookId);
       state.turnBypassBusy = Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
       state.turnRoutine = details?.routineTrigger;
@@ -2005,6 +2017,7 @@ export class RouterManager {
       for (const [id, live] of this.livePages.get(sessionKey(assistantId, state.place)) ?? []) if (live.page.state === "writing") this.liveFinish(assistantId, id, undefined, reason || "页面生成中断", state.place);
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+      if (state.turnProactiveSilent) return;
       this.setActivity(state, null, true);
       if (state.place.groupId) {
         this.runtime.groups?.delta(state.place.groupId, state.assistantId, event.assistantMessageEvent.delta);
@@ -2033,7 +2046,7 @@ export class RouterManager {
       return;
     }
     if (event.type === "message_end" && event.message.role === "assistant") {
-      const rawText = errorEcho(event.message) ? "" : messageText(event.message.content).trim();
+      const rawText = state.turnProactiveSilent || errorEcho(event.message) ? "" : messageText(event.message.content).trim();
       const text = redactWebhookSecrets(rawText);
       // 推送正文用用户看得到的文字：NO_REPLY 这个词不出现；以它收尾的一轮整轮不出声；正文里的卡片换成它的文字
       if (text) {
@@ -3023,6 +3036,7 @@ export class RouterManager {
 
   /** 任务事件进会话前，检查任务是否已经进入下一轮；旧结果只留一条事实说明。 */
   private eventText(text: string, details?: EventDetails): string {
+    if (details?.proactiveFacts) return this.runtime.proactive.prepareLook(details.proactiveFacts);
     const event = details?.job;
     if (!event) return text;
     const job = this.store.job(event.id);
@@ -3105,6 +3119,7 @@ export class RouterManager {
           console.error("事件投递失败：", error);
           return false;
         });
+        if (!success) pending.onOutcome?.({ error: "事件没有完成", workDone: false, dispatched: false, silent: true, userInitiated: false, externalDriven: false, bypassBusy: false, delegation: false });
         pending.waiters.forEach((resolve) => resolve(success));
       }
     })();
@@ -3173,6 +3188,7 @@ export class RouterManager {
         this.notifyCardDelivered(details.deliveryId);
         return true;
       }
+      if (details?.proactive && !this.runtime.proactive.canSpeak()) details = { ...details, proactiveSilent: true };
       const cardChanges = this.peekCardValueChanges(assistantId, state.place);
       const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${this.eventText(text, details)}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
       const content = await eventContent(prompt, details?.files, session.model, this.safeImageFiles(details?.files));
@@ -3189,6 +3205,8 @@ export class RouterManager {
         state.turnWorkDone = details?.workDone !== false;
         state.turnOnOutcome = onOutcome;
         state.turnUserInitiated = Boolean(details?.userInitiated);
+        state.turnProactiveSilent = Boolean(details?.proactiveSilent);
+        state.turnProactive = Boolean(details?.proactive);
         state.turnExternalDriven = Boolean(details?.externalDriven || details?.webhookId);
         state.turnBypassBusy = Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
         state.turnDelegation = Boolean(details?.delegationId);
@@ -3322,11 +3340,16 @@ export class RouterManager {
   }
 
   /** 读取当前正在进行的轮次来源（open_topic 转入话题及 Webhook 安全边界检查沿用）。 */
-  turnOrigin(assistantId: string, place?: Place): { userInitiated: boolean; bypassBusy: boolean; externalDriven: boolean } {
+  turnOrigin(assistantId: string, place?: Place): { userInitiated: boolean; bypassBusy: boolean; externalDriven: boolean; proactive?: true } {
     const state = this.routers.get(sessionKey(assistantId, place));
+    // 恢复中断回合时也保留事件来源；真正的用户消息以 hob.user 留下边界，内部续跑提示不冒充用户授权。
+    const boundary = state?.running && !state.turnUserInitiated && !state.turnProactive ? state.manager?.getEntries().findLast((entry) =>
+      (entry.type === "custom" && entry.customType === USER_TYPE) || (entry.type === "custom_message" && entry.customType === EVENT_TYPE)) : undefined;
+    const proactive = state?.turnProactive || (boundary?.type === "custom_message" && (boundary.details as EventDetails | undefined)?.proactive);
     return {
       userInitiated: Boolean(state?.turnUserInitiated),
       bypassBusy: Boolean(state?.turnBypassBusy),
+      ...(proactive ? { proactive: true as const } : {}),
       externalDriven: Boolean(state?.turnExternalDriven),
     };
   }
@@ -3385,6 +3408,8 @@ export class RouterManager {
     this.flushMemoryTurn(state, error);
     state.turnDispatched = false;
     state.turnWorkDone = false;
+    state.turnProactive = false;
+    state.turnProactiveSilent = false;
     state.turnUserInitiated = false;
     state.turnExternalDriven = false;
     state.turnBypassBusy = false;

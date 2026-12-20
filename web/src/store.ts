@@ -5211,7 +5211,7 @@ export async function unwatchFeed(assistantId: string, itemId: string): Promise<
 }
 
 /** 标「不感兴趣」或撤销：先改本地，服务端回什么再对齐。 */
-export async function reactFeed(id: string, reaction: "less" | null) {
+export async function reactFeed(id: string, reaction: NonNullable<FeedPost["reaction"]> | null) {
   set((s) => ({ feed: s.feed.map((post) => post.id === id ? { ...post, ...(reaction ? { reaction } : { reaction: undefined }) } : post) }));
   try { const { post } = await api.feedReaction(id, reaction); set((s) => ({ feed: s.feed.map((item) => item.id === id ? post : item) })); }
   catch (error) { set({ notice: t("动态操作失败：{error}", { error: errText(error) }) }); void loadFeed(); }

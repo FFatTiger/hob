@@ -202,7 +202,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
-  | "proactive" | "proactive-mobile" | "proactive-routines"
+  | "proactive" | "proactive-mobile" | "proactive-routines" | "proactive-act"
   // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的；另补日常空闲、跨天有日程、仅动态和从忙到闲场景
   | "home-empty" | "home-asks" | "home-idle" | "home-idle-day" | "home-feed-only" | "home-one-ask"
   // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
@@ -361,6 +361,7 @@ export const SCENE_UI: Record<
   "routine-once-list": { sel: "hob", panel: "routines", collapsed: false, dark: false, mobile: "chat" },
   "proactive": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "proactive-mobile": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "proactive-act": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "proactive-routines": { sel: "hob", panel: "routines", collapsed: false, dark: false, mobile: "chat" },
   "ask-rounds": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-rounds-answered": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -5734,6 +5735,18 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       link: { site: L("基金公告", "Fund notice"), title: L("申购费率调整公告", "Notice of fee changes"), url: "https://funds.example.test/notice/fee" },
     },
   ];
+  if (scene === "proactive-act") {
+    const jobId = "t-proactive-observation";
+    db.jobs[jobId] = {
+      id: jobId, assistantId: "hob", origin: "proactive", title: L("整理观测准备清单", "Prepare an observation checklist"),
+      instruction: L("按用户下周参加天文社团活动的计划，整理装备与天气核对清单。", "Prepare equipment and weather checks for next week's astronomy club outing."),
+      status: "done", createdAt: minsAgo(12), startedAt: minsAgo(12), endedAt: minsAgo(4), durationMs: 480_000,
+      stats: { reads: 4, commands: 0, edits: 1 }, activity: [],
+      summary: L("已按保暖、照明、记录三组整理装备清单。出发前核对云量和场地公告，按清单逐项准备即可。", "The checklist groups equipment into warmth, lighting, and notes. Check cloud cover and venue notices before departure, then pack each item."),
+    };
+    feedPosts.unshift({ id: "feed-proactive-observation", kind: "done", jobId, assistantId: "hob", at: minsAgo(4), unread: true,
+      text: L("下周观测活动的准备清单整理好了，分为保暖、照明和记录三组。打开任务查看完整清单，出发前再核对云量和场地公告，就可以逐项准备。", "Your checklist for next week's observation outing is ready, grouped into warmth, lighting, and notes. Open the task for the full checklist, then check cloud cover and venue notices before departure.") });
+  }
   if (scene === "home-empty" || scene === "home-feed-only") {
     // 337：刚装好、还没有活干过（或仅留动态无历史）：没有任务、问题、定时，也没有应用；对话和群都还没说过话
     db.jobs = {};

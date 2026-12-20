@@ -453,7 +453,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/feed/:id/reaction", async (c) => {
     const body = await c.req.json().catch(() => null) as { reaction?: unknown } | null;
     const reaction = body?.reaction;
-    if (reaction !== "less" && reaction !== null) return c.json({ error: "反应只能是 less 或 null" }, 400);
+    if (reaction !== "less" && reaction !== "useful" && reaction !== "stop" && reaction !== null) return c.json({ error: "反应只能是 less、useful、stop 或 null" }, 400);
+    const target = runtime.feed.record(c.req.param("id"));
+    if (reaction && target && (target.kind === "done" ? reaction === "less" : reaction !== "less")) return c.json({ error: "这类动态不支持这个反应" }, 400);
     const post = runtime.feed.setReaction(c.req.param("id"), reaction);
     if (!post) return c.json({ error: "这条动态已不在" }, 404);
     return c.json({ post });

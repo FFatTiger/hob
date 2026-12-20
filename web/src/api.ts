@@ -303,7 +303,7 @@ export interface HobApi {
   /** 撤销刚刚取消关注的那一项，放回原位置并保留巡查状态 */
   restoreWatchFeed(assistantId: string, itemId: string): Promise<FeedWatchView>;
   /** 标「不感兴趣」（less）或撤销（null） */
-  feedReaction(id: string, reaction: "less" | null): Promise<{ post: FeedPost }>;
+  feedReaction(id: string, reaction: NonNullable<FeedPost["reaction"]> | null): Promise<{ post: FeedPost }>;
   /** 看过这条；点「聊聊」时 chat 填 true，下一轮知道它被拿去聊过 */
   feedSeen(id: string, chat?: boolean): Promise<{ post: FeedPost }>;
   /** 应用：助手替用户挂着的后台进程，带网页的从 AppSummary.url 打开。服务端接口见票 326 */

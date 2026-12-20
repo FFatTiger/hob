@@ -1,3 +1,4 @@
+import { guardProactiveTools, proactiveToolGate } from "./proactive-tools.ts";
 import { homedir } from "node:os";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
@@ -122,6 +123,7 @@ export function imageContents(files: string[] | undefined): ImageContent[] {
 }
 
 export interface StartJobInput {
+  origin?: "proactive";
   title: string;
   instruction: string;
   cwd?: string;
@@ -441,6 +443,12 @@ export class JobManager {
   }
 
   async start(assistantId: string, input: StartJobInput, signal?: AbortSignal): Promise<Job> {
+    const release = input.origin === "proactive" ? this.runtime.proactive.reserveAction() : undefined;
+    try { return await this.startAccepted(assistantId, input, signal); }
+    finally { release?.(); }
+  }
+
+  private async startAccepted(assistantId: string, input: StartJobInput, signal?: AbortSignal): Promise<Job> {
     const assistant = this.store.assistant(assistantId);
     if (!assistant) throw new Error(`助手不存在：${assistantId}`);
     const after = [...new Set((input.after ?? []).map((id) => id.trim()).filter(Boolean))];
@@ -552,6 +560,7 @@ export class JobManager {
       ...(input.files?.length ? { inputs: input.files } : {}),
       ...(input.routineId ? { routineId: input.routineId } : {}),
       ...(input.webhookId ? { webhookId: input.webhookId } : {}),
+      ...(input.origin ? { origin: input.origin } : {}),
       ...(input.externalDriven ? { externalDriven: true } : {}),
       ...(after.length ? { after } : {}),
       ...(input.delegationId ? { delegationId: input.delegationId } : {}),
@@ -940,7 +949,7 @@ export class JobManager {
             const livePlugins = pluginToolsForAssistant(this.runtime.plugins, job.assistantId, reserved, elicitation);
             for (const tool of livePlugins) reserved.add(tool.name);
             const commandTools = pluginCommandToolsForAssistant(this.runtime.plugins, job.assistantId, reserved);
-            return scriptToolList(customTools, !!(await boundKnowledge(this.runtime, job.assistantId)).length, livePlugins, commandTools);
+            return guardProactiveTools(this.runtime, job.assistantId, placeOf(job), job.id, scriptToolList(customTools, !!(await boundKnowledge(this.runtime, job.assistantId)).length, livePlugins, commandTools));
           },
           onCall: (tool) => {
             const current = this.store.job(job.id);
@@ -957,6 +966,12 @@ export class JobManager {
       },
       toolSearch,
     });
+    const previousToolGate = opened.session.agent.beforeToolCall;
+    opened.session.agent.beforeToolCall = async (context, signal) => {
+      const reason = await proactiveToolGate(this.runtime, job.assistantId, placeOf(job), job.id, context.toolCall.name, context.toolCall.arguments, customTools.find((tool) => tool.name === context.toolCall.name)?.annotations, signal);
+      if (reason) return { block: true, reason: reason.reason };
+      return previousToolGate?.(context, signal);
+    };
     workerSession = opened.session;
     return { session: opened.session, manager: opened.manager, mcpServers: pluginToolDisplayNames(this.runtime.plugins), scriptRevokes, ...(desktop ? { desktop } : {}) };
     } catch (error) {
@@ -966,6 +981,7 @@ export class JobManager {
   }
 
   private async launch(job: Job, followUp?: string): Promise<void> {
+    if (job.origin === "proactive") this.runtime.proactive.actionStarted(job.id);
     const running: Job = {
       ...job,
       status: "running",
@@ -1459,11 +1475,13 @@ export class JobManager {
     const resultDetails: EventDetails = {
       job: { id: job.id, round: next.rounds?.length ?? 0, kind: "result" },
       workDone: true,
+      ...(job.origin === "proactive" ? { proactive: true as const } : {}),
       ...(status === "failed" || status === "stuck" ? { urgent: true } : {}),
       ...(job.webhookId || job.externalDriven ? { externalDriven: true } : {}),
       ...(job.webhookId ? { webhookId: job.webhookId } : {}),
     };
 
+    if (job.origin === "proactive" && status === "done") this.runtime.feed.addActionResult(next);
     if (job.routineId) {
       const routine = this.store.routine(job.routineId);
       if (routine) {
@@ -1974,7 +1992,7 @@ export class JobManager {
   /** Worker 的 ask_user：只交给助手（用户只和助手打交道，不推送、不给用户出卡），把任务标成待确认，阻塞到助手或用户答复。 */
   async askQuestion(
     jobId: string,
-    input: { title: string; detail?: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; ruleText?: string; login?: Approval["login"]; browserUi?: Approval["browserUi"]; browserHandoff?: Approval["browserHandoff"] },
+    input: { title: string; detail?: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; ruleText?: string; login?: Approval["login"]; browserUi?: Approval["browserUi"]; browserHandoff?: Approval["browserHandoff"]; proactiveTool?: Approval["proactiveTool"] },
     signal?: AbortSignal,
   ): Promise<string> {
     const job = this.store.job(jobId);
@@ -1997,6 +2015,7 @@ export class JobManager {
       ...(input.ruleText ? { ruleText: input.ruleText } : {}),
       ...(input.login ? { login: input.login } : {}),
       ...(input.browserUi ? { browserUi: input.browserUi } : {}),
+      ...(input.proactiveTool ? { proactiveTool: input.proactiveTool } : {}),
       ...(input.browserHandoff ? { browserHandoff: input.browserHandoff } : {}),
       createdAt: new Date().toISOString(),
     };
@@ -2038,7 +2057,11 @@ export class JobManager {
       ...(job.webhookId ? { webhookId: job.webhookId } : {}),
     };
     let delivered = false;
-    if (delegationId) {
+    if (input.proactiveTool) {
+      // 这类批准直接交用户，不能让助手用 reply_job 代答。
+      await this.runtime.router.addItem(job.assistantId, { kind: "question", approvalId: approval.id }, placeOf(job));
+      delivered = true;
+    } else if (delegationId) {
       delivered = await this.runtime.router.relay(job.assistantId, text, delegationId, questionDetails).catch((error) => {
         this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);
         return false;
@@ -2247,6 +2270,11 @@ export class JobManager {
     const idleMs = this.runtime.settings.settings.work.jobStallMinutes * 60_000;
     for (const [jobId, worker] of this.workers) {
       const job = this.store.job(jobId);
+      // 总时长包含等待：主动做是有界的准备工作，15 分钟可完成一轮检索或小脚本；更长的交用户决定。
+      if (job?.origin === "proactive" && job.startedAt && now - Date.parse(job.startedAt) >= 15 * 60_000) {
+        void this.finish(jobId, "stuck", undefined, t("主动做超过 15 分钟总时长上限"));
+        continue;
+      }
       if (job?.status === "running" && job.startedAt && job.expect && worker.pausedAt === undefined) {
         const elapsed = Math.max(0, now - Date.parse(job.startedAt) - worker.pausedMs);
         if (elapsed >= job.expect.minutes * 60_000 * worker.nextReminder) {

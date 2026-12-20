@@ -57,7 +57,8 @@ describe("自带技能 hob-guide", () => {
     const file = hobBuiltinSkillFile("hob-guide");
     expect(existsSync(file)).toBe(true);
     const raw = readFileSync(file, "utf8");
-    expect([...raw].length).toBeLessThanOrEqual(2000);
+    // 元数据列全来源路径；导航正文的长度约束不计算 frontmatter。
+    expect([...raw.replace(/^---\n[\s\S]*?\n---\n/, "")].length).toBeLessThanOrEqual(2000);
 
     const parsed = parseFrontmatter<{ name?: string; description?: string; metadata?: { title?: string; requires?: unknown } }>(raw);
     expect(parsed.frontmatter.name).toBe("hob-guide");

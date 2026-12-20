@@ -27,6 +27,7 @@ let mockState: DesktopScreensSnapshot | null = null;
 // 推送来的屏幕版本：拉快照期间收到推送，就留着推送的屏幕
 let version = 0;
 let activityVersion = 0;
+const activityVersions = new Map<string, number>();
 // 最近一次拉快照的序号：先发的请求晚回来，不覆盖后发的
 let latest = 0;
 // 实时连接断一次加一：断开前发出的请求晚回来，不把断线时清掉的屏幕又填回去
@@ -48,16 +49,25 @@ async function refreshShared() {
   try {
     const result = await api.desktopScreens();
     if (stale()) return;
-    setShared((old) => ({
-      agentActivity: activityVersion === activityPushed ? result.agentActivity : old.agentActivity,
-      profiles: result.profiles,
-      screens: version === pushed ? result.screens : old.screens,
-      catalog: version === pushed ? result.catalog : old.catalog,
-      users: version === pushed ? (result.users ?? {}) : old.users,
-      connected: result.connected,
-      maxScreens: version === pushed ? result.maxScreens : old.maxScreens,
-      capabilities: version === pushed ? result.capabilities : old.capabilities,
-    }));
+    setShared((old) => {
+      const agentActivity = { ...result.agentActivity };
+      // Preserve only screens updated during this request; other screens still need their snapshot.
+      for (const [screen, changed] of activityVersions) {
+        if (changed <= activityPushed) continue;
+        if (old.agentActivity?.[screen]) agentActivity[screen] = old.agentActivity[screen];
+        else delete agentActivity[screen];
+      }
+      return {
+        agentActivity,
+        profiles: result.profiles,
+        screens: version === pushed ? result.screens : old.screens,
+        catalog: version === pushed ? result.catalog : old.catalog,
+        users: version === pushed ? (result.users ?? {}) : old.users,
+        connected: result.connected,
+        maxScreens: version === pushed ? result.maxScreens : old.maxScreens,
+        capabilities: version === pushed ? result.capabilities : old.capabilities,
+      };
+    });
   } catch (error) {
     if (stale()) return;
     setShared((old) => ({ ...old, error: error instanceof Error ? error.message : String(error) }));
@@ -68,7 +78,7 @@ function attachShared() {
   if (stopSubscriptions || typeof subscribeEvents !== "function" || typeof subscribeConnection !== "function") return;
   const unsubEvents = subscribeEvents((value) => {
     if (value.type === "desktop-agent-activity") {
-      activityVersion++;
+      activityVersions.set(value.screen, ++activityVersion);
       setShared((old) => {
         const agentActivity = { ...old.agentActivity };
         if (value.active) agentActivity[value.screen] = value;
@@ -114,6 +124,7 @@ export function resetDesktopScreensForTest(): void {
   mockState = null;
   version = 0;
   activityVersion = 0;
+  activityVersions.clear();
   latest = 0;
   epoch = 0;
   listeners.clear();

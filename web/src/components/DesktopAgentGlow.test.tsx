@@ -6,7 +6,7 @@ vi.stubGlobal("window", { matchMedia: () => ({ matches: false, addEventListener:
 vi.stubGlobal("document", { documentElement: { lang: "", classList: { toggle: () => undefined }, style: {} } });
 vi.stubGlobal("navigator", { languages: ["zh-CN"], userAgent: "" });
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
-const { DESKTOP_AGENT_IDLE_MS, DesktopAgentGlow, desktopAgentCursorSize, desktopAgentGlowVisible } = await import("./DesktopAgentGlow.tsx");
+const { DesktopAgentGlow, desktopAgentCursorSize, desktopAgentGlowVisible } = await import("./DesktopAgentGlow.tsx");
 
 describe("DesktopAgentGlow", () => {
   it("scales the system cursor with the displayed desktop and keeps a small-screen lower bound", () => {
@@ -27,6 +27,6 @@ describe("DesktopAgentGlow", () => {
     expect(html).not.toContain("data-agent-glow-mode");
     expect(html).not.toContain("cursor-avatar");
     expect(html).not.toContain("desktop-agent-label");
-    expect(DESKTOP_AGENT_IDLE_MS).toBe(3_000);
+    expect(desktopAgentGlowVisible(false, false, false)).toBe(false);
   });
 });

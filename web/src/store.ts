@@ -11,6 +11,7 @@ import { setCustomFaces } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { mergeBackgroundModels } from "../../shared/background.ts";
+import { cleanupSettings } from "../../shared/cleanup.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { localMemoryIssueText } from "../../shared/local-memory.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
@@ -848,6 +849,9 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
       ...base.general,
       ...(patch.general ?? {}),
       aboutYou: { ...base.general.aboutYou, ...(patch.general?.aboutYou ?? {}) },
+      ...(patch.general?.background ? { background: { ...base.general.background, ...patch.general.background } } : {}),
+      ...(patch.general?.proactive ? { proactive: { ...base.general.proactive, ...patch.general.proactive } } : {}),
+      ...(patch.general?.feed ? { feed: { ...base.general.feed, ...patch.general.feed } } : {}),
     },
     models: {
       roster: models.roster ?? base.models.roster,
@@ -856,6 +860,7 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
       ...(nextBackground?.assist ? { suggest: nextBackground.assist } : {}),
       ...(nextBackground ? { background: nextBackground } : {}),
       thinkingChoice: models.thinkingChoice ?? base.models.thinkingChoice,
+      compaction: models.compaction ?? base.models.compaction,
       ...(models.thinking ?? base.models.thinking ? { thinking: models.thinking ?? base.models.thinking } : {}),
     },
     image: base.image,
@@ -863,78 +868,75 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
     providers: base.providers,
     work: { ...base.work, ...(patch.work ?? {}) },
     push: { ...base.push, ...(patch.push ?? {}) },
+    ...(patch.cleanup ? { cleanup: { ...cleanupSettings(base), ...patch.cleanup } } : {}),
   };
 }
 
 let settingsWrite: Promise<void> = Promise.resolve();
+let confirmedSettings: SettingsFile | undefined;
+const pendingSettings: SettingsPatch[] = [];
 
-/** 同一页面的设置依次写入，避免连续操作使用同一 revision 相互覆盖。 */
+/** 服务端确认的版本加上全部待写补丁，响应、失败和实时事件共用同一份投影。 */
+function showPendingSettings() {
+  const base = confirmedSettings!;
+  const settings = pendingSettings.reduce(mergeSettings, base.settings);
+  const locale = settings.general.locale;
+  if (state.theme !== settings.general.theme) flashThemeSwitch();
+  set({ settings: { revision: base.revision, settings }, theme: settings.general.theme, ...(locale ? { locale } : {}) });
+  if (locale) applyLocale(locale);
+  applyLook(settings.general.theme, state.palette);
+  localStorage.setItem(THEME_KEY, settings.general.theme);
+}
+
+function confirmSettings(next: SettingsFile) {
+  const current = pendingSettings.length ? confirmedSettings! : state.settings;
+  // WebSocket 可能先于 HTTP 回包，也可能晚到；旧版本不能覆盖已经确认的版本。
+  if (next.revision < current.revision) return;
+  confirmedSettings = next;
+  showPendingSettings();
+}
+
+/** 点击即叠加到乐观状态；只有网络写入排队，函数补丁也在点击时计算。 */
 export function saveSettings(
   patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch),
   options?: { quiet?: boolean },
 ): Promise<boolean> {
-  const result = settingsWrite.then(() =>
-    writeSettings(typeof patch === "function" ? patch(state.settings.settings) : patch, options?.quiet),
-  );
+  const change = typeof patch === "function" ? patch(state.settings.settings) : patch;
+  if (!pendingSettings.length) confirmedSettings = state.settings;
+  pendingSettings.push(change);
+  set({ settingsError: null });
+  showPendingSettings();
+  const result = settingsWrite.then(() => writeSettings(change, options?.quiet));
   settingsWrite = result.then(() => undefined, () => undefined);
   return result;
 }
 
-/** 写设置：先乐观更新，409 就重新拉一份并提示已在别处修改。quiet 时不在底部另弹提示条（由设置页就地提示）。 */
+/** 失败只移除这一项；409 刷新确认基底后重放后续补丁，它们使用新的 revision。 */
 async function writeSettings(patch: SettingsPatch, quiet = false): Promise<boolean> {
-  const before = state.settings;
-  const optimistic: SettingsFile = { revision: before.revision, settings: mergeSettings(before.settings, patch) };
-  const optimisticLocale = optimistic.settings.general.locale;
-  set({
-    settings: optimistic,
-    settingsError: null,
-    ...(optimisticLocale ? { locale: optimisticLocale } : {}),
-    theme: optimistic.settings.general.theme,
-  });
-  if (optimisticLocale) applyLocale(optimisticLocale);
-  if (patch.general?.theme) {
-    flashThemeSwitch();
-    applyLook(patch.general.theme, state.palette);
-  }
+  let message: string | null = null;
+  let ok = false;
   try {
-    const next = await api.putSettings(before.revision, patch);
-    const nextLocale = next.settings.general.locale;
-    set({
-      settings: next,
-      settingsError: null,
-      ...(nextLocale ? { locale: nextLocale } : {}),
-      theme: next.settings.general.theme,
-    });
-    if (nextLocale) applyLocale(nextLocale);
-    applyLook(next.settings.general.theme, state.palette);
+    const next = await api.putSettings(confirmedSettings!.revision, patch);
+    confirmSettings(next);
     if (patch.models) refreshGroupProfiles();
-    localStorage.setItem(THEME_KEY, next.settings.general.theme);
-    return true;
+    ok = true;
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) {
       try {
-        const fresh = await api.settings();
-        const freshLocale = fresh.settings.general.locale;
-        set({ settings: fresh, ...(freshLocale ? { locale: freshLocale } : {}), theme: fresh.settings.general.theme });
-        if (freshLocale) applyLocale(freshLocale);
-        applyLook(fresh.settings.general.theme, state.palette);
-      } catch {
-        set({ settings: before });
+        confirmSettings(await api.settings());
+        message = t("设置已在别处修改，已刷新");
+      } catch (refreshError) {
+        message = t("保存失败：{error}", { error: errText(refreshError) });
       }
-      const message = t("设置已在别处修改，已刷新");
-      set({ settingsError: message, ...(quiet ? {} : { notice: message }) });
-      return false;
+    } else {
+      message = t("保存失败：{error}", { error: errText(e) });
     }
-    const message = t("保存失败：{error}", { error: errText(e) });
-    set({
-      settings: before,
-      theme: before.settings.general.theme,
-      settingsError: message,
-      ...(quiet ? {} : { notice: message }),
-    });
-    applyLook(before.settings.general.theme, state.palette);
-    return false;
+  } finally {
+    pendingSettings.shift();
+    showPendingSettings();
+    set({ settingsError: message, ...(message && !quiet ? { notice: message } : {}) });
   }
+  return ok;
 }
 
 export async function changePassword(old: string, next: string): Promise<string | null> {
@@ -1791,6 +1793,7 @@ async function loadBootstrap(reconnect = false) {
       if (initialWebVersion === null) initialWebVersion = boot.webVersion;
       else if (boot.webVersion !== initialWebVersion) markUpdateReady();
     }
+    confirmSettings(boot.settings);
     set({
       phase: "ready",
       error: null,
@@ -1803,7 +1806,6 @@ async function loadBootstrap(reconnect = false) {
       approvals: index(boot.approvals),
       homeSuggestions: boot.homeSuggestions ?? [],
       ...(reconnect ? {} : { cards: {} }),
-      settings: boot.settings,
       update: boot.update ?? null,
       desktop: boot.desktop ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
@@ -1812,8 +1814,6 @@ async function loadBootstrap(reconnect = false) {
       faces: applyFaces(boot.faces ?? []),
       // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
       ...(state.sub?.kind === "avatarSeries" ? { sub: { ...state.sub, title: avatarName(getAvatarSeries(state.sub.id)) } } : {}),
-      ...(boot.settings.settings.general.locale ? { locale: boot.settings.settings.general.locale } : {}),
-      theme: boot.settings.settings.general.theme,
       ...(typeof boot.feedUnreadCount === "number" ? { feedUnreadCount: boot.feedUnreadCount } : {}),
     });
     applyLocale(boot.settings.settings.general.locale ?? state.locale);
@@ -2234,20 +2234,9 @@ function applyEventState(ev: HobEvent) {
       set((s) => ({ backupTick: s.backupTick + 1 }));
       break;
     case "settings": {
-      const next = ev.settings;
-      const prevTheme = state.theme;
-      const nextLocale = next.settings.general.locale;
-      const modelsChanged = JSON.stringify(state.settings.settings.models) !== JSON.stringify(next.settings.models);
-      set((s) => ({
-        settings: next,
-        settingsTick: s.settingsTick + 1,
-        theme: next.settings.general.theme,
-        ...(nextLocale ? { locale: nextLocale } : {}),
-      }));
-      if (nextLocale && nextLocale !== state.locale) applyLocale(nextLocale);
-      if (next.settings.general.theme !== prevTheme) flashThemeSwitch();
-      applyLook(next.settings.general.theme, state.palette);
-      localStorage.setItem(THEME_KEY, next.settings.general.theme);
+      const modelsChanged = JSON.stringify(state.settings.settings.models) !== JSON.stringify(ev.settings.settings.models);
+      confirmSettings(ev.settings);
+      set((s) => ({ settingsTick: s.settingsTick + 1 }));
       if (modelsChanged) refreshGroupProfiles();
       break;
     }

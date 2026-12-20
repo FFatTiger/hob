@@ -103,6 +103,8 @@ interface DismissedWatch {
 interface WatchState {
   assistants: Record<string, WatchItemState[]>;
   dismissed?: Record<string, DismissedWatch[]>;
+  /** 恢复时已有的负反馈，按助手、来源类型和目标保留，独立于关注项 id。 */
+  resumed?: Record<string, { kind: FeedWatchKind; target: string; lessIds: string[] }[]>;
 }
 
 /** 最近 7 天和用户说过话的助手才安排；最近 14 天的话带进这一轮。 */
@@ -404,12 +406,10 @@ export class FeedService {
       const record = this.record(id)!;
       const source = this.recordSource(record);
       if (source) {
-        for (const item of this.watchItems(record.assistantId)) {
+        const state = this.watch();
+        for (const item of state.assistants[record.assistantId] ?? []) {
           if (item.kind !== source.kind || !sameWatchTarget(item.kind, item.target, source.target)) continue;
-          const ids = this.lessIds(record.assistantId, item);
-          const ignored = new Set(item.resumedLessIds ?? []);
-          const paused = ids.filter((entry) => !ignored.has(entry)).length >= 2;
-          this.replaceWatchItem(record.assistantId, { ...item, lessCount: ids.length, paused });
+          this.replaceWatchItem(record.assistantId, { ...item, ...this.watchFeedback(record.assistantId, item, state) });
         }
       }
       this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
@@ -431,10 +431,25 @@ export class FeedService {
     }).map((record) => record.id);
   }
 
+  private watchFeedback(assistantId: string, item: Pick<FeedWatchItem, "kind" | "target">, state: WatchState): { lessCount: number; paused: boolean } {
+    const ids = this.lessIds(assistantId, item);
+    const resumed = state.resumed?.[assistantId]?.find((entry) => entry.kind === item.kind && sameWatchTarget(item.kind, entry.target, item.target));
+    const ignored = new Set(resumed?.lessIds ?? []);
+    return { lessCount: ids.length, paused: ids.filter((id) => !ignored.has(id)).length >= 2 };
+  }
+
   resumeWatchItem(assistantId: string, itemId: string): FeedWatchView | undefined {
-    const item = this.watchItems(assistantId).find((entry) => entry.id === itemId);
+    const state = this.watch();
+    const items = state.assistants[assistantId] ?? [];
+    const item = items.find((entry) => entry.id === itemId);
     if (!item) return undefined;
-    this.replaceWatchItem(assistantId, { ...item, paused: false, resumedLessIds: this.lessIds(assistantId, item) });
+    const lessIds = this.lessIds(assistantId, item);
+    const resumed = (state.resumed?.[assistantId] ?? []).filter((entry) => entry.kind !== item.kind || !sameWatchTarget(item.kind, entry.target, item.target));
+    this.saveWatch({
+      ...state,
+      assistants: { ...state.assistants, [assistantId]: items.map((entry) => entry.id === item.id ? { ...entry, paused: false, lessCount: lessIds.length } : entry) },
+      resumed: { ...state.resumed, [assistantId]: [...resumed, { kind: item.kind, target: item.target, lessIds }] },
+    });
     return this.watchView();
   }
 
@@ -528,7 +543,24 @@ export class FeedService {
           && typeof (entry as DismissedWatch).at === "string");
         if (valid.length) dismissed[assistantId] = valid;
       }
-      return Object.keys(dismissed).length ? { assistants, dismissed } : { assistants };
+      const resumed: NonNullable<WatchState["resumed"]> = {};
+      for (const [assistantId, entries] of Object.entries(raw.resumed ?? {})) {
+        if (!Array.isArray(entries)) continue;
+        const valid = entries.filter((entry) => entry && isWatchKind(entry.kind) && typeof entry.target === "string"
+          && Array.isArray(entry.lessIds) && entry.lessIds.every((id) => typeof id === "string"));
+        if (valid.length) resumed[assistantId] = valid;
+      }
+      for (const [assistantId, items] of Object.entries(assistants)) {
+        for (const item of items) {
+          if (!Array.isArray(item.resumedLessIds)) continue;
+          const entries = resumed[assistantId] ??= [];
+          if (!entries.some((entry) => entry.kind === item.kind && sameWatchTarget(item.kind, entry.target, item.target))) {
+            entries.push({ kind: item.kind, target: item.target, lessIds: item.resumedLessIds.filter((id) => typeof id === "string") });
+          }
+          delete item.resumedLessIds;
+        }
+      }
+      return { assistants, ...(Object.keys(dismissed).length ? { dismissed } : {}), ...(Object.keys(resumed).length ? { resumed } : {}) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取关注清单失败：", error);
       return { assistants: {} };
@@ -542,9 +574,11 @@ export class FeedService {
     for (const [assistantId, entries] of Object.entries(state.dismissed ?? {})) {
       if (entries.length) cleanedDismissed[assistantId] = entries;
     }
-    const payload: WatchState = Object.keys(cleanedDismissed).length
-      ? { assistants: state.assistants, dismissed: cleanedDismissed }
-      : { assistants: state.assistants };
+    const payload: WatchState = {
+      assistants: state.assistants,
+      ...(Object.keys(cleanedDismissed).length ? { dismissed: cleanedDismissed } : {}),
+      ...(state.resumed ? { resumed: state.resumed } : {}),
+    };
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`);
     renameSync(tmp, file);
@@ -575,6 +609,7 @@ export class FeedService {
       { kind: removed.kind, target: removed.target, at: now.toISOString() },
     ];
     this.saveWatch({
+      ...state,
       assistants: { ...state.assistants, [assistantId]: nextItems },
       dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
     });
@@ -604,6 +639,7 @@ export class FeedService {
       (entry) => !(entry.kind === stashed.item.kind && sameWatchTarget(stashed.item.kind, entry.target, stashed.item.target)),
     );
     this.saveWatch({
+      ...state,
       assistants: { ...state.assistants, [assistantId]: current },
       dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
     });
@@ -680,13 +716,14 @@ export class FeedService {
         restored.add(dismissedEntry);
       }
       const kept = previous.find((old) => old.kind === kind && sameWatchTarget(kind, old.target, target));
-      const lessCount = this.lessIds(assistantId, { kind, target }).length;
+      const feedback = this.watchFeedback(assistantId, { kind, target }, state);
       items.push(kept
-        ? { ...kept, why }
-        : { id: newId("w-", 6), kind, target, why, createdAt: now.toISOString(), seen: [], ...(lessCount ? { lessCount, paused: lessCount >= 2 } : {}) });
+        ? { ...kept, why, ...feedback }
+        : { id: newId("w-", 6), kind, target, why, createdAt: now.toISOString(), seen: [], ...feedback });
     }
     const nextDismissed = dismissed.filter((entry) => !restored.has(entry));
     this.saveWatch({
+      ...state,
       assistants: { ...state.assistants, [assistantId]: items },
       dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
     });
@@ -719,7 +756,7 @@ export class FeedService {
   }
 
   /** 候选文件：只认结构完整的行；超过 3 天没判断的丢掉。 */
-  private candidates(now: Date = new Date()): FeedCandidate[] {
+  private candidates(now: Date = new Date(), exclude?: Set<string>): FeedCandidate[] {
     const file = candidatesFile(this.runtime.home);
     if (!existsSync(file)) return [];
     const kept: FeedCandidate[] = [];
@@ -730,6 +767,10 @@ export class FeedService {
       try {
         candidate = JSON.parse(line) as FeedCandidate;
       } catch {
+        dropped = true;
+        continue;
+      }
+      if (exclude?.has(candidate.id)) {
         dropped = true;
         continue;
       }
@@ -751,7 +792,7 @@ export class FeedService {
     for (const candidate of kept) {
       candidate.summary = candidate.summary?.slice(0, CANDIDATE_SUMMARY_CHARS);
       const lastPost = this.watchPostedAt(candidate);
-      if (!lastPost || Date.parse(candidate.foundAt) < lastPost) { ready.push(candidate); continue; }
+      if (!lastPost) { ready.push(candidate); continue; }
       const key = `${candidate.assistantId}\0${candidate.itemId}`;
       const group = weekly.get(key) ?? [];
       group.push(candidate);
@@ -779,7 +820,7 @@ export class FeedService {
 
   private removeCandidates(ids: Set<string>, now: Date = new Date()): void {
     if (!ids.size) return;
-    this.saveCandidates(this.candidates(now).filter((candidate) => !ids.has(candidate.id)));
+    this.saveCandidates(this.candidates(now, ids));
   }
 
   /** 还没判断的新东西；超过 3 天的读的时候就丢掉。 */
@@ -1052,7 +1093,15 @@ export class FeedService {
     const postedCandidates = new Set<string>();
     const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers);
     const tools: ToolDefinition<any, any>[] = [
-      this.postFeedTool(assistant.id, { candidates: batch, onPosted: (id) => postedCandidates.add(id), maxPosts: JUDGE_POSTS, onBlocked: (blocked) => { if (blocked !== "round") blockedByInterval = true; } }),
+      this.postFeedTool(assistant.id, {
+        candidates: batch,
+        onPosted: (id) => {
+          postedCandidates.add(id);
+          this.removeCandidates(new Set([id]), now);
+        },
+        maxPosts: JUDGE_POSTS,
+        onBlocked: (blocked) => { if (blocked !== "round") blockedByInterval = true; },
+      }),
       webFetchTool(fetchService),
     ];
     const dir = assistantFeedDir(this.runtime.home, assistant.id);

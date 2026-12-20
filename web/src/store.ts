@@ -5173,7 +5173,7 @@ async function restoreUnwatchedFeed(
   }
 }
 
-/** 立刻取消关注某一项，并在底部提示条提供 6 秒撤销；点撤销放回原位置且不丢巡查状态。 */
+/** 恢复暂停的关注项，以服务端返回的清单更新界面。 */
 export async function resumeWatchFeed(assistantId: string, itemId: string): Promise<void> {
   const seq = ++feedWatchSeq;
   try {
@@ -5184,6 +5184,7 @@ export async function resumeWatchFeed(assistantId: string, itemId: string): Prom
   }
 }
 
+/** 立刻取消关注某一项，并在底部提示条提供 6 秒撤销；点撤销放回原位置且不丢巡查状态。 */
 export async function unwatchFeed(assistantId: string, itemId: string): Promise<boolean> {
   const current = state.feedWatch;
   if (!current) return false;

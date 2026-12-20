@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CANDIDATE_SUMMARY_CHARS, mergeCandidates, roundRobinCandidates, type FeedCandidate } from "../src/feed-watch.ts";
+import { FeedService } from "../src/feed.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -19,6 +20,76 @@ function page() { return new Response("<html><title>更新</title><body>新内�
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("动态来源与候选", () => {
+  it("合并按 RFC 822 日期的实际时间排序，缺失或无效日期退回发现时间", () => {
+    const older = { ...candidate("older", "w-rss", "rss"), date: "Wed, 02 Dec 2026 12:00:00 GMT", summary: "旧说明" };
+    const newer = { ...candidate("newer", "w-rss", "rss"), date: "Thu, 03 Dec 2026 12:00:00 GMT", summary: "新说明" };
+    expect(mergeCandidates([older, newer])).toMatchObject({ firstTitle: "older", lastTitle: "newer", url: newer.url });
+    const invalid = { ...candidate("invalid"), date: "not a date", foundAt: at(-1).toISOString() };
+    expect(mergeCandidates([invalid, newer]).url).toBe(newer.url);
+    expect(mergeCandidates([newer, { ...invalid, foundAt: at(4).toISOString() }]).url).toBe(invalid.url);
+    expect(mergeCandidates([newer, { ...candidate("undated"), foundAt: at(5).toISOString() }]).lastTitle).toBe("undated");
+  });
+
+  it("已合并候选再次合并时从原始摘要重建，保留标题且不嵌套其余更新", () => {
+    const older = { ...candidate("v1"), date: at(0).toISOString(), summary: "旧说明" };
+    const newer = { ...candidate("v3"), date: at(2).toISOString(), summary: "最新原始说明" };
+    const middle = { ...candidate("v2"), date: at(1).toISOString(), summary: "中间说明" };
+    const merged = mergeCandidates([newer, older]);
+    const weekly = mergeCandidates([merged, middle], true);
+    expect(weekly.summary?.match(/其余更新：/g)).toHaveLength(1);
+    expect(weekly.summary).toContain("最新原始说明");
+    expect(weekly.summary).toContain("v1");
+    expect(weekly.summary).toContain("v2");
+    expect(weekly.summary).not.toContain("中间说明");
+    expect(weekly.count).toBe(3);
+    expect(mergeCandidates([weekly], true).summary).toBe(weekly.summary);
+    // 已落盘的旧版聚合没有原始摘要字段，也要在重建时去掉生成的附录。
+    const legacy = { ...newer, count: 2, firstTitle: "v1", lastTitle: "v3", summary: "最新原始说明\n其余更新：\nv1" };
+    expect(mergeCandidates([legacy, middle], true).summary?.match(/其余更新：/g)).toHaveLength(1);
+  });
+
+  it("周判断的一条候选沿用标题，其余更新只保留完整标题", () => {
+    expect(mergeCandidates([candidate("只有一条")], true).title).toBe("只有一条");
+    const latest = { ...candidate("最新"), date: at(3).toISOString(), summary: "最新说明" };
+    const first = { ...candidate("甲".repeat(900)), date: at(2).toISOString() };
+    const second = { ...candidate("乙".repeat(900)), date: at(1).toISOString() };
+    const merged = mergeCandidates([latest, first, second]);
+    expect(merged.summary).toContain(first.title);
+    expect(merged.summary).not.toContain("乙");
+    expect(merged.summary!.length).toBeLessThanOrEqual(CANDIDATE_SUMMARY_CHARS);
+  });
+
+  it("同批发布前入队和被来源门禁挡下的候选到期合并，已发布的排除", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at(1));
+    vi.stubGlobal("fetch", vi.fn(async () => page()));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const batch = [0, 0.1, 0.2].map((day, index) => ({ ...candidate(`v${index + 1}`), foundAt: at(day).toISOString() }));
+      seed(hob.home, "candidates.jsonl", batch);
+      const outcomes: unknown[] = [];
+      const open = vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => ({
+        session: {
+          prompt: async () => {
+            const tool = options.customTools!.find((tool) => tool.name === "post_feed")!;
+            outcomes.push(await tool.execute("first", { text: "第一条", candidateId: "v1" }));
+            outcomes.push(await tool.execute("second", { text: "第二条", candidateId: "v2" }));
+          },
+          dispose: () => undefined,
+        },
+      }) as never);
+      await hob.runtime.feed.runJudge(hob.runtime.store.assistant("hob")!, batch, at(1));
+      expect(open).toHaveBeenCalledOnce();
+      expect(outcomes[1]).toMatchObject({ isError: true });
+      expect(hob.runtime.feed.posts()).toHaveLength(1);
+      const run = vi.spyOn(hob.runtime.feed, "runJudge").mockResolvedValue();
+      await hob.runtime.feed.judge(at(8));
+      expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0]![1]).toHaveLength(1);
+      expect(run.mock.calls[0]![1][0]).toMatchObject({ count: 2, firstTitle: "v2", lastTitle: "v3", title: "这周新增 2 个版本：最早 v2，最新 v3" });
+    } finally { hob.close(); }
+  });
+
   it("30 个版本一次巡查只产生一个候选，保留最新说明、最早/最新标题与其余标题", async () => {
     let releases = 0;
     vi.stubGlobal("fetch", vi.fn(async () => new Response(`<feed xmlns="http://www.w3.org/2005/Atom">${Array.from({ length: releases + 1 }, (_, index) => {
@@ -148,6 +219,49 @@ describe("动态来源与候选", () => {
       const results = await Promise.all(["one", "two", "three"].map((name) => hob.runtime.feed.addPost("hob", "更新", `https://github.com/fiction/${name}/releases/tag/new`, start, { sameSession: true })));
       expect(results.filter((result) => result.ok)).toHaveLength(2);
       expect(results.find((result) => !result.ok)).toMatchObject({ blocked: "source" });
+    } finally { hob.close(); }
+  });
+
+  it.each([
+    ["github", "fiction/compiler", "Fiction/Compiler"],
+    ["rss", "https://example.test/feed", "https://example.test/feed/#latest"],
+    ["page", "https://example.test/notices", "https://example.test/notices/"],
+  ] as const)("%s 恢复状态按来源保留，清单移除后重建只累计新的负反馈", (kind, target, equivalent) => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const spec = [{ kind, target, why: "关注长期更新" }];
+      hob.runtime.feed.setWatch("hob", spec, start);
+      const originalId = hob.runtime.feed.watchItems("hob")[0]!.id;
+      seed(hob.home, "posts.jsonl", ["old-1", "old-2", "new-1", "new-2"].map((id) => ({ id, assistantId: "hob", at: start.toISOString(), text: id, source: { kind, target } })));
+      hob.runtime.feed.setReaction("old-1", "less");
+      hob.runtime.feed.setReaction("old-2", "less");
+      expect(hob.runtime.feed.watchItems("hob")[0]!.paused).toBe(true);
+      hob.runtime.feed.resumeWatchItem("hob", originalId);
+      hob.runtime.feed.setWatch("hob", [], at(1));
+      // 新服务实例证明恢复基线落盘，而不是只留在旧关注项或内存里。
+      const restarted = new FeedService(hob.runtime);
+      expect(restarted.setWatch("hob", [{ ...spec[0]!, target: equivalent }], at(2)).ok).toBe(true);
+      expect(restarted.watchItems("hob")[0]!.id).not.toBe(originalId);
+      expect(restarted.watchItems("hob")[0]).toMatchObject({ paused: false, lessCount: 2 });
+      restarted.setReaction("old-1", "less");
+      restarted.setReaction("new-1", "less");
+      expect(restarted.watchItems("hob")[0]).toMatchObject({ paused: false, lessCount: 3 });
+      restarted.setReaction("new-2", "less");
+      expect(restarted.watchItems("hob")[0]).toMatchObject({ paused: true, lessCount: 4 });
+      restarted.setReaction("new-2", null);
+      expect(restarted.watchItems("hob")[0]).toMatchObject({ paused: false, lessCount: 3 });
+    } finally { hob.close(); }
+  });
+
+  it("旧关注项上的恢复基线迁移后，整份替换清单仍能保留", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const source = { kind: "rss" as const, target: "https://example.test/feed" };
+      seed(hob.home, "posts.jsonl", ["a", "b"].map((id) => ({ id, assistantId: "hob", at: start.toISOString(), text: id, reaction: "less", source })));
+      writeFileSync(join(hob.home, "feed/watch.json"), JSON.stringify({ assistants: { hob: [{ ...source, id: "old-watch", why: "旧版已恢复", createdAt: start.toISOString(), seen: [], paused: false, lessCount: 2, resumedLessIds: ["a", "b"] }] } }));
+      hob.runtime.feed.setWatch("hob", [], start);
+      new FeedService(hob.runtime).setWatch("hob", [{ ...source, why: "重新加入清单" }], start);
+      expect(hob.runtime.feed.watchItems("hob")[0]).toMatchObject({ paused: false, lessCount: 2 });
     } finally { hob.close(); }
   });
 

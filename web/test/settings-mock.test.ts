@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 import { createMock } from "../src/mock.ts";
 
 describe("设置演示模式", () => {
+  it("后台开关、主动联系和动态的逐字段补丁保留其他项", async () => {
+    const api = createMock();
+    const before = await api.settings();
+    const first = await api.putSettings(before.revision, { general: { background: { followUp: false }, proactive: { intervalMinutes: 120 }, feed: { dailyLimit: 10 } } });
+    const next = await api.putSettings(first.revision, { general: { background: { topicName: false }, proactive: { dailyLimit: 5 }, feed: { searchBudget: 60 } } });
+    expect(next.settings.general.background).toMatchObject({ followUp: false, topicName: false });
+    expect(next.settings.general.proactive).toMatchObject({ ...before.settings.general.proactive, intervalMinutes: 120, dailyLimit: 5 });
+    expect(next.settings.general.feed).toMatchObject({ ...before.settings.general.feed, dailyLimit: 10, searchBudget: 60 });
+  });
   it("记忆提供者和其他设置共用 revision", async () => {
     const api = createMock();
     const memory = await api.memory();

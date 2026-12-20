@@ -13,6 +13,7 @@ import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, s
 import { mergeBackgroundModels } from "../../shared/background.ts";
 import { cleanupSettings } from "../../shared/cleanup.ts";
 import { feedSettings } from "../../shared/feed.ts";
+import { proactiveSettings } from "../../shared/proactive.ts";
 import { localMemoryIssueText } from "../../shared/local-memory.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
@@ -850,8 +851,8 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
       ...(patch.general ?? {}),
       aboutYou: { ...base.general.aboutYou, ...(patch.general?.aboutYou ?? {}) },
       ...(patch.general?.background ? { background: { ...base.general.background, ...patch.general.background } } : {}),
-      ...(patch.general?.proactive ? { proactive: { ...base.general.proactive, ...patch.general.proactive } } : {}),
-      ...(patch.general?.feed ? { feed: { ...base.general.feed, ...patch.general.feed } } : {}),
+      proactive: patch.general?.proactive ? { ...proactiveSettings(base.general), ...patch.general.proactive } : base.general.proactive,
+      feed: patch.general?.feed ? { ...feedSettings(base.general), ...patch.general.feed } : base.general.feed,
     },
     models: {
       roster: models.roster ?? base.models.roster,
@@ -1816,14 +1817,12 @@ async function loadBootstrap(reconnect = false) {
       ...(state.sub?.kind === "avatarSeries" ? { sub: { ...state.sub, title: avatarName(getAvatarSeries(state.sub.id)) } } : {}),
       ...(typeof boot.feedUnreadCount === "number" ? { feedUnreadCount: boot.feedUnreadCount } : {}),
     });
-    applyLocale(boot.settings.settings.general.locale ?? state.locale);
+    applyLocale(state.locale);
     // 新装还没定界面语言：存下现在显示的语言，服务端这时才按它建默认规则和敏捷团队
     if (!boot.settings.settings.general.locale) {
       // 默认内容是存下语言时才建的，建完重拉一遍，界面上的助手和群才是新建的那份
       void saveSettings({ general: { locale: state.locale } }).then((saved) => { if (saved) void loadBootstrap(true); });
     }
-    applyLook(boot.settings.settings.general.theme, state.palette);
-    localStorage.setItem(THEME_KEY, boot.settings.settings.general.theme);
     if (!stopEvents) {
       stopEvents = api.events(
         {

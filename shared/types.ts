@@ -2815,7 +2815,11 @@ export interface SettingsFile {
 
 /** PUT /api/settings：按节合并，没给的项保持原样。 */
 export interface SettingsPatch {
-  general?: Omit<Partial<GeneralSettings>, "aboutYou"> & { aboutYou?: Partial<GeneralSettings["aboutYou"]> };
+  general?: Omit<Partial<GeneralSettings>, "aboutYou" | "proactive" | "feed"> & {
+    aboutYou?: Partial<GeneralSettings["aboutYou"]>;
+    proactive?: Partial<ProactiveSettings>;
+    feed?: Partial<FeedSettings>;
+  };
   models?: Partial<ModelSettings>;
   skills?: { disabled: string[] };
   work?: Partial<WorkSettings>;

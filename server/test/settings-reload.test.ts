@@ -31,7 +31,7 @@ describe("设置只重载受影响的模块", () => {
       const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
       const patches: SettingsPatch[] = [
         { general: { theme: "dark" } },
-        { general: { proactive: { ...hob.runtime.settings.settings.general.proactive!, intervalMinutes: 120 } } },
+        { general: { proactive: { intervalMinutes: 120 } } },
         { general: { background: { topicName: false } } },
         { models: { roster: [{ ref: "hob-faux/faux-1", note: "" }, { ref: "hob-faux/faux-2", note: "" }], work: { ref: "hob-faux/faux-2", thinking: "off" } } },
       ];
@@ -44,6 +44,7 @@ describe("设置只重载受影响的模块", () => {
         expect(response.status).toBe(200);
         expect(performance.now() - started).toBeLessThan(100);
       }
+      expect(hob.runtime.settings.settings.general.proactive).toMatchObject({ enabled: true, intervalMinutes: 120, dailyLimit: 3 });
       expect(reload).not.toHaveBeenCalled();
       expect(material).not.toHaveBeenCalled();
       expect(items).not.toHaveBeenCalled();

@@ -1,6 +1,7 @@
 // Hob 记忆系统统一适配器接口与类型定义。
 // 所有记忆提供者（off / local / lore / kioku 以及未来扩展）均实现 MemoryProviderAdapter，
 // 核心引擎（router / groups / jobs / pi / boot / store / http / transcript / skills）只依赖此处抽象。
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Hono } from "hono";
 import type { MemoryConfig, MemoryProvider, Place } from "../../../shared/types.ts";
@@ -31,6 +32,21 @@ export interface MemoryTurnContext {
   /** 仅显式绑定外部工作目录时传入 */
   boundCwd?: string;
   chatType: "direct" | "group" | "subagent" | "cron";
+}
+
+export interface MemoryPreCompactionPayload {
+  /** 触发本次压缩的原因（manual / threshold / overflow）。 */
+  reason: "manual" | "threshold" | "overflow";
+  /** 即将被压缩掉的消息（含本轮拆分前缀，按时间顺序排列）。 */
+  messagesToCompact: readonly AgentMessage[];
+  /** 上一份压缩摘要（如有）。 */
+  previousSummary?: string;
+  /** 本次压缩前估算或真实 token 数。 */
+  tokensBefore: number;
+  /** 取消信号（用户取消或超时时中止，不阻塞压缩）。 */
+  signal?: AbortSignal;
+  /** 已知敏感值集合（用于脱敏）。 */
+  knownSecrets?: readonly string[];
 }
 
 export interface MemoryExtensionSpec {
@@ -95,6 +111,8 @@ export interface MemoryProviderAdapter {
   onSessionOpen?(ctx: MemoryTurnContext): Promise<MemoryBootPayload | undefined>;
   onBeforeTurn?(ctx: MemoryTurnContext, rawUserText: string): Promise<string | undefined>;
   onTurnEnd?(ctx: MemoryTurnContext, turn: { user: string; reply: string }): void | Promise<void>;
+  /** 压缩前通知：让记忆插件有机会在内容被压掉前存下值得记住的信息；不支持可不实现，绝不阻塞压缩。 */
+  onBeforeCompact?(ctx: MemoryTurnContext, payload: MemoryPreCompactionPayload): void | Promise<void>;
   onSessionCompacted?(ctx: MemoryTurnContext): void | Promise<void>;
   flush?(timeoutMs?: number): Promise<void>;
   close?(timeoutMs?: number): Promise<void>;

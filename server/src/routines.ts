@@ -86,6 +86,16 @@ export function validate(schedules: string[], timezone: string): void {
 
 /** croner 调度：每个开启的定时按 schedules 起一个 Cron，增删改即时生效。 */
 export class RoutineScheduler {
+  private delivering = new Set<string>();
+
+  isDelivering(routineId: string, at: string): boolean {
+    return this.delivering.has(`${routineId}:${at}`);
+  }
+
+  private beginCheckDelivery(routineId: string, at: string | undefined): void {
+    this.markCheckDelivery(routineId, at, false);
+    if (at) this.delivering.add(`${routineId}:${at}`);
+  }
   private timers = new Map<string, Cron[]>();
   /** 检查脚本的超时；测试里调小。 */
   checkTimeoutMs = CHECK_TIMEOUT_MS;
@@ -247,26 +257,34 @@ export class RoutineScheduler {
     this.runtime.bus.emit({ type: "routine", routine: next });
   }
 
+  private markCheckDelivery(routineId: string, at: string | undefined, delivered: boolean): void {
+    if (at) this.delivering.delete(`${routineId}:${at}`);
+    const current = this.runtime.store.routine(routineId);
+    if (!at || !current?.checks) return;
+    this.runtime.store.saveRoutine({ ...current, checks: { ...current.checks, history: current.checks.history?.map((entry) => entry.at === at ? { ...entry, delivered } : entry) } });
+  }
+
   /** 到执行时间的那条记录先交给所属助手（主对话或话题）；助手这一轮可以直接答复，也可以用 start_job。 */
   private async handToAssistant(routine: Routine, output?: string): Promise<RoutineTick> {
     const place = this.place(routine);
     const text = this.dueText(routine, output);
+    const checkedAt = output === undefined ? undefined : this.runtime.store.routine(routine.id)?.checks?.history?.[0]?.at;
+    this.beginCheckDelivery(routine.id, checkedAt);
     await this.runtime.router.addItem(routine.assistantId, {
       kind: "note",
       icon: "routine",
       text: this.dueNote(routine),
       routineId: routine.id,
-    }, ...(place.topicId ? [place] : []));
+    }, ...(place.topicId ? [place] : [])).catch((error) => { this.markCheckDelivery(routine.id, checkedAt, false); throw error; });
     this.recordHanded(routine);
     const details = {
       routine: { id: routine.id, name: routine.name },
       routineTrigger: { id: routine.id, name: routine.name },
     };
-    if (place.topicId) {
-      await this.runtime.router.event(routine.assistantId, text, details, place);
-    } else {
-      await this.runtime.router.event(routine.assistantId, text, details);
-    }
+    const accepted = checkedAt
+      ? await this.runtime.router.event(routine.assistantId, text, details, place.topicId ? place : undefined, (outcome) => this.markCheckDelivery(routine.id, checkedAt, !outcome.error)).catch((error) => { this.markCheckDelivery(routine.id, checkedAt, false); throw error; })
+      : place.topicId ? await this.runtime.router.event(routine.assistantId, text, details, place) : await this.runtime.router.event(routine.assistantId, text, details);
+    if (!accepted) this.markCheckDelivery(routine.id, checkedAt, false);
     return { outcome: "handed" };
   }
 
@@ -345,6 +363,7 @@ export class RoutineScheduler {
         text: output,
         routine: { id: routine.id, name: routine.name },
       }, place);
+      this.markCheckDelivery(routine.id, this.runtime.store.routine(routine.id)?.checks?.history?.[0]?.at, true);
       pushAssistantTurnEnd(
         {
           push: this.runtime.push,
@@ -368,9 +387,15 @@ export class RoutineScheduler {
     // 界面上只写一行（开始本次运行 / 检查到新内容）：检查到的原始内容是给群主的材料，群主看过再告诉用户该知道的
     const item = this.runtime.groups.appendItem(gid, group.ownerId, { kind: "note", icon: "routine", text: this.dueNote(routine), routineId: routine.id, request: text });
     this.recordHanded(routine);
+    const checkedAt = output === undefined ? undefined : this.runtime.store.routine(routine.id)?.checks?.history?.[0]?.at;
+    this.beginCheckDelivery(routine.id, checkedAt);
+    let received = false;
     void this.runtime.groups
-      .deliverEvent(gid, group.ownerId, text, item.id, { workDone: true, bypassBusy: true })
-      .catch((error) => console.error("定时事件没送到：", error));
+      .deliverEvent(gid, group.ownerId, text, item.id, { workDone: true, bypassBusy: true,
+        ...(checkedAt ? { deliveryId: `routine-check:${routine.id}:${checkedAt}`, onDelivered: () => { received = true; } } : {}),
+      })
+      .then(() => this.markCheckDelivery(routine.id, checkedAt, received))
+      .catch((error) => { this.markCheckDelivery(routine.id, checkedAt, false); console.error("定时事件没送到：", error); });
     return { outcome: "handed" };
   }
 

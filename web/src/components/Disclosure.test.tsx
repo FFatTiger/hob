@@ -126,29 +126,24 @@ describe("Disclosure 懒挂载与 keepMounted", () => {
 });
 
 describe("JobDetail 步骤折叠与懒挂载边界", () => {
-  it("已结束长任务（25 步）默认只挂载前 8 步标题，其余 17 步与全部步骤正文均不挂载", () => {
+  it("已结束长任务（25 步）过程收成一条柱子加「25 步」，步骤标题和正文都不挂载", () => {
     state.job = { ...state.job, status: "done" };
     state.steps = makeSteps(25);
     const html = renderToStaticMarkup(<JobOverlay />);
-    expect(html).toContain("编辑文件 #1");
-    expect(html).toContain("编辑文件 #8");
-    expect(html).not.toContain("编辑文件 #9");
-    expect(html).toContain("其余步骤");
-    expect(html).toContain(">17<");
-    expect(html).not.toContain("jd-tool-body");
+    expect(html).toContain("25 步");
+    expect(html).toContain("run-bar");
+    expect(html).not.toContain('class="run-o');
+    expect(html).not.toContain("run-body");
     expect(html).not.toContain("STEP_OUTPUT_1");
   });
 
-  it("运行中超长任务（30 步）仅直接挂载最新 20 步标题，较早 10 步折叠且不挂载步骤正文", () => {
+  it("运行中超长任务（30 步）全部步骤标题都挂载，展开前正文不挂载", () => {
     state.job = { ...state.job, status: "running" };
     state.steps = makeSteps(30);
     const html = renderToStaticMarkup(<JobOverlay />);
-    expect(html).not.toContain("编辑文件 #10");
-    expect(html).toContain("编辑文件 #11");
-    expect(html).toContain("编辑文件 #30");
-    expect(html).toContain("其余步骤");
-    expect(html).toContain(">10<");
-    expect(html).not.toContain("jd-tool-body");
+    expect(html).toContain("/work/file-1.ts");
+    expect(html).toContain("/work/file-30.ts");
+    expect(html).not.toContain("run-body");
     expect(html).not.toContain("STEP_OUTPUT_30");
   });
 });

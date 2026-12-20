@@ -3,6 +3,8 @@ import type { Model } from "@earendil-works/pi-ai";
 import type {
   Assistant,
   AssistantTopic,
+  BackgroundModelCategory,
+  CompactionMode,
   Group,
   GroupDefaultModel,
   GroupMemberModel,
@@ -18,6 +20,14 @@ import type {
   TopicConfigView,
   TopicOverrides,
 } from "../../shared/types.ts";
+import {
+  BACKGROUND_MODEL_CATEGORIES,
+  BACKGROUND_MODEL_FALLBACK,
+  BACKGROUND_MODEL_LABELS,
+  compactionModeOf,
+  isBackgroundModelCategory,
+  savedBackgroundModel,
+} from "../../shared/background.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { contextText, guessModelScores, scoreSummary } from "../../shared/model-note.ts";
 import {
@@ -409,16 +419,118 @@ export function conversationPick(settings: ModelSettings, assistant: Assistant):
   return pick;
 }
 
-/** 推荐提问这一轮使用的模型：缺省跟随这个助手的对话模型，思考固定关闭；开关不在这里（见 general.background）。 */
-export function followUpPick(settings: ModelSettings, assistant: Assistant, catalog: ModelCatalog): ModelPick | undefined {
-  let pick: ModelPick;
-  try {
-    pick = settings.suggest ?? conversationPick(settings, assistant);
-  } catch (error) {
-    if (error instanceof NoModelError) return undefined;
-    throw error;
+const GLOBAL_ASSISTANT_STUB = {} as Assistant;
+
+export interface BackgroundModelOptions {
+  /** 对应助手（已叠加群/话题覆盖时传 effective）；省略时退回全局默认模型 */
+  assistant?: Assistant;
+  /** 指定思考档（如短文本小调用传 "off"）；省略则沿用选中项或默认角色的 thinking */
+  thinking?: ThinkingLevel;
+  /** 思考档上限（如动态判断时收到 "low"）；未显式指定 thinking 时把思考档收至不超过此档 */
+  maxThinking?: ThinkingLevel;
+  /** 可覆盖退回警告日志（默认 console.warn，便于单测验证） */
+  warn?: (message: string) => void;
+}
+
+function capThinking(level: ThinkingLevel, max: ThinkingLevel | undefined): ThinkingLevel {
+  if (!max) return level;
+  return THINKING_LEVELS.indexOf(level) <= THINKING_LEVELS.indexOf(max) ? level : max;
+}
+
+/**
+ * 后台功能统一模型解析：
+ * 1. 该分类单独选了模型且当前可用 -> 使用它；
+ * 2. 单独选了但不可用（服务商已删或未配置 Key）-> 记一条告警日志，退回该分类的默认模型；
+ * 3. 未单独选 -> 辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型。
+ * 默认模型同样未配置或不可用时返回 undefined。
+ */
+export function backgroundModelPick(
+  category: BackgroundModelCategory,
+  settings: ModelSettings,
+  catalog: ModelCatalog,
+  options: BackgroundModelOptions = {},
+): ModelPick | undefined {
+  const warn = options.warn ?? console.warn;
+  const fallbackRole = BACKGROUND_MODEL_FALLBACK[category];
+  const explicit = savedBackgroundModel(settings, category);
+  if (explicit) {
+    const info = catalog.find(explicit.ref);
+    if (info) {
+      const wanted = options.thinking ?? capThinking(explicit.thinking, options.maxThinking);
+      return {
+        ref: explicit.ref,
+        thinking: fitThinking(thinkingLevelsOf(info), wanted),
+      };
+    }
+    const fallbackLabel =
+      fallbackRole === "work" ? "任务执行模型" : fallbackRole === "session" ? "当前会话模型" : "对话模型";
+    warn(`[hob] 后台功能「${BACKGROUND_MODEL_LABELS[category]}」配置的模型 ${explicit.ref} 当前不可用，已退回${fallbackLabel}。`);
   }
-  return pick.ref && catalog.find(pick.ref) ? { ref: pick.ref, thinking: "off" } : undefined;
+
+  let fallback: ModelPick;
+  if (fallbackRole === "work") {
+    try {
+      fallback = jobModel({ settings, assistant: options.assistant ?? GLOBAL_ASSISTANT_STUB, catalog }).model;
+    } catch {
+      return undefined;
+    }
+  } else {
+    try {
+      fallback = conversationPick(settings, options.assistant ?? GLOBAL_ASSISTANT_STUB);
+    } catch (error) {
+      if (error instanceof NoModelError) return undefined;
+      throw error;
+    }
+  }
+  const info = catalog.find(fallback.ref);
+  if (!info) return undefined;
+  const wanted = options.thinking ?? capThinking(fallback.thinking, options.maxThinking);
+  return {
+    ref: fallback.ref,
+    thinking: fitThinking(thinkingLevelsOf(info), wanted),
+  };
+}
+
+/**
+ * 解析长对话压缩摘要模型：优先采用「设置 → 模型 → 后台功能 → 整理（upkeep）」里单独指定的可用模型；
+ * 未单独指定或不可用时返回 undefined，调用方直接使用当前会话模型（避免覆写话题/群/任务自带模型）。
+ */
+export function resolveUpkeepSummaryModelRef(
+  settings: ModelSettings,
+  catalog: ModelCatalog,
+  options: { warn?: (message: string) => void } = {},
+): string | undefined {
+  const explicit = savedBackgroundModel(settings, "upkeep");
+  if (!explicit) return undefined;
+  if (catalog.find(explicit.ref)) return explicit.ref;
+  const warn = options.warn ?? console.warn;
+  warn(`[hob] 后台功能「${BACKGROUND_MODEL_LABELS.upkeep}」配置的模型 ${explicit.ref} 当前不可用，已退回当前会话模型。`);
+  return undefined;
+}
+
+/** 构造 PiHost.open 共用的压缩摘要选项（整理模型解析、压缩方式与会话时区），供 Router 与 Worker 复用。 */
+export function compactionSummaryOptions<TModel>(runtime: {
+  settings: { settings: { models: ModelSettings; general: { timezone?: string } } };
+  models: ModelCatalog;
+  pi: { model: (ref: string) => Promise<TModel> };
+}): {
+  resolveSummaryModel: (sessionModel: TModel) => Promise<TModel>;
+  compactionMode: () => CompactionMode;
+  getTimezone: () => string | undefined;
+} {
+  return {
+    resolveSummaryModel: async (sessionModel) => {
+      const ref = resolveUpkeepSummaryModelRef(runtime.settings.settings.models, runtime.models);
+      if (!ref) return sessionModel;
+      try {
+        return await runtime.pi.model(ref);
+      } catch {
+        return sessionModel;
+      }
+    },
+    compactionMode: () => compactionModeOf(runtime.settings.settings.models),
+    getTimezone: () => runtime.settings.settings.general.timezone,
+  };
 }
 
 export interface JobModelInput {
@@ -556,12 +668,32 @@ export async function checkModelsPatch(
     if (!rosterRefs.has(pick.ref)) throw new Error(`${label}模型 ${pick.ref} 不在模型列表中。`);
     checkThinking(pick.thinking);
   }
-  if (next.suggest !== undefined && next.suggest !== null) {
-    if (next.suggest.ref.trim()) {
-      if (!rosterRefs.has(next.suggest.ref)) throw new Error(`推荐提问模型 ${next.suggest.ref} 不在模型列表中。`);
-      if (!catalog.find(next.suggest.ref)) throw new Error(`推荐提问模型 ${next.suggest.ref} 当前不可用（该模型的服务商已删除或未配置 Key）。`);
+  const checkBackgroundPick = (category: BackgroundModelCategory, pick: unknown) => {
+    if (pick === undefined || pick === null) return;
+    if (typeof pick !== "object" || Array.isArray(pick)) {
+      throw new Error(`${BACKGROUND_MODEL_LABELS[category]}模型配置格式无效。`);
     }
-    checkThinking(next.suggest.thinking);
+    const raw = pick as Partial<ModelPick>;
+    const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
+    if (ref) {
+      if (!rosterRefs.has(ref)) throw new Error(`${BACKGROUND_MODEL_LABELS[category]}模型 ${ref} 不在模型列表中。`);
+      if (!catalog.find(ref)) throw new Error(`${BACKGROUND_MODEL_LABELS[category]}模型 ${ref} 当前不可用（该模型的服务商已删除或未配置 Key）。`);
+    }
+    checkThinking(raw.thinking);
+  };
+  if (next.suggest !== undefined && next.suggest !== null) {
+    checkBackgroundPick("assist", next.suggest);
+  }
+  if (next.background !== undefined) {
+    if (!next.background || typeof next.background !== "object" || Array.isArray(next.background)) {
+      throw new Error("后台功能模型配置格式无效。");
+    }
+    for (const [key, pick] of Object.entries(next.background)) {
+      if (!isBackgroundModelCategory(key)) {
+        throw new Error(`后台功能模型不支持字段 ${key}。可选：${BACKGROUND_MODEL_CATEGORIES.join("、")}。`);
+      }
+      checkBackgroundPick(key, pick);
+    }
   }
 }
 

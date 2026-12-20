@@ -1,3 +1,4 @@
+import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "./proactive-tools.ts";
 import { homedir } from "node:os";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
@@ -38,7 +39,7 @@ import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
 import { engineDir } from "./config.ts";
-import { jobModel, assistantForPlace } from "./models.ts";
+import { jobModel, assistantForPlace, compactionSummaryOptions } from "./models.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
 import { overviewTool } from "./overview.ts";
 import { buildWorkerPrompt, type Abilities, type PromptSettings } from "./prompt.ts";
@@ -50,7 +51,7 @@ import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.t
 import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, sanitizeModelErrorMessage, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
-import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
+import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, contextPercentOf, deriveSteps, reminderStep, replyMs, textOfContent, toolStep, withOutput } from "./transcript.ts";
 import { registerAddPasskeyTool, registerAskTool, registerDesktopBrowserUiTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
 import { disposePasskeySessionByKey, disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
@@ -63,6 +64,7 @@ import { pauseToolTimeoutForUser } from "./tool-timeout.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
 import { CWD_BOUND_LOCKED, isInside, loadWorkspaceAgentsFile, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
+import { READ_TOOL_OUTPUT_TOOL_NAME, compactionStartActivityLabel } from "./compaction/index.ts";
 
 const WORKER_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const ACTIVITY_LIMIT = 200;
@@ -121,6 +123,7 @@ export function imageContents(files: string[] | undefined): ImageContent[] {
 }
 
 export interface StartJobInput {
+  origin?: "proactive";
   title: string;
   instruction: string;
   cwd?: string;
@@ -178,10 +181,14 @@ interface WorkerState {
   /** 正在跑的工具步骤，按 toolCallId 存：输出更新、跑完都按同一个步骤 id 替换 */
   steps: Map<string, JobStep>;
   readPaths: Map<string, string>;
+  /** 上一次回复：开始写的时间和写了多久，给接着执行的第一个工具调用记上（和落盘推导出来的一致） */
+  reply?: { at: number; modelMs?: number; carried: boolean };
   /** 你补的话已交给任务、还没被读到（任务做完当前这一步才读）；读到时换成正式的一行 */
   queued: JobStep[];
   /** 任务过程里 MCP 工具的显示名（转义后的服务名 → 配置里的原名） */
   mcpServers: Record<string, string>;
+  /** 任务会话正在压缩上下文（阈值 / 溢出重试前 / 闲置整理都算） */
+  compacting?: boolean;
   scriptRevokes?: Set<() => void>;
   desktop?: DesktopToolSession;
 }
@@ -436,6 +443,12 @@ export class JobManager {
   }
 
   async start(assistantId: string, input: StartJobInput, signal?: AbortSignal): Promise<Job> {
+    const release = input.origin === "proactive" ? this.runtime.proactive.reserveAction() : undefined;
+    try { return await this.startAccepted(assistantId, input, signal); }
+    finally { release?.(); }
+  }
+
+  private async startAccepted(assistantId: string, input: StartJobInput, signal?: AbortSignal): Promise<Job> {
     const assistant = this.store.assistant(assistantId);
     if (!assistant) throw new Error(`助手不存在：${assistantId}`);
     const after = [...new Set((input.after ?? []).map((id) => id.trim()).filter(Boolean))];
@@ -547,6 +560,7 @@ export class JobManager {
       ...(input.files?.length ? { inputs: input.files } : {}),
       ...(input.routineId ? { routineId: input.routineId } : {}),
       ...(input.webhookId ? { webhookId: input.webhookId } : {}),
+      ...(input.origin ? { origin: input.origin } : {}),
       ...(input.externalDriven ? { externalDriven: true } : {}),
       ...(after.length ? { after } : {}),
       ...(input.delegationId ? { delegationId: input.delegationId } : {}),
@@ -626,6 +640,11 @@ export class JobManager {
       const id = this.queue.shift()!;
       const job = this.store.job(id);
       if (!job || job.status !== "queued") continue;
+      // 主动任务续做也占同一个并发名额；已经接受的任务排队等待，不在 launch 时判失败。
+      if (job.origin === "proactive" && [...this.active.values()].some((other) => other.origin === "proactive" && (other.status === "running" || other.status === "waiting"))) {
+        held.push(id);
+        continue;
+      }
       // 前置没做完：留在队里等，不占并发名额
       if (!this.afterDone(job)) {
         held.push(id);
@@ -853,10 +872,12 @@ export class JobManager {
     };
     const memoryBoot = await this.runtime.memory.onSessionOpen(memoryCtx);
     customTools.push(...(await this.runtime.memory.getCustomTools(memoryCtx)));
-    const existingNames = new Set([...workerTools(abilities), ...customTools.map(tool => tool.name), "tool_search"]);
+    const existingNames = new Set([...workerTools(abilities), READ_TOOL_OUTPUT_TOOL_NAME, ...customTools.map(tool => tool.name), "tool_search"]);
     // 插件要用户确认时：卡进这个任务的会话，任务标成在等；卡了结后接着跑
     const elicitation: Required<Pick<PluginToolOptions, "onElicitation" | "onElicitationDone">> = {
       onElicitation: async (payload) => {
+        const blocked = proactiveContactReason(this.runtime, job.assistantId, placeOf(job), job.id);
+        if (blocked) throw new Error(blocked);
         const worker = this.workers.get(job.id);
         if (worker) this.beginWait(worker);
         try { return await this.runtime.router.addPluginCard(job.assistantId, placeOf(job), payload); }
@@ -882,6 +903,7 @@ export class JobManager {
     const opened = await this.runtime.pi.open({
       file: this.store.workerFile(job.id),
       cwd: job.cwd ?? homedir(),
+      ...compactionSummaryOptions(this.runtime),
       agentsFiles,
       writeGuard: { home: this.runtime.home, roots: workerWriteRoots },
       model: job.model ?? this.runtime.settings.settings.models.work.ref,
@@ -908,6 +930,7 @@ export class JobManager {
       tools: [
         ...new Set([
           ...workerTools(abilities),
+          READ_TOOL_OUTPUT_TOOL_NAME,
           ...(sediment ? ["write", "edit"] : []),
           ...customTools.map((tool) => tool.name),
           ...(toolSearch ? ["tool_search"] : []),
@@ -933,7 +956,7 @@ export class JobManager {
             const livePlugins = pluginToolsForAssistant(this.runtime.plugins, job.assistantId, reserved, elicitation);
             for (const tool of livePlugins) reserved.add(tool.name);
             const commandTools = pluginCommandToolsForAssistant(this.runtime.plugins, job.assistantId, reserved);
-            return scriptToolList(customTools, !!(await boundKnowledge(this.runtime, job.assistantId)).length, livePlugins, commandTools);
+            return guardProactiveTools(this.runtime, job.assistantId, placeOf(job), job.id, scriptToolList(customTools, !!(await boundKnowledge(this.runtime, job.assistantId)).length, livePlugins, commandTools));
           },
           onCall: (tool) => {
             const current = this.store.job(job.id);
@@ -950,6 +973,12 @@ export class JobManager {
       },
       toolSearch,
     });
+    const previousToolGate = opened.session.agent.beforeToolCall;
+    opened.session.agent.beforeToolCall = async (context, signal) => {
+      const reason = proactiveToolGate(this.runtime, job.assistantId, placeOf(job), job.id, context.toolCall.name);
+      if (reason) return { block: true, reason };
+      return previousToolGate?.(context, signal);
+    };
     workerSession = opened.session;
     return { session: opened.session, manager: opened.manager, mcpServers: pluginToolDisplayNames(this.runtime.plugins), scriptRevokes, ...(desktop ? { desktop } : {}) };
     } catch (error) {
@@ -959,6 +988,11 @@ export class JobManager {
   }
 
   private async launch(job: Job, followUp?: string): Promise<void> {
+    if (job.origin === "proactive") {
+      const firstStartedAt = job.rounds?.find((round) => round.startedAt)?.startedAt ?? job.startedAt;
+      if (firstStartedAt && Date.now() - Date.parse(firstStartedAt) >= 15 * 60_000) throw new Error(t("主动做超过 15 分钟总时长上限"));
+      this.runtime.proactive.actionStarted(job.id);
+    }
     const running: Job = {
       ...job,
       status: "running",
@@ -1010,19 +1044,43 @@ export class JobManager {
 
     session.subscribe((event) => {
       if (worker.stopped) return;
+      if (event.type === "compaction_start") {
+        // 阈值压缩、溢出重试前的压缩都算：进行中状态行和详情页的上下文进度条都写明这一句；
+        // 溢出重试可能连着压几次，活动流里同一句只留一条
+        worker.compacting = true;
+        this.emitJobContext(worker);
+        const current = this.store.job(running.id);
+        const compactLine = compactionStartActivityLabel();
+        if (current && current.activity.at(-1)?.text !== compactLine) {
+          const line: ActivityLine = { at: new Date().toISOString(), verb: "说", text: compactLine };
+          const next = { ...current, activity: [...current.activity, line].slice(-ACTIVITY_LIMIT) };
+          this.store.saveJob(next);
+          this.bus.emit({ type: "activity", jobId: running.id, line, stats: current.stats });
+        }
+        return;
+      }
+      if (event.type === "compaction_end") {
+        worker.compacting = false;
+        this.emitJobContext(worker);
+        return;
+      }
       if (event.type === "tool_execution_start") {
         if (event.toolName === "read" && typeof event.args?.path === "string") worker.readPaths.set(event.toolCallId, event.args.path);
         this.recordActivity(worker, event.toolName, event.args ?? {});
-        const step = toolStep({
+        const base = toolStep({
           id: event.toolCallId,
           name: event.toolName,
           args: event.args ?? {},
-          at: new Date().toISOString(),
+          // 和落盘推导一样从发出它的那次回复开始算，用时里含模型想这一步的时间
+          at: new Date(worker.reply?.at ?? Date.now()).toISOString(),
           cwd: worker.job.cwd ?? "",
           mcpServers: worker.mcpServers,
           memory: this.runtime.memory,
           running: true,
         });
+        const reply = worker.reply;
+        const step = reply && !reply.carried && reply.modelMs !== undefined ? { ...base, modelMs: reply.modelMs } : base;
+        if (reply) reply.carried = true;
         worker.steps.set(event.toolCallId, step);
         this.emitStep(running.id, step);
         return;
@@ -1077,7 +1135,10 @@ export class JobManager {
           worker.turnErrorModel = undefined;
         }
         worker.lastActivityAt = Date.now();
-        this.recordSteps(running.id, event.message);
+        const hasTools = Array.isArray(event.message.content) && event.message.content.some((block) => block.type === "toolCall");
+        const modelMs = replyMs(event.message.timestamp, Date.now());
+        worker.reply = { at: event.message.timestamp ?? Date.now(), modelMs, carried: !hasTools };
+        this.recordSteps(running.id, event.message, hasTools ? undefined : modelMs);
         this.addUsage(running.id, event.message);
         worker.job = this.store.job(running.id) ?? worker.job;
         return;
@@ -1138,6 +1199,7 @@ export class JobManager {
 
   private recordActivity(worker: WorkerState, toolName: string, args: Record<string, unknown>): void {
     worker.lastActivityAt = Date.now();
+    this.emitJobContext(worker);
     const rawLine = activityFor(toolName, args);
     if (!rawLine) return;
     const line = { ...rawLine, text: redactWebhookSecrets(rawLine.text) };
@@ -1159,6 +1221,27 @@ export class JobManager {
     this.bus.emit({ type: "job_step", jobId, step: redactDeep(step) });
   }
 
+  /** 任务会话的上下文比例和压缩态：工具推进、压缩开始和结束时推给前端。 */
+  private emitJobContext(worker: WorkerState): void {
+    this.bus.emit({ type: "job-context", jobId: worker.job.id, ...this.contextOfWorker(worker) });
+  }
+
+  /** 任务会话当前的上下文用量：会话开着才有；拿不到就不带字段，不显示假数字。 */
+  private contextOfWorker(worker: WorkerState): { contextPercent?: number; compacting?: boolean } {
+    const contextPercent = contextPercentOf(worker.session?.getContextUsage());
+    return {
+      ...(contextPercent !== undefined ? { contextPercent } : {}),
+      ...(worker.compacting ? { compacting: true } : {}),
+    };
+  }
+
+  /** 详情页拉过程时带上任务会话的上下文用量；任务没在跑就是空。 */
+  contextOf(jobId: string): { contextPercent?: number; compacting?: boolean } {
+    const worker = this.workers.get(jobId);
+    if (!worker?.session) return {};
+    return this.contextOfWorker(worker);
+  }
+
   /** 工具结果装进步骤：事件里只给 4KB，全文落盘给路径（详情页要全文时拉 transcript）。 */
   private withStepOutput(
     jobId: string,
@@ -1174,14 +1257,18 @@ export class JobManager {
   }
 
   /** 助手消息里的说明文字和思考摘要也进时间线（工具步骤已由执行事件推过了）。 */
-  private recordSteps(jobId: string, message: { timestamp?: number; content?: unknown }): void {
+  /** 回复里的文字和思考按落盘推导的样子推出去；modelMs 给了（这次回复没有工具调用）就记在第一段话上。 */
+  private recordSteps(jobId: string, message: { timestamp?: number; content?: unknown }, modelMs?: number): void {
     const blocks: any[] = Array.isArray(message.content) ? (message.content as any[]) : [];
     const stamp = message.timestamp ?? Date.now();
     const at = new Date(stamp).toISOString();
+    let carried = modelMs === undefined;
     blocks.forEach((block, index) => {
       if (block?.type === "text") {
         const text = String(block.text ?? "").trim();
-        if (text) this.emitStep(jobId, { id: `t${stamp}-${index}`, kind: "text", at, from: "assistant", text });
+        if (!text) return;
+        this.emitStep(jobId, { id: `t${stamp}-${index}`, kind: "text", at, from: "assistant", text, ...(carried ? {} : { modelMs }) });
+        carried = true;
         return;
       }
       if (block?.type === "thinking") {
@@ -1304,7 +1391,9 @@ export class JobManager {
       const settledJob: Job = latestJob.desktop?.mode === "ephemeral" && primaryDestroyed && !latestJob.desktop.destroyedAt
         ? { ...latestJob, desktop: { ...latestJob.desktop, destroyedAt: new Date().toISOString() } }
         : latestJob;
-      await this.settle(settledJob, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
+      // 会话马上要关：最后的上下文比例记在任务上，做完以后详情页照样显示
+      const contextPercent = contextPercentOf(worker?.session?.getContextUsage());
+      await this.settle(settledJob, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl, contextPercent });
 
       if (worker?.session) {
         worker.session.dispose();
@@ -1321,7 +1410,7 @@ export class JobManager {
   private async settle(
     job: Job,
     status: JobStatus,
-    options: { summary?: string; reason?: string; files?: string[]; lastText?: string; publishedUrl?: string },
+    options: { summary?: string; reason?: string; files?: string[]; lastText?: string; publishedUrl?: string; contextPercent?: number },
   ): Promise<void> {
     const endedAt = new Date().toISOString();
     // 报告原样保留（不压成一行、不截断）：任务详情和 report.md 要完整的；但落盘前统一脱敏 Webhook 密钥
@@ -1357,6 +1446,7 @@ export class JobManager {
       ...(options.summary !== undefined ? { summary: cleanSummary } : {}),
       ...(safeReason ? { statusReason: safeReason } : {}),
       ...(options.summary !== undefined ? { files: options.files ?? [] } : {}),
+      ...(options.contextPercent !== undefined ? { contextPercent: options.contextPercent } : {}),
     };
     this.store.saveJob(next);
     if (status === "done" && next.appPublish?.exportedVersion) {
@@ -1396,11 +1486,13 @@ export class JobManager {
     const resultDetails: EventDetails = {
       job: { id: job.id, round: next.rounds?.length ?? 0, kind: "result" },
       workDone: true,
+      ...(job.origin === "proactive" ? { proactive: true as const } : {}),
       ...(status === "failed" || status === "stuck" ? { urgent: true } : {}),
       ...(job.webhookId || job.externalDriven ? { externalDriven: true } : {}),
       ...(job.webhookId ? { webhookId: job.webhookId } : {}),
     };
 
+    if (job.origin === "proactive" && status === "done") this.runtime.feed.addActionResult(next);
     if (job.routineId) {
       const routine = this.store.routine(job.routineId);
       if (routine) {
@@ -1461,7 +1553,7 @@ export class JobManager {
         }
       }
       const cleanedAt = job.workCleaned?.at;
-      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, workCleaned: _workCleaned, ...rest } = job;
+      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, contextPercent, workCleaned: _workCleaned, ...rest } = job;
       let nextDesktop = rest.desktop;
       let ephemeralNote = "";
       let createdEphemeralId: string | undefined;
@@ -1521,7 +1613,7 @@ export class JobManager {
       const used = previous.reduce((sum, round) => ({ input: sum.input + (round.usage?.input ?? 0), output: sum.output + (round.usage?.output ?? 0), cost: sum.cost + (round.usage?.cost ?? 0) }), { input: 0, output: 0, cost: 0 });
       const usage = job.usage && previous.every((round) => round.usage) ? { input: job.usage.input - used.input, output: job.usage.output - used.output, cost: Number((job.usage.cost - used.cost).toFixed(6)) } : undefined;
       // 沉淀结果跟着这一轮走：过去的卡片各写各的
-      const ended: JobRound = { status: job.status, statusReason, startedAt: job.startedAt, endedAt, durationMs, summary, files, usage, reportPath: savedReport, followUp: text, ...(sediment && sediment.status !== "running" ? { sediment } : {}) };
+      const ended: JobRound = { status: job.status, statusReason, startedAt: job.startedAt, endedAt, durationMs, summary, files, usage, reportPath: savedReport, followUp: text, ...(contextPercent !== undefined ? { contextPercent } : {}), ...(sediment && sediment.status !== "running" ? { sediment } : {}) };
       const rounds = [...previous, ended];
       const queued: Job = {
         ...rest,
@@ -1937,6 +2029,8 @@ export class JobManager {
       ...(input.browserHandoff ? { browserHandoff: input.browserHandoff } : {}),
       createdAt: new Date().toISOString(),
     };
+    const blocked = proactiveContactReason(this.runtime, job.assistantId, placeOf(job), job.id);
+    if (blocked) return blocked;
     this.store.saveApproval(approval);
     // 任务里问的卡也要当场出现在界面上（自己登录卡还要靠这条事件开始盯浏览器）
     this.bus.emit({ type: "approval", approval });
@@ -2111,16 +2205,20 @@ export class JobManager {
     return true;
   }
 
-  /** Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）；严格核对 approvalId 避免过期审批误唤醒新等待点。 */
-  resolveAsk(approval: Approval, answer: string): void {
-    if (!approval.jobId) return;
+  /**
+   * Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）；严格核对 approvalId 避免过期审批误唤醒新等待点。
+   * 返回是否真的交给了等着的任务：任务已经不在了（Hob 重启后任务不会自己接着跑、已经停下）就返回 false，由调用方把答复交给助手。
+   */
+  resolveAsk(approval: Approval, answer: string): boolean {
+    if (!approval.jobId) return false;
     const worker = this.workers.get(approval.jobId);
-    if (!worker?.ask || worker.stopped || this.isStoppingOrEnded(approval.jobId)) return;
-    if (worker.askApprovalId && worker.askApprovalId !== approval.id && (approval.login || approval.status !== "pending")) return;
+    if (!worker?.ask || worker.stopped || this.isStoppingOrEnded(approval.jobId)) return false;
+    if (worker.askApprovalId && worker.askApprovalId !== approval.id && (approval.login || approval.status !== "pending")) return false;
     worker.ask(answer);
     worker.ask = undefined;
     worker.askApprovalId = undefined;
     this.endWait(worker);
+    return true;
   }
 
   /**
@@ -2180,6 +2278,12 @@ export class JobManager {
     const idleMs = this.runtime.settings.settings.work.jobStallMinutes * 60_000;
     for (const [jobId, worker] of this.workers) {
       const job = this.store.job(jobId);
+      // 总时长包含等待：主动做是有界的准备工作，15 分钟可完成一轮检索或小脚本；更长的交用户决定。
+      const firstStartedAt = job?.rounds?.find((round) => round.startedAt)?.startedAt ?? job?.startedAt;
+      if (job?.origin === "proactive" && firstStartedAt && now - Date.parse(firstStartedAt) >= 15 * 60_000) {
+        void this.finish(jobId, "stuck", undefined, t("主动做超过 15 分钟总时长上限"));
+        continue;
+      }
       if (job?.status === "running" && job.startedAt && job.expect && worker.pausedAt === undefined) {
         const elapsed = Math.max(0, now - Date.parse(job.startedAt) - worker.pausedMs);
         if (elapsed >= job.expect.minutes * 60_000 * worker.nextReminder) {

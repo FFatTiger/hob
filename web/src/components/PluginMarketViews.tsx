@@ -343,11 +343,11 @@ export function PluginInstallView({
   );
 }
 
-export function AppMarketIcon({ item }: { item: CatalogAppItem }) {
+export function AppMarketIcon({ item, iconUrl }: { item: CatalogAppItem; iconUrl?: string }) {
   const [failed, setFailed] = useState(false);
-  const src = item.manifest?.icon
+  const src = iconUrl ?? (item.manifest?.icon
     ? appUrl(`api/market/apps/${encodeURIComponent(item.id)}/icon?source=${encodeURIComponent(item.source)}`)
-    : "";
+    : "");
   if (src && !failed) {
     return (
       <div className="plugin-icon">
@@ -417,18 +417,25 @@ export function AppMarketDetail({
   assistants,
   busy,
   error,
+  iconUrl,
   onBack,
   onInstall,
+  backLabel,
 }: {
   item: CatalogAppItem;
   sourceLabel: string;
   assistants: AssistantSummary[];
   busy?: boolean;
   error?: string;
+  /** 本地 zip 上传预览时图标从暂存目录取；不填用市场图标的地址 */
+  iconUrl?: string;
   onBack: () => void;
   onInstall: (opts: { assistantId: string; values: Record<string, unknown>; start: boolean }) => void;
+  /** 顶上返回按钮的字：本地 zip 预览里是「取消」 */
+  backLabel?: string;
 }) {
   const m = item.manifest;
+  const local = item.source === "local";
   const available = assistants.filter((a) => !item.installedAssistants.includes(a.id));
   const defaultAssistant = available.find((a) => a.primary)?.id ?? available[0]?.id ?? "";
   const [assistantId, setAssistantId] = useState(defaultAssistant);
@@ -515,14 +522,16 @@ export function AppMarketDetail({
     <div className="plugin-content">
       <button type="button" className="plugin-link plugin-back-link" onClick={onBack}>
         <Icon name="left" size={15} />
-        {t("返回市场")}
+        {backLabel ?? t("返回市场")}
       </button>
       <div className="plugin-identity">
-        <AppMarketIcon item={item} />
+        <AppMarketIcon item={item} iconUrl={iconUrl} />
         <div className="plugin-identity-text">
           <div className="plugin-title">{m.name}</div>
           <div className="plugin-sub">
-            {sourceLabel} · {item.official ? t("官方仓库") : t("第三方来源")} · {t("版本 {version}", { version: item.version })} · {m.license}
+            {local
+              ? `${sourceLabel} · ${t("版本 {version}", { version: item.version })} · ${m.license}`
+              : `${sourceLabel} · ${item.official ? t("官方仓库") : t("第三方来源")} · ${t("版本 {version}", { version: item.version })} · ${m.license}`}
           </div>
         </div>
       </div>
@@ -534,8 +543,8 @@ export function AppMarketDetail({
           <div className="plugin-kv">
             <span className="k">{t("来源")}</span>
             <span className="v plugin-kv-col">
-              <span>{sourceLabel}（{item.official ? t("官方仓库") : t("第三方来源")}）</span>
-              {!item.official && item.sourceSubtitle ? <span className="plugin-kv-sub">{item.sourceSubtitle}</span> : null}
+              <span>{sourceLabel}{local ? "" : `（${item.official ? t("官方仓库") : t("第三方来源")}）`}</span>
+              {!local && !item.official && item.sourceSubtitle ? <span className="plugin-kv-sub">{item.sourceSubtitle}</span> : null}
             </span>
           </div>
           <div className="plugin-kv">

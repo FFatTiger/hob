@@ -1,9 +1,14 @@
 // 浏览器内的假后端：只有 URL 带 ?mock=1 时才会用它。数据照 docs/design/v2 的 6 张效果图。
 import { appUrl } from "./base-url.ts";
+import { addRunScene, isRunScene, RUN_SCENE_UI, type RunSceneId } from "./mock-run.ts";
+import { configuredBackgroundModels, mergeBackgroundModels } from "../../shared/background.ts";
+import { feedSettings } from "../../shared/feed.ts";
+import { proactiveSettings } from "../../shared/proactive.ts";
 import type {
   Approval,
   ApprovalQuestion,
   AppSummary,
+  AppUploadPreview,
   Assistant,
   AssistantSummary,
   AssistantTopicSummary,
@@ -19,6 +24,7 @@ import type {
   AvatarGenView,
   PixelAvatarResult,
   Delegation,
+  DesktopAgentActivity,
   DesktopProxyPresetView,
   DesktopScreensView,
   DesktopView,
@@ -142,7 +148,7 @@ import { CHARTS_SCENES } from "./mock-cards-charts.ts";
 import { CARD_SHOWCASE_DATA, SHOWCASE_MODEL_LABELS, type ShowcaseModelKey } from "./mock-card-showcase.ts";
 import { demoAppConfigs, demoAppLog, demoApps, demoAppStats, demoAppUpdates, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
-const mockUpdate: UpdateCheck = { status: "available", latest: "1.31.0" };
+const mockUpdate: UpdateCheck = { status: "available", latest: "1.32.0" };
 
 /** 演示里「让模型写」会给每个助手选的标志物（现编，换不同领域）；主助手没有标志物，不走这里。 */
 const MOCK_LOOKS: Record<string, string> = {
@@ -195,11 +201,11 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen" | RunSceneId
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
-  | "proactive" | "proactive-mobile" | "proactive-routines"
+  | "proactive" | "proactive-mobile" | "proactive-routines" | "proactive-act"
   // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的；另补日常空闲、跨天有日程、仅动态和从忙到闲场景
   | "home-empty" | "home-asks" | "home-idle" | "home-idle-day" | "home-feed-only" | "home-one-ask"
   // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
@@ -221,6 +227,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "charts-edge-trend" | "charts-edge-bars" | "charts-edge-timeline"
   // 416：卡片三种状态演示（问题卡、快捷提问、活卡片）
   | "card-states" | "card-states-dark"
+  | "choice-kinds" | "choice-kinds-dark"
   // 418：真实模型卡片展示集（每个模型一个对话，浅色/深色各一）
   | "card-showcase-glm" | "card-showcase-glm-dark"
   | "card-showcase-deepseek" | "card-showcase-deepseek-dark"
@@ -234,6 +241,8 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "long-message"
   // 468：每轮执行过程入口效果图（进行中正常、进行中无新动作、跑完对比，浅色/深色）
   | "turn-run" | "turn-run-dark" | "turn-stuck" | "turn-stuck-dark" | "turn-done" | "turn-done-dark" | "turn-think"
+  // 489：上下文进度条和正在压缩的样子（主会话、任务；浅色/深色）
+  | "turn-compact" | "turn-compact-dark" | "job-compact" | "job-compact-dark"
   // 473：SIU 0.4.3 混合图标名条目卡（已知、新增、别名、未知圆点占位）
   | "card-icons";
 
@@ -279,6 +288,8 @@ export const SCENE_UI: Record<
   "charts-edge-bars": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-edge-timeline": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "card-states": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "choice-kinds": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "choice-kinds-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "card-states-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "card-showcase-glm": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "card-showcase-glm-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
@@ -356,6 +367,7 @@ export const SCENE_UI: Record<
   "routine-once-list": { sel: "hob", panel: "routines", collapsed: false, dark: false, mobile: "chat" },
   "proactive": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "proactive-mobile": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "proactive-act": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "proactive-routines": { sel: "hob", panel: "routines", collapsed: false, dark: false, mobile: "chat" },
   "ask-rounds": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-rounds-answered": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -459,7 +471,12 @@ export const SCENE_UI: Record<
   "turn-done": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "turn-done-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "turn-think": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-compact": { sel: "server", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "turn-compact-dark": { sel: "server", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "job-compact": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "job-compact-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "card-icons": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  ...RUN_SCENE_UI,
 };
 
 /** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
@@ -765,6 +782,24 @@ export function desktopMockScene(): DesktopScene {
   return "none";
 }
 
+/** A shared 20-second mock operation, in desktop coordinates; no real browser input. */
+export function desktopDemoFrame(elapsed: number): { step: number; typed: number; scrolled: boolean; activity: DesktopAgentActivity } {
+  const ms = Math.max(0, elapsed) % 20_000;
+  const starts = [0, 1_200, 4_000, 5_000, 7_000, 9_000, 10_200, 12_000, 13_000, 15_000, 16_000, 17_000, 19_000];
+  const step = starts.findLastIndex((start) => ms >= start);
+  const points = [{ x: 320, y: 61, action: "navigate" }, { action: "read" },
+    { x: 400, y: 329, action: "click" }, { x: 680, y: 329, action: "type" },
+    { x: 1110, y: 580, action: "scroll" }, { x: 100, y: 61, action: "reload" }, { action: "read" },
+    { x: 930, y: 620, action: "click" }, { action: "read" },
+    { x: 24, y: 61, action: "back" }, { x: 62, y: 61, action: "forward" }, { action: "read" }, {}] as const;
+  return { step, typed: step < 3 ? 0 : step === 3 ? Math.min(1, (ms - 5_000) / 1_500) : 1, scrolled: step >= 4,
+    activity: { active: step !== 12, at: Math.floor(elapsed / 20_000) * starts.length + step,
+      screenWidth: 1280, screenHeight: 800, content: { x: 248, y: 122, width: 784, height: 580 }, ...points[step] } };
+}
+
+function desktopMockUpdate(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop_update") !== "0";
+}
 export function desktopMockKeepError(): boolean {
   return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop_keep_error") === "1";
 }
@@ -775,7 +810,7 @@ export function desktopMockKeepDelayMs(): number {
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.30.0",
+  version: "1.31.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
   maxScreens: 6,
@@ -826,7 +861,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
         ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-locale"]
         : mode === "proxy-only"
           ? ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy"]
-          : ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy", "screen-locale", "screen-keep-running"];
+          : ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "screen-proxy", "screen-default-proxy", "screen-locale", "screen-keep-running"];
     return {
       screens: [
         { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
@@ -836,7 +871,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
       ],
       profiles: { hob: "hob", page: "page" },
       catalog: [
-        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared", proxySource: "default", proxy: { protocol: "socks5", host: "tokyo-gw.example.test", port: 1080, hasAuth: true, presetId: "jp-tokyo", presetName: "日本东京节点" } },
         {
           id: "sc-jp-idle",
           assistantId: "hob",
@@ -881,6 +916,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
           kind: "named",
           name: "共享登录文档校验屏",
           loginIsolation: "shared",
+          proxySource: "default",
           timezone: "Asia/Singapore",
           lang: "en-US",
           createdAt: minsAgo(60),
@@ -909,12 +945,13 @@ export function initialMockDesktopScreens(): DesktopScreensView {
           kind: "ephemeral",
           name: "临时比价核验任务",
           loginIsolation: "isolated",
+          proxySource: "direct",
           timezone: "America/Los_Angeles",
           lang: "en-US",
           owner: { kind: "job", jobId: "job-env-ephemeral", title: "比价页面核验" },
           createdAt: minsAgo(5),
         },
-        { id: "page", assistantId: "page", kind: "primary", loginIsolation: "shared" },
+        { id: "page", assistantId: "page", kind: "primary", loginIsolation: "shared", proxySource: "default", proxy: { protocol: "socks5", host: "tokyo-gw.example.test", port: 1080, hasAuth: true, presetId: "jp-tokyo", presetName: "日本东京节点" } },
       ],
       users: {
         "sc-us-busy": [{ assistantId: "hob", place: {} }],
@@ -1042,9 +1079,9 @@ export function initialMockDesktopScreens(): DesktopScreensView {
 
 const DESKTOP_VIEWS: Record<DesktopScene, DesktopView> = {
   none: { revision: 1, url: "", enabled: false, deployed: false, tokenConfigured: false },
-  ready: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true },
-  deployed: { revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true },
-  failed: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true },
+  ready: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
+  deployed: { revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
+  failed: { revision: 1, url: "http://127.0.0.1:30196", enabled: true, deployed: false, tokenConfigured: true, version: "1.29.0", needsUpdate: true },
 };
 
 interface Db {
@@ -1054,7 +1091,11 @@ interface Db {
   groupItems: Record<string, GroupItem[]>;
   items: Record<string, Item[]>;
   jobs: Record<string, Job>;
+  /** 任务会话的上下文比例和压缩态：在跑的演示任务才有（和服务端一样，拿不到就不带） */
+  jobContext: Record<string, { contextPercent?: number; compacting?: boolean }>;
   turns: Record<string, TurnTranscript>;
+  /** 执行过程演示：有的任务直接给步骤（带参数、输出），没有就从活动推出来 */
+  runSteps?: Record<string, JobStep[]>;
   delegations: Record<string, Delegation>;
   approvals: Record<string, Approval>;
   drafts: Record<string, Draft>;
@@ -2113,6 +2154,10 @@ cp now.txt "$seen"`,
     leaf: small("i-lf", "本周三次训练已记录。", "下周增加到四次。", "好的，下周安排四次。"),
   };
 
+  // 在跑的演示任务的上下文用量：进度条和压缩态的演示数据，拿不到的整块不带
+  const jobContext: Db["jobContext"] = {};
+
+  const runSteps: Record<string, JobStep[]> = {};
   const turns: Record<string, TurnTranscript> = {
     "server::i-s-light-a": {
       assistantId: "server",
@@ -2217,6 +2262,7 @@ cp now.txt "$seen"`,
       toolCount: 6,
       lastStepAt: lastStep,
       cwd: "/srv/podcast-studio",
+      contextPercent: 62,
       steps: [
         { id: "sr-k1", kind: "thinking", at: secsAgo(76), text: "先确认第 15 期素材目录里的原始音轨、封面图和字幕文件是否齐全。" },
         { id: "sr-1", kind: "tool", at: secsAgo(75), name: "ls", title: "看目录 `raw/ep15`", args: { path: "raw/ep15" }, output: "ep15_raw.wav (612 MB)\nep15_cover.png\nep15_subs.srt\nmarkers.csv", durationMs: 110 },
@@ -2254,6 +2300,47 @@ cp now.txt "$seen"`,
       lastStepAt: started,
       cwd: "/srv/podcast-studio",
       steps: [],
+    };
+  }
+
+  if (scene === "turn-compact" || scene === "turn-compact-dark") {
+    // 正在压缩的样子：进行中状态行和执行过程页都写明这一句，进度条流动、比例接近压缩点
+    const srv = assistants.find((a) => a.id === "server")!;
+    const started = secsAgo(95);
+    const lastStep = secsAgo(41);
+    srv.busy = true;
+    srv.activity = {
+      state: "compacting",
+      label: L("正在压缩上下文…", "Compacting context…"),
+      startedAt: started,
+      step: 9,
+      lastStepAt: lastStep,
+    };
+    items.server.push({
+      kind: "user",
+      id: "i-s-compact-u",
+      at: started,
+      text: "把近三个月的巡检记录汇总成月报，反复出现的问题单独列出来。",
+    });
+    turns["server::current"] = {
+      assistantId: "server",
+      running: true,
+      startedAt: started,
+      toolCount: 8,
+      lastStepAt: lastStep,
+      cwd: "/srv/podcast-studio",
+      contextPercent: 84,
+      steps: [
+        { id: "sc-k1", kind: "thinking", at: secsAgo(93), text: "先从巡检日志里把三个月的记录按类别整理，再统计反复出现的问题。" },
+        { id: "sc-1", kind: "tool", at: secsAgo(92), name: "bash", title: "跑 `ls /srv/checks/2026-*`", args: { command: "ls /srv/checks/2026-*" }, output: "2026-08、2026-09、2026-10", durationMs: 90 },
+        { id: "sc-2", kind: "tool", at: secsAgo(88), name: "bash", title: "跑 `grep -c WARN /srv/checks/2026-*/report.log`", args: { command: "grep -c WARN /srv/checks/2026-*/report.log" }, output: "2026-08: 41；2026-09: 37；2026-10: 44", durationMs: 210 },
+        { id: "sc-3", kind: "tool", at: secsAgo(80), name: "read", title: "读 `/srv/checks/2026-10/report.log`", args: { path: "/srv/checks/2026-10/report.log" }, output: "WARN disk usage 91% on /vol2\nWARN backup verify failed (retry ok)\nWARN disk usage 90% on /vol2", durationMs: 120 },
+        { id: "sc-4", kind: "tool", at: secsAgo(64), name: "bash", title: "跑 `grep -h WARN /srv/checks/2026-*/report.log | sort | uniq -c | sort -rn`", args: { command: "grep -h WARN /srv/checks/2026-*/report.log | sort | uniq -c | sort -rn" }, output: "  62 disk usage above 90% on /vol2\n  28 backup verify failed (retry ok)\n  19 certificate expiring within 14 days", durationMs: 340 },
+        { id: "sc-5", kind: "tool", at: secsAgo(58), name: "read", title: "读 `/srv/checks/2026-09/report.log`", args: { path: "/srv/checks/2026-09/report.log" }, output: "WARN disk usage 91% on /vol2\nWARN certificate expiring within 14 days", durationMs: 110 },
+        { id: "sc-6", kind: "tool", at: secsAgo(52), name: "read", title: "读 `/srv/checks/2026-08/report.log`", args: { path: "/srv/checks/2026-08/report.log" }, output: "WARN disk usage 92% on /vol2\nWARN backup window missed by 14 minutes", durationMs: 105 },
+        { id: "sc-7", kind: "tool", at: secsAgo(47), name: "bash", title: "跑 `du -sh /vol2/backups`", args: { command: "du -sh /vol2/backups" }, output: "4.1T\t/vol2/backups", durationMs: 2_400 },
+        { id: "sc-8", kind: "tool", at: lastStep, name: "read", title: "读 `/srv/checks/2026-10/notes.md`", args: { path: "/srv/checks/2026-10/notes.md" }, output: "磁盘水位连续三个月在 90% 以上，建议清理旧备份或扩容。", durationMs: 95 },
+      ],
     };
   }
 
@@ -2491,13 +2578,18 @@ cp now.txt "$seen"`,
     delegations["dg-sidebar-waiting"] = { id: "dg-sidebar-waiting", from: "hob", to: "server", text: L("检查服务器。", "Check the servers."), createdAt: minsAgo(5), status: "waiting", jobIds: [] };
     items.hob.push({ kind: "delegation", id: "sidebar-running", at: minsAgo(6), delegationId: "dg-sidebar-running" }, { kind: "delegation", id: "sidebar-waiting", at: minsAgo(5), delegationId: "dg-sidebar-waiting" });
   }
-  if (scene.startsWith("d-")) {
+  if (scene.startsWith("d-") || scene === "job-compact" || scene === "job-compact-dark") {
     const status = scene === "d-waiting" || scene === "d-mobile" ? "waiting" : scene === "d-done" ? "done" : "running";
     // 转交内容只显示助手写的交接说明和显式附件
     const brief = L("清理前先确认，不要影响正在运行的服务。", "Before cleaning, confirm first; don't disturb running services.");
     const delegation: Delegation = { id: "dg-demo", from: "hob", to: "server", text: brief, createdAt: minsAgo(6), status, jobIds: ["t-delegated"], approvalIds: [] };
     delegations[delegation.id] = delegation;
     jobs["t-delegated"] = { ...jobRunning, id: "t-delegated", assistantId: "server", delegationId: delegation.id, title: "检查服务器状态", instruction: brief, status: status === "waiting" ? "waiting" : status };
+    // 在跑的任务带上下文比例；正在压缩的那份再带压缩态，活动流末尾也写明这一句
+    if (status === "running") jobContext["t-delegated"] = scene === "job-compact" || scene === "job-compact-dark" ? { contextPercent: 86, compacting: true } : { contextPercent: 47 };
+    if (scene === "job-compact" || scene === "job-compact-dark") {
+      jobs["t-delegated"] = { ...jobs["t-delegated"]!, activity: [...jobs["t-delegated"]!.activity, { at: minsAgo(1), verb: "说", text: L("正在压缩上下文…", "Compacting context…") }] };
+    }
     if (status === "waiting") approvals["ap-delegation"] = { id: "ap-delegation", assistantId: "server", title: "清理旧日志吗？", detail: "将清理七天前的日志。", options: [{ key: "A", label: "清理旧日志" }, { key: "B", label: "暂不清理" }], recommended: "A", status: "pending", source: "job", jobId: "t-delegated", createdAt: minsAgo(2) };
     items.hob = [{ kind: "user", id: "d-user", at: minsAgo(7), text: "检查一下服务器的磁盘和服务状态。" }, { kind: "delegation", id: "d-card", at: minsAgo(6), delegationId: delegation.id }];
     items.server = [{ kind: "user", id: "d-forward", at: minsAgo(6), text: delegation.text, from: { assistantId: "hob", name: "Hob", delegationId: delegation.id } }, { kind: "job", id: "d-job", at: minsAgo(5), jobId: "t-delegated" }, ...(status === "waiting" ? [{ kind: "question" as const, id: "d-question", at: minsAgo(2), approvalId: "ap-delegation" }] : [])];
@@ -4400,6 +4492,57 @@ cp now.txt "$seen"`,
     ];
   }
 
+  if (scene === "choice-kinds" || scene === "choice-kinds-dark") {
+    // 现有「让用户选」的各种样子：每种一张待答、一张答完
+    const cardOf = (md: string) => parseReply(md).segments.find((segment) => segment.type === "card")!.card;
+    const list: Item[] = [];
+    const add = (id: string, md: string, done?: { buttonText?: string; values?: Record<string, unknown> }) => {
+      cards[id] = { id, owner: { type: "assistant", assistantId: "hob" }, card: cardOf(md), status: done ? "done" : "open", createdAt: minsAgo(1), ...(done ? { updatedAt: minsAgo(1), ...(done.values ? { values: done.values } : {}), result: { action: { tag: done.buttonText ? "button" : "select_static" }, ...(done.buttonText ? { buttonText: done.buttonText } : {}), ...(done.values ? { fields: done.values, values: done.values } : {}) } } : {}) };
+      list.push({ kind: "assistant", id: `ck-${id}`, at: minsAgo(1), text: md, cards: [id] });
+    };
+    const two = '<card title="项目周报 · 第 47 周">\n三件事做完、两件顺到下周。\n<button primary>发到群里</button>\n<button>先别发</button>\n</card>';
+    const three = '<card title="周四评审会订哪间" subtitle="14:00–15:30 · 8 人">\n<button primary>大会议室（12 人）</button>\n<button>二号小会议室（8 人）</button>\n<button>改成线上开</button>\n</card>';
+    const quickShort = '<card title="什么时候去取件">\n<choice name="when" label="选一个时间" options="今天|明天|周末" />\n</card>';
+    const quickLong = '<card title="下周读书会选书">\n<choice name="book" label="选一本" options="《城市的胜利》|《枪炮、病菌与钢铁》|《思考，快与慢》|《人类简史》" />\n</card>';
+    const form = [
+      '<card title="陶艺体验课报名" subtitle="周六 · 城西工作室">',
+      '<choice name="session" label="场次（胶囊）" options="上午|下午|晚上" required />',
+      '<choice name="level" label="基础（单选行）" options="完全没碰过陶土，第一次来|上过一两次体验课|自己会拉坯，想学修坯" required />',
+      '<choice name="clay" label="陶土（下拉菜单）" options="白陶土|红陶土|黑陶土|粗陶土|瓷土|紫砂泥" required />',
+      '<choice name="glaze" label="釉色（多选胶囊）" options="青瓷|哑光白|铁锈红|钴蓝" multiple />',
+      '<choice name="tools" label="自带工具（多选，长的）" options="自己的拉坯工具套装|围裙和袖套|装成品的硬纸盒" multiple />',
+      '<toggle name="photo" label="上课拍照片发给我（开关）" checked />',
+      '<button primary submit>确认报名</button>',
+      '<button>这周先不去</button>',
+      '</card>',
+    ].join("\n");
+    add("k-two", two);
+    add("k-two-done", two, { buttonText: "发到群里" });
+    add("k-three", three);
+    add("k-three-done", three, { buttonText: "二号小会议室（8 人）" });
+    add("k-qs", quickShort);
+    add("k-qs-done", quickShort, { values: { when: "明天" } });
+    add("k-ql", quickLong);
+    add("k-ql-done", quickLong, { values: { book: "《思考，快与慢》" } });
+    add("k-form", form);
+    add("k-form-done", form, { buttonText: "确认报名", values: { session: "下午", level: "上过一两次体验课", clay: "红陶土", glaze: ["青瓷", "钴蓝"], tools: ["围裙和袖套"], photo: true } });
+    const apBase = { assistantId: "hob", source: "router" as const, createdAt: minsAgo(1) };
+    const apOpts: Approval["options"] = [{ key: "A", label: "生成访问密钥" }, { key: "B", label: "先不用" }];
+    approvals["k-ap"] = { ...apBase, id: "k-ap", title: "让有访问密钥的人打开「共读清单」吗？", detail: "有访问密钥的人不用登录 Hob 就能打开。", options: apOpts, recommended: "A", status: "pending" };
+    approvals["k-ap-done"] = { ...apBase, id: "k-ap-done", title: "让有访问密钥的人打开「共读清单」吗？", detail: "有访问密钥的人不用登录 Hob 就能打开。", options: apOpts, recommended: "A", status: "answered", chosen: "B", answeredAt: minsAgo(1) };
+    const questions: ApprovalQuestion[] = [
+      { title: "旧照片怎么处理？", why: "外置盘快满了。", options: [{ key: "A", label: "压缩后保留" }, { key: "B", label: "挪到云盘" }, { key: "C", label: "先不动" }], recommended: "A" },
+      { title: "以后多久备份一次？", options: [{ key: "A", label: "每周" }, { key: "B", label: "每月" }] },
+    ];
+    approvals["k-aq"] = { ...apBase, id: "k-aq", title: "照片库备份的两件事", options: [], questions, status: "pending" };
+    approvals["k-aq-done"] = { ...apBase, id: "k-aq-done", title: "照片库备份的两件事", options: [], questions, answers: [{ key: "B" }, { key: "A" }], status: "answered", answeredAt: minsAgo(1) };
+    for (const id of ["k-ap", "k-ap-done", "k-aq", "k-aq-done"]) list.push({ kind: "question", id: `ck-${id}`, at: minsAgo(1), approvalId: id });
+    items.hob = list;
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+  }
+
   if (scene === "card-states" || scene === "card-states-dark") {
     // 票 416：一个对话里三张卡——问题卡、快捷提问、活卡片
     const now = new Date().toISOString();
@@ -4935,12 +5078,15 @@ cp now.txt "$seen"`,
     assistants.splice(0, assistants.length, ...kept);
   }
 
+  if (isRunScene(scene)) addRunScene(scene, { assistants, items, jobs, jobContext, turns, runSteps });
   return {
     assistants,
     groups,
+    runSteps,
     groupItems: { "g-home": homeItems, "g-dev": devItems, ...readmeTopicItems, ...topicItems },
     items,
     jobs,
+    jobContext,
     turns,
     delegations,
     approvals,
@@ -5570,6 +5716,30 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
   const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
+  /** 上传应用 zip 后的演示预览：和真后端同一个形状（票 490 截图用） */
+  const mockAppUploadPreview = (filename: string): AppUploadPreview => ({
+    id: "demo-upload",
+    filename,
+    snapshot: "demo-snapshot",
+    files: 12,
+    totalBytes: 148 * 1024,
+    manifest: {
+      id: "club-signup",
+      version: "0.2.0",
+      name: L("社团活动报名", "Club sign-up"),
+      description: L("报名、签到和名单导出，扫码就能填。", "Sign-ups, check-ins and roster export via QR code."),
+      run: "node server.mjs",
+      setup: "npm install --omit=dev",
+      web: true,
+      autostart: true,
+      license: "MIT",
+      config: {
+        NOTIFY_EMAIL: { type: "string", title: L("通知邮箱", "Notify email"), description: L("有人报名时发一封邮件到这个地址", "Where to email new sign-ups"), required: true },
+        ADMIN_PASS: { type: "string", title: L("管理密码", "Admin password"), description: L("导出名单和关闭报名时要用", "Needed to export the roster or close sign-ups"), required: true, sensitive: true },
+        CAPACITY: { type: "number", title: L("人数上限", "Capacity"), default: 50, min: 1 },
+      },
+    },
+  });
   const appConfigMap = demoAppConfigs(scene, L);
   let mockAppUpdates = demoAppUpdates(scene, L);
   // 图标（票 359）：打卡页自带图标，小店订单用的是预设、家庭账本是用户上传的照片；其余和服务端一样，是通用的「应用」预设
@@ -5637,6 +5807,18 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       link: { site: L("基金公告", "Fund notice"), title: L("申购费率调整公告", "Notice of fee changes"), url: "https://funds.example.test/notice/fee" },
     },
   ];
+  if (scene === "proactive-act") {
+    const jobId = "t-proactive-observation";
+    db.jobs[jobId] = {
+      id: jobId, assistantId: "hob", origin: "proactive", title: L("整理观测准备清单", "Prepare an observation checklist"),
+      instruction: L("按用户下周参加天文社团活动的计划，整理装备与天气核对清单。", "Prepare equipment and weather checks for next week's astronomy club outing."),
+      status: "done", createdAt: minsAgo(12), startedAt: minsAgo(12), endedAt: minsAgo(4), durationMs: 480_000,
+      stats: { reads: 4, commands: 0, edits: 1 }, activity: [],
+      summary: L("已按保暖、照明、记录三组整理装备清单。出发前核对云量和场地公告，按清单逐项准备即可。", "The checklist groups equipment into warmth, lighting, and notes. Check cloud cover and venue notices before departure, then pack each item."),
+    };
+    feedPosts.unshift({ id: "feed-proactive-observation", kind: "done", jobId, assistantId: "hob", at: minsAgo(4), unread: true,
+      text: L("下周观测活动的准备清单整理好了，分为保暖、照明和记录三组。打开任务查看完整清单，出发前再核对云量和场地公告，就可以逐项准备。", "Your checklist for next week's observation outing is ready, grouped into warmth, lighting, and notes. Open the task for the full checklist, then check cloud cover and venue notices before departure.") });
+  }
   if (scene === "home-empty" || scene === "home-feed-only") {
     // 337：刚装好、还没有活干过（或仅留动态无历史）：没有任务、问题、定时，也没有应用；对话和群都还没说过话
     db.jobs = {};
@@ -6722,6 +6904,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       conversation: { ref: "anthropic/claude-sonnet-4-5", thinking: "medium" },
       work: { ref: "plugin-copilot/gpt-4.1", thinking: "off" },
       suggest: { ref: "plugin-zen-free/qwen3-coder-free", thinking: "off" },
+      background: {
+        assist: { ref: "plugin-zen-free/qwen3-coder-free", thinking: "off" },
+      },
       roster: [
         { ref: "anthropic/claude-sonnet-4-5", note: "", scores: { smart: 85, cost: 55, speed: 70 }, scoresConfirmed: true, thinking: "medium" },
         { ref: "plugin-copilot/gpt-4.1", note: "", scores: { smart: 80, cost: 10, speed: 80 }, scoresConfirmed: true, thinking: "off" },
@@ -7122,8 +7307,18 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   /** 模拟模式里的记忆设置：没配 Lore 时缺省本地记忆。 */
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
+  if (desktopMockScene() !== "none" && !desktopMockUpdate()) {
+    desktop = { ...desktop, version: "1.31.0", needsUpdate: false };
+  }
+
   if (desktopMockMode() === "env" || desktopMockMode() === "legacy" || desktopMockMode() === "locale-only" || desktopMockMode() === "proxy-only") {
-    desktop = { ...desktop, proxyPresets: clone(MOCK_ENV_PROXY_PRESETS) };
+    desktop = {
+      ...desktop,
+      proxyPresets: clone(MOCK_ENV_PROXY_PRESETS),
+      ...(desktopMockMode() === "env" && new URLSearchParams(globalThis.location?.search ?? "").get("default_proxy") !== "off"
+        ? { defaultProxyPresetId: "jp-tokyo" }
+        : {}),
+    };
   } else {
     desktop = { ...desktop, proxyPresets: desktop.proxyPresets ?? [] };
   }
@@ -7238,6 +7433,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       : { "读": "读", "跑": "跑", "改": "改", "说": "说", "搜": "搜", "写": "写" };
     job.activity.forEach((line, index) => {
       if (line.verb === "$") return;
+      // 压缩提示只在「正在做」里出现，不算执行步骤（真后端从会话文件推导步骤，也不含它）
+      if (line.text === "正在压缩上下文…" || line.text === "Compacting context…") return;
       // 「浏览器 打开 地址」是云桌面里开网页的动作，演成 browser_* 步骤（任务详情里有“看桌面”入口）
       const browser = line.text.match(/^(?:浏览器 打开|open) (\S+)/);
       const name = browser ? "browser_open" : line.verb === "读" ? "read" : line.verb === "跑" ? "bash" : line.verb === "改" ? "edit" : line.verb === "说" ? "report" : "ls";
@@ -7390,6 +7587,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       ],
     },
   ];
+  if (feedMode === "paused") {
+    Object.assign(watchGroups[0]!.items[0]!, { paused: true, lessCount: 2 });
+  }
   const removedWatch = new Map<string, { assistantId: string; assistantName: string; groupIndex: number; itemIndex: number; item: import("../../shared/types.ts").FeedWatchItem }>();
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {
@@ -7481,6 +7681,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const [removed] = group.items.splice(itemIndex, 1);
       removedWatch.set(`${assistantId}\0${itemId}`, { assistantId, assistantName: group.assistantName, groupIndex, itemIndex, item: removed! });
       if (!group.items.length) watchGroups.splice(groupIndex, 1);
+      emit({ type: "feed-watch" });
+      return { groups: clone(watchGroups) };
+    },
+    resumeWatchFeed: async (assistantId, itemId) => {
+      const item = watchGroups.find((group) => group.assistantId === assistantId)?.items.find((entry) => entry.id === itemId);
+      if (!item) throw new ApiError(404, "这条关注已不在");
+      item.paused = false;
       emit({ type: "feed-watch" });
       return { groups: clone(watchGroups) };
     },
@@ -7639,6 +7846,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },
+    // 票 490：本地上传的应用 zip。导出在演示模式里返回一个占位 zip；?appShot=export-blocked 时演示密钥扫描拦下导出的提示
+    exportApp: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      if (new URLSearchParams(globalThis.location?.search ?? "").get("appShot") === "export-blocked") {
+        throw new ApiError(400, `不能导出「${app.name}」：扫描发现疑似密钥或凭据，先处理（改成 app.json 里 config 声明的配置项，或删掉凭据文件）再导出：\n- push.js:3 · GitHub token`);
+      }
+      return { filename: `${id}-0.1.0.zip`, blob: new Blob([new Uint8Array([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], { type: "application/zip" }) };
+    },
+    installLocalApp: async (body) => {
+      const app: AppSummary = {
+        id: "club-signup",
+        name: L("社团活动报名", "Club sign-up"),
+        summary: L("报名、签到和名单导出，扫码就能填。", "Sign-ups, check-ins and roster export via QR code."),
+        assistantId: body.assistantId,
+        status: body.start === false ? "stopped" : "running",
+        since: new Date().toISOString(),
+        autostart: true,
+        source: { sourceId: "local", appId: "club-signup", version: "0.2.0" },
+      };
+      appList.push(app);
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    cancelAppUpload: async () => undefined,
     updateMarketApp: async (id, body) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app) throw new ApiError(404, "没有这个应用");
@@ -7752,7 +7984,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         ...models.roster.map((entry) => entry.ref),
         models.conversation.ref,
         models.work.ref,
-        ...(models.suggest ? [models.suggest.ref] : []),
+        ...Object.values(configuredBackgroundModels(models)).map((pick) => pick.ref),
       ];
       const configuredModels = [
         ...refs.map((ref) => {
@@ -7809,6 +8041,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       routines: clone(db.routines),
       approvals: clone(Object.values(db.approvals).filter((a) => a.status === "pending")),
       settings: clone(db.settings),
+      desktop: clone(desktop),
       homeSuggestions: clone(homeSuggestions),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
@@ -8382,7 +8615,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { deleted: next.length !== prev.length };
     },
     saveDesktop: async (body) => {
-      desktop = { ...desktop, revision: desktop.revision + 1, url: body.url, enabled: body.enabled, tokenConfigured: desktop.tokenConfigured || Boolean(body.token) };
+      desktop = {
+        ...desktop,
+        revision: desktop.revision + 1,
+        url: body.url,
+        enabled: body.enabled,
+        tokenConfigured: desktop.tokenConfigured || Boolean(body.token),
+        ...(body.defaultProxyPresetId === null ? {} : body.defaultProxyPresetId !== undefined ? { defaultProxyPresetId: body.defaultProxyPresetId } : {}),
+      };
       return clone(desktop);
     },
     testDesktop: async () => {
@@ -8392,6 +8632,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         ok: true,
         health: clone({
           ...DESKTOP_HEALTH,
+          version: desktop.version ?? DESKTOP_HEALTH.version,
+          needsUpdate: desktop.needsUpdate,
           screens: clone(mockDesktopState.screens),
           capabilities: mockDesktopState.capabilities ?? DESKTOP_HEALTH.capabilities,
         }),
@@ -8729,6 +8971,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     putSettings: async (revision, patch) => {
       if (revision !== db.settings.revision) throw new ApiError(409, "设置已在别处修改，已刷新");
       const models = patch.models ?? {};
+      const nextBackground = mergeBackgroundModels(db.settings.settings.models, models);
       db.settings = {
         revision: db.settings.revision + 1,
         settings: {
@@ -8736,13 +8979,18 @@ export function createMock(scene: SceneId = "s1"): HobApi {
             ...db.settings.settings.general,
             ...(patch.general ?? {}),
             aboutYou: { ...db.settings.settings.general.aboutYou, ...(patch.general?.aboutYou ?? {}) },
+            background: { ...db.settings.settings.general.background, ...patch.general?.background },
+            proactive: { ...proactiveSettings(db.settings.settings.general), ...patch.general?.proactive },
+            feed: { ...feedSettings(db.settings.settings.general), ...patch.general?.feed },
           },
           models: {
             roster: models.roster ?? db.settings.settings.models.roster,
             conversation: models.conversation ?? db.settings.settings.models.conversation,
             work: models.work ?? db.settings.settings.models.work,
-            ...(models.suggest !== undefined ? { suggest: models.suggest } : db.settings.settings.models.suggest !== undefined ? { suggest: db.settings.settings.models.suggest } : {}),
+            ...(nextBackground?.assist ? { suggest: nextBackground.assist } : {}),
+            ...(nextBackground ? { background: nextBackground } : {}),
             thinkingChoice: models.thinkingChoice ?? db.settings.settings.models.thinkingChoice,
+            ...(models.compaction ? { compaction: models.compaction } : {}),
             ...(models.thinking ?? db.settings.settings.models.thinking
               ? { thinking: models.thinking ?? db.settings.settings.models.thinking }
               : {}),
@@ -8785,6 +9033,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       version: "1.16.0",
       home: "/var/lib/hob",
       update: clone(mockUpdate),
+      desktop: clone(desktop),
     }),
     memory: async () => clone({ ...memory, revision: db.settings.revision }),
     putMemory: async (revision, provider: MemoryProvider) => {
@@ -9971,7 +10220,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return clone(db.avatars);
     },
     exportAvatarSeries: async () => { throw new ApiError(501, "演示模式不能导出。"); },
-    installPluginZip: async () => { throw new ApiError(501, "演示模式不能安装。"); },
+    // 演示里认得出应用 zip（?appShot=upload-preview）：返回预览等确认，和真后端同一个形状
+    installPluginZip: async (file) => {
+      if (new URLSearchParams(globalThis.location?.search ?? "").get("appShot") === "upload-preview") {
+        return { appUpload: mockAppUploadPreview(file?.name ?? "club-signup.zip") };
+      }
+      throw new ApiError(501, "演示模式不能安装。");
+    },
     archiveAssistant: async (assistantId) => {
       const target = assistant(assistantId);
       if (!target) throw new ApiError(404, "助手不存在");
@@ -10481,7 +10736,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     transcript: async (jobId) => {
       const job = db.jobs[jobId];
       if (!job) throw new Error(`没有这个任务：${jobId}`);
-      return { job: clone(job), steps: stepsOf(job) };
+      return { job: clone(job), steps: clone(db.runSteps?.[jobId] ?? stepsOf(job)), ...clone(db.jobContext[jobId] ?? {}) };
     },
     turnTranscript: async (assistantId, itemId, place) => {
       const key = place?.groupId
@@ -10545,7 +10800,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!job) throw new ApiError(404, "任务不存在");
       const base = "/srv/example/reports";
       const file = (rel: string): JobFilesView["files"][number] => ({ type: "file", path: `${base}/${rel}`, rel, name: rel.split("/").pop()!, size: 2048, modifiedAt: job.createdAt, kind: rel.endsWith(".md") ? "markdown" : rel.endsWith(".csv") ? "csv" : "code" });
-      const files: JobFilesView["files"] = jobId !== "t-0927" ? [] : !path ? [
+      const roster = (rel: string, size: number): JobFilesView["files"][number] => ({ type: "file", path: `/srv/roster-desk/${rel}`, rel, name: rel.split("/").pop()!, size, modifiedAt: job.createdAt, kind: rel.endsWith(".md") ? "markdown" : rel.endsWith(".csv") ? "csv" : "code" });
+      const files: JobFilesView["files"] = jobId === "t-run-done" ? (!path ? [
+        { type: "directory", path: "/srv/roster-desk/data", rel: "data", name: "data", count: 3 },
+        { type: "directory", path: "/srv/roster-desk/out", rel: "out", name: "out", count: 3 },
+        { type: "directory", path: "/srv/roster-desk/scripts", rel: "scripts", name: "scripts", count: 2 },
+        roster("README.md", 1830), roster("notes.md", 4210),
+      ] : path === "data" ? [roster("data/school-east.csv", 48_200), roster("data/school-north.csv", 39_900), roster("data/school-west.csv", 52_700)]
+        : path === "out" ? [roster("out/roster-report.md", 6300), roster("out/duplicates.csv", 11_400), roster("out/check-roster.mjs", 2900)]
+        : path === "scripts" ? [roster("scripts/merge.mjs", 3400), roster("scripts/match.mjs", 5100)] : []) : jobId !== "t-0927" ? [] : !path ? [
         { type: "directory", path: `${base}/src`, rel: "src", name: "src", count: 2 },
         file("log-cleanup-1031.md"), file("stats.csv"), file("notes.txt"),
       ] : path === "src" ? [

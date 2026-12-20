@@ -61,17 +61,19 @@ export async function searchHistory(store: Store, options: { query?: string; sta
   const scanRouterFile = async (file: string, ref: ConversationRef, assistantId: string) => {
     let assistantIndex = 0;
     let event = false;
+    let proactiveSilent = false;
     let held: { id: string; speaker: string; at: string; text: string }[] = [];
     const flush = () => { if (held.length && !saysNoReply(held.at(-1)!.text)) held.forEach((item) => add(ref, { ...item, text: stripNoReply(item.text) })); held = []; };
     for await (const entry of lines(file)) {
       if (entry.type === "custom" && entry.customType === "hob.user") {
         if (typeof entry.data?.text === "string") add(ref, { id: entry.id, speaker: "user", at: entry.timestamp, text: entry.data.text });
       } else if (entry.type === "custom_message" && entry.customType === "hob.event") {
-        flush(); event = true;
+        flush(); event = true; proactiveSilent = Boolean(entry.details?.proactiveSilent);
       } else if (entry.type === "message" && entry.message?.role === "user") {
-        flush(); event = false;
+        flush(); event = false; proactiveSilent = false;
       } else if (entry.type === "message" && entry.message?.role === "assistant") {
         assistantIndex++;
+        if (proactiveSilent) continue;
         const text = textOfContent(entry.message.content).trim();
         const error = entry.message.errorMessage?.trim();
         if ((entry.message.stopReason === "error" || entry.message.stopReason === "aborted") && error && text.includes(error)) continue;

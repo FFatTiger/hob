@@ -325,6 +325,17 @@ describe("右栏助手信息的关注行与子面板", () => {
     expect(html).not.toContain("旅行助手");
   });
 
+  it("暂停状态提供恢复入口，优先显示暂停而非旧的巡查错误", () => {
+    const view = structuredClone(sampleWatch);
+    Object.assign(view.groups[0]!.items[0]!, { paused: true, lessCount: 2, error: "请求超时" });
+    const html = renderToStaticMarkup(<FeedWatchList view={view} error={null} assistantId="hob" />);
+    expect(html).toContain("已暂停 · 两次不感兴趣");
+    expect(html).toContain("恢复关注");
+    expect(html).toContain("取消关注");
+    expect(html).not.toContain("watch-status-error");
+    expect(renderToStaticMarkup(<FeedWatchList view={sampleWatch} error={null} assistantId="hob" />)).not.toContain("恢复关注");
+  });
+
   it("FeedWatchList 在单个助手与全部助手间共用组件", () => {
     const single = renderToStaticMarkup(<FeedWatchList view={sampleWatch} error={null} assistantId="travel" />);
     expect(single).toContain("https://example.test/rail");

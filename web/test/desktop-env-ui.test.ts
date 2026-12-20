@@ -274,7 +274,7 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
 
         // 主屏只读、临时屏只读、使用中长期屏禁用修改、空闲长期屏允许修改
         const primaryRow = page.locator('[data-desktop-screen-row="hob"]');
-        expect(await primaryRow.textContent()).toContain("跟随云桌面默认网络");
+        expect(await primaryRow.textContent()).toContain("默认：日本东京节点");
         expect(await primaryRow.locator("button", { hasText: "修改" }).count()).toBe(0);
 
         const ephemeralRow = page.locator('[data-desktop-screen-row="ep-check01"]');
@@ -355,7 +355,23 @@ describe.skipIf(!CHROME)("云桌面区域、时区及网络预设界面（真实
       await localeOnlyPage.context().close();
     }
 
-    // 区域摘要和保持运行共用「更多」，切换屏幕后同时更新。
+    // 3. 仅支持 screen-proxy、缺少 screen-default-proxy：默认选择器灰掉，但独立屏代理仍可用
+    const { page: proxyOnlyPage, errors: proxyOnlyErrors } = await newPage(DESKTOP);
+    try {
+      await proxyOnlyPage.goto(`${server.url}/?mock=1&mock_desktop=proxy-only#/settings/desktop`, { waitUntil: "load" });
+      await proxyOnlyPage.waitForSelector('[data-desktop-proxies-section="1"]');
+      await proxyOnlyPage.locator('[data-desktop-proxies-section="1"] > .disclosure > .disclosure-row').click();
+      const defaultProxy = proxyOnlyPage.locator('[data-desktop-default-proxy="1"]');
+      expect(await defaultProxy.textContent()).toContain("升级云桌面镜像后可用");
+      expect(await defaultProxy.locator("select, button").count()).toBe(0);
+      await proxyOnlyPage.locator('[data-desktop-screens-section="1"] > .disclosure > .disclosure-row').click();
+      const isolatedRow = proxyOnlyPage.locator('[data-desktop-screen-row="sc-jp-idle"]');
+      expect(await isolatedRow.textContent()).toContain("本屏：日本东京节点");
+      expect(proxyOnlyErrors).toEqual([]);
+    } finally {
+      await proxyOnlyPage.context().close();
+    }
+
     const { page: deskPage, errors: deskErrors } = await newPage(DESKTOP);
     try {
       await deskPage.goto(`${server.url}/?mock=1&mock_desktop=env#/settings/desktop`, { waitUntil: "load" });

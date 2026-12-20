@@ -30,10 +30,18 @@ import { checkTimezone } from "./time.ts";
 import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
-import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets } from "./desktop-proxy.ts";
-import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
+import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets, normalizeProxyPresetId } from "./desktop-proxy.ts";
+import { PROACTIVE_ACTION_LIMITS, DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
-import { backgroundSettings, BACKGROUND_SWITCHES, DEFAULT_BACKGROUND } from "../../shared/background.ts";
+import {
+  BACKGROUND_MODEL_CATEGORIES,
+  BACKGROUND_SWITCHES,
+  DEFAULT_BACKGROUND,
+  backgroundSettings,
+  isBackgroundModelCategory,
+  mergeBackgroundModels,
+  savedBackgroundModel,
+} from "../../shared/background.ts";
 import {
   DEFAULT_BACKUP_SETTINGS,
   isBackupClockTime,
@@ -52,7 +60,7 @@ import {
   isJobWorkDays,
   isJobWorkMaxGb,
 } from "../../shared/cleanup.ts";
-import type { BackgroundSettings, BackupSettings, CleanupSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
+import type { BackgroundModelSettings, BackgroundSettings, BackupSettings, CleanupSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
 
@@ -194,17 +202,48 @@ function normalizeModels(raw: unknown, base: ModelSettings): ModelSettings {
       thinking: isThinkingLevel(raw.thinking) ? raw.thinking : fallback.thinking,
     };
   };
-  const rawSuggest = input.suggest;
-  const rawSuggestRef = rawSuggest && typeof rawSuggest === "object" && !Array.isArray(rawSuggest) ? (rawSuggest as Partial<ModelPick>).ref : undefined;
-  const suggestRef = typeof rawSuggestRef === "string" ? rawSuggestRef.trim() : "";
-  const suggest = suggestRef ? pick(rawSuggest, base.conversation) : rawSuggest === undefined ? base.suggest : undefined;
+  const conversation = pick(input.conversation, base.conversation);
+  const work = pick(input.work, base.work);
+  const normalizeBgPick = (value: unknown, fallbackThinking: ThinkingLevel): ModelPick | undefined => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const raw = value as Partial<ModelPick>;
+    const ref = typeof raw.ref === "string" ? raw.ref.trim() : "";
+    if (!ref || !roster.some((entry) => entry.ref === ref)) return undefined;
+    return {
+      ref,
+      thinking: isThinkingLevel(raw.thinking) ? raw.thinking : fallbackThinking,
+    };
+  };
+  const hasRawBg = input.background !== undefined && input.background !== null && typeof input.background === "object" && !Array.isArray(input.background);
+  const rawBg = hasRawBg ? (input.background as Record<string, unknown>) : undefined;
+  const background: BackgroundModelSettings = {};
+  for (const category of BACKGROUND_MODEL_CATEGORIES) {
+    const fallbackThinking: ThinkingLevel = category === "feed" ? work.thinking : "off";
+    let chosen: ModelPick | undefined;
+    if (rawBg) {
+      if (Object.prototype.hasOwnProperty.call(rawBg, category)) {
+        chosen = normalizeBgPick(rawBg[category], fallbackThinking);
+      } else if (category === "assist" && input.suggest !== undefined) {
+        chosen = normalizeBgPick(input.suggest, "off");
+      }
+    } else if (category === "assist" && input.suggest !== undefined) {
+      chosen = normalizeBgPick(input.suggest, "off");
+    } else {
+      const prev = savedBackgroundModel(base, category);
+      chosen = prev && roster.some((entry) => entry.ref === prev.ref) ? prev : undefined;
+    }
+    if (chosen) background[category] = chosen;
+  }
+  const suggest = background.assist;
   const thinking = input.thinking === undefined ? undefined : normalizeThinking(input.thinking);
   return {
     roster,
-    conversation: pick(input.conversation, base.conversation),
-    work: pick(input.work, base.work),
+    conversation,
+    work,
     ...(suggest !== undefined ? { suggest } : {}),
+    ...(Object.keys(background).length ? { background } : {}),
     ...(input.thinkingChoice === "auto" || input.thinkingChoice === "fixed" ? { thinkingChoice: input.thinkingChoice } : {}),
+    ...(input.compaction === "basic" ? { compaction: "basic" } : {}),
     ...(thinking ? { thinking } : {}),
   };
 }
@@ -252,6 +291,7 @@ function normalizeProactive(raw: unknown, base: ProactiveSettings): ProactiveSet
   return {
     enabled: typeof input.enabled === "boolean" ? input.enabled : base.enabled,
     intervalMinutes: isProactiveInterval(input.intervalMinutes) ? input.intervalMinutes : base.intervalMinutes,
+    actionLimit: typeof input.actionLimit === "number" && PROACTIVE_ACTION_LIMITS.includes(input.actionLimit) ? input.actionLimit : (base.actionLimit ?? 2),
     dailyLimit: isProactiveDailyLimit(input.dailyLimit) ? input.dailyLimit : base.dailyLimit,
     quietStart: isClockTime(input.quietStart) ? input.quietStart : base.quietStart,
     quietEnd: isClockTime(input.quietEnd) ? input.quietEnd : base.quietEnd,
@@ -337,10 +377,18 @@ function normalize(raw: unknown, base: Settings): Settings {
       const proxyPresets = normalizeStoredDesktopProxyPresets(
         input.desktop?.proxyPresets !== undefined ? input.desktop.proxyPresets : base.desktop?.proxyPresets,
       );
+      const rawDefaultProxyPresetId = input.desktop?.defaultProxyPresetId !== undefined
+        ? input.desktop.defaultProxyPresetId
+        : base.desktop?.defaultProxyPresetId;
+      let defaultProxyPresetId: string | undefined;
+      if (typeof rawDefaultProxyPresetId === "string" && rawDefaultProxyPresetId.trim()) {
+        try { defaultProxyPresetId = normalizeProxyPresetId(rawDefaultProxyPresetId); } catch { /* 损坏的默认代理按直连读取，原设置仍可由用户修复 */ }
+      }
       return {
         url: typeof input.desktop?.url === "string" ? input.desktop.url : (base.desktop?.url ?? ""),
         enabled: typeof input.desktop?.enabled === "boolean" ? input.desktop.enabled : (base.desktop?.enabled ?? false),
         ...(proxyPresets.length ? { proxyPresets } : {}),
+        ...(defaultProxyPresetId ? { defaultProxyPresetId } : {}),
       };
     })(),
     claude: {
@@ -528,6 +576,9 @@ export class SettingsStore {
       if (proactive.intervalMinutes !== undefined && !isProactiveInterval(proactive.intervalMinutes)) {
         throw new Error("主动联系的间隔只能是 30、60、120、240 分钟。");
       }
+      if (proactive.actionLimit !== undefined && !PROACTIVE_ACTION_LIMITS.includes(proactive.actionLimit as number)) {
+        throw new Error("每天主动做只能选 0、1、2、4");
+      }
       if (proactive.dailyLimit !== undefined && !isProactiveDailyLimit(proactive.dailyLimit)) {
         throw new Error("每天最多主动联系的次数只能是 1、2、3、5 或 0（不限）。");
       }
@@ -574,12 +625,26 @@ export class SettingsStore {
     if (models.thinkingChoice !== undefined && models.thinkingChoice !== "auto" && models.thinkingChoice !== "fixed") {
       throw new Error("任务思考档选择方式无效：可选值为 auto 或 fixed。");
     }
+    if (models.compaction !== undefined && models.compaction !== "smart" && models.compaction !== "basic") {
+      throw new Error("压缩方式无效：可选值为 smart（智能压缩）或 basic（基础压缩）。");
+    }
     if (Array.isArray(models.roster)) {
       for (const entry of models.roster) {
         if (entry?.scores !== undefined && !validScores(entry.scores)) throw new Error("模型分数须为 0–100 的整数。");
         if (entry?.scoresConfirmed !== undefined && typeof entry.scoresConfirmed !== "boolean") throw new Error("模型用途确认状态无效。");
       }
     }
+    if (models.background !== undefined) {
+      if (!models.background || typeof models.background !== "object" || Array.isArray(models.background)) {
+        throw new Error("后台功能模型配置格式无效。");
+      }
+      for (const key of Object.keys(models.background)) {
+        if (!isBackgroundModelCategory(key)) {
+          throw new Error(`后台功能模型不支持字段 ${key}。可选：${BACKGROUND_MODEL_CATEGORIES.join("、")}。`);
+        }
+      }
+    }
+    const nextBackground = mergeBackgroundModels(current.models, models);
     const merged = normalize(
       {
         general: {
@@ -591,8 +656,9 @@ export class SettingsStore {
           roster: models.roster ?? current.models.roster,
           conversation: models.conversation ?? current.models.conversation,
           work: models.work ?? current.models.work,
-          ...(models.suggest !== undefined ? { suggest: models.suggest } : current.models.suggest !== undefined ? { suggest: current.models.suggest } : {}),
+          background: nextBackground ?? {},
           thinkingChoice: models.thinkingChoice ?? current.models.thinkingChoice,
+          compaction: models.compaction ?? current.models.compaction,
           ...((models.thinking ?? current.models.thinking) ? { thinking: models.thinking ?? current.models.thinking } : {}),
         },
         // image / providers 不在这份补丁里（各走自己的接口），别把它们冲回默认
@@ -635,7 +701,7 @@ export class SettingsStore {
     return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, claude: { ...claude, executable: claude.executable.trim() } } });
   }
 
-  setDesktop(revision: number, desktop: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[] }): SettingsFile | undefined {
+  setDesktop(revision: number, desktop: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[]; defaultProxyPresetId?: string | null }): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
     const prev = this.get().settings.desktop ?? { url: "", enabled: false };
     const nextPresets = desktop.proxyPresets !== undefined
@@ -645,6 +711,13 @@ export class SettingsStore {
       url: desktop.url,
       enabled: desktop.enabled,
       ...(nextPresets.length ? { proxyPresets: nextPresets } : {}),
+      ...(desktop.defaultProxyPresetId === null
+        ? {}
+        : desktop.defaultProxyPresetId
+          ? { defaultProxyPresetId: normalizeProxyPresetId(desktop.defaultProxyPresetId) }
+          : prev.defaultProxyPresetId
+            ? { defaultProxyPresetId: prev.defaultProxyPresetId }
+            : {}),
     };
     return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: nextDesktop } });
   }
@@ -658,6 +731,7 @@ export class SettingsStore {
       url: prev.url,
       enabled: prev.enabled,
       ...(normalized.length ? { proxyPresets: normalized } : {}),
+      ...(prev.defaultProxyPresetId ? { defaultProxyPresetId: prev.defaultProxyPresetId } : {}),
     };
     return this.commit({ revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: nextDesktop } });
   }
@@ -680,6 +754,7 @@ export class SettingsStore {
           url: prev.url,
           enabled: prev.enabled,
           ...(normalized.length ? { proxyPresets: normalized } : {}),
+          ...(prev.defaultProxyPresetId ? { defaultProxyPresetId: prev.defaultProxyPresetId } : {}),
         },
       },
     });
@@ -699,6 +774,7 @@ export class SettingsStore {
           url: prev.url,
           enabled: prev.enabled,
           ...(remaining.length ? { proxyPresets: remaining } : {}),
+          ...(prev.defaultProxyPresetId ? { defaultProxyPresetId: prev.defaultProxyPresetId } : {}),
         },
       },
     });

@@ -2,6 +2,7 @@
 // 读会话文件时直接按 30 分钟 UTC 槽位累加进汇总桶并持久化到 HOB_HOME/cache/usage-rollup.json，原始记录读完即丢。
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
+import { configuredBackgroundModels } from "../../shared/background.ts";
 import type {
   Settings,
   TokenPrice,
@@ -200,7 +201,12 @@ function readLine(
     modelId?: unknown;
     model?: unknown;
     usage?: any;
-    details?: { proactive?: unknown; routineTrigger?: unknown; routine?: unknown };
+    details?: {
+      proactive?: unknown;
+      routineTrigger?: unknown;
+      routine?: unknown;
+      hobCompaction?: { summaryModel?: unknown };
+    };
     message?: any;
   };
   try {
@@ -229,8 +235,23 @@ function readLine(
   }
   if (entry.type === "compaction") {
     const usage = entry.usage;
-    const provider = typeof entry.provider === "string" && entry.provider ? entry.provider : currentModel?.provider ?? "";
-    const model = typeof entry.model === "string" && entry.model ? entry.model : currentModel?.model ?? "";
+    const summaryModelRef =
+      typeof entry.details?.hobCompaction?.summaryModel === "string"
+        ? entry.details.hobCompaction.summaryModel
+        : "";
+    const slash = summaryModelRef.indexOf("/");
+    const summaryProvider = slash > 0 ? summaryModelRef.slice(0, slash) : "";
+    const summaryModel = slash > 0 ? summaryModelRef.slice(slash + 1) : "";
+    const provider =
+      (typeof entry.provider === "string" && entry.provider) ||
+      summaryProvider ||
+      currentModel?.provider ||
+      "";
+    const model =
+      (typeof entry.model === "string" && entry.model) ||
+      summaryModel ||
+      currentModel?.model ||
+      "";
     const at = typeof entry.timestamp === "number" ? entry.timestamp : Date.parse(String(entry.timestamp ?? ""));
     const input = num(usage?.input);
     const output = num(usage?.output);
@@ -532,7 +553,7 @@ function configuredModelIds(settings: Settings): string[] {
   for (const entry of settings.models.roster) push(entry.ref);
   push(settings.models.conversation.ref);
   push(settings.models.work.ref);
-  push(settings.models.suggest?.ref);
+  for (const pick of Object.values(configuredBackgroundModels(settings.models))) push(pick.ref);
   return out;
 }
 

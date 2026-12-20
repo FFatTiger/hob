@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deriveSteps } from "../../server/src/transcript.ts";
 import type { Job, JobStep, SedimentStatus } from "../../shared/types.ts";
-import { diffLines, groupThinking, jobDetailRounds, jobReason, jobRoundView, mergeStep, mergeSteps, titleParts } from "../src/steps.ts";
+import { diffLines, jobDetailRounds, jobReason, jobRoundView, mergeStep, mergeSteps } from "../src/steps.ts";
 
 function tool(id: string, extra: Partial<JobStep> = {}): JobStep {
   return { id, kind: "tool", at: "2026-11-01T01:00:00.000Z", name: "bash", title: "跑 `ls`", ...extra };
@@ -40,103 +40,6 @@ describe("任务过程合并", () => {
     const live = [tool("call-1", { output: "旧" }), tool("call-2", { running: true })];
     const fromDisk = [tool("call-1", { output: "新" })];
     expect(mergeSteps(live, fromDisk)).toEqual([tool("call-1", { output: "新" }), tool("call-2", { running: true })]);
-  });
-});
-
-describe("思考过程归到下一步", () => {
-  const at = "2026-11-01T01:00:00.000Z";
-  const think = (id: string, text: string): JobStep => ({ id, kind: "thinking", at, text });
-  const reply = (id: string, text: string): JobStep => ({ id, kind: "text", at, from: "assistant", text });
-
-  it("思考并到后面那个工具步骤上，不再单独成行", () => {
-    const rows = groupThinking([think("k1", "先看看目录"), tool("call-1")]);
-    expect(rows.rows).toHaveLength(1);
-    expect(rows.rows[0]).toMatchObject({ id: "call-1", kind: "tool", thinking: "先看看目录" });
-    expect(rows.thinking).toBeNull();
-  });
-
-  it("思考并到后面那句回复上", () => {
-    const rows = groupThinking([think("k1", "想完了"), reply("t1", "查到了。")]);
-    expect(rows.rows).toMatchObject([{ id: "t1", kind: "text", thinking: "想完了" }]);
-  });
-
-  it("连着几段思考拼成一段，不踩到后面的步骤", () => {
-    const rows = groupThinking([
-      think("k1", "第一步"),
-      think("k2", "第二步"),
-      tool("call-1", { output: "a.ts" }),
-      think("k3", "再看看任务列表"),
-      tool("call-2"),
-      tool("call-3"),
-    ]);
-    expect(rows.rows.map((row) => [row.id, row.thinking])).toEqual([
-      ["call-1", "第一步\n\n第二步"],
-      ["call-2", "再看看任务列表"],
-      ["call-3", undefined],
-    ]);
-  });
-
-  it("最后一段思考后面没有步骤：单留一段「思考中」", () => {
-    const rows = groupThinking([tool("call-1"), think("k9", "还在想怎么收尾")]);
-    expect(rows.rows.map((row) => row.id)).toEqual(["call-1"]);
-    expect(rows.thinking).toBe("还在想怎么收尾");
-  });
-
-  it("你补的那句话不接思考，思考留给后面助手自己的步骤", () => {
-    const rows = groupThinking([
-      think("k1", "它想了一半"),
-      { id: "u1", kind: "text", at, from: "user", text: "换个方向" },
-      tool("call-1"),
-    ]);
-    expect(rows.rows.map((row) => [row.id, row.thinking])).toEqual([
-      ["u1", undefined],
-      ["call-1", "它想了一半"],
-    ]);
-  });
-
-  it("空思考、纯空白的不占位", () => {
-    const rows = groupThinking([think("k1", "   "), tool("call-1")]);
-    expect(rows.rows).toMatchObject([{ id: "call-1" }]);
-    expect(rows.rows[0].thinking).toBeUndefined();
-    expect(rows.thinking).toBeNull();
-    expect(groupThinking([])).toEqual({ rows: [], thinking: null });
-  });
-
-  it("实时事件拼出来的步骤和落盘 transcript 得到同样的行", () => {
-    const home = mkdtempSync(join(tmpdir(), "hob-steps-"));
-    try {
-      const file = join(home, "worker.jsonl");
-      const entry = (message: Record<string, unknown>) => JSON.stringify({ type: "message", message });
-      writeFileSync(
-        file,
-        [
-          entry({ role: "user", content: [{ type: "text", text: "看看机器" }], timestamp: at }),
-          entry({
-            role: "assistant",
-            timestamp: at,
-            content: [
-              { type: "thinking", thinking: "先跑 uname" },
-              { type: "text", text: "我看一下。" },
-              { type: "toolCall", id: "call-1", name: "bash", arguments: { command: "uname -a" } },
-            ],
-          }),
-          entry({ role: "toolResult", toolCallId: "call-1", content: [{ type: "text", text: "Linux\n" }], timestamp: at }),
-        ].join("\n"),
-      );
-      const fromDisk = groupThinking(deriveSteps(file));
-      // 同一份内容从实时事件来：思考并到的行和顺序都一样
-      const live = groupThinking([
-        think("k1", "先跑 uname"),
-        reply("t1", "我看一下。"),
-        { ...tool("call-1"), output: "Linux\n" },
-      ]);
-      expect(fromDisk.rows.map((row) => [row.kind, row.thinking])).toEqual(
-        live.rows.map((row) => [row.kind, row.thinking]),
-      );
-      expect(fromDisk.rows.map((row) => row.thinking)).toEqual(["先跑 uname", undefined]);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
   });
 });
 
@@ -190,16 +93,6 @@ describe("改文件的 diff", () => {
     expect(lines.find((line) => line.sign === "+")?.text).toBe("new-0");
     expect(lines).toHaveLength(381);
     expect(lines[190]).toEqual({ sign: " ", text: "…" });
-  });
-});
-
-describe("步骤说明分段", () => {
-  it("反引号里的部分用等宽字体", () => {
-    expect(titleParts("跑 `npm test`")).toEqual([
-      { text: "跑 ", mono: false },
-      { text: "npm test", mono: true },
-    ]);
-    expect(titleParts("改 server/src/jobs.ts")).toEqual([{ text: "改 server/src/jobs.ts", mono: false }]);
   });
 });
 

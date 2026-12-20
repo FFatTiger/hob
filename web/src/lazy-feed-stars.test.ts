@@ -6,6 +6,7 @@ const storage = new Map<string, string>();
 const api = vi.hoisted(() => ({
   me: vi.fn(),
   bootstrap: vi.fn(),
+  putSettings: vi.fn(),
   groups: vi.fn(),
   apps: vi.fn(),
   events: vi.fn(),
@@ -130,6 +131,20 @@ describe("feed / stars 懒加载与精准星标状态", () => {
     expect(api.feed).not.toHaveBeenCalled();
     expect(api.feedWatch).not.toHaveBeenCalled();
     expect(store.getState().feedUnreadCount).toBe(3);
+
+    // 重连拉回同一份旧设置，排队中的主题/语言及其 DOM、存储副作用仍然可见。
+    let finish!: (value: unknown) => void;
+    api.putSettings.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const saved = store.saveSettings({ general: { theme: "dark", locale: "en" } });
+    api.events.mock.calls[0]![0].onReconnect();
+    await vi.waitFor(() => expect(api.bootstrap).toHaveBeenCalledTimes(2));
+    expect(store.getState().theme).toBe("dark");
+    expect(store.getState().locale).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(storage.get("hob.theme")).toBe("dark");
+    expect(storage.get("hob.locale")).toBe("en");
+    finish({ ...store.getState().settings, revision: 2 });
+    expect(await saved).toBe(true);
   });
 
   it("进入对话直接用当页 starredIds 渲染星标；切换星标不拉全量 /api/stars", async () => {

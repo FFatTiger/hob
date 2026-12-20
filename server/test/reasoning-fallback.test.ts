@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { isReasoningEffortRejectedError } from "../src/reasoning-fallback.ts";
 import { bindingForProvider, providerBindingSecretName, providerKeyName } from "../src/providers.ts";
 import { writeSecret } from "../src/secrets.ts";
@@ -476,8 +476,8 @@ describe("推理模型拒绝 effort: none 的自动回退与记忆（OpenAI Resp
   });
 });
 
-describe("溢出自动整理因其他原因失败时的用户提示", () => {
-  it("告知用户上下文已满且自动整理失败，建议更换模型或创建新话题，而不是提示重发", async () => {
+describe("溢出自动整理的兜底恢复与兜底也做不了时的用户提示", () => {
+  it("溢出整理摘要被截断时自动改用简版兜底摘要并继续完成本轮回复", async () => {
     const hob = makeHob({}, { memory: "off", tokensPerSecond: -1 });
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -488,7 +488,7 @@ describe("溢出自动整理因其他原因失败时的用户提示", () => {
         await hob.runtime.router.waitIdle("hob");
       }
 
-      // 本轮对话触发 context_length_exceeded，随后溢出整理又因输出截断失败
+      // 本轮对话触发 context_length_exceeded，溢出整理摘要被截断 -> 自动改用简版摘要并重试回复
       hob.faux.setResponses([
         () =>
           fauxAssistantMessage("", {
@@ -496,6 +496,53 @@ describe("溢出自动整理因其他原因失败时的用户提示", () => {
             errorMessage: 'API error (400): {"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}',
           }),
         () => fauxAssistantMessage("半截摘要", { stopReason: "length" }),
+        text("整理后已继续回复"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "继续聊" });
+      await hob.runtime.router.waitIdle("hob");
+
+      const items = hob.runtime.router.items("hob").items;
+      expect(items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: "note", text: expect.stringContaining("改用简版摘要整理较早的对话") }),
+          expect.objectContaining({ kind: "assistant", text: "整理后已继续回复" }),
+        ]),
+      );
+      expect(items.some((i) => i.kind === "note" && i.text.includes("未能回复：对话已达到模型上下文上限"))).toBe(false);
+    } finally {
+      errSpy.mockRestore();
+      hob.close();
+    }
+  });
+
+  it("溢出整理连兜底也做不了（如超时）时，告知用户上下文已满并建议更换模型或创建新话题，而不是提示重发", async () => {
+    const hob = makeHob(
+      {},
+      { memory: "off", tokensPerSecond: -1, compaction: { idleTimeoutMs: 40 } },
+    );
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const largeReply = "内".repeat(32_000);
+      for (let i = 0; i < 4; i++) {
+        hob.faux.setResponses([text(`${largeReply}-${i}`)]);
+        await hob.runtime.router.send("hob", { text: `历史 ${i}：${"问".repeat(4_000)}` });
+        await hob.runtime.router.waitIdle("hob");
+      }
+
+      // 让溢出压缩流挂起以触发超时（超时不兜底），验证只在兜底也做不了时给出 #78 上下文上限失败提示
+      const state = await hob.runtime.router.ensure("hob");
+      const origStream = state.session!.agent.streamFunction;
+      state.session!.agent.streamFunction = (reqModel, context, request) => {
+        if (state.session!.isCompacting) return createAssistantMessageEventStream();
+        return origStream(reqModel, context, request);
+      };
+
+      hob.faux.setResponses([
+        () =>
+          fauxAssistantMessage("", {
+            stopReason: "error",
+            errorMessage: 'API error (400): {"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}',
+          }),
       ]);
       await hob.runtime.router.send("hob", { text: "继续聊" });
       await hob.runtime.router.waitIdle("hob");
@@ -505,7 +552,8 @@ describe("溢出自动整理因其他原因失败时的用户提示", () => {
       expect(lastNote?.kind).toBe("note");
       if (lastNote?.kind === "note") {
         expect(lastNote.text).toContain("对话已达到模型上下文上限");
-        expect(lastNote.text).toContain("自动整理对话也未能完成");
+        expect(lastNote.text).toContain("自动整理超时未能完成");
+        expect(lastNote.text).not.toContain("简版摘要");
         expect(lastNote.text).toContain("更换上下文更大的模型");
         expect(lastNote.text).toContain("创建新话题");
         expect(lastNote.text).not.toContain("可重新发送");

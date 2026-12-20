@@ -460,6 +460,17 @@ export interface CatalogAppItem {
   snapshot?: string;
   error?: string;
 }
+/** 上传的应用 zip 暂存预览（POST /api/plugins/upload 认出应用时返回）：确认前只解压和校验，不运行任何东西。 */
+export interface AppUploadPreview {
+  /** 暂存 id：确认安装（POST /api/apps/install-local）和取消（DELETE /api/apps/staging/:id）都用它 */
+  id: string;
+  filename: string;
+  /** 暂存目录内容与清单的快照摘要，确认时核对 */
+  snapshot: string;
+  files: number;
+  totalBytes: number;
+  manifest: AppManifestView;
+}
 export interface PluginCatalogView {
   plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; sourceSubtitle?: string; error?: string }[];
   apps?: CatalogAppItem[];
@@ -549,14 +560,27 @@ export interface RosterEntry {
   thinking?: ThinkingLevel; // 这个模型的默认思考档
 }
 
+/** 能单独选模型的后台功能分类：辅助、动态、整理。 */
+export type BackgroundModelCategory = "assist" | "feed" | "upkeep";
+
+/** 对话压缩方式：smart 为 Hob 自己的一套（提前触发、先瘦身、自建摘要）；basic 与引擎原生行为一致。 */
+export type CompactionMode = "smart" | "basic";
+
+/** 各后台分类单独选的模型：未设或 ref 为空则跟随默认模型（辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型）。 */
+export type BackgroundModelSettings = Partial<Record<BackgroundModelCategory, ModelPick>>;
+
 /** 设置 → 模型。 */
 export interface ModelSettings {
   roster: RosterEntry[]; // Hob 能用的模型
   conversation: ModelPick; // 对话（助手本身）
   work: ModelPick; // 任务执行（分派任务不指定就用它）
-  /** 推荐提问用哪个模型：undefined 跟随对话模型；开关在 general.background.followUp */
+  /** 旧版推荐提问模型字段：并入 background.assist，保留兼容旧设置文件 */
   suggest?: ModelPick;
+  /** 各后台分类单独选的模型：未设时辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型 */
+  background?: BackgroundModelSettings;
   thinkingChoice?: "auto" | "fixed"; // 缺省 auto：助手按任务选择；fixed：使用模型默认档
+  /** 压缩方式：缺省（旧设置文件没有这个字段）按智能压缩；每次判断要不要压缩时现读，切换对已打开的会话生效。 */
+  compaction?: CompactionMode;
   /** 每个模型的自定义思考档，键是模型 ref（"服务商/模型"）；没存就用 Hob 的默认规则 */
   thinking?: Record<string, ThinkingLevelMapSetting>;
 }
@@ -994,7 +1018,7 @@ export interface AvatarGenView {
 }
 
 export type RouterActivity = {
-  state: "thinking" | "tool";
+  state: "thinking" | "tool" | "compacting";
   label: string;
   /** 这一轮开始的时间 */
   startedAt?: Iso;
@@ -1204,7 +1228,7 @@ export interface RoutineChecks {
   hits: number; // 触发了几次
   failing?: string; // 最近一次失败的原因，下次成功就清掉
   lastAt?: Iso; // 上次检查的时间
-  history?: { at: Iso; outcome: "quiet" | "hit" | "failed"; tools: string[] }[]; // 每次检查的工具调用
+  history?: { at: Iso; outcome: "quiet" | "hit" | "failed"; tools: string[]; delivered?: boolean }[]; // 每次检查的工具调用
 }
 
 /** 定时到点（或点「立即运行」）这一次的结果。 */
@@ -1302,6 +1326,11 @@ export interface JobStep {
   outputPath?: string;
   isError?: boolean;
   durationMs?: number;
+  /**
+   * 发出这一步的那次回复，模型从开始到写完用的时间。工具本身常常只跑几毫秒，时间多花在模型想下一步上；
+   * 一次回复里有几个工具调用时只记在第一个上，没有工具调用的回复记在那段话上，加起来不重复。
+   */
+  modelMs?: number;
   /** tool：还在跑 */
   running?: boolean;
   /** 你补的那句已经交给任务，但任务还在做当前这一步，做完才会读到 */
@@ -1312,6 +1341,10 @@ export interface JobStep {
 export interface JobTranscript {
   job: Job;
   steps: JobStep[];
+  /** 任务会话当前用掉的上下文窗口比例（0–100 整数）；任务没在跑或拿不到用量时不带 */
+  contextPercent?: number;
+  /** 任务会话正在压缩上下文 */
+  compacting?: boolean;
 }
 
 /** 这一轮对话在回复气泡上附带的轻量过程摘要（只在用过工具的最后一回复上带） */
@@ -1337,6 +1370,10 @@ export interface TurnTranscript {
   /** 最近一步推进的时间（正在跑时显示「上一步 x 分钟前」） */
   lastStepAt?: Iso;
   cwd?: string;
+  /** 这段会话当前用掉的上下文窗口比例（0–100 整数）；拿不到用量时不带，不显示假数字 */
+  contextPercent?: number;
+  /** 这一轮用的模型（"provider/id"）：取这一轮最后一条助手消息记的模型，还没回出消息时用会话现在的模型 */
+  model?: string;
   steps: JobStep[];
 }
 
@@ -1365,6 +1402,7 @@ export interface JobAppPublish {
 }
 
 export interface Job {
+  origin?: "proactive";
   id: string; // "t-" + 4 位以上
   assistantId: string;
   assistantName?: string; // 建任务时的助手名：助手归档后，任务详情里照样显示
@@ -1377,6 +1415,7 @@ export interface Job {
   endedAt?: Iso;
   usage?: JobUsage; // 输入/输出 token 和花费
   durationMs?: number; // 用时（结束时间 − 开始时间）
+  contextPercent?: number; // 结束时任务会话用掉的上下文窗口比例（0–100 整数）；拿不到用量时不带
   expect?: { minutes: number; source: "assistant" | "routine" | "default"; runs?: number };
   stats: { reads: number; commands: number; edits: number };
   summary?: string; // report 的完整结果
@@ -1421,6 +1460,7 @@ export interface JobRound {
   startedAt?: Iso;
   endedAt?: Iso;
   durationMs?: number;
+  contextPercent?: number; // 这一轮结束时的上下文比例
   sediment?: SedimentStatus; // 这一轮沉淀出来什么了（续做后回头看这一轮时用）
 }
 
@@ -1926,6 +1966,8 @@ export interface FeedLink {
 
 /** 首页动态的一条（GET /api/feed）：哪个助手找来的、正文，可以带一个链接块或一张图。 */
 export interface FeedPost {
+  kind?: "done";
+  jobId?: string;
   id: string;
   assistantId: string;
   at: Iso;
@@ -1933,7 +1975,7 @@ export interface FeedPost {
   link?: FeedLink;
   image?: string;
   /** 用户标了「不感兴趣」；下一轮作为事实带给模型 */
-  reaction?: "less";
+  reaction?: "less" | "useful" | "stop";
   /** 用户收藏了（收藏里是 kind "feed" 的一条，itemId 就是这条动态的 id） */
   starred?: boolean;
   /** 用户还没看过；划进画面一半算看过 */
@@ -1960,6 +2002,10 @@ export interface FeedWatchItem {
   error?: string;
   /** 最近一次巡查失败的时间；成功后清掉 */
   failedAt?: Iso;
+  /** 两次「不感兴趣」后暂停巡查，用户可恢复。 */
+  paused?: boolean;
+  /** 这个关注项当前累计的「不感兴趣」次数。 */
+  lessCount?: number;
 }
 
 /** 设置 → 后台功能 → 动态里「正在关注」的一组：一个助手和它的清单。 */
@@ -2305,6 +2351,7 @@ export interface ProactiveSettings {
   enabled: boolean; // 主动看一眼的开关
   intervalMinutes: number; // 多久看一眼（分钟）：30、60、120、240
   dailyLimit: number; // 每天最多主动找用户几次：1、2、3、5，0 = 不限
+  actionLimit?: number; // 每天主动做：0（关闭）、1、2、4；旧设置默认 2
   quietStart: string; // 安静时段开始
   quietEnd: string; // 安静时段结束
 }
@@ -2547,7 +2594,7 @@ export interface Settings {
   image: ImageSettings;
   search: SearchSettings;
   /** 云桌面令牌与出口代理凭据保存在 secrets.json，不包含在设置中。 */
-  desktop?: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[] };
+  desktop?: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[]; defaultProxyPresetId?: string };
   claude?: ClaudeCodeSettings;
   /** 停用的技能，键为来源和技能名。 */
   skills?: { disabled: string[] };
@@ -2581,6 +2628,8 @@ export interface EmbeddingSettingsSaved {
 export type EmbeddingTestResult = { ok: true; dims: number } | { ok: false; error: string };
 
 export type DesktopProxyProtocol = "http" | "https" | "socks5";
+
+export type DesktopScreenProxySource = "default" | "screen" | "direct";
 
 /** 脱敏后的代理展示信息：类型层面就不包含 username / password / 完整含密 URL */
 export interface DesktopScreenProxyInfo {
@@ -2618,7 +2667,12 @@ export interface DesktopView {
   enabled: boolean;
   deployed: boolean;
   tokenConfigured: boolean;
+  /** 最近一次健康检查读到的 desktopd 版本；未连接或旧镜像缺字段时省略。 */
+  version?: string;
+  /** 健康检查已成功时存在；版本缺失或低于 Hob 所需版本时为 true。 */
+  needsUpdate?: boolean;
   proxyPresets?: DesktopProxyPresetView[];
+  defaultProxyPresetId?: string;
 }
 
 /**
@@ -2645,6 +2699,7 @@ export interface DesktopScreenMeta {
   owner?: DesktopScreenOwner;
   instanceId?: string;
   proxy?: DesktopScreenProxyInfo;
+  proxySource?: DesktopScreenProxySource;
   timezone?: string;
   lang?: string;
   createdAt?: Iso;
@@ -2660,6 +2715,7 @@ export interface DesktopScreen {
   ephemeral?: boolean;
   keepRunning?: boolean;
   proxy?: Pick<DesktopScreenProxyInfo, "protocol" | "host" | "port" | "hasAuth">;
+  proxySource?: DesktopScreenProxySource;
   timezone?: string;
   lang?: string;
   managedAppsRunning?: number;
@@ -2703,8 +2759,21 @@ export interface DesktopAppSummary {
 
 export interface DesktopScreenUser { assistantId: string; jobId?: string; place: Place }
 
+export interface DesktopAgentActivity {
+  active: boolean;
+  at: number;
+  action?: "move" | "click" | "drag" | "scroll" | "navigate" | "reload" | "back" | "forward" | "type" | "read" | "other";
+  /** Browser content bounds in screen coordinates; reading theatrics stay inside this rectangle. */
+  content?: { x: number; y: number; width: number; height: number };
+  x?: number;
+  y?: number;
+  screenWidth?: number;
+  screenHeight?: number;
+}
+
 /** GET /api/desktop/screens：返回运行态快照、主屏映射与全量屏幕元数据，connected 是 Hob 当刻有没有连着 desktopd。 */
 export interface DesktopScreensView {
+  agentActivity?: Record<string, DesktopAgentActivity>;
   screens: DesktopScreen[];
   profiles: Record<string, string>;
   catalog: DesktopScreenMeta[];
@@ -2719,6 +2788,7 @@ export interface JobDesktopConfig {
   screenId?: string;
   loginIsolation?: DesktopLoginIsolation;
   proxy?: DesktopScreenProxyInfo;
+  proxySource?: DesktopScreenProxySource;
   timezone?: string;
   lang?: string;
   destroyedAt?: Iso;
@@ -2728,7 +2798,8 @@ export type DesktopTestResult =
   | {
       ok: true;
       health: {
-        version: string;
+        version?: string;
+        needsUpdate?: boolean;
         display: { width: number; height: number };
         screens: DesktopScreen[];
         maxScreens?: number;
@@ -2744,7 +2815,11 @@ export interface SettingsFile {
 
 /** PUT /api/settings：按节合并，没给的项保持原样。 */
 export interface SettingsPatch {
-  general?: Omit<Partial<GeneralSettings>, "aboutYou"> & { aboutYou?: Partial<GeneralSettings["aboutYou"]> };
+  general?: Omit<Partial<GeneralSettings>, "aboutYou" | "proactive" | "feed"> & {
+    aboutYou?: Partial<GeneralSettings["aboutYou"]>;
+    proactive?: Partial<ProactiveSettings>;
+    feed?: Partial<FeedSettings>;
+  };
   models?: Partial<ModelSettings>;
   skills?: { disabled: string[] };
   work?: Partial<WorkSettings>;
@@ -2815,6 +2890,7 @@ export interface AboutInfo {
   version: string; // Hob 的版本（package.json）
   home: string; // 数据目录
   update?: UpdateCheck; // 最近一次版本检查结果（尚未检查完成时省略）
+  desktop?: Pick<DesktopView, "version" | "needsUpdate">; // 最近一次云桌面健康检查结果
 }
 
 /** 文件预览的种类（按扩展名判定，见 shared/files.ts）；不认识的扩展名服务端嗅探内容后归成 code/text/other。 */
@@ -2876,6 +2952,8 @@ export interface Bootstrap {
   approvals: Approval[]; // pending
   settings: SettingsFile;
   delegations?: Delegation[];
+  desktop?: DesktopView;
+
   update?: UpdateCheck;
   pluginUpdates?: PluginUpdate[];
   appUpdates?: AppUpdate[];
@@ -2898,6 +2976,7 @@ export type HobEvent =
   | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
+  | ({ type: "desktop-agent-activity"; screen: string } & DesktopAgentActivity)
   | {
       type: "desktop-screens";
       screens: DesktopScreen[];
@@ -2906,6 +2985,8 @@ export type HobEvent =
       connected?: boolean;
       maxScreens?: number;
       capabilities?: string[];
+      version?: string;
+      needsUpdate?: boolean;
     }
   | ({ type: "page-live" } & PageLive)
   | { type: "assistant"; assistant: AssistantSummary } // 新建或变化
@@ -2924,6 +3005,7 @@ export type HobEvent =
   | { type: "job_step"; jobId: string; step: JobStep } // 新的一步，或按 id 替换（输出流式更新、跑完补结果）
   | { type: "router-activity"; assistantId: string; topicId?: string; activity: RouterActivity | null }
   | { type: "activity"; jobId: string; line: ActivityLine; stats: Job["stats"] }
+  | { type: "job-context"; jobId: string; contextPercent?: number; compacting?: boolean } // 任务会话的上下文比例和压缩态：工具推进、压缩开始和结束时推
   | { type: "approval"; approval: Approval }
   | { type: "app"; app: AppSummary } // 新建或变化（地址、状态、谁能打开）
   | { type: "app_removed"; id: string }

@@ -6,6 +6,8 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { chromium } from "playwright-core";
+import { desktopAgentSnapshot } from "../src/desktop-agent-glow.ts";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Approval, DesktopScreen } from "../../shared/types.ts";
@@ -51,6 +53,7 @@ async function startMockDesktopd(options: {
   capabilities?: string[];
   maxScreens?: number;
   cdpTargets?: Map<string, string>;
+  onCdpCommand?: (message: { id?: number; method?: string; params?: Record<string, unknown> }) => void;
 } = {}) {
   const token = options.token ?? "cloud-token";
   const capabilities = options.capabilities ?? [...MULTI_SCREEN_CAPABILITIES];
@@ -151,7 +154,12 @@ async function startMockDesktopd(options: {
           upstream.once("open", () => {
             if (socket.destroyed) { upstream.close(); return; }
             wss.handleUpgrade(req, socket, head, (ws) => {
-              ws.on("message", (data, binary) => { if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary }); });
+              ws.on("message", (data, binary) => {
+                if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary });
+                if (options.onCdpCommand) {
+                  try { options.onCdpCommand(JSON.parse(String(data))); } catch { /* not a JSON command */ }
+                }
+              });
               upstream.on("message", (data, binary) => { if (ws.readyState === WebSocket.OPEN) ws.send(data, { binary }); });
               const close = () => { ws.close(); upstream.close(); };
               ws.once("close", close);
@@ -235,7 +243,10 @@ function freePort(): Promise<number> {
 
 const tempDirs: string[] = [];
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+  for (const dir of tempDirs.splice(0)) {
+    // Chrome 的子进程退出得比主进程晚，偶尔还在往 profile 里写；清不掉的临时目录留给系统，不算测试失败。
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); } catch {}
+  }
 });
 
 describe("动态 BrowserRelay、切屏路由与防串屏（票 426）", () => {
@@ -332,14 +343,14 @@ describe("动态 BrowserRelay、切屏路由与防串屏（票 426）", () => {
       expect(await wsEcho(ws2, "ping")).toBe(`${scB.id}:ping`);
       expect(desktopScreenUsers(hob.runtime)).toEqual({ [scB.id]: [{ assistantId: "hob", jobId: "t-sw1", place: {} }] });
       const bStart = desktopd.requests.filter((r) => r.pathname === `/api/screens/${scB.id}/browser/start`).at(-1);
-      expect(bStart?.body).toEqual({ isolated: true, ephemeral: false, title: "客户B" });
+      expect(bStart?.body).toEqual({ isolated: true, ephemeral: false, title: "客户B", proxySource: "direct", proxy: null });
 
       // desktop_screenshot / desktop_action 同步跟随当前屏幕 B 并走 ensureScreenReady
       const tools = session.tools();
       const shot = await tools[0]!.execute("s1", {});
       expect(shot.isError).not.toBe(true);
       const bScreenStart = desktopd.requests.filter((r) => r.pathname === `/api/screens/${scB.id}/start`).at(-1);
-      expect(bScreenStart?.body).toEqual({ isolated: true, ephemeral: false, title: "客户B" });
+      expect(bScreenStart?.body).toEqual({ isolated: true, ephemeral: false, title: "客户B", proxySource: "direct", proxy: null });
       const act = await tools[1]!.execute("a1", { actions: [{ type: "wait", ms: 1 }] });
       expect(act.isError).not.toBe(true);
       expect(desktopd.requests.some((r) => r.pathname === `/api/screens/${scB.id}/input`)).toBe(true);
@@ -824,6 +835,7 @@ describeChrome("真实 Chrome + playwright-cli A → B → A 切屏端到端（�
       "--no-sandbox",
       "--disable-gpu",
       "--disable-dev-shm-usage",
+      ...(process.platform === "darwin" ? ["--disable-features=MacAppCodeSignClone"] : []),
       "--no-first-run",
       "--no-default-browser-check",
       `--remote-debugging-port=${port}`,
@@ -841,6 +853,130 @@ describeChrome("真实 Chrome + playwright-cli A → B → A 切屏端到端（�
     child.kill("SIGKILL");
     throw new Error(`Chrome 未在预期时间启动（端口 ${port}）`);
   }
+
+  it("tracks real fill and keyboard focus through the relay, snapshots it and ends with its turn or connection", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "hob-activity-chrome-"));
+    tempDirs.push(tmp);
+    const port = await freePort();
+    const chrome = await launchChrome(port, join(tmp, "profile"), "about:blank");
+    const desktopd = await startMockDesktopd({ cdpTargets: new Map([["hob", `http://127.0.0.1:${port}`]]) });
+    const hob = makeHob();
+    enableDesktop(hob, desktopd.url, desktopd.token);
+    await hob.runtime.desktopScreens.refreshHealth();
+    const session = new DesktopToolSession(hob.runtime, "hob");
+    let browser: Awaited<ReturnType<typeof chromium.connectOverCDP>> | undefined;
+    try {
+      const env = await session.preparePlaywrightCli();
+      browser = await chromium.connectOverCDP(env.PLAYWRIGHT_MCP_CDP_ENDPOINT, { headers: relayAuth(env.PLAYWRIGHT_MCP_CDP_HEADERS) });
+      const page = browser.contexts()[0]!.pages()[0]!;
+      await page.goto(`data:text/html,${encodeURIComponent('<input id="first" style="position:absolute;left:120px;top:100px;width:200px;height:40px"><input id="second" style="position:absolute;left:420px;top:300px;width:200px;height:40px">')}`);
+      const measure = () => page.evaluate(() => {
+        const point = (id: string) => {
+          const rect = document.getElementById(id)!.getBoundingClientRect();
+          return { x: Math.round(screenX + (outerWidth - innerWidth) / 2 + (rect.x + rect.width / 2) * devicePixelRatio),
+            y: Math.round(screenY + outerHeight - innerHeight + (rect.y + rect.height / 2) * devicePixelRatio) };
+        };
+        return { first: point("first"), second: point("second") };
+      });
+      session.endActivity();
+      await page.locator("#first").fill("reading list");
+      const expected = await measure();
+      await waitFor(() => desktopAgentSnapshot(hob.runtime).hob?.x === expected.first.x && desktopAgentSnapshot(hob.runtime).hob?.y === expected.first.y);
+      expect(desktopAgentSnapshot(hob.runtime).hob).toMatchObject({ active: true, ...expected.first });
+      await page.keyboard.press("Tab");
+      await waitFor(() => desktopAgentSnapshot(hob.runtime).hob?.x === expected.second.x);
+      expect(desktopAgentSnapshot(hob.runtime).hob).toMatchObject(expected.second);
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const response = await app.request("/api/desktop/screens", { headers: { cookie: login.headers.get("set-cookie")!.split(";")[0]! } });
+      expect((await response.json()).agentActivity.hob).toMatchObject({ active: true, ...expected.second });
+      session.endActivity();
+      expect(desktopAgentSnapshot(hob.runtime)).toEqual({});
+      await page.keyboard.insertText("more");
+      await waitFor(() => desktopAgentSnapshot(hob.runtime).hob?.active === true);
+      await browser.close();
+      await waitFor(() => !desktopAgentSnapshot(hob.runtime).hob);
+      await session.tools().find((tool) => tool.name === "desktop_action")!.execute("action", { actions: [{ type: "click", x: 40, y: 50 }] });
+      expect(desktopAgentSnapshot(hob.runtime).hob).toMatchObject({ active: true, x: 40, y: 50 });
+      await session.dispose();
+      expect(desktopAgentSnapshot(hob.runtime)).toEqual({});
+    } finally {
+      await browser?.close();
+      await session.dispose();
+      await desktopd.close();
+      hob.close();
+      if (chrome.exitCode === null && chrome.signalCode === null) {
+        const exited = once(chrome, "exit");
+        chrome.kill("SIGTERM");
+        await exited;
+      }
+    }
+  }, 60_000);
+
+  it("audits real playwright-cli command and idle CDP traffic without refreshing viewing activity", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "hob-cursor-idle-"));
+    tempDirs.push(tmp);
+    const port = await freePort();
+    const chrome = await launchChrome(port, join(tmp, "profile"), 'data:text/html,<title>Garden notes</title><h1>Seed inventory</h1><p id="status">Ready</p><script>setInterval(()=>document.querySelector("%23status").textContent=String(Date.now()),500)</script>');
+    const started = Date.now();
+    let phase = "attach-and-snapshot";
+    const traffic: { ms: number; phase: string; method: string; userGesture: boolean }[] = [];
+    const desktopd = await startMockDesktopd({ cdpTargets: new Map([["hob", `http://127.0.0.1:${port}`]]), onCdpCommand(message) {
+      if (typeof message.method === "string" && (message.id ?? 0) < 1_000_000_000) {
+        traffic.push({ ms: Date.now() - started, phase, method: message.method, userGesture: message.params?.userGesture === true });
+      }
+    } });
+    const hob = makeHob();
+    enableDesktop(hob, desktopd.url, desktopd.token);
+    await hob.runtime.desktopScreens.refreshHealth();
+    ensurePlaywrightCli(join(hob.home, "system", "engine"));
+    const launcher = join(hob.home, "system", "engine", "bin", "playwright-cli");
+    const session = new DesktopToolSession(hob.runtime, "hob", false, "空闲流量核实");
+    const idleWindows: { phase: string; durationMs: number; active: boolean }[] = [];
+    const waitIdle = async (name: string, ms: number) => {
+      phase = name;
+      const began = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      idleWindows.push({ phase, durationMs: Date.now() - began, active: desktopAgentSnapshot(hob.runtime).hob?.active === true });
+    };
+    try {
+      const env = await session.preparePlaywrightCli();
+      const runCli = (args: string[]) => execFileAsync(process.execPath, [launcher, ...args], {
+        cwd: tmp, env: { ...process.env, ...env }, encoding: "utf8", timeout: 60_000,
+      });
+      const snapshot = await runCli(["snapshot"]);
+      expect(snapshot.stdout).toContain("Seed inventory");
+      expect(existsSync(join(env.HOB_PLAYWRIGHT_CACHE_HOME, "ms-playwright", "daemon"))).toBe(true);
+      await waitIdle("between-commands", 5_000);
+      phase = "screenshot";
+      await runCli(["screenshot", "--filename=seed-inventory.png"]);
+      expect(existsSync(join(tmp, "seed-inventory.png"))).toBe(true);
+      phase = "explicit-read-controls";
+      await runCli(["run-code", `async page => {
+        const cdp = await page.context().newCDPSession(page);
+        try {
+          await cdp.send('DOM.getDocument');
+          await cdp.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
+          await cdp.send('Accessibility.getFullAXTree');
+        } finally { await cdp.detach(); }
+      }`]);
+      await waitIdle("idle-first-35s", 35_000);
+      await waitIdle("idle-next-30s", 30_000);
+      const reads = ["Page.captureScreenshot", "DOM.getDocument", "DOMSnapshot.captureSnapshot", "Accessibility.getFullAXTree"];
+      for (const method of reads) expect(traffic.some((entry) => entry.method === method && !entry.phase.startsWith("idle"))).toBe(true);
+      const idleReads = traffic.filter((entry) => (entry.phase === "between-commands" || entry.phase.startsWith("idle")) && reads.includes(entry.method));
+      expect(idleReads).toEqual([]);
+      expect(desktopAgentSnapshot(hob.runtime).hob).toBeUndefined();
+    } finally {
+      if (process.env.HOB_CURSOR_AUDIT_PATH) writeFileSync(process.env.HOB_CURSOR_AUDIT_PATH, JSON.stringify({ idleWindows, traffic }, null, 2));
+      await session.dispose();
+      await desktopd.close();
+      hob.close();
+      if (chrome.exitCode === null && chrome.signalCode === null) {
+        const exited = once(chrome, "exit"); chrome.kill("SIGTERM"); await exited;
+      }
+    }
+  }, 120_000);
 
   it("真实 daemon 在 A → B → A 切屏时关闭旧 daemon、删旧 cache、旧 env 报 409、新 env 自动 attach 到目标屏", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "hob-switch-chrome-"));

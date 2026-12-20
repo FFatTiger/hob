@@ -2,12 +2,18 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
+import {
+  BACKGROUND_MODEL_CATEGORIES,
+  BACKGROUND_MODEL_FALLBACK,
+  BACKGROUND_MODEL_LABELS,
+} from "../../shared/background.ts";
 import { SETTINGS_SECTIONS } from "../../web/src/route.ts";
 import { sectionLabel } from "../../web/src/settings-nav.ts";
 import { SETTINGS_AREAS } from "../src/settings-areas.ts";
 import { STATIC_KIOKU_TOOLS } from "../src/memory/providers/kioku-tools.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { READ_TOOL_OUTPUT_TOOL_NAME } from "../src/compaction/index.ts";
 import { DesktopToolSession } from "../src/desktop-tools.ts";
 import { searchTools } from "../src/search.ts";
 import { hobBuiltinSkillFile, hobBuiltinSkillsDir, visibleSkills } from "../src/skills.ts";
@@ -51,7 +57,8 @@ describe("自带技能 hob-guide", () => {
     const file = hobBuiltinSkillFile("hob-guide");
     expect(existsSync(file)).toBe(true);
     const raw = readFileSync(file, "utf8");
-    expect([...raw].length).toBeLessThanOrEqual(2000);
+    // 元数据列全来源路径；导航正文的长度约束不计算 frontmatter。
+    expect([...raw.replace(/^---\n[\s\S]*?\n---\n/, "")].length).toBeLessThanOrEqual(2000);
 
     const parsed = parseFrontmatter<{ name?: string; description?: string; metadata?: { title?: string; requires?: unknown } }>(raw);
     expect(parsed.frontmatter.name).toBe("hob-guide");
@@ -97,7 +104,7 @@ describe("自带技能 hob-guide", () => {
     try {
       const tools = buildRouterTools(hob.runtime, "hob");
       const readTool = tools.find((tool) => tool.name === "read") as {
-        execute: (id: string, params: { path: string }) => Promise<{ content: Array<{ type: string; text?: string }> }>;
+        execute: (id: string, params: { path: string; offset?: number }) => Promise<{ content: Array<{ type: string; text?: string }> }>;
       };
       expect(readTool).toBeDefined();
 
@@ -106,8 +113,17 @@ describe("自带技能 hob-guide", () => {
 
       for (const name of actualFiles) {
         const refPath = join(REFERENCES_DIR, name);
-        const res = await readTool.execute(`r-${name}`, { path: refPath });
-        const text = res.content[0]?.text ?? "";
+        let text = "";
+        let offset = 1;
+        while (true) {
+          const res = await readTool.execute(`r-${name}-${offset}`, { path: refPath, offset });
+          const page = res.content[0]?.text ?? "";
+          text += page;
+          const next = /接着读用 offset=(\d+)/.exec(page);
+          if (!next) break;
+          expect(Number(next[1])).toBeGreaterThan(offset);
+          offset = Number(next[1]);
+        }
         expect(text.length, `${name} should not be empty`).toBeGreaterThan(100);
         for (const section of REQUIRED_SECTIONS) {
           expect(text, `${name} missing section ${section}`).toContain(section);
@@ -199,6 +215,7 @@ describe("自带技能 hob-guide", () => {
         desktopSession.filesTool({ cwd: hob.home, allowedWriteRoots: [hob.home] }).name,
         ...searchTools(hob.home, () => [{ name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" }]).map((t) => t.name),
         ...STATIC_KIOKU_TOOLS.map((t) => t.name),
+        READ_TOOL_OUTPUT_TOOL_NAME,
       ]);
       await desktopSession.dispose();
 
@@ -261,5 +278,40 @@ describe("自带技能 hob-guide", () => {
     } finally {
       hob.close();
     }
+  });
+
+  it("models-and-providers.md 中的后台功能模型分类清单与代码一致", () => {
+    const text = readFileSync(join(REFERENCES_DIR, "models-and-providers.md"), "utf8");
+    const listedKeys = [...text.matchAll(/- \*\*([^*]+)\*\*（`([a-z]+)`）：([^\n]+)/g)].map((match) => ({
+      label: match[1]!,
+      key: match[2]!,
+      body: match[3]!,
+    }));
+    expect(listedKeys.map((item) => item.key)).toEqual([...BACKGROUND_MODEL_CATEGORIES]);
+    for (const item of listedKeys) {
+      expect(item.label).toBe(BACKGROUND_MODEL_LABELS[item.key as keyof typeof BACKGROUND_MODEL_LABELS]);
+      const fallbackRole = BACKGROUND_MODEL_FALLBACK[item.key as keyof typeof BACKGROUND_MODEL_FALLBACK];
+      expect(item.body).toContain(
+        fallbackRole === "work"
+          ? "跟随任务执行模型"
+          : fallbackRole === "session"
+            ? "跟随当前会话模型"
+            : "对话模型",
+      );
+    }
+  });
+
+  it("home-and-nav.md 里写的进行中说法与上下文进度条和代码一致", () => {
+    const text = readFileSync(join(REFERENCES_DIR, "home-and-nav.md"), "utf8");
+    const processLine = text.split("\n").find((line) => line.startsWith("- **查看过程**"));
+    expect(processLine).toBeTruthy();
+    // 举例的说法真在轮换的这组里；已删掉的提醒不再出现在手册里
+    expect(processLine).toContain("正在分析…");
+    expect(processLine).not.toContain("还在想");
+    expect(processLine).not.toContain("想得比较久");
+    // 进度条和压缩提示照代码里的字写
+    expect(processLine).toContain("已用 N% 上下文");
+    expect(processLine).toContain("正在压缩上下文…");
+    expect(readFileSync(join(REFERENCES_DIR, "assistants.md"), "utf8")).not.toContain("正在整理对话…");
   });
 });

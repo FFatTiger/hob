@@ -8,7 +8,7 @@ import { clampLookText, EMBLEM_MAX, lookOf, type AssistantLook } from "../../sha
 import { t } from "../../shared/i18n.ts";
 import type { Assistant, AssistantSummary } from "../../shared/types.ts";
 import { updateAssistant } from "./actions.ts";
-import { NoModelError, conversationPick } from "./models.ts";
+import { NO_MODEL_NOTE, backgroundModelPick } from "./models.ts";
 import { backgroundSettings } from "../../shared/background.ts";
 import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -63,9 +63,6 @@ export function parseLookAnswer(text: string): { ok: false; error: string } | { 
   return { ok: true, emblem };
 }
 
-/** 查默认对话模型用的空助手（不看助手自己的模型），和写主体、写画风一样。 */
-const BLANK_ASSISTANT: Assistant = { id: "", name: "", duty: "", sprite: "hob", primary: false, pinned: false, hidden: false, notify: true, createdAt: "" };
-
 export type LookWriteResult =
   | { ok: true; written: boolean; assistant: AssistantSummary; error?: string }
   | { ok: false; status: number; error: string };
@@ -104,13 +101,13 @@ export class AssistantLookManager {
     const current: AssistantLook = lookOf(assistant);
     if (current.emblem && options.rewrite !== true) return { ok: true, written: false, assistant: this.runtime.router.summary(assistant) };
     if (this.writing.has(assistantId)) return { ok: false, status: 409, error: t("这个助手的头像特征正在写。") };
-    let ref: string;
-    try {
-      ref = conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT).ref;
-    } catch (error) {
-      if (options.background && error instanceof NoModelError) return { ok: true, written: false, assistant: this.runtime.router.summary(assistant) };
-      return { ok: false, status: 400, error: error instanceof Error ? error.message : String(error) };
+    await this.runtime.models.get();
+    const picked = backgroundModelPick("assist", this.runtime.settings.settings.models, this.runtime.models, { thinking: "off" });
+    if (!picked) {
+      if (options.background) return { ok: true, written: false, assistant: this.runtime.router.summary(assistant) };
+      return { ok: false, status: 400, error: NO_MODEL_NOTE };
     }
+    const ref = picked.ref;
     this.writing.add(assistantId);
     bus.emit({ type: "assistant-look", assistantId, writing: true });
     try {

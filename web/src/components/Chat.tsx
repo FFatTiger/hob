@@ -107,36 +107,51 @@ export function fmtClockElapsed(ms: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-const LONG_THINK_MS = 20_000;
-const VERY_LONG_THINK_MS = 60_000;
+const THINKING_ROTATE_MS = 8_000;
+
+/** 通用思考的说法（服务端照旧发「正在思考…」，前端换着说，让等待的状态行不显得停住）。 */
+export function thinkingPhraseList(): string[] {
+  return [t("正在思考…"), t("正在分析…"), t("正在梳理…"), t("正在推敲…"), t("正在斟酌…")];
+}
+
+/** 每轮自己的偏移：不同对话从不同的说法开始。 */
+function activitySeed(act: RouterActivity | null | undefined): number {
+  let hash = 0;
+  for (const ch of act?.startedAt ?? "") hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+  return Math.abs(hash);
+}
+
+/** 通用思考的说法：每 8 秒换下一个（相邻两段一定不同）；具体活动和思考摘要不在这里，照旧显示原文。 */
+export function thinkingPhrase(elapsedMs: number | null, seed = 0): string {
+  const phrases = thinkingPhraseList();
+  const slot = elapsedMs === null || elapsedMs < 0 ? 0 : Math.floor(elapsedMs / THINKING_ROTATE_MS);
+  return phrases[(slot + seed) % phrases.length]!;
+}
 
 function isGenericThinkingActivity(act: RouterActivity | null | undefined): boolean {
+  if (act?.state !== "thinking") return false;
   const label = act?.label?.trim();
   if (!label) return true;
-  if (act?.state === "tool") return false;
   return label === t("正在思考…", {}, "zh-CN") || label === t("正在思考…", {}, "en") || label === t("正在思考…");
 }
 
-/** 进行中状态行文案：通用「正在思考…」随已耗时在 20 秒 / 1 分钟换说法；具体活动或思考摘要保持原样。 */
+/** 进行中状态行文案：通用「正在思考…」在几种说法间每 8 秒换一个；具体活动、思考摘要和压缩提示保持原样。 */
 export function activityRowLabel(
   act: RouterActivity | null | undefined,
   elapsedMs: number | null,
   speakerName?: string,
 ): string {
   const label = act?.label?.trim();
+  // 压缩提示照实说，不参与轮换；标签缺席时也补上这一句
+  if (act?.state === "compacting") {
+    const text = label || t("正在压缩上下文…");
+    return speakerName ? t("{name}：{label}", { name: speakerName, label: text }) : text;
+  }
   if (!isGenericThinkingActivity(act) && label) {
     return speakerName ? t("{name}：{label}", { name: speakerName, label }) : label;
   }
-  const long = elapsedMs !== null && elapsedMs >= LONG_THINK_MS;
-  const veryLong = elapsedMs !== null && elapsedMs >= VERY_LONG_THINK_MS;
-  if (speakerName) {
-    if (veryLong) return t("{name} 想得比较久…", { name: speakerName });
-    if (long) return t("{name} 还在想…", { name: speakerName });
-    return t("{name} 正在思考…", { name: speakerName });
-  }
-  if (veryLong) return t("想得比较久…");
-  if (long) return t("还在想…");
-  return t("正在思考…");
+  const phrase = thinkingPhrase(elapsedMs, activitySeed(act));
+  return speakerName ? t("{name} {phrase}", { name: speakerName, phrase }) : phrase;
 }
 
 /** 忙、但字还没出来时显示当前活动与实时耗时，点击打开本轮执行过程。 */

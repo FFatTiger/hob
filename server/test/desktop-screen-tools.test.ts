@@ -310,6 +310,37 @@ function extractScreenId(message: string, prefix: "sc-" | "ep-"): string {
   return match![1]!;
 }
 
+describe("screen list wake-up facts", () => {
+  it.each(["router", "worker"] as const)("%s distinguishes sleeping, running and browser-running screens", async (role) => {
+    const hob = makeHob();
+    const desktop = new DesktopToolSession(hob.runtime, "hob", role === "router", "屏幕状态测试");
+    try {
+      enableDesktop(hob, "http://127.0.0.1:31998", "test-token");
+      hob.runtime.store.saveJob({ id: "t-screen-list", assistantId: "hob", title: "查看屏幕", status: "running" } as never);
+      const tool = role === "router"
+        ? buildRouterTools(hob.runtime, "hob").find((t) => t.name === "desktop_screen")!
+        : registerDesktopScreenTool(hob.runtime, "t-screen-list", desktop);
+      for (const state of [undefined, { running: false, browserRunning: false }, { running: true, browserRunning: false }, { running: true, browserRunning: true }]) {
+        hob.runtime.desktopEvents.screens = state ? [{ id: "hob", viewers: 0, lastActiveAt: null, ...state }] : [];
+        const result = await tool.execute("list", { action: "list" });
+        expect(result.isError).not.toBe(true);
+        const output = resultText(result);
+        expect(output).toContain("[当前]");
+        if (!state?.running) {
+          expect(output).toContain("用到时自动唤醒，已有标签页、登录态和文件保留");
+          expect(output).not.toContain("已休眠/未启动");
+        } else {
+          expect(output).toContain(state.browserRunning ? "浏览器运行中" : "运行中");
+          expect(output).not.toContain("休眠");
+        }
+      }
+    } finally {
+      await desktop.dispose();
+      hob.close();
+    }
+  });
+});
+
 describe("ticket 428: start_job desktop option", () => {
   it("keeps omitted desktop unchanged when desktop is disabled and omits desktop schema/tool", async () => {
     const hob = makeHob();
@@ -2410,6 +2441,13 @@ describe("ticket 433: irrelevant args run as usual; only conflicting intent stil
       const created = await runTool("r-create", { action: "create", kind: "ephemeral", switch: false });
       expect(created.isError).toBeFalsy();
       const ephId = extractScreenId(resultText(created), "ep-");
+
+      // create：模型把用不上的代理、时区、语言都填成 null（schema 为 update 清除而允许 null），当作没传
+      const createdWithNulls = await runTool("r-create-null", {
+        action: "create", kind: "ephemeral", switch: false, isolated: false, name: "", purpose: "演示录制",
+        proxy: null, proxy_preset: null, timezone: null, lang: null,
+      });
+      expect(createdWithNulls.isError).toBeFalsy();
 
       // list：填满可选参数照常执行（list 不做多余参数检查）
       const listed = await runTool("r-list", {

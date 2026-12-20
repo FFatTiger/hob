@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 vi.mock("../store.ts", () => ({ loadAbout: vi.fn() }));
 vi.mock("./Markdown.tsx", () => ({ Markdown: () => null }));
 
-import { AboutView } from "./Settings.tsx";
+import { AboutView, DesktopVersionStatus } from "./Settings.tsx";
 
 const page = () => renderToStaticMarkup(<AboutView about={{ version: "1.5.0", home: "/data" }} />);
 
@@ -24,6 +24,36 @@ describe("设置页的关于", () => {
     expect(html).not.toContain("<img");
     expect(html).toContain('<path fill="currentColor" stroke="none"');
     expect(html.match(/https?:\/\//g)).toHaveLength(1);
+  });
+
+  it("云桌面设置显示更新命令", () => {
+    const html = renderToStaticMarkup(<DesktopVersionStatus view={{ revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true, version: "1.29.0", needsUpdate: true }} />);
+    expect(html).toContain("当前版本 1.29.0，需要 1.31.0");
+    expect(html).toContain("docker compose pull desktop &amp;&amp; docker compose up -d desktop");
+    expect(html).toContain("ghcr.io/ffattiger/hob-desktop:latest");
+  });
+
+  it("云桌面设置显示最新状态", () => {
+    const html = renderToStaticMarkup(<DesktopVersionStatus view={{ revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true, version: "1.30.0", needsUpdate: false }} />);
+    expect(html).toContain("云桌面镜像已是最新版本");
+    expect(html).not.toContain("docker compose pull");
+  });
+
+  it("云桌面需要更新时显示当前版本、所需版本和设置入口", () => {
+    const html = renderToStaticMarkup(
+      <AboutView about={{ version: "1.14.0", home: "/data", desktop: { version: "1.29.0", needsUpdate: true } }} />,
+    );
+    expect(html).toContain("云桌面");
+    expect(html).toContain("1.29.0");
+    expect(html).toContain("需要更新 · 去云桌面设置");
+  });
+
+  it("云桌面版本最新时显示最新状态", () => {
+    const html = renderToStaticMarkup(
+      <AboutView about={{ version: "1.14.0", home: "/data", desktop: { version: "1.30.0", needsUpdate: false } }} />,
+    );
+    expect(html).toContain("1.30.0");
+    expect(html).toContain("已是最新");
   });
 
   it("版本信息未读取到时只显示提示，不显示入口", () => {

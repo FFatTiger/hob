@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { PiHost } from "../src/pi.ts";
+import { computeCompactionSettings } from "../src/compaction/index.ts";
 import { call, makeHob, text } from "./helpers.ts";
 
 describe("Router 上下文边界", () => {
@@ -92,7 +93,7 @@ describe("Router 上下文边界", () => {
     } finally { hob.close(); }
   });
 
-  it("对话和任务一样，接近模型上下文上限才压缩", async () => {
+  it("对话和任务共用同一套按模型窗口缩放的压缩阈值与尾部预算", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const faux = fauxProvider({ provider: "budget", models: [{ id: "large", contextWindow: 1_000_000 }] });
@@ -101,8 +102,11 @@ describe("Router 上下文边界", () => {
       const router = await host.open({ ...options, file: join(hob.home, "budget-router.jsonl"), spillDir: join(hob.home, "spill") });
       const worker = await host.open({ ...options, file: join(hob.home, "budget-worker.jsonl") });
       const large = (await host.runtime()).getModel("budget", "large")!;
-      expect(router.session.settingsManager.getCompactionSettings(large)).toEqual(worker.session.settingsManager.getCompactionSettings(large));
-      expect(router.session.settingsManager.getCompactionSettings(large).reserveTokens).toBeLessThan(100_000);
+      const expected = computeCompactionSettings({ contextWindow: large.contextWindow, maxTokens: large.maxTokens });
+      const routerSettings = router.session.settingsManager.getCompactionSettings(large);
+      expect(routerSettings).toEqual(worker.session.settingsManager.getCompactionSettings(large));
+      expect(routerSettings.reserveTokens).toBe(expected.reserveTokens);
+      expect(routerSettings.keepRecentTokens).toBe(expected.tailBudget);
       router.session.dispose(); worker.session.dispose();
     } finally { hob.close(); }
   });

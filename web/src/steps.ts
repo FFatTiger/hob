@@ -25,56 +25,6 @@ export function mergeSteps(current: JobStep[], incoming: JobStep[]): JobStep[] {
   return out;
 }
 
-/** 时间线上要显示的一行：思考过程挂在这一行的 thinking 上，不再单独成行。 */
-export interface StepRow extends JobStep {
-  thinking?: string;
-}
-
-export interface StepRows {
-  rows: StepRow[];
-  /** 最后一段思考后面还没有步骤（模型还在想）：页面单独显示一行「思考中」 */
-  thinking: string | null;
-}
-
-/**
- * 把思考过程归到紧随其后的那一步：
- * - 后面接工具步骤或助手回复 → 并进那一行（行尾有灯泡，展开时先显示）；
- * - 连着几段思考中间没有步骤 → 拼成一段；
- * - 末尾没有下文 → thinking（任务还在想的时候）。
- * 实时事件和刷新后拉回来的 transcript 都走这里，两种来源看到的一样。
- */
-export function groupThinking(list: JobStep[]): StepRows {
-  const rows: StepRow[] = [];
-  let pending: string[] = [];
-  const take = (): string | undefined => {
-    if (!pending.length) return undefined;
-    const text = pending.join("\n\n");
-    pending = [];
-    return text;
-  };
-  for (const step of list) {
-    if (step.kind === "thinking") {
-      const text = step.text?.trim();
-      if (text) pending.push(text);
-      continue;
-    }
-    // 用户补的话不是助手的那一步：思考留给它后面助手自己的步骤
-    if (step.kind === "text" && step.from === "user") {
-      rows.push(step);
-      continue;
-    }
-    const thinking = take();
-    rows.push(thinking ? { ...step, thinking } : step);
-  }
-  return { rows, thinking: take() ?? null };
-}
-
-/** 已结束时折叠合并思考后的步骤；在跑时始终全部显示。 */
-export function visibleSteps(rows: StepRow[], ended: boolean) {
-  const shown = ended ? rows.slice(0, 8) : rows;
-  return { rows: shown, remaining: rows.length - shown.length };
-}
-
 export interface DiffLine {
   sign: "-" | "+" | " ";
   text: string;
@@ -166,7 +116,7 @@ export function jobDetailRounds(job: Job, steps: JobStep[] | undefined) {
     const repeat = index > 0 && instruction ? own?.findIndex((step) => step.from === "user" && step.text?.endsWith(instruction.trim())) ?? -1 : -1;
     return {
       // 前几轮没写原因就是没有原因，不能沿用整个任务最后的原因
-      job: { ...job, ...round, statusReason: round.statusReason, sediment: last ? job.sediment : round.sediment, summary: last && ["running", "queued", "waiting"].includes(job.status) ? undefined : round.summary, files: last && ["running", "queued", "waiting"].includes(job.status) ? undefined : round.files },
+      job: { ...job, ...round, statusReason: round.statusReason, contextPercent: round.contextPercent, sediment: last ? job.sediment : round.sediment, summary: last && ["running", "queued", "waiting"].includes(job.status) ? undefined : round.summary, files: last && ["running", "queued", "waiting"].includes(job.status) ? undefined : round.files },
       instruction,
       steps: repeat < 0 ? own : own!.filter((_, at) => at !== repeat),
     };
@@ -194,12 +144,4 @@ export function jobReason(job: { statusReason?: string }): string | undefined {
   const reason = job.statusReason ? plainText(job.statusReason) : "";
   if (!reason || STATUS_WORDS.has(reason)) return undefined;
   return reason;
-}
-
-/** 步骤说明里的 `命令`／`路径` 用等宽字体：按反引号切成小段。 */
-export function titleParts(title: string): { text: string; mono: boolean }[] {
-  return title
-    .split(/`/)
-    .map((text, index) => ({ text, mono: index % 2 === 1 }))
-    .filter((part) => part.text.length > 0);
 }

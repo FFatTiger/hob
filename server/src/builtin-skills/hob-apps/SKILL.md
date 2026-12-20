@@ -6,8 +6,9 @@ metadata:
   requires: exec
   # 2026-12-16 核过：补齐保留环境变量清单、$notify/$handoff 脱敏、网页安装/更新快照钉住、scriptToolList 白名单与安装失败清理密钥
   # 2026-12-16 核过：844c24c5 仅在 app-market.ts 缓存市场目录快照摘要，不影响写应用规范。
-  checked: 2026-12-16
-  sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
+  # 2026-12-18 核过：应用 zip 导出、上传预览、确认安装与清单脱敏
+  checked: 2026-12-18
+  sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-zip.ts server/src/app-publish.ts server/src/app-manifest.ts server/src/secret-scan.ts server/src/zip.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 
 # 做应用
@@ -32,6 +33,13 @@ metadata:
   - `update_app_env` 直接增删改非敏感声明配置与非敏感自定义环境变量（运行中默认自动重启，未运行只保存不启动；不会覆盖或删除已有敏感项）。
   - `request_app_secrets` 发一张安全配置卡请用户在界面填写或清理敏感配置、敏感自定义环境变量或文件/证书（内容直入本机加密密钥库，不经过对话与助手上下文）。
 
+## 导出与从 zip 安装
+
+- 应用详情页可「导出成 zip」，复用发布的排除和密钥扫描：运行数据、`.env*`、依赖、日志、数据库、超大文件和目录外符号链接不进包；发现密钥会列出文件、行号和类别并停止导出。
+- 没有 `app.json` 的助手自制应用会根据应用记录生成清单，版本默认是 `0.1.0`，命令中指向应用目录内的绝对路径会改成相对路径，目录外的路径会停止导出。清单中的敏感配置默认值会去掉，应用访问密钥和运行数据不会导出。
+- 插件页的「从 zip 安装插件或应用」会自动识别应用包。先解压和校验并暂存预览，展示来源「本地文件」、命令、配置和权限提醒；确认前不运行命令、不登记应用，确认后才选择助手、配置、setup 和启动。取消或过期清理暂存，本地安装不从市场更新。
+
+
 ## 程序里调用你的工具
 
 - 用 node 运行的 JS 里，全局对象 tools 就是你能用的工具，包括插件的：await tools.工具名({ 参数 })。应用里只提供可脚本化的本机/插件工具加上 `$notify`、`$handoff`，不含云桌面工具，也不含任何应用管理/市场安装/环境变量/设置/敏感填卡工具（如 `search_market_apps`、`install_market_app`、`show_app_env`、`update_app_env`、`request_app_secrets`、`start_app`、`stop_app`、`show_app`、`set_app_icon`、`delete_app` 等）；不确定有哪些用 `tools.$list()` 看。
@@ -48,6 +56,8 @@ metadata:
 ## 谁能打开
 
 应用默认只有登录 Hob 的用户能打开。要让别人打开，用 start_app 的 access 请用户确认：给几个认识的人用选 key（带密钥的链接才打得开），任何人都能打开选 public。两种都会让 Hob 以外的人看到里面的内容。
+
+用户答了确认卡以后，Hob 会把用户选了什么、应用现在的访问方式交回来：选了「先不用」就还是只有登录 Hob 的用户能打开；选了就按新的访问方式生效。选 key 时带密钥的链接在 Hob 的应用页复制，交回来的消息里不带密钥本身。
 
 ## 图标
 

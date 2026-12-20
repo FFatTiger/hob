@@ -1,7 +1,11 @@
 // 设置登记表：把设置页的每一块登记在一处，HTTP 接口与主助手设置工具共用校验、保存与生效动作。
 import {
+  BACKGROUND_MODEL_CATEGORIES,
+  BACKGROUND_MODEL_FALLBACK,
+  BACKGROUND_MODEL_LABELS,
   BACKGROUND_SWITCHES,
   backgroundSettings,
+  savedBackgroundModel,
 } from "../../shared/background.ts";
 import {
   BACKUP_CATEGORIES,
@@ -48,6 +52,7 @@ import type {
   UsagePriceSaved,
 } from "../../shared/types.ts";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { claudeStatus } from "./claude-status.ts";
 import { cacheDir } from "./config.ts";
 import { checkDesktopUrl } from "./desktop.ts";
@@ -346,10 +351,14 @@ export async function applySettingsPatch(
     }
   }
 
-  const hadLocale = runtime.settings.settings.general.locale !== undefined;
-  const prevCleanupEnabled = Boolean(runtime.settings.settings.cleanup?.enabled);
+  const previous = runtime.settings.settings;
+  const hadLocale = previous.general.locale !== undefined;
+  const prevCleanupEnabled = Boolean(previous.cleanup?.enabled);
   const next = runtime.settings.patch(revision, patch);
   if (!next) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  const timezoneChanged = previous.general.timezone !== next.settings.general.timezone;
+  const previousBackground = backgroundSettings(previous.general);
+  const nextBackground = backgroundSettings(next.settings.general);
 
   if (patch.cleanup !== undefined) {
     const nextCleanupEnabled = Boolean(next.settings.cleanup?.enabled);
@@ -357,19 +366,21 @@ export async function applySettingsPatch(
   }
   if (next.settings.general.locale) setLocale(next.settings.general.locale);
   if (!hadLocale && next.settings.general.locale) runtime.initializeLocale(next.settings.general.locale);
-  if (patch.general?.proxy !== undefined || patch.general?.noProxy !== undefined) {
+  if (previous.general.proxy !== next.settings.general.proxy || previous.general.noProxy !== next.settings.general.noProxy) {
     applyNetworkProxy(next.settings.general.proxy, next.settings.general.noProxy);
     await Promise.all(runtime.plugins.store.list().map((plugin) => runtime.plugins.reload(plugin.id)));
   }
-  if (patch.models || patch.general?.showPage !== undefined) ctx.releaseSessions();
-  runtime.jobs.pump();
-  runtime.routines.reload();
+  if (!isDeepStrictEqual(previous.models, next.settings.models) || previous.general.showPage !== next.settings.general.showPage) ctx.releaseSessions();
+  if (previous.work.maxJobs !== next.settings.work.maxJobs) runtime.jobs.pump();
+  // routines.reload 读回全部定时；首页推荐的 reload 同步扫描会话材料。
+  // 只在调度依赖改变时执行，模型等配置由下一轮刷新读取。
+  if (timezoneChanged) runtime.routines.reload();
   runtime.proactive.reload();
   runtime.feed.reload();
-  runtime.homeSuggestions.reload();
+  if (timezoneChanged || previousBackground.homeSuggestions !== nextBackground.homeSuggestions) runtime.homeSuggestions.reload();
   runtime.backup.reload();
   runtime.cleanup.reload();
-  if (!backgroundSettings(next.settings.general).followUp) runtime.router.clearAllSuggestions();
+  if (previousBackground.followUp && !nextBackground.followUp) runtime.router.clearAllSuggestions();
   emitSettingsChanged(ctx);
   return next;
 }
@@ -400,17 +411,27 @@ export function updateGlobalRules(ctx: SettingsAreaContext, rulesInput: unknown)
 
 export function updateDesktopSettings(
   ctx: SettingsAreaContext,
-  input: { revision: number; url: string; enabled: boolean; token?: string },
+  input: { revision: number; url: string; enabled: boolean; token?: string; defaultProxyPresetId?: string | null },
 ): DesktopView {
   if (ctx.runtime.desktop.deployed) {
     throw new SettingsActionError("云桌面由部署配置，不能在此修改。", 403);
   }
   const url = checkDesktopUrl(input.url);
-  const saved = ctx.runtime.settings.setDesktop(input.revision, { url, enabled: input.enabled });
+  const previousDefaultProxyPresetId = ctx.runtime.desktop.defaultProxyPresetId();
+  const saved = ctx.runtime.settings.setDesktop(input.revision, {
+    url,
+    enabled: input.enabled,
+    ...(input.defaultProxyPresetId !== undefined ? { defaultProxyPresetId: input.defaultProxyPresetId } : {}),
+  });
   if (!saved) throw new SettingsActionError(CONFLICT_ERROR, 409);
   if (input.token !== undefined) writeSecret(ctx.home, "desktop:token", input.token);
   ctx.releaseSessions();
   ctx.runtime.desktopEvents.restart();
+  if (previousDefaultProxyPresetId !== ctx.runtime.desktop.defaultProxyPresetId()) {
+    void ctx.runtime.desktopScreens.applyDefaultProxyChange().catch((error) => {
+      console.error("默认出口代理变更后的屏幕重启失败：", error instanceof Error ? error.message : String(error));
+    });
+  }
   emitSettingsChanged(ctx);
   return ctx.runtime.desktop.view();
 }
@@ -663,7 +684,15 @@ export function updateDesktopProxyPresets(
 export async function testDesktopConnection(ctx: SettingsAreaContext): Promise<DesktopTestResult> {
   try {
     const health = await (await ctx.runtime.desktop.request("/api/health")).json();
-    return { ok: true, health };
+    if (health && typeof health === "object" && !Array.isArray(health)) {
+      ctx.runtime.desktopScreens.updateHealth(health as Record<string, unknown>);
+      const normalized = {
+        ...(health as Record<string, unknown>),
+        ...ctx.runtime.desktopScreens.desktopVersionState(),
+      };
+      return { ok: true, health: normalized as Extract<DesktopTestResult, { ok: true }>["health"] };
+    }
+    return { ok: false, error: "云桌面健康检查返回了无效响应。" };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -1422,15 +1451,23 @@ const PROVIDERS_AREA: SettingsArea = {
 const MODELS_AREA: SettingsArea = {
   id: "models",
   name: "模型",
-  summary: "默认对话/任务/推荐提问模型、可用模型名单与思考档设置。",
+  summary: "默认对话/任务/后台功能模型、可用模型名单与思考档设置。",
   where: "设置 → 模型",
   editable: true,
   settingsKeys: ["models"],
   fields: [
     { name: "conversation", label: "默认对话模型", type: "object", description: "{ ref: \"provider/modelId\", thinking: \"off|minimal|low|medium|high|xhigh\" }" },
     { name: "work", label: "默认任务模型", type: "object", description: "{ ref: \"provider/modelId\", thinking: \"off|minimal|low|medium|high|xhigh\" }" },
-    { name: "suggest", label: "推荐提问模型", type: "object", description: "{ ref: \"\" | \"provider/modelId\", thinking: \"off\" }；ref 留空表示跟随对话模型" },
+    {
+      name: "background",
+      label: "后台功能模型",
+      type: "object",
+      description:
+        "对象 { assist?（辅助：推荐提问、首页推荐、话题自动起名、头像标志物、头像构思；默认跟随对话模型）, feed?（动态：动态生成与挑选判断；默认跟随任务执行模型）, upkeep?（整理：长对话压缩摘要、修复卡片；默认跟随当前会话模型） }；每项为 { ref: \"\" | \"provider/modelId\", thinking?: \"off|minimal|low|medium|high|xhigh|max\" }，ref 留空或传 null 表示恢复默认跟随",
+    },
+    { name: "suggest", label: "推荐提问模型（旧字段）", type: "object", description: "旧字段，等同于 background.assist（辅助模型）；推荐改用 background" },
     { name: "thinkingChoice", label: "任务思考档选择", type: "enum", description: "auto（按任务选择）或 fixed（固定默认档）", options: ["auto", "fixed"] },
+    { name: "compaction", label: "压缩方式", type: "enum", description: "smart（智能压缩：提前压缩长对话，先精简旧工具结果，用整理模型写摘要，闲置时自动整理）或 basic（基础压缩：上下文快满时才压缩，保留最近对话，用内置写法写摘要，不提前精简也不闲置整理）；改动对所有会话立即生效", options: ["smart", "basic"] },
     { name: "roster", label: "可用模型名单", type: "array", description: "数组 [{ ref, note?, thinking?, scores?, scoresConfirmed? }]" },
     { name: "thinking", label: "自定义思考档", type: "object", description: "对象 { \"provider/modelId\": { off?: ..., low?: ..., ... } | null }，值为 null 表示恢复默认" },
   ],
@@ -1441,8 +1478,13 @@ const MODELS_AREA: SettingsArea = {
       values: {
         conversation: current.conversation,
         work: current.work,
-        suggest: current.suggest ?? { ref: "", thinking: "off" },
+        background: {
+          assist: savedBackgroundModel(current, "assist") ?? { ref: "", thinking: "off" },
+          feed: savedBackgroundModel(current, "feed") ?? { ref: "", thinking: "off" },
+          upkeep: savedBackgroundModel(current, "upkeep") ?? { ref: "", thinking: "off" },
+        },
         thinkingChoice: current.thinkingChoice ?? "auto",
+        compaction: current.compaction ?? "smart",
         roster: current.roster,
         ...(current.thinking ? { thinking: current.thinking } : {}),
       },
@@ -1467,8 +1509,10 @@ const MODELS_AREA: SettingsArea = {
       const modelPatch: NonNullable<SettingsPatch["models"]> = {};
       if ("conversation" in rest) modelPatch.conversation = rest.conversation as typeof current.conversation;
       if ("work" in rest) modelPatch.work = rest.work as typeof current.work;
+      if ("background" in rest) modelPatch.background = rest.background as typeof current.background;
       if ("suggest" in rest) modelPatch.suggest = rest.suggest as typeof current.suggest;
       if ("thinkingChoice" in rest) modelPatch.thinkingChoice = rest.thinkingChoice as typeof current.thinkingChoice;
+      if ("compaction" in rest) modelPatch.compaction = rest.compaction as typeof current.compaction;
       if ("roster" in rest) modelPatch.roster = rest.roster as typeof current.roster;
       const next = await applySettingsPatch(
         ctx,
@@ -1485,13 +1529,31 @@ const MODELS_AREA: SettingsArea = {
         changed.push(labelOf("work"));
         details.push(`默认任务模型：${current.work.ref}（${current.work.thinking}） → ${after.work.ref}（${after.work.thinking}）`);
       }
-      if ("suggest" in modelPatch && JSON.stringify(after.suggest ?? null) !== JSON.stringify(current.suggest ?? null)) {
-        changed.push(labelOf("suggest"));
-        details.push(`推荐提问模型：${after.suggest?.ref || "跟随对话模型"}`);
+      if ("background" in modelPatch || "suggest" in modelPatch) {
+        for (const category of BACKGROUND_MODEL_CATEGORIES) {
+          const prevPick = savedBackgroundModel(current, category);
+          const nextPick = savedBackgroundModel(after, category);
+          if (JSON.stringify(nextPick ?? null) === JSON.stringify(prevPick ?? null)) continue;
+          const label = `${BACKGROUND_MODEL_LABELS[category]}模型`;
+          const role = BACKGROUND_MODEL_FALLBACK[category];
+          const fallbackText =
+            role === "work" ? "跟随任务执行模型" : role === "session" ? "跟随当前会话模型" : "跟随对话模型";
+          const afterText = nextPick
+            ? category === "assist"
+              ? nextPick.ref
+              : `${nextPick.ref}（${nextPick.thinking}）`
+            : fallbackText;
+          changed.push(label);
+          details.push(`${label}：${afterText}`);
+        }
       }
       if ("thinkingChoice" in modelPatch && after.thinkingChoice !== current.thinkingChoice) {
         changed.push(labelOf("thinkingChoice"));
         details.push(`任务思考档：${after.thinkingChoice}`);
+      }
+      if ("compaction" in modelPatch && (after.compaction ?? "smart") !== (current.compaction ?? "smart")) {
+        changed.push(labelOf("compaction"));
+        details.push(`压缩方式：${after.compaction === "basic" ? "基础压缩" : "智能压缩"}`);
       }
       if ("roster" in modelPatch && JSON.stringify(after.roster) !== JSON.stringify(current.roster)) {
         changed.push(labelOf("roster"));
@@ -1844,13 +1906,19 @@ const SKILLS_AREA: SettingsArea = {
 const DESKTOP_AREA: SettingsArea = {
   id: "desktop",
   name: "云桌面",
-  summary: "云桌面服务开关、服务地址与每屏可选出口代理预设。",
+  summary: "云桌面服务开关、服务地址、默认出口代理与每屏可选出口代理预设。",
   where: "设置 → 云桌面",
   editable: true,
   settingsKeys: ["desktop"],
   fields: [
     { name: "enabled", label: "启用状态", type: "boolean", description: "是否启用云桌面" },
     { name: "url", label: "云桌面地址", type: "string", description: "不含路径的 http:// 或 https:// 地址" },
+    {
+      name: "defaultProxyPresetId",
+      label: "默认出口代理",
+      type: "string",
+      description: "主屏、共享登录屏和未显式选择直连的独立屏跟随的代理预设 ID；留空表示直连，引用不存在或缺少凭据时启动会拒绝",
+    },
     {
       name: "proxyPresets",
       label: "出口代理预设",
@@ -1885,7 +1953,7 @@ const DESKTOP_AREA: SettingsArea = {
     const details: string[] = [];
     const notes: string[] = [];
 
-    const wantsConnChange = "url" in changes || "enabled" in changes;
+    const wantsConnChange = "url" in changes || "enabled" in changes || "defaultProxyPresetId" in changes;
     let savedConn = before;
     if (wantsConnChange) {
       const url = "url" in changes ? changes.url : before.url;
@@ -1893,10 +1961,23 @@ const DESKTOP_AREA: SettingsArea = {
       if (typeof url !== "string" || typeof enabled !== "boolean") {
         throw new SettingsActionError("云桌面配置无效。", 400);
       }
-      savedConn = updateDesktopSettings(ctx, { revision: ctx.runtime.settings.get().revision, url, enabled });
+      const defaultProxyPresetId = "defaultProxyPresetId" in changes
+        ? (changes.defaultProxyPresetId === null || changes.defaultProxyPresetId === "" ? null : changes.defaultProxyPresetId)
+        : before.defaultProxyPresetId ?? null;
+      if (defaultProxyPresetId !== null && typeof defaultProxyPresetId !== "string") {
+        throw new SettingsActionError("默认出口代理须为预设 ID 或 null。", 400);
+      }
+      savedConn = updateDesktopSettings(ctx, {
+        revision: ctx.runtime.settings.get().revision,
+        url,
+        enabled,
+        defaultProxyPresetId,
+      });
       if (savedConn.enabled !== before.enabled) changed.push(labelOf("enabled"));
       if (savedConn.url !== before.url) changed.push(labelOf("url"));
+      if (savedConn.defaultProxyPresetId !== before.defaultProxyPresetId) changed.push(labelOf("defaultProxyPresetId"));
       details.push(`云桌面：${savedConn.enabled ? "已启用" : "未启用"}（${savedConn.url || "未填地址"}）`);
+      details.push(`云桌面默认出口代理：${savedConn.defaultProxyPresetId ?? "直连"}`);
     }
 
     if ("proxyPresets" in changes) {
@@ -1913,9 +1994,10 @@ const DESKTOP_AREA: SettingsArea = {
           ),
         );
       }
-      if (res.affectedRunningScreens.length) {
-        notes.push(`已更新的预设正被运行中的屏幕（${res.affectedRunningScreens.join("、")}）引用，需在空闲时停止/重启屏幕后生效。`);
-      }
+    }
+
+    if (savedConn.defaultProxyPresetId !== before.defaultProxyPresetId) {
+      notes.push(`默认出口代理已更改，空闲屏幕会重启应用新设置；正在使用的屏幕将在下次启动时生效。`);
     }
 
     let testResult: string | undefined;
@@ -2164,7 +2246,7 @@ const BACKGROUND_AREA: SettingsArea = {
   where: "设置 → 后台功能",
   editable: true,
   fields: [
-    { name: "proactive", label: "主动联系", type: "object", description: `对象 { enabled?, intervalMinutes? (${PROACTIVE_INTERVALS.join("|")}), dailyLimit? (${PROACTIVE_DAILY_LIMITS.join("|")}), quietStart? ("HH:MM"), quietEnd? ("HH:MM") }` },
+    { name: "proactive", label: "主动联系", type: "object", description: `对象 { enabled?, intervalMinutes? (${PROACTIVE_INTERVALS.join("|")}), dailyLimit? (${PROACTIVE_DAILY_LIMITS.join("|")}), actionLimit? (0|1|2|4), quietStart? ("HH:MM"), quietEnd? ("HH:MM") }` },
     { name: "feed", label: "首页动态", type: "object", description: `对象 { enabled?, dailyLimit? (${FEED_DAILY_LIMITS.join("|")}), searchBudget? (${FEED_SEARCH_BUDGETS.join("|")}) }` },
     { name: "background", label: "后台功能开关", type: "object", description: "对象 { followUp?（推荐提问）, homeSuggestions?（首页推荐）, sedimentHint?（任务结束提示沉淀技能）, topicName?（话题自动起名）, lookEmblem?（新建助手时选头像标志物） }（均为 true/false）" },
     { name: "avatarAutoGenerate", label: "头像自动生成", type: "boolean", description: "新建助手时若当前头像系列缺图是否自动生成" },

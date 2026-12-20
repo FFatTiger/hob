@@ -11,11 +11,13 @@ import { appScriptTools, appTools } from "../src/apps-tools.ts";
 import { AppHost, deriveAppId, type AppRecord } from "../src/apps.ts";
 import { assistantAppsPath } from "../src/config.ts";
 import { answerApproval } from "../src/actions.ts";
+import { deliverApprovalAnswer } from "../src/approval-answer.ts";
 import { createApp, crossOrigin } from "../src/http.ts";
 import { attachWebSockets } from "../src/main.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { createRuntime } from "../src/runtime.ts";
 import type { AppAccess, Approval } from "../../shared/types.ts";
-import { makeHob, waitFor, type TestHob } from "./helpers.ts";
+import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 
 const HOB = "http://127.0.0.1:31877";
 const APPS = "http://127.0.0.1:31878";
@@ -50,6 +52,20 @@ async function run(name: string, args: Record<string, unknown>, cwd = work, plac
   return (await tool.execute("test", args as never, undefined as never, undefined as never, undefined as never)) as ToolResult;
 }
 const textOf = (result: ToolResult) => result.content.map((part) => part.text).join("\n");
+
+/** 会话文件里 [hob-event] 那几段的正文（去掉【现在】前缀）。 */
+function events(file: string): string[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      const entry = JSON.parse(line) as { type?: string; customType?: string; content?: unknown };
+      if (entry.type !== "custom_message" || entry.customType !== "hob.event" || typeof entry.content !== "string") return [];
+      const at = entry.content.indexOf("[hob-event] ");
+      return at < 0 ? [] : [entry.content.slice(at + "[hob-event] ".length)];
+    });
+}
 
 /** 一个静态网页应用（dir 里有 index.html），id 就是名字。 */
 async function staticSite(id: string, opts: { access?: AppAccess } = {}): Promise<AppRecord> {
@@ -656,6 +672,84 @@ describe("start_app 的返回", () => {
     expect(hob.runtime.apps.get("pub1")!.access).toBe("private");
     expect(hob.runtime.apps.get("pub1")!.key).toBeTruthy();
     expect(textOf(back)).toContain("只有登录 Hob 的用户能打开。");
+  });
+
+  it("谁能打开的确认卡答完叫醒助手：选 A、选 B 的正文照实写，密钥不进事件；重复点和重启后重投不多投一次", async () => {
+    const saved: Approval[] = [];
+    const real = hob.runtime.store.saveApproval.bind(hob.runtime.store);
+    vi.spyOn(hob.runtime.store, "saveApproval").mockImplementation((approval) => { saved.push(approval); real(approval); });
+    await staticSite("gate");
+    const file = hob.runtime.store.routerFile("hob");
+
+    // B：先不用，访问方式没改
+    await run("start_app", { name: "gate", summary: "静态网页", dir: join(work, "gate"), web: true, access: "key", app: "gate" });
+    const cardB = saved.at(-1)!;
+    expect(cardB.app).toEqual({ id: "gate", access: "key" });
+    hob.faux.setResponses([text("好，先不改。")]);
+    expect((await answerApproval(hob.runtime, cardB.id, { key: "B" })).status).toBe(200);
+    await waitFor(() => events(file).length === 1);
+    expect(events(file)[0]).toContain("用户选择了 B：先不用（确认卡「让有访问密钥的人打开「gate」吗？」）");
+    expect(events(file)[0]).toContain("应用「gate」（gate）的访问方式没有改，还是只有登录 Hob 的用户能打开。");
+    expect(hob.runtime.apps.get("gate")!.access).toBe("private");
+    await hob.runtime.router.waitIdle("hob");
+    const callsAfterB = hob.faux.state.callCount;
+    expect((await answerApproval(hob.runtime, cardB.id, { key: "B" })).status).toBe(409);
+    expect(hob.faux.state.callCount).toBe(callsAfterB);
+    expect(events(file)).toHaveLength(1);
+
+    // A：生成访问密钥，说清改成什么、链接去哪里拿；密钥本身不进事件
+    await run("start_app", { name: "gate", summary: "静态网页", dir: join(work, "gate"), web: true, access: "key", app: "gate" });
+    const cardA = saved.at(-1)!;
+    hob.faux.setResponses([text("好，已改成凭密钥打开。")]);
+    expect((await answerApproval(hob.runtime, cardA.id, { key: "A" })).status).toBe(200);
+    await waitFor(() => events(file).length === 2);
+    const rec = hob.runtime.apps.get("gate")!;
+    expect(rec.access).toBe("key");
+    expect(rec.key).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(events(file)[1]).toContain("用户选择了 A：生成访问密钥（确认卡「让有访问密钥的人打开「gate」吗？」）");
+    expect(events(file)[1]).toContain("Hob 已把应用「gate」（gate）改成有访问密钥的人能打开，访问密钥已经生成。");
+    expect(events(file)[1]).toContain("带密钥的链接在 Hob 的应用页复制");
+    expect(events(file)[1]).not.toContain(rec.key!);
+    await hob.runtime.router.waitIdle("hob");
+    const callsAfterA = hob.faux.state.callCount;
+    expect(events(file)).toHaveLength(2);
+
+    // 重启后同一张卡再投一次（按 deliveryId 去重）：会话里不多一条，也不叫醒
+    hob.runtime.router.disposeAll();
+    const restarted = createRuntime({ home: hob.home, config: hob.runtime.config, pi: hob.runtime.pi });
+    try {
+      hob.faux.setResponses([text("不该多这一轮")]);
+      const answered = restarted.store.approval(cardA.id)!;
+      await deliverApprovalAnswer(restarted, cardA, answered, "用户选择了 A：生成访问密钥（重复投递）");
+      await restarted.router.waitIdle("hob");
+      expect(events(file)).toHaveLength(2);
+      expect(hob.faux.state.callCount).toBe(callsAfterA);
+    } finally {
+      restarted.jobs.disposeAll();
+      restarted.router.disposeAll();
+      restarted.cleanup.stop();
+      restarted.desktopControl.dispose();
+      restarted.desktopEvents.stop();
+    }
+  });
+
+  it("群成员会话里提的访问确认卡答完，事件的答复回到群会话", async () => {
+    await staticSite("team");
+    const grp = hob.runtime.groups.create({ name: "运营", purpose: "应用的事", ownerId: "hob", members: ["hob"] });
+    await run("start_app", { name: "team", summary: "静态网页", dir: join(work, "team"), web: true, access: "public", app: "team" }, work, { groupId: grp.id });
+    const approval = hob.runtime.store.pendingApprovals().find((item) => item.app?.id === "team")!;
+    expect(approval.groupId).toBe(grp.id);
+    hob.faux.setResponses([text("好，改成公开。")]);
+    expect((await answerApproval(hob.runtime, approval.id, { key: "A" })).status).toBe(200);
+    expect(hob.runtime.apps.get("team")!.access).toBe("public");
+    const memberFile = hob.runtime.store.groupMemberFile(grp.id, "hob");
+    await waitFor(() => existsSync(memberFile) && readFileSync(memberFile, "utf8").includes("用户选择了 A：公开"));
+    const body = readFileSync(memberFile, "utf8");
+    expect(body).toContain("用户选择了 A：公开（确认卡「公开应用「team」吗？」）");
+    expect(body).toContain("Hob 已把应用「team」（team）改成任何拿到地址的人都能打开，不用登录。");
+    expect(body).toContain("地址：");
+    // 回到的是群会话，不进单聊
+    expect(events(hob.runtime.store.routerFile("hob"))).toEqual([]);
   });
 
   it("地址算不出来（反代后面没配 apps.url）：返回里照实说，不给猜的地址", async () => {

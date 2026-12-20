@@ -1,6 +1,6 @@
 import { t } from "../../../shared/i18n.ts";
 import type { FeedWatchItem, FeedWatchView } from "../../../shared/types.ts";
-import { unwatchFeed } from "../store.ts";
+import { resumeWatchFeed, unwatchFeed } from "../store.ts";
 import { fmtWhen } from "../util.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
@@ -38,8 +38,10 @@ function WatchItemRow({
       <div className="watch-main">
         <div className="watch-target">{item.target}</div>
         <div className="watch-why">{item.why}</div>
-        <div className={`watch-status${item.error ? " watch-status-error" : ""}`}>
-          {item.error
+        <div className={`watch-status${!item.paused && item.error ? " watch-status-error" : ""}`}>
+          {item.paused
+            ? t("已暂停 · 两次不感兴趣")
+            : item.error
             ? `${watchErrorText(item.error)}${item.failedAt ? ` · ${fmtWhen(item.failedAt)}` : ""}`
             : item.foundAt
               ? t("最近查到新东西：{time}", { time: fmtWhen(item.foundAt) })
@@ -48,13 +50,16 @@ function WatchItemRow({
                 : t("还没查过")}
         </div>
       </div>
-      <button
-        type="button"
-        className="hob-btn hob-btn-sm watch-unwatch"
-        onClick={() => onUnwatch(assistantId, item.id)}
-      >
-        {t("取消关注")}
-      </button>
+      <div className="watch-unwatch">
+        {item.paused && <button type="button" className="hob-btn hob-btn-sm" onClick={() => void resumeWatchFeed(assistantId, item.id)}>{t("恢复关注")}</button>}
+        <button
+          type="button"
+          className="hob-btn hob-btn-sm"
+          onClick={() => onUnwatch(assistantId, item.id)}
+        >
+          {t("取消关注")}
+        </button>
+      </div>
     </div>
   );
 }

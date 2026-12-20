@@ -13,6 +13,7 @@ import { useMenu } from "./use-menu.ts";
 import { appUrl } from "../base-url.ts";
 import type {
   AboutInfo,
+  BackgroundModelCategory,
   BackgroundSettings,
   ClaudeCodeSettings,
   ClaudeCodeView,
@@ -55,7 +56,14 @@ import {
 import type { Palette } from "../palette.ts";
 import { proactiveSettings } from "../../../shared/proactive.ts";
 import { FEED_SEARCH_BUDGETS, feedSettings } from "../../../shared/feed.ts";
-import { backgroundSettings } from "../../../shared/background.ts";
+import {
+  BACKGROUND_MODEL_CATEGORIES,
+  BACKGROUND_MODEL_FALLBACK,
+  backgroundSettings,
+  compactionModeOf,
+  configuredBackgroundModels,
+  savedBackgroundModel,
+} from "../../../shared/background.ts";
 import type { Layout } from "../layout.ts";
 import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
@@ -65,6 +73,8 @@ import { ModelParamsEditor, ThinkingLevels } from "./ModelParams.tsx";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })) );
 import { SCORE_STAGES, contextText, guessModelScores, scoreLabel, scoreSummary } from "../../../shared/model-note.ts";
 import { t } from "../../../shared/i18n.ts";
+import { REQUIRED_DESKTOP_VERSION } from "../../../shared/desktop-version.ts";
+
 import { thinkingText } from "../../../shared/thinking.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -161,15 +171,18 @@ import {
 
 function useSaveFeedback() {
   const [message, setMessage, clear] = useSaveMessage();
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(0);
+  const latest = useRef(0);
   const save = async (patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch)) => {
-    setBusy(true);
+    const request = ++latest.current;
+    setPending((count) => count + 1);
+    clear();
     const ok = await saveSettings(patch, { quiet: true });
-    setBusy(false);
-    setMessage(ok ? t("已保存") : getState().settingsError ?? getState().notice ?? t("保存失败，请重试。"));
+    setPending((count) => count - 1);
+    if (!ok || request === latest.current) setMessage(ok ? t("已保存") : getState().settingsError ?? getState().notice ?? t("保存失败，请重试。"));
     return ok;
   };
-  return { save, busy, message, clear };
+  return { save, busy: pending > 0, message, clear };
 }
 
 /** toast：整页级的保存提示浮在右上角，出现和消失都不把页面内容顶下去。 */
@@ -263,6 +276,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   const visibleGroups = filterSettings(groups, navQuery);
   const current = s.section ?? (narrow ? null : "general");
   const updateVersion = availableVersion(s.update);
+  const desktopUpdate = s.desktop?.needsUpdate === true;
   const primary = (s.assistants ?? []).find((a) => a.primary);
   const canAskPrimary = Boolean(primary && hasConfiguredChatModel(s.settings?.settings?.models));
   // 换分栏、进出子页都从顶上看起
@@ -382,7 +396,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                     <Icon name={item.icon} size={16} className="setitem-ic" />
                     <span className="setitem-label">
                       {item.label}
-                      {item.id === "about" && updateVersion ? <UpdateDot version={updateVersion} /> : null}
+                      {item.id === "desktop" && desktopUpdate ? <UpdateDot label={t("云桌面需要更新")} /> : null}
+                      {item.id === "about" && (updateVersion || desktopUpdate) ? <UpdateDot label={desktopUpdate && !updateVersion ? t("云桌面需要更新") : undefined} version={updateVersion ?? undefined} /> : null}
                     </span>
                     <Icon name="chev" size={15} className="setitem-chev" />
                   </button>
@@ -424,7 +439,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                       <Icon name={item.icon} size={16} className="navrow-ic" />
                       <span className="navrow-label">
                         {item.label}
-                        {item.id === "about" && updateVersion ? <UpdateDot version={updateVersion} /> : null}
+                        {item.id === "desktop" && desktopUpdate ? <UpdateDot label={t("云桌面需要更新")} /> : null}
+                        {item.id === "about" && (updateVersion || desktopUpdate) ? <UpdateDot label={desktopUpdate && !updateVersion ? t("云桌面需要更新") : undefined} version={updateVersion ?? undefined} /> : null}
                       </span>
                     </button>
                   ))}
@@ -608,6 +624,11 @@ function DesktopSection() {
       const profiles = result.health.screens.filter((item) => item.browserRunning).map((item) => item.id).join(t("、"));
       const caps = result.health.capabilities ?? [];
       setTestCapabilities(caps);
+      setView((current) => current ? {
+        ...current,
+        ...(result.health.version ? { version: result.health.version } : { version: undefined }),
+        ...(result.health.needsUpdate !== undefined ? { needsUpdate: result.health.needsUpdate } : {}),
+      } : current);
       const multiReady = ["screen-delete", "screen-isolation", "screen-ephemeral"].every((cap) => caps.includes(cap));
       const multi = multiReady
         ? (typeof result.health.maxScreens === "number"
@@ -680,6 +701,7 @@ function DesktopSection() {
           </Group>
         </>
       )}
+      <DesktopVersionStatus view={view} />
       <DesktopEnvSettings
         view={view}
         testCapabilities={view?.enabled ? testCapabilities : undefined}
@@ -689,6 +711,29 @@ function DesktopSection() {
       />
       {showDesktop ? <Suspense fallback={null}><DesktopScreen initialScreen="hob" takeOver onClose={() => setShowDesktop(false)} /></Suspense> : null}
     </>
+  );
+}
+
+export function DesktopVersionStatus({ view }: { view: DesktopView | null }) {
+  if (!view || (!view.version && view.needsUpdate === undefined)) return null;
+  const current = view.version ?? t("版本未知");
+  return (
+    <Group>
+      <div className="formcard desktop-version-card">
+        <div className="lbl sub">{t("云桌面镜像版本")}</div>
+        <div className="sline mono">{current}</div>
+        {view.needsUpdate ? (
+          <div className="desktop-update-note" role="status">
+            <div className="badline">{t("当前版本 {current}，需要 {required}。", { current, required: REQUIRED_DESKTOP_VERSION })}</div>
+            <div className="note">{t("Hob 不能替你更新，请在部署云桌面的那台机器上执行：")}</div>
+            <code>docker compose pull desktop &amp;&amp; docker compose up -d desktop</code>
+            <div className="note">{t("如果使用单独 docker run 部署，请拉取 ghcr.io/ffattiger/hob-desktop:latest（或对应版本标签），按原来的参数重建容器；数据卷里的登录状态和文件不会丢。")}</div>
+          </div>
+        ) : (
+          <div className="note">{t("云桌面镜像已是最新版本。")}</div>
+        )}
+      </div>
+    </Group>
   );
 }
 
@@ -713,7 +758,7 @@ function AppearanceSection() {
       <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像。")} />
       <Group>
         <div className="lbl">{t("主题")}</div>
-        <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
+        <Seg items={themes} value={s.theme} onChange={(theme) => void feedback.save({ general: { theme } })} />
         <SaveFeedback message={feedback.message} />
       </Group>
 
@@ -736,7 +781,7 @@ function AppearanceSection() {
 
       <Group>
         <div className="lbl">{t("界面语言")}</div>
-        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} disabled={feedback.busy} onChange={(locale) => setLocale(locale)} />
+        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} onChange={(locale) => setLocale(locale)} />
         <SaveFeedback message={feedback.message} />
       </Group>
 
@@ -818,7 +863,7 @@ function GeneralSection() {
 
       <Group>
         <div className="lbl">{t("展示页面")}</div>
-        <button className={`tog${s.settings.settings.general.showPage === false ? " off" : ""}`} aria-label={t("展示页面")} aria-pressed={s.settings.settings.general.showPage !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { showPage: s.settings.settings.general.showPage === false } })} />
+        <button className={`tog${s.settings.settings.general.showPage === false ? " off" : ""}`} aria-label={t("展示页面")} aria-pressed={s.settings.settings.general.showPage !== false} onClick={() => void feedback.save({ general: { showPage: s.settings.settings.general.showPage === false } })} />
         <SaveFeedback message={feedback.message} />
         <div className="note">{t("允许助手把适合可视化的内容展示为页面。")}</div>
       </Group>
@@ -2336,7 +2381,10 @@ function ProviderForm({
     const open = expandedModel === model.id;
     const summary = [model.contextWindow ? t("上下文 {size}", { size: contextText(model.contextWindow) }) : "", model.input?.includes("image") ? t("能看图") : "", model.reasoning ? t("会推理") : "", model.reasoning && info ? t("{n} 档思考", { n: info.levels.length }) : ""].filter(Boolean).join(" · ");
     const ref = `${draft.id}/${model.id}`;
-    const isDefault = s.settings.settings.models.conversation.ref === ref || s.settings.settings.models.work.ref === ref || s.settings.settings.models.suggest?.ref === ref;
+    const isDefault =
+      s.settings.settings.models.conversation.ref === ref ||
+      s.settings.settings.models.work.ref === ref ||
+      Object.values(configuredBackgroundModels(s.settings.settings.models)).some((pick) => pick.ref === ref);
     return <div className={`provider-model${open ? " open" : ""}`} key={model.id}>
       {/* 一整行：点名字那块就地展开；右边是加不加入可用模型的开关（默认模型写「默认模型」） */}
       <div className="provider-model-head">
@@ -2919,7 +2967,39 @@ function ModelUseEditor({ entry, info, update, collapsible = false }: { entry: R
   return collapsible ? <Disclosure className="model-use-disclosure" label={t("用途说明")} count={scoreSummary(entry.scores ?? scores)} open onToggle={() => setExpanded(false)}>{content}</Disclosure> : content;
 }
 
-/** 模型设置的读写：名单（可用模型）和两个默认角色。 */
+function backgroundCategoryLabel(category: BackgroundModelCategory): string {
+  switch (category) {
+    case "assist":
+      return t("辅助");
+    case "feed":
+      return t("动态");
+    case "upkeep":
+      return t("整理");
+  }
+}
+
+function backgroundCategoryDesc(category: BackgroundModelCategory, compactionBasic = false): string {
+  switch (category) {
+    case "assist":
+      return t("推荐提问、首页推荐、话题自动起名、头像标志物、头像构思");
+    case "feed":
+      return t("动态生成与挑选判断");
+    case "upkeep":
+      // 基础压缩的摘要由引擎用当前会话模型生成，整理模型只剩修复卡片一项用途
+      return compactionBasic
+        ? t("修复卡片；基础压缩的摘要跟随当前会话模型")
+        : t("长对话压缩摘要、修复卡片");
+  }
+}
+
+function backgroundCategoryFollowLabel(category: BackgroundModelCategory): string {
+  const role = BACKGROUND_MODEL_FALLBACK[category];
+  if (role === "work") return t("跟随任务执行模型");
+  if (role === "session") return t("跟随当前会话模型");
+  return t("跟随对话模型");
+}
+
+/** 模型设置的读写：名单（可用模型）、默认角色和后台功能分类模型。 */
 function useModelSettings() {
   const s = useApp();
   const models = s.settings.settings.models;
@@ -2930,19 +3010,21 @@ function useModelSettings() {
     void feedback.save((current) => ({ models: { roster: current.models.roster.map((entry) => entry.ref === ref ? { ...entry, ...patch } : entry) } }));
   /** 这个模型当前担任的默认角色。 */
   const roles = (ref: string) =>
-    [models.conversation.ref === ref ? t("对话") : null, models.work.ref === ref ? t("任务执行") : null, models.suggest?.ref === ref ? t("推荐提问") : null].filter(
-      (role): role is string => role !== null,
-    );
+    [
+      models.conversation.ref === ref ? t("对话") : null,
+      models.work.ref === ref ? t("任务执行") : null,
+      ...BACKGROUND_MODEL_CATEGORIES.map((category) =>
+        savedBackgroundModel(models, category)?.ref === ref ? backgroundCategoryLabel(category) : null,
+      ),
+    ].filter((role): role is string => role !== null);
   return { models, save, setRoster, update, roles, feedback };
-}
-
-function roleLabel(key: "conversation" | "work" | "suggest"): string {
-  return key === "conversation" ? t("对话") : key === "work" ? t("任务执行") : t("推荐提问");
 }
 
 function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNames?: Record<string, string> }) {
   const providers = useApp().settings.settings.providers;
   const { models, save, roles, feedback } = useModelSettings();
+  const compactionMode = compactionModeOf(models);
+  const compactionBasic = compactionMode === "basic";
   const byRef = new Map(view.models.map((model) => [model.ref, model]));
   const providerLabel = (providerId?: string) => (providerId ? providerNames[providerId] ?? providerId : "");
   const pickOptions = (current: string) => [
@@ -2977,11 +3059,49 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
       </span>
     </div>
   );
-  const suggestRef = models.suggest?.ref ?? "";
-  const suggestOptions = [
-    { value: "", text: t("跟随对话模型") },
-    ...pickOptions(models.suggest?.ref ?? ""),
-  ];
+  const defaultThinkingFor = (category: BackgroundModelCategory, ref: string): ThinkingLevel => {
+    if (category === "assist") return "off";
+    const info = byRef.get(ref);
+    const entry = models.roster.find((item) => item.ref === ref);
+    const preferred = category === "feed" ? (entry?.thinking ?? models.work.thinking) : "off";
+    return fitThinking(info, preferred);
+  };
+  const backgroundRow = (category: BackgroundModelCategory, compactionBasic = false) => {
+    const saved = savedBackgroundModel(models, category);
+    const currentRef = saved?.ref ?? "";
+    const info = currentRef ? byRef.get(currentRef) : undefined;
+    const label = backgroundCategoryLabel(category);
+    const options = [{ value: "", text: backgroundCategoryFollowLabel(category) }, ...pickOptions(currentRef)];
+    return (
+      <div className="mline bg-model-row" key={category}>
+        <span className="rmain">
+          <span className="rname">{label}</span>
+          <span className="rprov">{backgroundCategoryDesc(category, compactionBasic)}</span>
+        </span>
+        <span className="vals">
+          <ValuePick
+            value={currentRef}
+            label={t("{name}模型", { name: label })}
+            options={options}
+            onChange={(ref) =>
+              save({
+                background: {
+                  [category]: ref ? { ref, thinking: defaultThinkingFor(category, ref) } : { ref: "", thinking: "off" },
+                },
+              })
+            }
+          />
+          {category !== "assist" && currentRef ? (
+            <ThinkingPicker
+              value={fitThinking(info, saved?.thinking ?? "off")}
+              model={info}
+              onChange={(thinking) => save({ background: { [category]: { ref: currentRef, thinking } } })}
+            />
+          ) : null}
+        </span>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -2993,23 +3113,30 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
         <div className="group-card settings-card">
           {role("conversation", t("对话"), t("对话模型"))}
           {role("work", t("任务执行"), t("默认任务模型"))}
-          <div className="mline">
-            <span className="k">{t("推荐提问模型")}</span>
-            <span className="vals">
-              <ValuePick
-                value={suggestRef}
-                label={t("推荐提问模型")}
-                options={suggestOptions}
-                onChange={(ref) => save({ suggest: ref ? { ref, thinking: "off" } : { ref: "", thinking: "off" } })}
-              />
-            </span>
-          </div>
         </div>
-        <div className="note">{t("助手每轮做完后，用这个模型在输入框上方推荐你接下来可能说的话。选便宜的模型就行。")}</div>
         <div className="note">{t("助手分派任务时未指定模型，使用任务执行的模型。")}</div>
         <div className="lbl">{t("任务的思考档")}</div>
-        <Seg items={[{ key: "auto", label: t("助手按任务选择") }, { key: "fixed", label: t("固定使用默认档") }]} value={models.thinkingChoice ?? "auto"} disabled={feedback.busy} onChange={(thinkingChoice) => save({ thinkingChoice })} />
+        <Seg items={[{ key: "auto", label: t("助手按任务选择") }, { key: "fixed", label: t("固定使用默认档") }]} value={models.thinkingChoice ?? "auto"} onChange={(thinkingChoice) => save({ thinkingChoice })} />
         <div className="note">{t("按任务选择时，助手会给简单的活用低档、复杂的活用高档；固定时一律使用上面设置的默认档。")}</div>
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("后台功能")}</div>
+        <div className="group-card settings-card">
+          {BACKGROUND_MODEL_CATEGORIES.map((category) => backgroundRow(category, compactionBasic))}
+        </div>
+        <div className="note">{compactionBasic
+          ? t("未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；压缩方式为基础压缩时，压缩摘要不单独使用整理模型。")
+          : t("未单独指定时，辅助跟随对话模型，动态跟随任务执行模型，整理跟随当前会话模型；所选模型不可用或整理模型窗口放不下时自动退回对应模型。")}</div>
+        <div className="lbl">{t("压缩方式")}</div>
+        <Seg
+          items={[{ key: "smart", label: t("智能压缩") }, { key: "basic", label: t("基础压缩") }]}
+          value={compactionMode}
+          onChange={(compaction) => save({ compaction })}
+        />
+        <div className="note">{compactionMode === "basic"
+          ? t("上下文快满时才压缩，保留最近一段对话，用系统内置的写法生成摘要；不提前精简旧内容，也不做闲置整理，行为简单可预期。")
+          : t("提前压缩长对话：先把旧的工具结果缩成要点，再由「整理」模型写摘要，摘要失败时留一份简版小结；会话闲置时也会自动整理。记得更全，发出去的上下文更少。")}</div>
       </Group>
 
       <Group>
@@ -3035,7 +3162,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
                 <span className="mprev">
                   {roles(entry.ref).map((label) => (
                     <span className="mrole" key={label}>
-                      {roleLabel(label === t("对话") ? "conversation" : label === t("任务执行") ? "work" : "suggest")}
+                      {label}
                     </span>
                   ))}
                   {info?.provider.startsWith("plugin-") ? `${providerLabel(info.provider)} · ` : ""}
@@ -3245,7 +3372,7 @@ function WorkSection() {
       <Group>
         <div className="lbl">{t("最大并行任务数")}</div>
         <div className="ctl">
-          <Select value={String(work.maxJobs)} disabled={feedback.busy} onChange={(value) => void save({ maxJobs: Number(value) })} options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ value: String(n), label: String(n) }))} />
+          <Select value={String(work.maxJobs)} onChange={(value) => void save({ maxJobs: Number(value) })} options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ value: String(n), label: String(n) }))} />
         </div>
         <div className="note">{t("同时运行的最大任务数，超出后排队。")}</div>
         <SaveFeedback message={feedback.message} />
@@ -3310,9 +3437,9 @@ function BackgroundSection() {
     void loadFeedWatch();
   }, []);
 
-  const saveBackground = (next: Partial<BackgroundSettings>) => void feedback.save({ general: { background: { ...background, ...next } } });
-  const saveProactive = (next: ProactiveSettings) => void feedback.save({ general: { proactive: next } });
-  const saveFeed = (next: FeedSettings) => void feedback.save({ general: { feed: next } });
+  const saveBackground = (next: Partial<BackgroundSettings>) => void feedback.save({ general: { background: next } });
+  const saveProactive = (next: Partial<ProactiveSettings>) => void feedback.save({ general: { proactive: next } });
+  const saveFeed = (next: Partial<FeedSettings>) => void feedback.save({ general: { feed: next } });
 
   /** 最近 7 天（按设置时区的今天往前数 6 天）这个来源花了多少；没有调用就不返回。 */
   const recentCost = (source: UsageSource): string | undefined => {
@@ -3351,7 +3478,6 @@ function BackgroundSection() {
           aria-label={label}
           aria-pressed={on}
           title={on ? t("关闭{name}", { name: label }) : t("开启{name}", { name: label })}
-          disabled={feedback.busy}
           onClick={onToggle}
         />
       </div>
@@ -3380,7 +3506,7 @@ function BackgroundSection() {
             t("动态"),
             t("助手列一份你在意的事，代码定时照清单去查，查到新东西才叫模型判断，放在动态页。"),
             feed.enabled,
-            () => saveFeed({ ...feed, enabled: !feed.enabled }),
+            () => saveFeed({ enabled: !feed.enabled }),
             "feed",
           )}
           {feed.enabled
@@ -3389,8 +3515,7 @@ function BackgroundSection() {
                 t("每天最多几条"),
                 <Select
                   value={String(feed.dailyLimit)}
-                  disabled={feedback.busy}
-                  onChange={(value) => saveFeed({ ...feed, dailyLimit: Number(value) })}
+                  onChange={(value) => saveFeed({ dailyLimit: Number(value) })}
                   options={[
                     { value: "3", label: "3" },
                     { value: "5", label: "5" },
@@ -3405,8 +3530,7 @@ function BackgroundSection() {
                 t("巡查每天最多搜几次"),
                 <Select
                   value={String(feed.searchBudget)}
-                  disabled={feedback.busy}
-                  onChange={(value) => saveFeed({ ...feed, searchBudget: Number(value) })}
+                  onChange={(value) => saveFeed({ searchBudget: Number(value) })}
                   options={FEED_SEARCH_BUDGETS.map((n) => ({ value: String(n), label: String(n) }))}
                 />,
                 t("清单里的搜索词按这个次数平均分到一天里轮流查，安静时段不搜。GitHub、RSS 和网页直接去对方网站查，不算在里面。"),
@@ -3440,9 +3564,9 @@ function BackgroundSection() {
           {featureRow(
             "proactive",
             t("主动联系"),
-            t("隔一段时间看一遍各处的状态，值得说的时候来找你。有事要说才调用模型。"),
+            t("隔一段时间看一遍各处的状态，值得说的时候来找你，也可提前准备资料和草稿，结果放进动态。"),
             proactive.enabled,
-            () => saveProactive({ ...proactive, enabled: !proactive.enabled }),
+            () => saveProactive({ enabled: !proactive.enabled }),
             "proactive",
           )}
           {proactive.enabled ? (
@@ -3452,8 +3576,7 @@ function BackgroundSection() {
                 t("多久看一次"),
                 <Select
                   value={String(proactive.intervalMinutes)}
-                  disabled={feedback.busy}
-                  onChange={(value) => saveProactive({ ...proactive, intervalMinutes: Number(value) })}
+                  onChange={(value) => saveProactive({ intervalMinutes: Number(value) })}
                   options={[
                     { value: "30", label: t("30 分钟") },
                     { value: "60", label: t("1 小时") },
@@ -3467,8 +3590,7 @@ function BackgroundSection() {
                 t("每天最多找我几次"),
                 <Select
                   value={String(proactive.dailyLimit)}
-                  disabled={feedback.busy}
-                  onChange={(value) => saveProactive({ ...proactive, dailyLimit: Number(value) })}
+                  onChange={(value) => saveProactive({ dailyLimit: Number(value) })}
                   options={[
                     { value: "1", label: "1" },
                     { value: "2", label: "2" },
@@ -3479,12 +3601,19 @@ function BackgroundSection() {
                 />,
               )}
               {detailRow(
+                "proactive-actions",
+                t("每天主动做"),
+                <Select value={String(proactive.actionLimit ?? 2)}
+                  onChange={(value) => saveProactive({ actionLimit: Number(value) })}
+                  options={[{ value: "0", label: t("关闭") }, { value: "1", label: "1" }, { value: "2", label: "2" }, { value: "4", label: "4" }]} />,
+              )}
+              {detailRow(
                 "proactive-quiet",
                 t("安静时段"),
                 <Fragment>
-                  <input className="proactive-time" type="time" value={proactive.quietStart} disabled={feedback.busy} onChange={(event) => event.target.value && saveProactive({ ...proactive, quietStart: event.target.value })} />
+                  <input className="proactive-time" type="time" value={proactive.quietStart} onChange={(event) => event.target.value && saveProactive({ quietStart: event.target.value })} />
                   <span className="hob-row-value">{t("到")}</span>
-                  <input className="proactive-time" type="time" value={proactive.quietEnd} disabled={feedback.busy} onChange={(event) => event.target.value && saveProactive({ ...proactive, quietEnd: event.target.value })} />
+                  <input className="proactive-time" type="time" value={proactive.quietEnd} onChange={(event) => event.target.value && saveProactive({ quietEnd: event.target.value })} />
                 </Fragment>,
               )}
             </Fragment>
@@ -4781,6 +4910,15 @@ export function AboutView({ about }: { about: AboutInfo | null }) {
         ) : update?.status === "error" ? (
           <div className="kvrow">
             <span className="k update-status update-error">{t("检查更新失败：{reason}", { reason: update.error })}</span>
+          </div>
+        ) : null}
+        {about.desktop ? (
+          <div className="kvrow">
+            <span className="k">{t("云桌面")}</span>
+            <span className="v">
+              {about.desktop.version ?? t("未连接")}
+              {about.desktop.needsUpdate ? <button type="button" className="inline-link" onClick={() => setSection("desktop")}>{t("需要更新 · 去云桌面设置")}</button> : about.desktop.version ? <span className="kv-muted">{t("已是最新")}</span> : null}
+            </span>
           </div>
         ) : null}
         <div className="kvrow">

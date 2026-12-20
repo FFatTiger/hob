@@ -5,7 +5,7 @@ import { plainText } from "../../shared/plain-text.ts";
 import { assistantTopicDir, assistantTopicTodosPath } from "./config.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId } from "./place.ts";
-import { allowedRefs, assistantTopicModelPick, checkAssistantModels, followUpPick } from "./models.ts";
+import { allowedRefs, assistantTopicModelPick, backgroundModelPick, checkAssistantModels } from "./models.ts";
 import { backgroundSettings } from "../../shared/background.ts";
 import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -237,7 +237,7 @@ export class AssistantTopicManager {
     const assistant = this.store.assistant(aid);
     if (!assistant) return;
     await this.runtime.models.get();
-    const pick = followUpPick(this.runtime.settings.settings.models, assistant, this.runtime.models);
+    const pick = backgroundModelPick("assist", this.runtime.settings.settings.models, this.runtime.models, { assistant, thinking: "off" });
     if (!pick) return;
     const model = await this.runtime.pi.model(pick.ref);
     const piRuntime = await this.runtime.pi.runtime();

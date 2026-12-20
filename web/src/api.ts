@@ -126,7 +126,7 @@ import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup, KnowledgeOrig
 
 import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportView, SkillsView } from "../../shared/skills.ts";
 import type { SearchSettings, SearchView } from "../../shared/search.ts";
-import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView } from "../../shared/types.ts";
+import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView, AppUploadPreview } from "../../shared/types.ts";
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
 export type ItemsQuery = string | { before?: string; around?: string; limit?: number };
@@ -173,6 +173,7 @@ export interface DesktopScreenFileUploadOptions {
 export interface DesktopProxyPresetsView {
   revision: number;
   presets: DesktopProxyPresetView[];
+  defaultProxyPresetId?: string;
 }
 export interface SaveDesktopProxyPresetBody {
   revision?: number;
@@ -202,6 +203,7 @@ export interface DeleteDesktopProxyPresetResult {
 export interface UpdateDesktopScreenBody {
   name?: string;
   purpose?: string | null;
+  proxySource?: "default" | "screen" | "direct";
   proxyPresetId?: string | null;
   proxy?: null | {
     protocol: DesktopProxyProtocol;
@@ -300,8 +302,9 @@ export interface HobApi {
   unwatchFeed(assistantId: string, itemId: string): Promise<FeedWatchView>;
   /** 撤销刚刚取消关注的那一项，放回原位置并保留巡查状态 */
   restoreWatchFeed(assistantId: string, itemId: string): Promise<FeedWatchView>;
+  resumeWatchFeed(assistantId: string, itemId: string): Promise<FeedWatchView>;
   /** 标「不感兴趣」（less）或撤销（null） */
-  feedReaction(id: string, reaction: "less" | null): Promise<{ post: FeedPost }>;
+  feedReaction(id: string, reaction: NonNullable<FeedPost["reaction"]> | null): Promise<{ post: FeedPost }>;
   /** 看过这条；点「聊聊」时 chat 填 true，下一轮知道它被拿去聊过 */
   feedSeen(id: string, chat?: boolean): Promise<{ post: FeedPost }>;
   /** 应用：助手替用户挂着的后台进程，带网页的从 AppSummary.url 打开。服务端接口见票 326 */
@@ -399,7 +402,7 @@ export interface HobApi {
   desktopScreenFileDownloadUrl(screenId: string, relPath: string): string;
   deleteDesktopScreenFile(screenId: string, relPath: string): Promise<{ deleted: boolean }>;
 
-  saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
+  saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string; defaultProxyPresetId?: string | null }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
   openDesktopBrowser(target: string | { assistantId?: string; screen?: string; url?: string }): Promise<{ ok: true }>;
   plugins(): Promise<PluginsView>;
@@ -540,7 +543,14 @@ export interface HobApi {
   avatarDesignFinish(id: string): Promise<AvatarGenView>;
   deleteAvatarSeries(id: string): Promise<AvatarGenView>;
   exportAvatarSeries(id: string): Promise<{ filename: string; blob: Blob }>;
-  installPluginZip(file: File): Promise<PluginView>;
+  /** 上传一个插件或应用 zip：插件直接装（返回插件视图），应用先暂存并返回预览 */
+  installPluginZip(file: File): Promise<PluginView | { appUpload: AppUploadPreview }>;
+  /** 把一个应用导出成 zip（浏览器直接下载） */
+  exportApp(id: string): Promise<{ filename: string; blob: Blob }>;
+  /** 确认安装本地上传的应用 */
+  installLocalApp(body: { id: string; assistantId: string; values?: Record<string, unknown>; start?: boolean; expectedSnapshot?: string }): Promise<{ app: AppSummary; error?: string }>;
+  /** 取消上传：清掉暂存 */
+  cancelAppUpload(id: string): Promise<void>;
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
@@ -573,7 +583,8 @@ export interface HobApi {
   refreshStorage(): Promise<{ stats: StorageStats }>;
   runCleanup(): Promise<{ result: CleanupRunResult; stats: StorageStats | null }>;
   transcript(jobId: string): Promise<JobTranscript>;
-  turnTranscript(assistantId: string, itemId: string, place?: { topicId?: string; groupId?: string }): Promise<TurnTranscript>;
+  /** since：itemId 为 "current" 时面板正在看的那一轮的开始时间，那一轮答完了也照样给它 */
+  turnTranscript(assistantId: string, itemId: string, place?: { topicId?: string; groupId?: string }, since?: string): Promise<TurnTranscript>;
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
   upload(file: File, target: { assistantId?: string; groupId?: string }): Promise<string>;
   groupProfile(groupId: string): Promise<GroupProfile>;
@@ -660,6 +671,8 @@ export const realApi: HobApi = {
     req<FeedWatchView>(`api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
   restoreWatchFeed: (assistantId, itemId) =>
     req<FeedWatchView>(`api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}/restore`, { method: "POST" }),
+  resumeWatchFeed: (assistantId, itemId) =>
+    req<FeedWatchView>(`api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}/resume`, { method: "POST" }),
   feedReaction: (id, reaction) => req<{ post: FeedPost }>(`api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
   feedSeen: (id, chat) => req<{ post: FeedPost }>(`api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
   apps: () => req<{ apps: AppSummary[] }>("api/apps"),
@@ -982,11 +995,25 @@ export const realApi: HobApi = {
     const filename = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "avatar-series.zip";
     return { filename: decodeURIComponent(filename), blob: await response.blob() };
   },
-  /** 本地安装一个插件 zip（比如别人导出的头像系列） */
+  /** 本地安装一个插件或应用 zip（插件直接装；应用返回预览等用户确认） */
   installPluginZip: (file) => {
     const form = new FormData();
     form.append("file", file);
-    return req<PluginView>("api/plugins/upload", { method: "POST", body: form });
+    return req<PluginView | { appUpload: AppUploadPreview }>("api/plugins/upload", { method: "POST", body: form });
+  },
+  /** 把一个应用导出成 zip */
+  exportApp: async (id) => {
+    const response = await fetch(appUrl(`api/apps/${encodeURIComponent(id)}/export`), { credentials: "same-origin" });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(response.status, body.error ?? t("导出失败"));
+    }
+    const filename = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "app.zip";
+    return { filename: decodeURIComponent(filename), blob: await response.blob() };
+  },
+  installLocalApp: (body) => req<{ app: AppSummary; error?: string }>("api/apps/install-local", json(body)),
+  cancelAppUpload: async (id) => {
+    await req<void>(`api/apps/staging/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   deleteRule: (assistantId, ruleId) =>
     req<void>(`api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {
@@ -1037,15 +1064,14 @@ export const realApi: HobApi = {
   refreshStorage: () => req<{ stats: StorageStats }>("api/storage/refresh", { method: "POST" }),
   runCleanup: () => req<{ result: CleanupRunResult; stats: StorageStats | null }>("api/storage/cleanup", { method: "POST" }),
   transcript: (jobId) => req<JobTranscript>(`api/jobs/${encodeURIComponent(jobId)}/transcript`),
-  turnTranscript: (assistantId, itemId, place) => {
-    if (place?.groupId) {
-      const qs = assistantId ? `?assistantId=${encodeURIComponent(assistantId)}` : "";
-      return req<TurnTranscript>(`api/groups/${encodeURIComponent(place.groupId)}/turns/${encodeURIComponent(itemId)}${qs}`);
-    }
+  turnTranscript: (assistantId, itemId, place, since) => {
+    const query = new URLSearchParams({ ...(place?.groupId && assistantId ? { assistantId } : {}), ...(since ? { since } : {}) }).toString();
+    const qs = query ? `?${query}` : "";
+    if (place?.groupId) return req<TurnTranscript>(`api/groups/${encodeURIComponent(place.groupId)}/turns/${encodeURIComponent(itemId)}${qs}`);
     return req<TurnTranscript>(
       place?.topicId
-        ? `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(place.topicId)}/turns/${encodeURIComponent(itemId)}`
-        : `api/assistants/${encodeURIComponent(assistantId)}/turns/${encodeURIComponent(itemId)}`,
+        ? `api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(place.topicId)}/turns/${encodeURIComponent(itemId)}${qs}`
+        : `api/assistants/${encodeURIComponent(assistantId)}/turns/${encodeURIComponent(itemId)}${qs}`,
     );
   },
   jobs: (query = {}) => {

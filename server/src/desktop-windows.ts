@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { t } from "../../shared/i18n.ts";
 import { DesktopHttpError } from "./desktop.ts";
 import { DesktopScreenError } from "./desktop-screens.ts";
+import { desktopActionPoint, desktopAgentSnapshot, desktopPointerMoved, emitDesktopAgentActivity, parkDesktopPointer, type DesktopAgentAction, type DesktopAgentPoint } from "./desktop-agent-glow.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 export const DESKTOP_WINDOWS_CAPABILITY = "windows";
@@ -518,7 +519,7 @@ export async function captureDesktopScreenshot(
     verifyCurrent: () => void;
     signal?: AbortSignal;
   },
-): Promise<{ png: Buffer; meta?: DesktopScreenshotMeta }> {
+): Promise<{ png: Buffer; meta?: DesktopScreenshotMeta; windowNote?: string }> {
   const { ensureScreen, verifyCurrent, signal } = hooks;
   verifyCurrent();
   const hasNewParams = usesWindowScreenshotParams(params);
@@ -575,7 +576,22 @@ export async function captureDesktopScreenshot(
   const meta = parseScreenshotMetaHeader(response.headers.get("x-hob-screenshot-meta"));
   const png = Buffer.from(await response.arrayBuffer());
   verifyCurrent();
-  return { png, ...(meta ? { meta } : {}) };
+  let windowNote: string | undefined;
+  if (!hasWindowId && runtime.desktopScreens.hasCapability(DESKTOP_WINDOWS_CAPABILITY)) {
+    try {
+      const listed = await listDesktopWindows(runtime, screenId, {
+        signal: boundedSignal(signal, 1_000), verifyCurrent,
+      });
+      if (listed.screenRunning && Array.isArray(listed.windows) && listed.windows.length === 0) {
+        windowNote = "当前屏上没有可见的普通应用窗口，例如浏览器还没打开；使用 playwright-cli 浏览器命令会打开浏览器。";
+      }
+    } catch {
+      windowNote = "本次未能查询窗口列表，无法判断屏上是否有打开的窗口。";
+    }
+    verifyCurrent();
+    signal?.throwIfAborted();
+  }
+  return { png, ...(meta ? { meta } : {}), ...(windowNote ? { windowNote } : {}) };
 }
 
 export async function executeDesktopAction(
@@ -583,6 +599,7 @@ export async function executeDesktopAction(
   screenId: string,
   params: DesktopActionParamsInput,
   hooks: {
+    onActivity?: (action: DesktopAgentAction, point?: DesktopAgentPoint) => void;
     ensureScreen: () => Promise<void>;
     verifyCurrent: () => void;
     signal?: AbortSignal;
@@ -620,11 +637,27 @@ export async function executeDesktopAction(
   verifyCurrent();
   ensureDesktopScreenKnown(runtime, screenId);
   signal?.throwIfAborted();
+  if (!desktopAgentSnapshot(runtime)[screenId]?.active) {
+    if (hooks.onActivity) hooks.onActivity("other");
+    else emitDesktopAgentActivity(runtime, screenId, "other");
+    await parkDesktopPointer(runtime, screenId, undefined, verifyCurrent);
+    verifyCurrent();
+    signal?.throwIfAborted();
+  }
+  for (const action of mappedActions) {
+    if (action.type === "wait") continue;
+    const activity = desktopActionPoint(action);
+    const point = coordSpace === "window" ? undefined : activity.point;
+    if (hooks.onActivity) hooks.onActivity(activity.action, point);
+    else emitDesktopAgentActivity(runtime, screenId, activity.action, point);
+  }
 
   const body: Record<string, unknown> = { actions: mappedActions };
   if (windowId) body.windowId = windowId;
   if (coordSpace === "window" || (coordSpace === "screen" && windowId)) body.coordSpace = coordSpace;
 
+  // The next browser command must park again; never move the pointer away after a native action.
+  desktopPointerMoved(runtime, screenId);
   await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/input`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -649,7 +682,7 @@ export function formatWindowLine(win: DesktopWindowInfo): string {
 
 export function formatWindowList(screenId: string, result: DesktopWindowListResult): string {
   if (!result.screenRunning) {
-    return `当前云桌面屏幕（${screenId}）尚未启动，没有打开的窗口。`;
+    return `当前云桌面屏幕（${screenId}）休眠中或尚未启动，用到时自动唤醒，已有标签页、登录态和文件保留；当前没有打开的窗口。`;
   }
   if (!result.windows.length) {
     return `当前云桌面屏幕（${screenId}，${result.display.width}x${result.display.height}）没有可见的普通应用窗口。`;
@@ -661,6 +694,7 @@ export function formatWindowList(screenId: string, result: DesktopWindowListResu
 export function formatScreenshotResultText(options: {
   path: string;
   meta?: DesktopScreenshotMeta;
+  windowNote?: string;
   canSeeImages: boolean;
   isRouter: boolean;
 }): string {
@@ -669,10 +703,11 @@ export function formatScreenshotResultText(options: {
   const base = canSeeImages
     ? `截图已保存到 ${path}。要发送给用户，${send}。`
     : `当前模型无法查看图片。截图已保存到 ${path}：要发送给用户，${send}。`;
-  if (!meta) return base;
+  const lines = [base];
+  if (options.windowNote) lines.push(options.windowNote);
+  if (!meta) return lines.join("\n");
 
   const scaleLabel = meta.scale === 1 ? "1" : String(meta.scale);
-  const lines = [base];
   if (meta.mode === "window" && meta.window) {
     const titlePart = meta.window.title ? `「${meta.window.title}」` : "";
     const clippedX = meta.origin.x - meta.window.x;

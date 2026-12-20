@@ -24,13 +24,15 @@ import type {
   Job,
 } from "../../shared/types.ts";
 import { collectAppSecretsForPublish } from "./app-env.ts";
+import type { AppRecord } from "./apps.ts";
+import { deliverApprovalAnswer } from "./approval-answer.ts";
 import { parseAppManifest, type AppManifest } from "./app-manifest.ts";
 import { assistantAppDataDir, assistantAppReleasesDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf } from "./place.ts";
 import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { scanPersonalInfoInFiles, scanSecretsInFiles } from "./secret-scan.ts";
+import { scanPersonalInfoInFiles, scanSecretsInFiles, type SecretHit } from "./secret-scan.ts";
 
 export const MAX_RELEASE_FILE_BYTES = 5 * 1024 * 1024;
 const IGNORED_DIRS = new Set([".git", "node_modules", ".venv", "__pycache__"]);
@@ -460,6 +462,31 @@ function buildPushInstructions(snapshot: ReleaseSnapshot, exportDir: string): st
   ].join("\n");
 }
 
+/** 密钥扫描：通用规则（secret-scan.ts）加上当前应用已配置的敏感值硬编码检查，命中不回显明文。发布和导出 zip 共用。 */
+export function scanAppReleaseSecrets(
+  runtime: HobRuntime,
+  rec: Pick<AppRecord, "id" | "dir" | "config" | "env">,
+  scannable: { relPath: string; absPath: string }[],
+): SecretHit[] {
+  const secretHits = scanSecretsInFiles(scannable);
+  const appSecrets = collectAppSecretsForPublish(runtime.home, rec);
+  if (appSecrets.length > 0) {
+    for (const file of scannable) {
+      const buf = readFileSync(file.absPath);
+      if (buf.includes(0)) continue;
+      const lines = buf.toString("utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]!;
+        if (appSecrets.some((secret) => line.includes(secret))) {
+          secretHits.push({ file: file.relPath, line: i + 1, kind: "已配置的应用敏感值" });
+          break;
+        }
+      }
+    }
+  }
+  return secretHits;
+}
+
 /** `submit_app_release` 工具执行体。 */
 export async function submitAppRelease(
   runtime: HobRuntime,
@@ -509,23 +536,7 @@ export async function submitAppRelease(
   }
 
   const scannable = collected.files.map((f) => ({ relPath: f.relPath, absPath: f.absPath }));
-  const secretHits = scanSecretsInFiles(scannable);
-  // 纵深防御：检查源码文件是否硬编码了当前应用已存的敏感配置/自定义敏感环境变量（长度 >= 8），命中绝不回显明文
-  const appSecrets = collectAppSecretsForPublish(runtime.home, rec);
-  if (appSecrets.length > 0) {
-    for (const file of scannable) {
-      const buf = readFileSync(file.absPath);
-      if (buf.includes(0)) continue;
-      const lines = buf.toString("utf8").split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!;
-        if (appSecrets.some((secret) => line.includes(secret))) {
-          secretHits.push({ file: file.relPath, line: i + 1, kind: "已配置的应用敏感值" });
-          break;
-        }
-      }
-    }
-  }
+  const secretHits = scanAppReleaseSecrets(runtime, rec, scannable);
   if (secretHits.length > 0) {
     const lines = secretHits.map((hit) =>
       hit.forbiddenFile
@@ -616,11 +627,19 @@ export async function answerAppReleaseApproval(
     return { status: 400, body: { error: "没有这个选项" } };
   }
   const now = new Date().toISOString();
+  const label = approval.options.find((option) => option.key === key)?.label ?? "";
+  const head = `用户选择了 ${key}：${label}（确认卡「${approval.title}」）`;
+  const republish = "要发布的话，在应用页再点一次「发布到市场」，Hob 会重新开一个发布任务。";
   if (key === "B") {
     const answered: Approval = { ...approval, status: "answered", chosen: "B", answeredAt: now };
     runtime.store.saveApproval(answered);
+    if (answered.groupId) runtime.groups.publish(answered.groupId);
     runtime.bus.emit({ type: "approval", approval: answered });
-    runtime.jobs.resolveAsk(answered, "用户取消了发布");
+    const reply = [
+      head,
+      `Hob 没有导出、也没有推送，${approval.appRelease ? `应用「${approval.appRelease.appName}」（${approval.appRelease.appId}）` : "这个应用"}的发布记录没有变。`,
+    ].join("\n");
+    await deliverApprovalAnswer(runtime, approval, answered, reply, { jobReply: "用户取消了发布" });
     return { status: 200, body: { approval: answered } };
   }
 
@@ -634,8 +653,10 @@ export async function answerAppReleaseApproval(
       appRelease: approval.appRelease ? { ...approval.appRelease, invalidReason: t("发布快照已不存在，请重新提交。") } : undefined,
     };
     runtime.store.saveApproval(expired);
+    if (expired.groupId) runtime.groups.publish(expired.groupId);
     runtime.bus.emit({ type: "approval", approval: expired });
-    runtime.jobs.resolveAsk(expired, "发布确认的快照已不存在，请重新调用 submit_app_release。");
+    const reply = [head, "Hob 没有导出：这次发布确认的快照已经不在了，本次确认已作废。", republish].join("\n");
+    await deliverApprovalAnswer(runtime, approval, expired, reply, { jobReply: "发布确认的快照已不存在，请重新调用 submit_app_release。" });
     return { status: 200, body: { approval: expired, message: t("发布快照已不存在，请等待助手重新提交。") } };
   }
 
@@ -651,8 +672,12 @@ export async function answerAppReleaseApproval(
       appRelease: approval.appRelease ? { ...approval.appRelease, invalidReason: reason } : undefined,
     };
     runtime.store.saveApproval(expired);
+    if (expired.groupId) runtime.groups.publish(expired.groupId);
     runtime.bus.emit({ type: "approval", approval: expired });
-    runtime.jobs.resolveAsk(expired, `应用目录读取失败（${reason}），本次发布确认已作废，请重新调用 submit_app_release。`);
+    const reply = [head, `Hob 没有导出：应用目录读取失败（${reason}），本次确认已作废。`, republish].join("\n");
+    await deliverApprovalAnswer(runtime, approval, expired, reply, {
+      jobReply: `应用目录读取失败（${reason}），本次发布确认已作废，请重新调用 submit_app_release。`,
+    });
     return { status: 200, body: { approval: expired, message: t("应用目录读取失败，本次确认已作废。") } };
   }
 
@@ -672,11 +697,16 @@ export async function answerAppReleaseApproval(
         : undefined,
     };
     runtime.store.saveApproval(expired);
+    if (expired.groupId) runtime.groups.publish(expired.groupId);
     runtime.bus.emit({ type: "approval", approval: expired });
-    runtime.jobs.resolveAsk(
-      expired,
-      "发卡后应用目录里的文件有变动（新增、修改或删除），与用户确认时的清单不一致，本次确认已作废。请核对后重新调用 submit_app_release 提交确认。",
-    );
+    const reply = [
+      head,
+      "Hob 没有导出：发卡后应用目录里的文件有变动（新增、修改或删除），与确认时的清单对不上，本次确认已作废。",
+      republish,
+    ].join("\n");
+    await deliverApprovalAnswer(runtime, approval, expired, reply, {
+      jobReply: "发卡后应用目录里的文件有变动（新增、修改或删除），与用户确认时的清单不一致，本次确认已作废。请核对后重新调用 submit_app_release 提交确认。",
+    });
     return {
       status: 200,
       body: {
@@ -715,7 +745,13 @@ export async function answerAppReleaseApproval(
     ...(approval.appRelease ? { appRelease: { ...approval.appRelease, exportDir } } : {}),
   };
   runtime.store.saveApproval(answered);
+  if (answered.groupId) runtime.groups.publish(answered.groupId);
   runtime.bus.emit({ type: "approval", approval: answered });
-  runtime.jobs.resolveAsk(answered, buildPushInstructions(snapshot, exportDir));
+  const reply = [
+    head,
+    `Hob 已核对文件，把「${approval.appRelease?.appName ?? snapshot.appId}」（${snapshot.appId}）v${snapshot.version} 导出到 ${exportDir}。`,
+    `推送并更新来源 ${snapshot.sourceName} 这一步由发布任务做；要重新发布，在应用页点「发布到市场」会开一个新的发布任务。`,
+  ].join("\n");
+  await deliverApprovalAnswer(runtime, approval, answered, reply, { jobReply: buildPushInstructions(snapshot, exportDir) });
   return { status: 200, body: { approval: answered } };
 }

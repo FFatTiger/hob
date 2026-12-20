@@ -248,6 +248,7 @@ export function toolTitle(
   switch (name) {
     case "bash": return browserCommandLabel(String(args.command ?? "")) ?? `${t("运行")} ${tick(commandSummary(String(args.command ?? "")))}`;
     case "read": return `${t("读取")} ${path}${readRange(args)}`;
+    case "read_tool_output": return t("查看工具完整输出");
     case "edit": return `${t("修改")} ${path}`;
     case "write": return `${t("写入")} ${path}`;
     case "grep": return `${t("搜索")} ${tick(String(args.pattern ?? ""))}`;
@@ -377,6 +378,14 @@ export function withOutput(
   return { ...next, output: full.slice(0, options.limit) + note, ...(path ? { outputPath: path } : {}) };
 }
 
+/** 一次回复从开始写到写完的毫秒数；拿不到或不合理（落盘早于开始）就不给。 */
+export function replyMs(startedAt: unknown, writtenAt: unknown): number | undefined {
+  const start = typeof startedAt === "number" ? startedAt : Date.parse(String(startedAt ?? ""));
+  const end = typeof writtenAt === "number" ? writtenAt : Date.parse(String(writtenAt ?? ""));
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined;
+  return end - start;
+}
+
 function stamp(value: unknown, fallback: unknown): string {
   const ms = typeof value === "number" ? value : Date.parse(String(value ?? ""));
   const at = Number.isFinite(ms) ? ms : Date.parse(String(fallback ?? ""));
@@ -412,6 +421,12 @@ export interface TurnDeriveOptions extends DeriveOptions {
   runningStartedAt?: string;
   runningLastStepAt?: string;
   runningThinking?: string;
+  /** 这段会话当前用掉的上下文窗口比例（0–100 整数）；拿不到时不常 */
+  contextPercent?: number;
+  /** 会话现在的模型（"provider/id"）：正在跑的一轮还没有助手消息时用它 */
+  runningModel?: string;
+  /** itemId 为 "current" 时：面板正在看的那一轮的开始时间。给这个时间以后开始的第一轮（答完了也停在它上面），不跟到再后来的一轮 */
+  since?: string;
 }
 
 /** 读取会话 JSONL 文件里的条目，跳过损坏的半行。 */
@@ -448,6 +463,17 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
 
     if (message.role === "assistant") {
       const blocks: any[] = Array.isArray(message.content) ? message.content : [];
+      // 回复中途出错或被停下时，引擎不执行里面的工具调用，也不会有结果：照实标成没执行，不留成一直在跑
+      const dropped = message.stopReason === "error" || message.stopReason === "aborted";
+      // 模型写这次回复用的时间：消息时间是开始写的时候，条目落盘是写完的时候。记在这次回复的第一个工具调用上，没有就记在第一段话上
+      const modelMs = replyMs(message.timestamp, entry.timestamp);
+      const carrier = blocks.findIndex((block) => block?.type === "toolCall") >= 0 ? "toolCall" : "text";
+      let carried = false;
+      const carry = (step: JobStep, type: string): JobStep => {
+        if (carried || type !== carrier || modelMs === undefined) return step;
+        carried = true;
+        return { ...step, modelMs };
+      };
       blocks.forEach((block, index) => {
         if (block?.type === "thinking") {
           const text = redactWebhookSecrets(String(block.thinking ?? "").trim());
@@ -458,7 +484,7 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
         if (block?.type === "text") {
           const text = redactWebhookSecrets(String(block.text ?? "").trim());
           if (!text) return;
-          steps.push({ id: `t${message.timestamp}-${index}`, kind: "text", at, from: "assistant", text });
+          steps.push(carry({ id: `t${message.timestamp}-${index}`, kind: "text", at, from: "assistant", text }, "text"));
           return;
         }
         if (block?.type === "toolCall") {
@@ -471,10 +497,10 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
             mcpServers: options.mcpServers,
             resolvePath: options.resolvePath,
             ...(options.memory ? { memory: options.memory } : {}),
-            running: true,
+            running: !dropped,
           });
           toolIndex.set(step.id, steps.length);
-          steps.push(step);
+          steps.push(carry(dropped ? { ...step, isError: true, output: t("没有执行：模型这次回复中途出错或被停下了") } : step, "toolCall"));
         }
       });
       continue;
@@ -512,6 +538,13 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
 /** 从任务会话文件推导整个过程：说明文字、思考摘要、工具调用（含结果）。 */
 export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[] {
   return deriveStepsFromEntries(readTranscriptEntries(file), options);
+}
+
+/** 会话的上下文用量归一成 0–100 整数；拿不到（会话没开、模型没报窗口、刚压缩完用量未知）返回 undefined。 */
+export function contextPercentOf(usage: { percent?: number | null } | undefined | null): number | undefined {
+  const percent = usage?.percent;
+  if (typeof percent !== "number" || !Number.isFinite(percent)) return undefined;
+  return Math.max(0, Math.min(100, Math.round(percent)));
 }
 
 /**
@@ -558,7 +591,12 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
 
   let target: TurnSlice | undefined;
   const isCurrentQuery = options.itemId === "current";
-  if (isCurrentQuery) {
+  // 正在跑时开始时间可能早于触发消息（见下面 startedAt），所以按「这以后开始的第一轮」找
+  const since = options.since;
+  const watched = isCurrentQuery && since ? turns.find((turn) => turn.triggerAt && turn.triggerAt >= since) : undefined;
+  if (watched) {
+    target = watched;
+  } else if (isCurrentQuery) {
     const last = turns.at(-1);
     const runningStartMs = options.runningStartedAt ? Date.parse(options.runningStartedAt) : NaN;
     const lastEntryMs = last?.lastEntryAt ? Date.parse(last.lastEntryAt) : NaN;
@@ -604,7 +642,8 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
 
   if (!target) return null;
 
-  const isRunning = Boolean(options.running) && target === turns.at(-1) ? true : isCurrentQuery && Boolean(options.running);
+  // 正在跑的是最后一轮；「还没写下条目」的占位那一轮不在 turns 里，也算正在跑
+  const isRunning = Boolean(options.running) && (target === turns.at(-1) || !turns.includes(target));
   const steps = deriveStepsFromEntries(target.entries, options);
 
   if (!isRunning) {
@@ -628,7 +667,13 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
   }
 
   const toolCount = steps.filter((step) => step.kind === "tool").length;
-  const startedAt = target.triggerAt ?? steps[0]?.at ?? options.runningStartedAt ?? new Date().toISOString();
+  // 这一轮用的模型：最后一条助手消息记着它是哪个模型回的；正在跑、还没回出消息时用会话现在的模型
+  const lastReply = target.entries.findLast((entry) => entry.type === "message" && entry.message?.role === "assistant")?.message;
+  const model = lastReply?.provider && lastReply?.model ? `${lastReply.provider}/${lastReply.model}` : isRunning ? options.runningModel : undefined;
+  // 正在跑的这一轮从 Hob 收到消息、开始准备（查记忆、知识库）时算起，比写下触发消息早一点；和状态行用同一个开始时间
+  const triggerAt = target.triggerAt ?? steps[0]?.at;
+  const runningFrom = isRunning ? options.runningStartedAt : undefined;
+  const startedAt = (runningFrom && (!triggerAt || runningFrom < triggerAt) ? runningFrom : triggerAt) ?? new Date().toISOString();
   const endedAt = isRunning ? undefined : (target.lastEntryAt ?? steps.at(-1)?.at ?? startedAt);
   const durationMs = !isRunning && endedAt ? Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)) : undefined;
   const stepLastAt = steps.at(-1)?.at;
@@ -654,6 +699,8 @@ export function deriveTurnTranscript(entries: readonly any[], options: TurnDeriv
     toolCount,
     ...(lastStepAt ? { lastStepAt } : {}),
     ...(options.cwd ? { cwd: options.cwd } : {}),
+    ...(options.contextPercent !== undefined ? { contextPercent: options.contextPercent } : {}),
+    ...(model ? { model } : {}),
     steps,
   };
 }

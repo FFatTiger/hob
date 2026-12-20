@@ -28,7 +28,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ClaudeCodeSettings, MemoryProvider, ProviderOAuthErrorCode } from "../../shared/types.ts";
+import type { ClaudeCodeSettings, CompactionMode, MemoryProvider, ProviderOAuthErrorCode } from "../../shared/types.ts";
 import { claudeStatus } from "./claude-status.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { isValidOAuthCredential } from "./imports.ts";
@@ -40,6 +40,21 @@ import { repeatFailureGuard, type RepeatFailureLog } from "./tool-repeat.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { wrapReasoningFallback } from "./reasoning-fallback.ts";
 import { CONTEXT_OVERFLOW_ERROR, isTinyLengthOverflow, wouldClampToTinyOutput } from "./context-overflow.ts";
+import {
+  applyCompactionPolicyToSettings,
+  CompactionGuard,
+  ContextPruneController,
+  createCompactionExtension,
+  createReadToolOutputTool,
+  formatSpillTrailer,
+  modelKeyOf,
+  READ_TOOL_OUTPUT_TOOL_NAME,
+  SPILL_PREVIEW_CHARS,
+  spillFilePath,
+  type CompactionGuardOptions,
+  type ContextPruneOptions,
+  type CompactionPreHookPayload,
+} from "./compaction/index.ts";
 import {
   classifyOAuthFailure,
   collectErrorChainText,
@@ -87,6 +102,10 @@ export interface PiHostOptions {
   retry?: { maxRetries?: number; baseDelayMs?: number };
   /** 显式开放白名单内的订阅 OAuth 服务商（默认关闭；google-ai-ultra 与 anthropic 永远阻断） */
   allowedSubscriptionOAuth?: ReadonlySet<string>;
+  /** 压缩策略与断路器/超时覆盖（默认按模型上下文窗口自适应）。 */
+  compaction?: CompactionGuardOptions;
+  /** 无 LLM 瘦身策略与提示缓存门控覆盖。 */
+  prune?: ContextPruneOptions;
 }
 
 export interface OpenSessionOptions {
@@ -123,11 +142,27 @@ export interface OpenSessionOptions {
   };
   /** 工具和模型各自的无响应时限；每次调用时读取当前设置。 */
   stall?: { milliseconds: () => number; onRetry: () => void };
+  /** 本会话的压缩策略与断路器/超时覆盖（与 PiHostOptions.compaction 合并）。 */
+  compaction?: CompactionGuardOptions;
+  /** 本会话的无 LLM 瘦身策略覆盖（与 PiHostOptions.prune 合并）。 */
+  prune?: ContextPruneOptions;
+  /** 返回 true 表示宿主侧会话已关闭/销毁，压缩直接中止不兜底。 */
+  isSessionClosed?: () => boolean;
+  /** 压缩前回调（通知记忆插件提前保存将被压掉的内容）。 */
+  onBeforeCompact?: (payload: CompactionPreHookPayload) => void | Promise<void>;
+  /** 解析本次压缩使用的摘要模型（A21：「整理」upkeep 分类；返回 undefined 则用当前会话模型）。 */
+  resolveSummaryModel?: (sessionModel: Model<any>) => Model<any> | undefined | Promise<Model<any> | undefined>;
+  /** 读取当前压缩方式（每次判断时现读）：基础压缩时回到引擎原生行为，切换对已打开的会话生效。 */
+  compactionMode?: () => CompactionMode;
+  /** 读取当前用户时区，用于摘要时间锚定日期（A26）。 */
+  getTimezone?: () => string | undefined;
 }
 
 export interface OpenedSession {
   session: AgentSession;
   manager: SessionManager;
+  compactionGuard: CompactionGuard;
+  pruneController: ContextPruneController;
 }
 
 /**
@@ -1380,7 +1415,7 @@ export class PiHost {
     }
     mkdirSync(this.engineDir, { recursive: true });
     writeFileSync(join(this.engineDir, "claude-bridge.json"), JSON.stringify({
-      provider: { plan: config.plan, strictMcpConfig: true, autoMemoryEnabled: false, pathToClaudeCodeExecutable: status.executable },
+      provider: { plan: config.plan, strictMcpConfig: true, autoMemoryEnabled: false, systemPromptPreset: "claude_code", pathToClaudeCodeExecutable: status.executable },
       askClaude: { enabled: false },
     }, null, 2) + "\n", { mode: 0o600 });
     const path = new URL("../../vendor/claude-bridge/src/index.ts", import.meta.url).href;
@@ -1422,35 +1457,13 @@ export class PiHost {
   }
 
   /**
-   * 同一模型在常规对话触发阈值自动压缩失败后，不再每轮重复白试；换模型或压缩成功后再恢复。
-   */
-  private compactionThresholdGuardExtension(): ExtensionFactory {
-    let failedThresholdModel: string | undefined;
-    const modelKey = (model: Model<any> | undefined) => (model ? `${model.provider}/${model.id}` : "");
-    return (pi) => {
-      pi.on("session_before_compact", async (event, ctx) => {
-        if (event.reason === "threshold" && failedThresholdModel && failedThresholdModel === modelKey(ctx.model)) {
-          return { cancel: true };
-        }
-      });
-      pi.on("session_compact_failed", async (event, ctx) => {
-        if (event.reason === "threshold" && !event.aborted) {
-          failedThresholdModel = modelKey(ctx.model);
-        }
-      });
-      pi.on("session_compact", async () => {
-        failedThresholdModel = undefined;
-      });
-    };
-  }
-
-  /**
    * 会话用的资源：只加载当前记忆提供者的那个捆绑插件。
    * 别的工具装的扩展、技能、提示词、主题一份都不加载（`noExtensions` 只放我们给的路径）。
    */
   private async resourceLoader(
     options: OpenSessionOptions,
     settingsManager: SettingsManager,
+    compactionExtension?: ExtensionFactory,
   ): Promise<ResourceLoader> {
     const provider = options.memory ?? "off";
     const adapter = this.memory.get(provider);
@@ -1475,15 +1488,14 @@ export class PiHost {
         ...(this.claudeFactory ? [this.claudeFactory] : []),
         ...(options.toolSearch ? [createToolSearchExtension()] : []),
         ...(options.spillDir ? [((pi) => {
-          const SPILL_EXEMPT_TOOLS = new Set(["read", "show_assistant", "show_webhook", "create_webhook", "update_webhook"]);
+          const SPILL_EXEMPT_TOOLS = new Set(["read", READ_TOOL_OUTPUT_TOOL_NAME, "show_assistant", "show_webhook", "create_webhook", "update_webhook"]);
           pi.on("tool_result", async (event) => {
             if (SPILL_EXEMPT_TOOLS.has(event.toolName)) return;
             const full = event.content.filter((block) => block.type === "text").map((block) => block.text).join("");
-            if (full.length <= 4000) return;
-            const dir = resolve(options.spillDir!);
-            const file = join(dir, `${event.toolCallId.replace(/[^a-zA-Z0-9_-]/g, "") || "tool"}.txt`);
+            if (full.length <= SPILL_PREVIEW_CHARS) return;
+            const file = spillFilePath(options.spillDir!, event.toolCallId);
             try {
-              mkdirSync(dir, { recursive: true });
+              mkdirSync(dirname(file), { recursive: true });
               writeFileSync(file, full);
             } catch (error) {
               console.error(`工具结果落盘失败：${file}`, error);
@@ -1494,13 +1506,13 @@ export class PiHost {
               if (block.type !== "text") return [block];
               if (!first) return [];
               first = false;
-              return [{ type: "text" as const, text: `${full.slice(0, 4000)}\n\n（共 ${full.length} 字，这里是前 4,000 字；全文：${file}）` }];
+              return [{ type: "text" as const, text: `${full.slice(0, SPILL_PREVIEW_CHARS)}${formatSpillTrailer(full.length, file)}` }];
             });
             return { content };
           });
         }) satisfies ExtensionFactory] : []),
         ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact, this.memory)] : []),
-        this.compactionThresholdGuardExtension(),
+        ...(compactionExtension ? [compactionExtension] : []),
       ],
       extensionsOverride: (result) => this.memory.filterExtensions(result, provider, home),
     });
@@ -1536,17 +1548,62 @@ export class PiHost {
     mkdirSync(dirname(options.file), { recursive: true });
     const model = await this.model(options.model);
     const manager = options.sessionManager ?? SessionManager.open(options.file, dirname(options.file), options.cwd);
+    const compactionOptions: CompactionGuardOptions = {
+      ...(this.options.compaction ?? {}),
+      ...(options.compaction ?? {}),
+    };
+    const pruneOptions: ContextPruneOptions = {
+      ...compactionOptions,
+      ...(this.options.prune ?? {}),
+      ...(options.prune ?? {}),
+      ...(options.spillDir ? { spillDir: options.spillDir } : {}),
+    };
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
-    const resourceLoader = await this.resourceLoader(options, settingsManager);
+    applyCompactionPolicyToSettings(settingsManager, compactionOptions, options.compactionMode);
+    const compactionGuard = new CompactionGuard(compactionOptions);
+    compactionGuard.restoreFromEntries(manager.getEntries(), modelKeyOf(model));
+    const pruneController = new ContextPruneController(pruneOptions);
+    pruneController.restoreFromEntries(manager.getBranch(), modelKeyOf(model));
+    let activeSession: AgentSession | undefined;
+    let initialToolNames = new Set<string>();
+    const compactionExtension = createCompactionExtension({
+      guard: compactionGuard,
+      pruneController,
+      getStreamFn: () => activeSession?.agent.streamFunction,
+      getRetrySettings: () => settingsManager.getRetrySettings(),
+      getKnownSecrets: (providerId) => this.collectSecretsForRequest(providerId),
+      getAvailableTools: () =>
+        activeSession
+          ? new Set(activeSession.agent.state.tools.map((tool) => tool.name))
+          : initialToolNames,
+      ...(options.spillDir ? { spillDir: options.spillDir } : {}),
+      sessionManager: manager,
+      refreshContext: () => {
+        if (activeSession) {
+          activeSession.agent.state.messages = manager.buildSessionProjection().messages;
+        }
+      },
+      ...(options.isSessionClosed ? { isSessionClosed: options.isSessionClosed } : {}),
+      ...(options.onBeforeCompact ? { onBeforeCompact: options.onBeforeCompact } : {}),
+      ...(options.resolveSummaryModel ? { resolveSummaryModel: options.resolveSummaryModel } : {}),
+      ...(options.compactionMode ? { getCompactionMode: options.compactionMode } : {}),
+      ...(options.getTimezone ? { getTimezone: options.getTimezone } : {}),
+    });
+    const resourceLoader = await this.resourceLoader(options, settingsManager, compactionExtension);
     const provider = options.memory ?? "off";
     const adapter = this.memory.get(provider);
     const extSpec = adapter?.getExtensionSpec?.(this.home);
     const memoryTools = this.memory.allowedToolPatterns(provider);
+    const includeReadToolOutput =
+      options.tools.includes(READ_TOOL_OUTPUT_TOOL_NAME) &&
+      !(options.customTools ?? []).some((tool) => tool.name === READ_TOOL_OUTPUT_TOOL_NAME);
     const customTools = [
       ...(options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
       ...(options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
+      ...(includeReadToolOutput ? [createReadToolOutputTool(manager, { spillDir: options.spillDir })] : []),
       ...strictTools(options.customTools ?? []),
     ];
+    initialToolNames = new Set<string>(customTools.map((tool) => tool.name));
     // 本轮里每个失败调用的记录（工具名 + 清理后的参数）；新的一轮从零计
     const repeatFailures: RepeatFailureLog = new Map();
     const { session } = await createAgentSession({
@@ -1561,6 +1618,7 @@ export class PiHost {
       tools: [...options.tools, ...memoryTools],
       customTools: toolFailureText(customTools),
     });
+    activeSession = session;
     session.subscribe((event) => {
       if (event.type === "agent_start") repeatFailures.clear();
     });
@@ -1605,6 +1663,6 @@ export class PiHost {
     // 但不能随白名单直接声明。搜索后 pi 仍允许按原名激活这些普通工具。
     const deferred = new Set((options.customTools ?? []).filter(tool => tool.exposure === "deferred").map(tool => tool.name));
     if (deferred.size) session.setActiveToolsByName(session.getActiveToolNames().filter(name => !deferred.has(name)));
-    return { session, manager };
+    return { session, manager, compactionGuard, pruneController };
   }
 }

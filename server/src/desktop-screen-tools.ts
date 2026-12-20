@@ -6,6 +6,7 @@ import type {
   DesktopLoginIsolation,
   DesktopScreenMeta,
   DesktopScreenProxyInfo,
+  DesktopScreenProxySource,
   Job,
   JobDesktopConfig,
   Place,
@@ -27,6 +28,7 @@ import {
 } from "./desktop-proxy.ts";
 import {
   DesktopScreenError,
+  DESKTOP_DEFAULT_PROXY_CAPABILITY,
   PROXY_REQUIRES_ISOLATION_ERROR,
   UPGRADE_DESKTOP_IMAGE_ERROR,
   type UpdateDesktopScreenPatch,
@@ -110,6 +112,9 @@ export const START_JOB_DESKTOP_SCHEMA = Type.Optional(Type.Object({
   proxy: Type.Optional(Type.String({
     description: "仅 mode=\"ephemeral\" 有效：无认证的出口代理地址（http://、https://、socks5://、socks5h://）；严禁传用户名或密码（带认证代理请用 proxy_preset）；配置代理时自动启用独立登录。",
   })),
+  proxy_source: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("direct")], {
+    description: "create 时可选：不传代理参数时默认跟随「设置 → 云桌面」的默认出口；填 direct 明确直连。配置 proxy 或 proxy_preset 时来源固定为本屏代理。",
+  })),
   timezone: Type.Optional(Type.String({
     description: "仅 mode=\"ephemeral\" 有效：单屏 IANA 时区覆盖，如 Asia/Tokyo、America/New_York。",
   })),
@@ -125,13 +130,20 @@ function isolationText(isolation: DesktopLoginIsolation): string {
 }
 
 function formatEnvParts(
-  meta: Pick<DesktopScreenMeta, "proxy" | "timezone" | "lang">,
+  meta: Pick<DesktopScreenMeta, "proxy" | "proxySource" | "timezone" | "lang">,
   runtime?: HobRuntime,
 ): string[] {
   const parts: string[] = [];
-  if (meta.proxy) {
+  const source = meta.proxySource ?? (meta.proxy ? "screen" : "direct");
+  if (source === "direct") {
+    parts.push("出口代理：直连");
+  } else if (source === "default") {
+    const defaultId = runtime?.desktop.defaultProxyPresetId();
+    const defaultPreset = defaultId ? runtime?.desktop.proxyPreset(defaultId) : undefined;
+    parts.push(`出口代理：跟随默认${defaultPreset ? `「${defaultPreset.name}」` : defaultId ? `「${defaultId}」（预设缺失）` : "（未配置）"}`);
+  } else if (meta.proxy) {
     const missing = Boolean(meta.proxy.presetId && runtime && !runtime.desktop.proxyPreset(meta.proxy.presetId));
-    parts.push(`出口代理：${formatDesktopProxySummary(meta.proxy)}${missing ? " [预设已缺失]" : ""}`);
+    parts.push(`出口代理：本屏 ${formatDesktopProxySummary(meta.proxy)}${missing ? " [预设已缺失]" : ""}`);
   }
   if (meta.timezone) parts.push(`时区：${meta.timezone}`);
   if (meta.lang) parts.push(`语言：${meta.lang}`);
@@ -139,7 +151,8 @@ function formatEnvParts(
 }
 
 function describeMeta(meta: DesktopScreenMeta, runtime?: HobRuntime): string {
-  if (meta.kind === "primary") return `主屏（${meta.id}，共享登录）`;
+  const primaryEnvSuffix = formatEnvParts(meta, runtime).join("，");
+  if (meta.kind === "primary") return `主屏（${meta.id}，共享登录${primaryEnvSuffix ? `，${primaryEnvSuffix}` : ""}）`;
   const kindLabel = meta.kind === "named" ? "长期屏幕" : "临时屏幕";
   const namePart = meta.name ? `「${meta.name}」` : "";
   const envParts = formatEnvParts(meta, runtime);
@@ -172,6 +185,20 @@ function formatAssistantSwitchableScreensHint(
   if (!all.length) return "";
   return `可切换的屏幕：${all.map((meta) => describeMeta(meta)).join("、")}。`;
 }
+
+/**
+ * proxy、proxy_preset、timezone、lang 为了 update 时能传 null 清除而允许 null，所以 null 会穿过通用的空参数清理；
+ * 新建屏时 null 没有「清除」的意思，当作没传。
+ */
+const OPTIONAL_CREATE_KEYS = ["proxy_preset", "proxy", "timezone", "lang"];
+function withoutEmptyOptions(obj: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...obj };
+  for (const key of OPTIONAL_CREATE_KEYS) if (out[key] === null || out[key] === "") delete out[key];
+  return out;
+}
+
+/** 值真的填了（不是 undefined、null 或 ""）。 */
+const filled = (value: unknown) => value !== undefined && value !== null && value !== "";
 
 /**
  * 解析并校验 start_job 工具的 desktop 参数（仅做形状与组合校验；归属与镜像能力由 validateStartJobDesktopConfig 校验）。
@@ -595,11 +622,11 @@ function checkExtraParams(
     if (params.isolated !== undefined) {
       return { error: "use 操作只用于切换屏幕，不能传 isolated（屏幕的登录隔离属性在创建后不可修改；需要不同隔离方式请新建屏幕）。" };
     }
-    for (const key of ["kind", "name", "purpose", "switch", "proxy", "proxy_preset", "timezone", "lang"] as const) {
+    for (const key of ["kind", "name", "purpose", "switch", "proxy", "proxy_preset", "proxy_source", "timezone", "lang"] as const) {
       if (params[key] !== undefined) ignored.push(key);
     }
   } else if (action === "close") {
-    for (const key of ["kind", "name", "purpose", "isolated", "switch", "proxy", "proxy_preset", "timezone", "lang"] as const) {
+    for (const key of ["kind", "name", "purpose", "isolated", "switch", "proxy", "proxy_preset", "proxy_source", "timezone", "lang"] as const) {
       if (params[key] !== undefined) ignored.push(key);
     }
   }
@@ -638,8 +665,14 @@ function formatScreenList(
     const remote = remoteById.get(meta.id);
     const runState = remote?.running
       ? (remote.browserRunning ? "浏览器运行中" : "运行中")
-      : "已休眠/未启动";
-    const flags: string[] = [runState];
+      : "休眠中或尚未启动（用到时自动唤醒，已有标签页、登录态和文件保留）";
+    const source = meta.proxySource ?? (meta.proxy ? "screen" : "direct");
+    const proxySummary = source === "default"
+      ? `跟随默认${runtime.desktop.defaultProxyPreset()?.name ? `：${runtime.desktop.defaultProxyPreset()!.name}` : ""}`
+      : source === "screen" && meta.proxy
+        ? `本屏：${formatDesktopProxySummary(meta.proxy)}`
+        : "直连";
+    const flags: string[] = [runState, `出口代理：${proxySummary}`];
     if (meta.owner?.kind === "job") {
       flags.push(role === "worker" && meta.owner.jobId === ownId ? "本任务临时屏（可切换/可关闭）" : `任务「${meta.owner.title ?? meta.owner.jobId}」临时屏`);
     } else if (meta.owner?.kind === "session") {
@@ -671,6 +704,9 @@ function formatScreenList(
       footer.push(`提示：${UPGRADE_DESKTOP_IMAGE_ERROR}当前仅默认主屏可用。`);
     } else {
       if (!runtime.desktopScreens.supportsScreenProxy()) footer.push(`提示：${UPGRADE_DESKTOP_PROXY_ERROR}`);
+      if (runtime.desktop.defaultProxyPresetId() && !runtime.desktopScreens.hasCapability(DESKTOP_DEFAULT_PROXY_CAPABILITY)) {
+        footer.push("提示：当前云桌面镜像不支持默认出口代理，请升级云桌面镜像后再使用。");
+      }
       if (!runtime.desktopScreens.supportsScreenLocale()) footer.push(`提示：${UPGRADE_DESKTOP_LOCALE_ERROR}`);
     }
   }
@@ -708,6 +744,9 @@ export const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
   })),
   proxy: Type.Optional(Type.Union([Type.String(), Type.Null()], {
     description: "create/update 时可选：无认证出口代理地址（http://、https://、socks5://、socks5h://，仅独立登录屏可用）；严禁在参数中传用户名或密码（带认证代理请用 proxy_preset）；update 传 null 可清除代理改回直连。",
+  })),
+  proxy_source: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("direct")], {
+    description: "create/update 时可选：不传代理参数时跟随默认出口；填 direct 明确直连；list 返回 default、screen 或 direct 三种来源。",
   })),
   timezone: Type.Optional(Type.Union([Type.String(), Type.Null()], {
     description: "create/update 时可选：单屏 IANA 时区覆盖（如 Asia/Tokyo、America/New_York）；update 传 null 可清除回退全局时区。",
@@ -752,6 +791,9 @@ const WORKER_DESKTOP_SCREEN_PARAMS = Type.Object({
   proxy: Type.Optional(Type.String({
     description: "create 时可选：无认证出口代理地址（http://、https://、socks5://、socks5h://）；严禁在参数中传用户名或密码（带认证代理请用 proxy_preset）；配置代理时自动启用独立登录。",
   })),
+  proxy_source: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("direct")], {
+    description: "create 时可选：不传代理参数时跟随默认出口；填 direct 明确直连；配置 proxy 或 proxy_preset 时使用本屏代理。",
+  })),
   timezone: Type.Optional(Type.String({
     description: "create 时可选：单屏 IANA 时区覆盖（如 Asia/Tokyo、America/New_York）。",
   })),
@@ -770,11 +812,13 @@ const WORKER_DESKTOP_SCREEN_PARAMS = Type.Object({
 function parseCreateEnvOptions(input: Record<string, unknown>): {
   proxyPresetId?: string;
   proxy?: DesktopScreenProxyInfo;
+  proxySource?: DesktopScreenProxySource;
   timezone?: string;
   lang?: string;
   autoIsolated: boolean;
   loginIsolation: DesktopLoginIsolation;
 } | { error: string } {
+  input = withoutEmptyOptions(input);
   if (input.proxy_preset !== undefined && input.proxy !== undefined) {
     return { error: "proxy_preset 与 proxy 不能同时传入，请二选一。" };
   }
@@ -811,6 +855,14 @@ function parseCreateEnvOptions(input: Record<string, unknown>): {
     }
   }
   const hasProxy = proxyPresetId !== undefined || proxy !== undefined;
+  let proxySource: DesktopScreenProxySource | undefined;
+  if (input.proxy_source !== undefined) {
+    if (input.proxy_source !== "default" && input.proxy_source !== "direct") {
+      return { error: "proxy_source 只能是 default 或 direct。" };
+    }
+    if (hasProxy) return { error: "配置 proxy 或 proxy_preset 时不能再传 proxy_source；代理来源会记为本屏代理。" };
+    proxySource = input.proxy_source;
+  }
   if (hasProxy && input.isolated === false) {
     return { error: PROXY_REQUIRES_ISOLATION_ERROR };
   }
@@ -821,6 +873,7 @@ function parseCreateEnvOptions(input: Record<string, unknown>): {
   return {
     ...(proxyPresetId !== undefined ? { proxyPresetId } : {}),
     ...(proxy !== undefined ? { proxy } : {}),
+    ...(proxySource !== undefined ? { proxySource } : {}),
     ...(timezone !== undefined ? { timezone } : {}),
     ...(lang !== undefined ? { lang } : {}),
     autoIsolated,
@@ -893,16 +946,13 @@ export function buildRouterDesktopScreenTool(
 
             const shouldSwitch = input.switch !== false;
             const liveDesktop = currentDesktop();
-            if (shouldSwitch && liveDesktop?.isDisposed) {
-              return fail("当前会话已关闭，无法切换到新屏幕。");
-            }
-
             const created = await runtime.desktopScreens.createScreen({
               assistantId,
               kind,
               ...(typeof input.name === "string" ? { name: input.name } : {}),
               ...(typeof input.purpose === "string" ? { purpose: input.purpose } : {}),
               loginIsolation: envParsed.loginIsolation,
+              ...(envParsed.proxySource !== undefined ? { proxySource: envParsed.proxySource } : {}),
               ...(envParsed.proxyPresetId !== undefined ? { proxyPresetId: envParsed.proxyPresetId } : {}),
               ...(envParsed.proxy !== undefined ? { proxy: envParsed.proxy } : {}),
               ...(envParsed.timezone !== undefined ? { timezone: envParsed.timezone } : {}),
@@ -961,7 +1011,7 @@ export function buildRouterDesktopScreenTool(
             if (meta.kind === "ephemeral") {
               return fail("临时屏幕创建后环境与配置不可修改；如需不同代理、时区或语言，请新建临时屏幕。");
             }
-            if (input.proxy_preset !== undefined && input.proxy !== undefined) {
+            if (filled(input.proxy_preset) && filled(input.proxy)) {
               return fail("proxy_preset 与 proxy 不能同时传入，请二选一。");
             }
 
@@ -975,6 +1025,11 @@ export function buildRouterDesktopScreenTool(
             if (input.purpose !== undefined) {
               if (input.purpose !== null && typeof input.purpose !== "string") return fail("purpose 必须是字符串；要清除就传 null。");
               patch.purpose = input.purpose === null ? null : input.purpose;
+              hasAny = true;
+            }
+            if (input.proxy_source !== undefined) {
+              if (input.proxy_source !== "default" && input.proxy_source !== "direct") return fail("proxy_source 只能是 default 或 direct。");
+              patch.proxySource = input.proxy_source;
               hasAny = true;
             }
             if (input.proxy_preset !== undefined) {
@@ -1010,7 +1065,7 @@ export function buildRouterDesktopScreenTool(
               }
             }
             if (!hasAny) {
-              return fail("update 操作至少要提供一个要修改的字段（name、purpose、proxy_preset、proxy、timezone 或 lang）。要清除某一项、改回默认，就给这一项传 null；传空字符串会被当成没填。");
+              return fail("update 操作至少要提供一个要修改的字段（name、purpose、proxy_preset、proxy、proxy_source、timezone 或 lang）。要清除某一项、改回默认，就给这一项传 null 或 proxy_source=default。");
             }
 
             const result = await runtime.desktopScreens.updateScreen(meta.id, patch, { signal });
@@ -1020,7 +1075,7 @@ export function buildRouterDesktopScreenTool(
                 ? "名称/用途信息已立即更新。"
                 : result.restartError
                   ? `新配置已保存并已停止原屏幕，但自动重启失败（${result.restartError}）；新配置将在下次启动该屏幕时生效。`
-                  : "当前屏幕处于休眠状态，新配置将在下次启动该屏幕时生效。";
+                  : "当前屏幕处于休眠状态，用到时自动唤醒，已有标签页、登录态和文件保留；新配置将在下次唤醒时生效。";
             return ok(`已更新${describeMeta(result.meta, runtime)}。${effectNote}`);
           }
 
@@ -1224,10 +1279,6 @@ export function buildWorkerDesktopScreenTool(
             if ("error" in envParsed) return fail(envParsed.error);
 
             const shouldSwitch = input.switch !== false;
-            if (shouldSwitch && desktop.isDisposed) {
-              return fail("任务已结束，无法切换到新屏幕。");
-            }
-
             const created = await runtime.desktopScreens.createScreen({
               assistantId,
               kind: "ephemeral",
@@ -1238,6 +1289,7 @@ export function buildWorkerDesktopScreenTool(
                   : {}),
               ...(typeof input.purpose === "string" ? { purpose: input.purpose } : {}),
               loginIsolation: envParsed.loginIsolation,
+              ...(envParsed.proxySource !== undefined ? { proxySource: envParsed.proxySource } : {}),
               ...(envParsed.proxyPresetId !== undefined ? { proxyPresetId: envParsed.proxyPresetId } : {}),
               ...(envParsed.proxy !== undefined ? { proxy: envParsed.proxy } : {}),
               ...(envParsed.timezone !== undefined ? { timezone: envParsed.timezone } : {}),

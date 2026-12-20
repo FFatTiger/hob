@@ -9,6 +9,10 @@ export const WATCH_MAX_ITEMS = 12;
 export const WATCH_MAX_SEEN = 200;
 /** 新东西超过这么多天还没判断就丢掉。 */
 export const CANDIDATE_DAYS = 3;
+/** 保留最新说明和其它标题，避免整份 changelog 挤占判断上下文。 */
+export const CANDIDATE_SUMMARY_CHARS = 4_000;
+export const WATCH_POST_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+export const GITHUB_DAILY_POSTS = 2;
 
 export const WATCH_KINDS: FeedWatchKind[] = ["github", "rss", "page", "search"];
 
@@ -22,6 +26,8 @@ export interface WatchItemState extends FeedWatchItem {
   volatileSkeletons?: string[];
   /** 上次查失败的时间：失败了也等到下一个间隔再查，一直打不开的地址不会每一拍都去撞 */
   failedAt?: string;
+  /** 旧版存在关注项上的恢复基线；读取时迁到按来源保存的 watch.resumed。 */
+  resumedLessIds?: string[];
 }
 
 /** 一条待判断的新东西；存在 HOB_HOME/feed/candidates.jsonl。 */
@@ -38,6 +44,78 @@ export interface FeedCandidate {
   date?: string;
   summary?: string;
   foundAt: string;
+  count?: number;
+  firstTitle?: string;
+  lastTitle?: string;
+  /** 聚合前的最新摘要与完整标题，重建摘要时不使用已拼接的 summary。 */
+  rawSummary?: string;
+  otherTitles?: string[];
+  /** 聚合覆盖的最早和最新时间；foundAt 仍保留最初入队时间。 */
+  firstAt?: number;
+  lastAt?: number;
+}
+
+/** 按实际发布时间合成更新；日期缺失或无效时按发现时间，相同时间保持输入顺序。 */
+export function mergeCandidates(entries: FeedCandidate[], weekly = false): FeedCandidate {
+  const time = (entry: FeedCandidate): number => {
+    const published = Date.parse(entry.date ?? "");
+    return entry.lastAt ?? (Number.isFinite(published) ? published : Date.parse(entry.foundAt));
+  };
+  const sorted = [...entries].sort((a, b) => time(b) - time(a));
+  const latest = sorted[0]!;
+  const oldest = sorted.reduce((oldest, entry) => (entry.firstAt ?? time(entry)) < (oldest.firstAt ?? time(oldest)) ? entry : oldest, sorted.at(-1)!);
+  const count = entries.reduce((n, entry) => n + (entry.count ?? 1), 0);
+  const firstTitle = oldest.firstTitle ?? oldest.title;
+  const lastTitle = latest.lastTitle ?? latest.title;
+  const title = count === 1 ? lastTitle
+    : `${weekly ? "这周" : ""}新增 ${count} 个${latest.kind === "github" ? "版本" : "更新"}：最早 ${firstTitle}，最新 ${lastTitle}`;
+  const marker = "\n其余更新：\n";
+  // 兼容旧版聚合记录：它们尚未单独保存原始摘要和标题。
+  const legacyParts = (entry: FeedCandidate): string[] => (entry.count ?? 1) > 1 ? (entry.summary ?? "").split(marker) : [entry.summary ?? ""];
+  const rawSummary = (latest.rawSummary ?? legacyParts(latest)[0]!).slice(0, CANDIDATE_SUMMARY_CHARS);
+  const titles = sorted.flatMap((entry, index) => [
+    ...(index ? [entry.lastTitle ?? entry.title] : []),
+    ...(entry.otherTitles ?? legacyParts(entry).slice(1).flatMap((part) => part.split("\n"))),
+  ]);
+  const otherTitles: string[] = [];
+  let titleChars = 0;
+  for (const title of titles) {
+    const length = title.length + (otherTitles.length ? 1 : 0);
+    if (titleChars + length > 1_500) break;
+    otherTitles.push(title);
+    titleChars += length;
+  }
+  const suffix = otherTitles.length ? `${marker}${otherTitles.join("\n")}` : "";
+  const summary = `${rawSummary.slice(0, CANDIDATE_SUMMARY_CHARS - suffix.length)}${suffix}`;
+  return { ...latest, title, summary, rawSummary, otherTitles, count, firstTitle, lastTitle, firstAt: oldest.firstAt ?? time(oldest), lastAt: time(latest), foundAt: entries.reduce((at, entry) => entry.foundAt < at ? entry.foundAt : at, latest.foundAt) };
+}
+
+/** 每个关注项先取一条，再取第二条；保持项内与首次出现的先后顺序。 */
+export function roundRobinCandidates(entries: FeedCandidate[], limit: number): FeedCandidate[] {
+  const groups = new Map<string, FeedCandidate[]>();
+  for (const entry of entries) {
+    const key = `${entry.assistantId}\0${entry.itemId}`;
+    const group = groups.get(key) ?? [];
+    group.push(entry);
+    groups.set(key, group);
+  }
+  const result: FeedCandidate[] = [];
+  for (let round = 0; result.length < limit; round++) {
+    const next = [...groups.values()].flatMap((group) => group[round] ? [group[round]!] : []);
+    if (!next.length) break;
+    result.push(...next.slice(0, limit - result.length));
+  }
+  return result;
+}
+
+/** 从链接识别 GitHub 项目，也用于旧动态和每日探索的来源上限。 */
+export function githubTarget(raw?: string): string | undefined {
+  try {
+    const url = new URL(raw ?? "");
+    if (url.hostname.toLowerCase() !== "github.com") return undefined;
+    const parts = url.pathname.split("/").filter(Boolean);
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}`.toLowerCase() : undefined;
+  } catch { return undefined; }
 }
 
 export function isWatchKind(value: string): value is FeedWatchKind {

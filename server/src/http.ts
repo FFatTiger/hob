@@ -49,6 +49,7 @@ import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
 import { DesktopHttpError } from "./desktop.ts";
+import { desktopAgentSnapshot } from "./desktop-agent-glow.ts";
 import { desktopScreenUsers, openDesktopBrowserScreen, parseBrowserOpenUrl } from "./desktop-tools.ts";
 import {
   collectStoredDesktopProxySecrets,
@@ -76,7 +77,17 @@ import { listJobFiles, lookupFile, MAX_TEXT_BYTES, saveUploadBuffer } from "./fi
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
-import { exportSeriesPlugin, installPluginZip } from "./avatar-series-plugin.ts";
+import { exportSeriesPlugin, installPluginZipEntries } from "./avatar-series-plugin.ts";
+import {
+  APP_UPLOAD_ZIP_LIMITS,
+  detectUploadZipKind,
+  exportAppZip,
+  installLocalApp,
+  removeStagedAppUpload,
+  stagedAppIconFile,
+  stageAppUpload,
+} from "./app-zip.ts";
+import { readZip } from "./zip.ts";
 import { avatarSeriesDirName, canGenerateAvatars, getAvatarSeries } from "../../shared/avatar-series.ts";
 import { thumbnail } from "./thumbs.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -440,10 +451,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!result) return c.json({ error: "这条关注已无法撤销" }, 404);
     return c.json(result.view);
   });
+  app.post("/api/feed/watch/:assistantId/:id/resume", (c) => {
+    const view = runtime.feed.resumeWatchItem(c.req.param("assistantId"), c.req.param("id"));
+    if (!view) return c.json({ error: "这条关注已不在" }, 404);
+    return c.json(view);
+  });
   app.post("/api/feed/:id/reaction", async (c) => {
     const body = await c.req.json().catch(() => null) as { reaction?: unknown } | null;
     const reaction = body?.reaction;
-    if (reaction !== "less" && reaction !== null) return c.json({ error: "反应只能是 less 或 null" }, 400);
+    if (reaction !== "less" && reaction !== "useful" && reaction !== "stop" && reaction !== null) return c.json({ error: "反应只能是 less、useful、stop 或 null" }, 400);
+    const target = runtime.feed.record(c.req.param("id"));
+    if (reaction && target && (target.kind === "done" ? reaction === "less" : reaction !== "less")) return c.json({ error: "这类动态不支持这个反应" }, 400);
     const post = runtime.feed.setReaction(c.req.param("id"), reaction);
     if (!post) return c.json({ error: "这条动态已不在" }, 404);
     return c.json({ post });
@@ -475,13 +493,20 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
   });
 
-  app.get("/api/desktop", (c) => c.json(runtime.desktop.view()));
+  app.get("/api/desktop", (c) => c.json({ ...runtime.desktop.view(), ...runtime.desktopScreens.desktopVersionState() }));
   app.put("/api/desktop", async (c) => {
     if (runtime.desktop.deployed) return c.json({ error: "云桌面由部署配置，不能在此修改。" }, 403);
-    const body = await c.req.json().catch(() => ({})) as { revision?: unknown; url?: unknown; enabled?: unknown; token?: unknown };
-    if (typeof body.revision !== "number" || typeof body.url !== "string" || typeof body.enabled !== "boolean" || (body.token !== undefined && typeof body.token !== "string")) return c.json({ error: "云桌面配置无效。" }, 400);
+    const body = await c.req.json().catch(() => ({})) as { revision?: unknown; url?: unknown; enabled?: unknown; token?: unknown; defaultProxyPresetId?: unknown };
+    if (typeof body.revision !== "number" || typeof body.url !== "string" || typeof body.enabled !== "boolean" || (body.token !== undefined && typeof body.token !== "string") || (body.defaultProxyPresetId !== undefined && body.defaultProxyPresetId !== null && typeof body.defaultProxyPresetId !== "string")) return c.json({ error: "云桌面配置无效。" }, 400);
     try {
-      return c.json(updateDesktopSettings(settingsCtx, { revision: body.revision, url: body.url, enabled: body.enabled, ...(body.token !== undefined ? { token: body.token } : {}) }));
+      const saved = updateDesktopSettings(settingsCtx, {
+        revision: body.revision,
+        url: body.url,
+        enabled: body.enabled,
+        ...(body.token !== undefined ? { token: body.token } : {}),
+        ...(body.defaultProxyPresetId !== undefined ? { defaultProxyPresetId: body.defaultProxyPresetId } : {}),
+      });
+      return c.json({ ...saved, ...runtime.desktopScreens.desktopVersionState() });
     } catch (error) {
       return settingsErr(c, error);
     }
@@ -490,6 +515,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     c.json({
       revision: runtime.settings.get().revision,
       presets: runtime.desktop.proxyPresetViews(),
+      ...(runtime.desktop.defaultProxyPresetId() ? { defaultProxyPresetId: runtime.desktop.defaultProxyPresetId() } : {}),
     }));
   app.put("/api/desktop/proxies/:id", async (c) => {
     const id = c.req.param("id");
@@ -596,6 +622,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       screens: runtime.desktopEvents.screens,
       profiles: Object.fromEntries(runtime.store.assistants().map((assistant) => [assistant.id, runtime.desktopScreens.primaryScreenId(assistant.id)])),
       catalog: runtime.desktopScreens.catalog(),
+      agentActivity: desktopAgentSnapshot(runtime),
       users: desktopScreenUsers(runtime),
       connected: runtime.desktopEvents.connected,
       ...(maxScreens !== undefined ? { maxScreens } : {}),
@@ -1406,14 +1433,24 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
     finally { if (staged) rmSync(staged, { recursive: true, force: true }); }
   });
-  // 本地安装：上传一个插件目录打成的 zip（比如别人导出的头像系列）。只解压、校验，不运行任何东西。
+  // 本地安装：上传一个插件或应用目录打成的 zip（比如别人导出的头像系列或应用）。
+  // 插件照旧直接装（只解压、校验，不运行任何东西）；应用先暂存并返回预览，用户确认后才装。
   app.post("/api/plugins/upload", async (c) => {
     try {
       const body = await c.req.parseBody({ all: true });
       const file = Object.values(body).flatMap((value) => (Array.isArray(value) ? value : [value])).find((value) => value instanceof File);
-      if (!file) return c.json({ error: t("没有收到文件：要上传一个插件 zip。") }, 400);
-      if (file.size > 20 * 1024 * 1024) return c.json({ error: t("插件包超过 20 MB。") }, 400);
-      const installed = installPluginZip(runtime.plugins.store, Buffer.from(await file.arrayBuffer()));
+      if (!file) return c.json({ error: t("没有收到文件：要上传一个插件或应用的 zip。") }, 400);
+      if (file.size > 20 * 1024 * 1024) return c.json({ error: t("包超过 20 MB。") }, 400);
+      const entries = readZip(Buffer.from(await file.arrayBuffer()), APP_UPLOAD_ZIP_LIMITS);
+      const kind = detectUploadZipKind(entries);
+      if (kind.kind === "app") {
+        const preview = stageAppUpload(runtime, entries, file.name);
+        return c.json({ appUpload: preview });
+      }
+      if (kind.kind === "neither") {
+        return c.json({ error: t("压缩包里找不到 plugin.json 或 app.json：要是插件或应用目录打成的 zip。") }, 400);
+      }
+      const installed = installPluginZipEntries(runtime.plugins.store, entries);
       refreshAvatarSeries();
       await runtime.plugins.reload(installed.id);
       await runtime.providerPlugins.onPluginStateChanged(installed.id);
@@ -2195,10 +2232,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   // 设置 → 关于
   app.get("/api/about", (c) => {
     const update = runtime.update.status();
+    const desktop = runtime.desktopScreens.desktopVersionState();
     const about: AboutInfo = {
       version: runtime.update.currentVersion,
       home: options.home,
       ...(update ? { update } : {}),
+      ...(Object.keys(desktop).length ? { desktop } : {}),
     };
     return c.json(about);
   });
@@ -2225,11 +2264,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     );
   });
 
-  // 任务详情：从任务会话推导完整过程
+  // 任务详情：从任务会话推导完整过程；在跑时带上任务会话的上下文比例和压缩态
   app.get("/api/jobs/:id/transcript", (c) => {
     const job = store.job(c.req.param("id"));
     if (!job) return c.json({ error: "任务不存在" }, 404);
-    return c.json({ job, steps: jobs.transcript(job.id) });
+    return c.json({ job, steps: jobs.transcript(job.id), ...jobs.contextOf(job.id) });
   });
 
   app.get("/api/assistants/:id/skills", (c) => {
@@ -2320,7 +2359,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.get("/api/assistants/:id/turns/:itemId", (c) => {
     const id = c.req.param("id");
     if (!store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
-    const turn = router.turnTranscript(id, c.req.param("itemId"));
+    const since = c.req.query("since");
+    const turn = router.turnTranscript(id, c.req.param("itemId"), undefined, since ? { since } : undefined);
     if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
     return c.json(turn);
   });
@@ -2512,7 +2552,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const tid = c.req.param("tid");
     try {
       runtime.assistantTopics.requireTopic(id, tid);
-      const turn = router.turnTranscript(id, c.req.param("itemId"), { topicId: tid });
+      const since = c.req.query("since");
+      const turn = router.turnTranscript(id, c.req.param("itemId"), { topicId: tid }, since ? { since } : undefined);
       if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
       return c.json(turn);
     } catch (error) {
@@ -2912,7 +2953,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const id = c.req.param("id");
     if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
     const assistantId = c.req.query("assistantId") || undefined;
-    const turn = router.groupTurnTranscript(id, c.req.param("itemId"), assistantId);
+    const turn = router.groupTurnTranscript(id, c.req.param("itemId"), assistantId, c.req.query("since") || undefined);
     if (!turn) return c.json({ error: "找不到这一轮的记录" }, 404);
     return c.json(turn);
   });
@@ -3715,6 +3756,56 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } catch (error) {
       return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
     }
+  });
+  // 把一个应用导出成可以发给别人、对方导入就能用的 zip（密钥扫描命中会拦下并写清原因）
+  app.get("/api/apps/:id/export", (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    try {
+      const { filename, zip } = exportAppZip(runtime, rec.id);
+      return new Response(zip as unknown as BodyInit, { status: 200, headers: { "content-type": "application/zip", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` } });
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  // 确认安装本地上传的应用：核对暂存快照后走市场安装的同一条路径
+  app.post("/api/apps/install-local", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { id?: unknown; assistantId?: unknown; values?: unknown; start?: unknown; expectedSnapshot?: unknown } | null;
+    try {
+      const id = typeof body?.id === "string" ? body.id.trim() : "";
+      const assistantId = typeof body?.assistantId === "string" ? body.assistantId.trim() : "";
+      if (!id) throw new Error("缺少上传内容，请重新上传");
+      if (!assistantId) throw new Error("请选择要装到哪个助手下");
+      const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
+      const start = typeof body?.start === "boolean" ? body.start : undefined;
+      const expectedSnapshot = typeof body?.expectedSnapshot === "string" ? body.expectedSnapshot.trim() : "";
+      return c.json(await installLocalApp(runtime, {
+        id,
+        assistantId,
+        ...(values ? { values } : {}),
+        ...(start !== undefined ? { start } : {}),
+        ...(expectedSnapshot ? { expectedSnapshot } : {}),
+      }));
+    } catch (error) {
+      const status = error instanceof AppSnapshotMismatchError ? 409 : 400;
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, status);
+    }
+  });
+  // 取消上传：清掉暂存的文件
+  app.delete("/api/apps/staging/:id", (c) => {
+    removeStagedAppUpload(runtime, c.req.param("id"));
+    return c.json({ ok: true });
+  });
+  // 预览里应用的图标（暂存目录里清单声明的那张图）
+  app.get("/api/apps/staging/:id/icon", (c) => {
+    const file = stagedAppIconFile(runtime, c.req.param("id"));
+    if (!file) return c.json({ error: "这个应用没有图片图标" }, 404, { "cache-control": "no-store" });
+    return c.body(readFileSync(file), 200, {
+      "content-type": getMimeType(file) ?? "application/octet-stream",
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    });
   });
   app.post("/api/apps/:id/publish", async (c) => {
     const rec = appOrNotFound(c);

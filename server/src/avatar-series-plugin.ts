@@ -110,7 +110,11 @@ export function pluginRootOf(names: string[]): string {
  * （那里校验清单）。不运行插件里的任何东西。
  */
 export function installPluginZip(store: PluginStore, bytes: Buffer): InstalledPlugin {
-  const entries = readZip(bytes, PLUGIN_ZIP_LIMITS);
+  return installPluginZipEntries(store, readZip(bytes, PLUGIN_ZIP_LIMITS));
+}
+
+/** 同上，但 zip 已经解开（上传入口解开一次就能认插件和应用两种包）。 */
+export function installPluginZipEntries(store: PluginStore, entries: ZipEntry[]): InstalledPlugin {
   const root = pluginRootOf(entries.map((entry) => entry.name));
   const staging = mkdtempSync(join(tmpdir(), "hob-plugin-zip-"));
   try {

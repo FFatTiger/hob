@@ -10,7 +10,10 @@ import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
 import { setCustomFaces } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { mergeBackgroundModels } from "../../shared/background.ts";
+import { cleanupSettings } from "../../shared/cleanup.ts";
 import { feedSettings } from "../../shared/feed.ts";
+import { proactiveSettings } from "../../shared/proactive.ts";
 import { localMemoryIssueText } from "../../shared/local-memory.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
@@ -25,6 +28,7 @@ import type {
   AppSummary,
   AppUpdate,
   AppsSettings,
+  AppUploadPreview,
   PluginModelOverridePatch,
   StarredMessage,
   ConversationRef,
@@ -43,6 +47,7 @@ import type {
   ClaudeCodeSettings,
   CleanupRunResult,
   Delegation,
+  DesktopView,
   Draft,
   ExportedMarkdown,
   FileMeta,
@@ -322,6 +327,7 @@ export interface State {
   textReader: TextReaderState | null; // 手机长按「选择文字」全屏阅读页
   livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
+  jobContext: Record<string, { percent?: number; compacting?: boolean }>; // 任务会话的上下文比例和压缩态（在跑时服务端推）
   turns: Record<string, TurnTranscript>; // 打开了过程面板的回复轮次
   turnLoading: Record<string, boolean>;
   turnErrors: Record<string, string | null>;
@@ -349,6 +355,7 @@ export interface State {
   menu: { id: string; x: number; y: number } | null; // 助手右键 / 长按菜单（视口坐标）
   tick: number; // 定时刷新“进行中 · N 分钟”
   update: UpdateCheck | null; // 服务端 npm 版本检查结果
+  desktop: DesktopView | null; // 最近一次云桌面配置与健康版本
   updateReady: boolean; // 新版本装好了，等用户点「刷新」
   loggingIn: boolean;
   desktopLogin: { approvalId: string; assistantId: string; screenId?: string } | null;
@@ -598,6 +605,7 @@ function initial(): State {
     textReader: null,
     livePages: {},
     steps: {},
+    jobContext: {},
     turns: {},
     turnLoading: {},
     turnErrors: {},
@@ -623,7 +631,9 @@ function initial(): State {
     menu: null,
     tick: 0,
     update: null,
+    desktop: null,
     updateReady: false,
+
     loggingIn: false,
     desktopLogin: null,
     deskTake: null,
@@ -832,6 +842,7 @@ export function setLocale(locale: Locale, save = true) {
 
 function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
   const models = patch.models ?? {};
+  const nextBackground = mergeBackgroundModels(base.models, models);
   return {
     ...base,
     ...(patch.skills ? { skills: patch.skills } : {}),
@@ -839,13 +850,18 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
       ...base.general,
       ...(patch.general ?? {}),
       aboutYou: { ...base.general.aboutYou, ...(patch.general?.aboutYou ?? {}) },
+      ...(patch.general?.background ? { background: { ...base.general.background, ...patch.general.background } } : {}),
+      proactive: patch.general?.proactive ? { ...proactiveSettings(base.general), ...patch.general.proactive } : base.general.proactive,
+      feed: patch.general?.feed ? { ...feedSettings(base.general), ...patch.general.feed } : base.general.feed,
     },
     models: {
       roster: models.roster ?? base.models.roster,
       conversation: models.conversation ?? base.models.conversation,
       work: models.work ?? base.models.work,
-      ...(models.suggest !== undefined ? { suggest: models.suggest } : base.models.suggest !== undefined ? { suggest: base.models.suggest } : {}),
+      ...(nextBackground?.assist ? { suggest: nextBackground.assist } : {}),
+      ...(nextBackground ? { background: nextBackground } : {}),
       thinkingChoice: models.thinkingChoice ?? base.models.thinkingChoice,
+      compaction: models.compaction ?? base.models.compaction,
       ...(models.thinking ?? base.models.thinking ? { thinking: models.thinking ?? base.models.thinking } : {}),
     },
     image: base.image,
@@ -853,78 +869,76 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
     providers: base.providers,
     work: { ...base.work, ...(patch.work ?? {}) },
     push: { ...base.push, ...(patch.push ?? {}) },
+    ...(patch.cleanup ? { cleanup: { ...cleanupSettings(base), ...patch.cleanup } } : {}),
   };
 }
 
 let settingsWrite: Promise<void> = Promise.resolve();
+let confirmedSettings: SettingsFile | undefined;
+const pendingSettings: SettingsPatch[] = [];
 
-/** 同一页面的设置依次写入，避免连续操作使用同一 revision 相互覆盖。 */
+/** 服务端确认的版本加上全部待写补丁，响应、失败和实时事件共用同一份投影。 */
+function showPendingSettings() {
+  const base = confirmedSettings!;
+  const settings = pendingSettings.reduce(mergeSettings, base.settings);
+  const locale = settings.general.locale;
+  if (state.theme !== settings.general.theme) flashThemeSwitch();
+  set({ settings: { revision: base.revision, settings }, theme: settings.general.theme, ...(locale ? { locale } : {}) });
+  if (locale) applyLocale(locale);
+  applyLook(settings.general.theme, state.palette);
+  localStorage.setItem(THEME_KEY, settings.general.theme);
+}
+
+function confirmSettings(next: SettingsFile, adopt = false) {
+  const current = pendingSettings.length ? confirmedSettings! : state.settings;
+  // WebSocket 可能先于 HTTP 回包，也可能晚到；旧版本不能覆盖已经确认的版本。
+  // 重新拉全量（启动、重连）且没有待写补丁时照单全收：从备份恢复后版本号可能变小。
+  if (next.revision < current.revision && !(adopt && !pendingSettings.length)) return;
+  confirmedSettings = next;
+  showPendingSettings();
+}
+
+/** 点击即叠加到乐观状态；只有网络写入排队，函数补丁也在点击时计算。 */
 export function saveSettings(
   patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch),
   options?: { quiet?: boolean },
 ): Promise<boolean> {
-  const result = settingsWrite.then(() =>
-    writeSettings(typeof patch === "function" ? patch(state.settings.settings) : patch, options?.quiet),
-  );
+  const change = typeof patch === "function" ? patch(state.settings.settings) : patch;
+  if (!pendingSettings.length) confirmedSettings = state.settings;
+  pendingSettings.push(change);
+  set({ settingsError: null });
+  showPendingSettings();
+  const result = settingsWrite.then(() => writeSettings(change, options?.quiet));
   settingsWrite = result.then(() => undefined, () => undefined);
   return result;
 }
 
-/** 写设置：先乐观更新，409 就重新拉一份并提示已在别处修改。quiet 时不在底部另弹提示条（由设置页就地提示）。 */
+/** 失败只移除这一项；409 刷新确认基底后重放后续补丁，它们使用新的 revision。 */
 async function writeSettings(patch: SettingsPatch, quiet = false): Promise<boolean> {
-  const before = state.settings;
-  const optimistic: SettingsFile = { revision: before.revision, settings: mergeSettings(before.settings, patch) };
-  const optimisticLocale = optimistic.settings.general.locale;
-  set({
-    settings: optimistic,
-    settingsError: null,
-    ...(optimisticLocale ? { locale: optimisticLocale } : {}),
-    theme: optimistic.settings.general.theme,
-  });
-  if (optimisticLocale) applyLocale(optimisticLocale);
-  if (patch.general?.theme) {
-    flashThemeSwitch();
-    applyLook(patch.general.theme, state.palette);
-  }
+  let message: string | null = null;
+  let ok = false;
   try {
-    const next = await api.putSettings(before.revision, patch);
-    const nextLocale = next.settings.general.locale;
-    set({
-      settings: next,
-      settingsError: null,
-      ...(nextLocale ? { locale: nextLocale } : {}),
-      theme: next.settings.general.theme,
-    });
-    if (nextLocale) applyLocale(nextLocale);
-    applyLook(next.settings.general.theme, state.palette);
+    const next = await api.putSettings(confirmedSettings!.revision, patch);
+    confirmSettings(next);
     if (patch.models) refreshGroupProfiles();
-    localStorage.setItem(THEME_KEY, next.settings.general.theme);
-    return true;
+    ok = true;
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) {
       try {
-        const fresh = await api.settings();
-        const freshLocale = fresh.settings.general.locale;
-        set({ settings: fresh, ...(freshLocale ? { locale: freshLocale } : {}), theme: fresh.settings.general.theme });
-        if (freshLocale) applyLocale(freshLocale);
-        applyLook(fresh.settings.general.theme, state.palette);
-      } catch {
-        set({ settings: before });
+        confirmSettings(await api.settings());
+        message = t("设置已在别处修改，已刷新");
+      } catch (refreshError) {
+        message = t("保存失败：{error}", { error: errText(refreshError) });
       }
-      const message = t("设置已在别处修改，已刷新");
-      set({ settingsError: message, ...(quiet ? {} : { notice: message }) });
-      return false;
+    } else {
+      message = t("保存失败：{error}", { error: errText(e) });
     }
-    const message = t("保存失败：{error}", { error: errText(e) });
-    set({
-      settings: before,
-      theme: before.settings.general.theme,
-      settingsError: message,
-      ...(quiet ? {} : { notice: message }),
-    });
-    applyLook(before.settings.general.theme, state.palette);
-    return false;
+  } finally {
+    pendingSettings.shift();
+    showPendingSettings();
+    set({ settingsError: message, ...(message && !quiet ? { notice: message } : {}) });
   }
+  return ok;
 }
 
 export async function changePassword(old: string, next: string): Promise<string | null> {
@@ -1230,7 +1244,7 @@ export const desktopScreenFileDownloadUrl = (screenId: string, relPath: string) 
   api.desktopScreenFileDownloadUrl(screenId, relPath);
 export const deleteDesktopScreenFile = (screenId: string, relPath: string) =>
   api.deleteDesktopScreenFile(screenId, relPath);
-export async function saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }) {
+export async function saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string; defaultProxyPresetId?: string | null }) {
   const view = await api.saveDesktop(body);
   set({ settings: await api.settings() });
   return view;
@@ -1781,6 +1795,7 @@ async function loadBootstrap(reconnect = false) {
       if (initialWebVersion === null) initialWebVersion = boot.webVersion;
       else if (boot.webVersion !== initialWebVersion) markUpdateReady();
     }
+    confirmSettings(boot.settings, true);
     set({
       phase: "ready",
       error: null,
@@ -1793,26 +1808,22 @@ async function loadBootstrap(reconnect = false) {
       approvals: index(boot.approvals),
       homeSuggestions: boot.homeSuggestions ?? [],
       ...(reconnect ? {} : { cards: {} }),
-      settings: boot.settings,
       update: boot.update ?? null,
+      desktop: boot.desktop ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
       appUpdates: boot.appUpdates ?? [],
       avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
       faces: applyFaces(boot.faces ?? []),
       // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
       ...(state.sub?.kind === "avatarSeries" ? { sub: { ...state.sub, title: avatarName(getAvatarSeries(state.sub.id)) } } : {}),
-      ...(boot.settings.settings.general.locale ? { locale: boot.settings.settings.general.locale } : {}),
-      theme: boot.settings.settings.general.theme,
       ...(typeof boot.feedUnreadCount === "number" ? { feedUnreadCount: boot.feedUnreadCount } : {}),
     });
-    applyLocale(boot.settings.settings.general.locale ?? state.locale);
+    applyLocale(state.locale);
     // 新装还没定界面语言：存下现在显示的语言，服务端这时才按它建默认规则和敏捷团队
     if (!boot.settings.settings.general.locale) {
       // 默认内容是存下语言时才建的，建完重拉一遍，界面上的助手和群才是新建的那份
       void saveSettings({ general: { locale: state.locale } }).then((saved) => { if (saved) void loadBootstrap(true); });
     }
-    applyLook(boot.settings.settings.general.theme, state.palette);
-    localStorage.setItem(THEME_KEY, boot.settings.settings.general.theme);
     if (!stopEvents) {
       stopEvents = api.events(
         {
@@ -1921,6 +1932,13 @@ function applyEventState(ev: HobEvent) {
         },
       }));
       break;
+    case "desktop-screens":
+      set((s) => ({
+        desktop: s.desktop
+          ? { ...s.desktop, version: ev.version, needsUpdate: ev.needsUpdate }
+          : s.desktop,
+      }));
+      break;
     case "rules":
       if (state.page === "settings" && state.section === "rules") void loadRules();
       break;
@@ -1975,7 +1993,8 @@ function applyEventState(ev: HobEvent) {
       const openRunning = state.panelStack.some(
         (page) => page.kind === "turn" && !page.groupId && page.assistantId === ev.assistantId && (page.topicId ?? undefined) === ev.topicId && !page.itemId,
       );
-      if (openRunning) void loadTurnTranscript(ev.assistantId, undefined, { topicId: ev.topicId });
+      // 面板停在已经答完的那一轮上时不用再拉
+      if (openRunning && state.turns[turnKey(ev.assistantId, undefined, { topicId: ev.topicId })]?.running !== false) void loadTurnTranscript(ev.assistantId, undefined, { topicId: ev.topicId });
       break;
     }
     case "assistant_removed":
@@ -2063,6 +2082,15 @@ function applyEventState(ev: HobEvent) {
             stats: ev.stats,
             activity: [...job.activity, ev.line].slice(-200),
           },
+        },
+      }));
+      break;
+    }
+    case "job-context": {
+      set((s) => ({
+        jobContext: {
+          ...s.jobContext,
+          [ev.jobId]: { ...(ev.contextPercent !== undefined ? { percent: ev.contextPercent } : {}), ...(ev.compacting ? { compacting: true } : {}) },
         },
       }));
       break;
@@ -2168,7 +2196,7 @@ function applyEventState(ev: HobEvent) {
       const openRunning = state.panelStack.some(
         (page) => page.kind === "turn" && page.groupId === ev.groupId && page.assistantId === ev.speaker && !page.itemId,
       );
-      if (openRunning) void loadTurnTranscript(ev.speaker, undefined, { groupId: ev.groupId });
+      if (openRunning && state.turns[turnKey(ev.speaker, undefined, { groupId: ev.groupId })]?.running !== false) void loadTurnTranscript(ev.speaker, undefined, { groupId: ev.groupId });
       break;
     }
     case "knowledge":
@@ -2206,20 +2234,9 @@ function applyEventState(ev: HobEvent) {
       set((s) => ({ backupTick: s.backupTick + 1 }));
       break;
     case "settings": {
-      const next = ev.settings;
-      const prevTheme = state.theme;
-      const nextLocale = next.settings.general.locale;
-      const modelsChanged = JSON.stringify(state.settings.settings.models) !== JSON.stringify(next.settings.models);
-      set((s) => ({
-        settings: next,
-        settingsTick: s.settingsTick + 1,
-        theme: next.settings.general.theme,
-        ...(nextLocale ? { locale: nextLocale } : {}),
-      }));
-      if (nextLocale && nextLocale !== state.locale) applyLocale(nextLocale);
-      if (next.settings.general.theme !== prevTheme) flashThemeSwitch();
-      applyLook(next.settings.general.theme, state.palette);
-      localStorage.setItem(THEME_KEY, next.settings.general.theme);
+      const modelsChanged = JSON.stringify(state.settings.settings.models) !== JSON.stringify(ev.settings.settings.models);
+      confirmSettings(ev.settings);
+      set((s) => ({ settingsTick: s.settingsTick + 1 }));
       if (modelsChanged) refreshGroupProfiles();
       break;
     }
@@ -4270,14 +4287,46 @@ export async function exportAvatarSeries(id: string): Promise<string | null> {
   }
 }
 
-/** 本地安装一个插件 zip；成功返回插件 id，失败返回原因。 */
-export async function uploadPluginZip(file: File): Promise<{ id?: string; error?: string }> {
+/** 上传一个插件或应用 zip：插件照旧装（返回插件 id），应用返回预览（等用户确认后 installLocalApp）。
+ * 两者都不是或校验失败时返回原因。 */
+export async function uploadPluginZip(file: File): Promise<{ id?: string; appUpload?: AppUploadPreview; error?: string }> {
   try {
     const view = await api.installPluginZip(file);
+    if ("appUpload" in view) return { appUpload: view.appUpload };
     return { id: view.plugin.id };
   } catch (e) {
     return { error: errText(e) };
   }
+}
+
+/** 把一个应用导出成 zip，浏览器直接下载。失败返回原因。 */
+export async function exportAppZip(id: string): Promise<string | null> {
+  try {
+    const { filename, blob } = await api.exportApp(id);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** 确认安装本地上传的应用；成功返回应用，失败抛错。 */
+export async function installLocalApp(body: { id: string; assistantId: string; values?: Record<string, unknown>; start?: boolean; expectedSnapshot?: string }): Promise<{ app: AppSummary; error?: string }> {
+  const res = await api.installLocalApp(body);
+  await loadApps().catch(() => undefined);
+  return res;
+}
+
+/** 取消上传：清掉暂存。 */
+export async function cancelAppUpload(id: string): Promise<void> {
+  await api.cancelAppUpload(id).catch(() => undefined);
 }
 
 export async function enableAssistantTopics(id: string): Promise<string | null> {
@@ -4525,8 +4574,10 @@ export async function loadTurnTranscript(assistantId: string, itemId?: string, p
     turnLoading: { ...s.turnLoading, [key]: true },
     turnErrors: { ...s.turnErrors, [key]: null },
   }));
+  // 从状态行点开的「当前这一轮」：认准已经在看的那一轮，它答完了面板就停在它上面，不跟到下一轮
+  const since = itemId ? undefined : state.turns[key]?.startedAt;
   try {
-    const turn = await api.turnTranscript(assistantId, itemId ?? "current", place);
+    const turn = await api.turnTranscript(assistantId, itemId ?? "current", place, since);
     if (minWaitMs > 0) {
       const remain = minWaitMs - (performance.now() - started);
       if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
@@ -4545,7 +4596,10 @@ export async function loadTurnTranscript(assistantId: string, itemId?: string, p
 }
 
 export function openTurn(assistantId: string, itemId?: string, place?: { topicId?: string; groupId?: string }) {
+  const key = turnKey(assistantId, itemId, place);
   set((s) => ({
+    // 重新点开「当前这一轮」：从现在在跑的那轮看起，不沿用上次看过的
+    ...(itemId ? {} : { turns: Object.fromEntries(Object.entries(s.turns).filter(([k]) => k !== key)) }),
     panelStack: pushPage(s.panelStack, {
       kind: "turn",
       assistantId,
@@ -4561,7 +4615,7 @@ export function openTurn(assistantId: string, itemId?: string, place?: { topicId
 export async function loadTranscript(jobId: string, minWaitMs = 0) {
   const started = minWaitMs > 0 ? performance.now() : 0;
   try {
-    const { job, steps } = await api.transcript(jobId);
+    const { job, steps, contextPercent, compacting } = await api.transcript(jobId);
     if (minWaitMs > 0) {
       const remain = minWaitMs - (performance.now() - started);
       if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
@@ -4569,6 +4623,7 @@ export async function loadTranscript(jobId: string, minWaitMs = 0) {
     set((s) => ({
       jobs: { ...s.jobs, [job.id]: job },
       steps: { ...s.steps, [job.id]: s.steps[job.id] ? mergeSteps(s.steps[job.id], steps) : steps },
+      jobContext: { ...s.jobContext, [job.id]: { ...(contextPercent !== undefined ? { percent: contextPercent } : {}), ...(compacting ? { compacting: true } : {}) } },
     }));
   } catch (e) {
     set({ notice: t("无法加载任务过程：{error}", { error: errText(e) }) });
@@ -5107,6 +5162,17 @@ async function restoreUnwatchedFeed(
   }
 }
 
+/** 恢复暂停的关注项，以服务端返回的清单更新界面。 */
+export async function resumeWatchFeed(assistantId: string, itemId: string): Promise<void> {
+  const seq = ++feedWatchSeq;
+  try {
+    const view = await queueFeedWatchWrite(() => api.resumeWatchFeed(assistantId, itemId));
+    if (seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
+  } catch (error) {
+    setNotice(t("恢复关注失败：{error}", { error: errText(error) }));
+  }
+}
+
 /** 立刻取消关注某一项，并在底部提示条提供 6 秒撤销；点撤销放回原位置且不丢巡查状态。 */
 export async function unwatchFeed(assistantId: string, itemId: string): Promise<boolean> {
   const current = state.feedWatch;
@@ -5145,7 +5211,7 @@ export async function unwatchFeed(assistantId: string, itemId: string): Promise<
 }
 
 /** 标「不感兴趣」或撤销：先改本地，服务端回什么再对齐。 */
-export async function reactFeed(id: string, reaction: "less" | null) {
+export async function reactFeed(id: string, reaction: NonNullable<FeedPost["reaction"]> | null) {
   set((s) => ({ feed: s.feed.map((post) => post.id === id ? { ...post, ...(reaction ? { reaction } : { reaction: undefined }) } : post) }));
   try { const { post } = await api.feedReaction(id, reaction); set((s) => ({ feed: s.feed.map((item) => item.id === id ? post : item) })); }
   catch (error) { set({ notice: t("动态操作失败：{error}", { error: errText(error) }) }); void loadFeed(); }

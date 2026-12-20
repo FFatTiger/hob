@@ -1,5 +1,5 @@
 // 主动联系：隔一段时间由主助手主动看一眼各处的状态；安静时段内的轮次直接跳过。
-// 事实从现有的待办、审批、任务、定时、检查记录和对话里收集；清单是空的不调用模型。
+// 主动事实来自审批、任务、定时、检查记录和对话；没有新事实时，只在近期用户对话值得回看且有工作额度时看一轮。
 // 助手自己设的跟进碰到安静时段要往后推，推迟记在 HOB_HOME/system/proactive.json，重启后照原样补送。
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -9,8 +9,8 @@ import type { TurnOutcome } from "./router.ts";
 import { agoText } from "./time.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { assistantTodosPath, assistantTopicTodosPath, groupTodosPath, systemDir } from "./config.ts";
-import { readTodoBook } from "./todos.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { readTodoBook } from "./todos.ts";
 import { newId } from "./ids.ts";
 
 /** 推迟送的一条：助手自己设的跟进，碰在安静时段里就推到结束再送。 */
@@ -33,23 +33,26 @@ interface ProactiveState {
   lastLookAt?: string;
   /** 列过的条目：键 → 上次列出时的样子。变了的才再列，不在了就删掉。 */
   items: Record<string, ListedFact>;
-  /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算 */
+  /** 今天首次启动的主动任务；ID 用于同日重复回调去重，续做另由任务首轮记录识别。 */
+  actions?: { date: string; count: number; jobIds?: string[] };
+  /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算。 */
   spoken?: { date: string; count: number };
   deferred: DeferredDelivery[];
 }
 
-type FactGroup = "todos" | "waiting" | "blocked" | "scheduled" | "checks" | "asked";
+type FactGroup = "todos" | "waiting" | "blocked" | "scheduled" | "checks" | "asked" | "feedback";
 
 const FACT_HEADINGS: Record<FactGroup, string> = {
+  feedback: "用户对主动做的反馈：",
   todos: "没做完的待办：",
   waiting: "在等用户回答或确认：",
   blocked: "受阻或失败、用户还没看到：",
   scheduled: "今天和明天要到点的定时和跟进：",
-  checks: "上次主动看之后，定时检查命中过：",
+  checks: "尚未处理或用户未读的检查命中：",
   asked: "问过用户、超过半天没回：",
 };
 
-const FACT_ORDER: FactGroup[] = ["todos", "waiting", "blocked", "scheduled", "checks", "asked"];
+const FACT_ORDER: FactGroup[] = ["todos", "waiting", "blocked", "scheduled", "checks", "asked", "feedback"];
 
 export interface ProactiveFact {
   key: string;
@@ -159,6 +162,8 @@ export function intervalCron(intervalMinutes: number): string {
  * 定时器全部由这里自己停（stop），设置变了调 reload。
  */
 export class ProactiveService {
+  private looking = false;
+  private actionStarting = false;
   private daily: Cron[] = [];
   private timers: NodeJS.Timeout[] = [];
 
@@ -183,6 +188,7 @@ export class ProactiveService {
         ...(typeof raw.lastLookAt === "string" ? { lastLookAt: raw.lastLookAt } : {}),
         items: isListedItems(raw.items) ? raw.items : {},
         ...(raw.spoken && typeof raw.spoken === "object" && typeof raw.spoken.date === "string" && typeof raw.spoken.count === "number" ? { spoken: raw.spoken } : {}),
+        ...(raw.actions && typeof raw.actions.date === "string" && Number.isFinite(raw.actions.count) ? { actions: raw.actions } : {}),
         deferred: Array.isArray(raw.deferred) ? raw.deferred.filter((entry): entry is DeferredDelivery => Boolean(entry) && typeof entry === "object" && typeof (entry as DeferredDelivery).id === "string" && (entry as DeferredDelivery).kind === "routine" && typeof (entry as DeferredDelivery).dueAt === "string") : [],
       };
     } catch (error) {
@@ -323,34 +329,95 @@ export class ProactiveService {
     await this.runtime.routines.fire(routine.id);
   }
 
-  /** 到点看一眼：先收集事实，清单里没有新东西就结束，不调用模型。 */
+  /** 到点看一眼：收集新事实，或在有工作额度时回看近期用户对话。 */
   async look(now: Date = new Date()): Promise<void> {
     const settings = this.settings();
-    if (!settings.enabled) return;
-    // 安静时段内的轮次直接跳过：不推迟、不补送，结束后的第一轮自然会把攒下的事列出来
-    if (this.isQuiet(now, settings)) return;
-    // 用户正在别的对话里说话：这一轮按住，清单里的条目也不记成说过
-    if (this.isBusy(now)) return;
+    if (!settings.enabled || this.looking || this.isQuiet(now, settings) || this.isBusy(now)) return;
     const state = this.state();
     const today = localDate(this.timezone, now);
     const spokenToday = state.spoken?.date === today ? state.spoken.count : 0;
-    // 今天已经说够了：剩下的轮次不收集、不调用模型
-    if (settings.dailyLimit > 0 && spokenToday >= settings.dailyLimit) return;
-    const facts = this.collectFacts(now, state.lastLookAt);
-    // 指纹没变的不列；变了才再列，并带上上次列出时的样子
+    if (settings.dailyLimit > 0 && spokenToday >= settings.dailyLimit && this.actionUnavailable(now)) return;
+    const facts = this.collectFacts(now);
+    const liveKeys = new Set(facts.map((fact) => fact.key));
+    const retained = Object.fromEntries(Object.entries(state.items).filter(([key]) => liveKeys.has(key)));
+    if (Object.keys(retained).length !== Object.keys(state.items).length) this.save({ ...state, items: retained });
     const fresh = facts.filter((fact) => state.items[fact.key]?.fingerprint !== fact.fingerprint);
-    // 不在了的条目（待办做完、卡片答了、任务结束且用户看过了）记录删掉；没变的那条留着上次的样子
-    const items: Record<string, ListedFact> = {};
-    for (const fact of facts) {
-      const previous = state.items[fact.key];
-      items[fact.key] = previous && previous.fingerprint === fact.fingerprint ? previous : { fingerprint: fact.fingerprint, label: fact.label, at: now.toISOString() };
-    }
-    this.save({ ...state, lastLookAt: now.toISOString(), items });
-    if (!fresh.length) return;
+    // 没有结构化事实时，近期用户对话仍可能有值得提前准备的事；每个节拍最多看一次。
+    const recentTalk = this.conversations().some((conversation) => conversation.items.some((item) => item.kind === "user" && !item.from && Date.parse(item.at) > now.getTime() - 7 * 86400_000));
+    if (!fresh.length && (!recentTalk || this.actionUnavailable(now))) return;
     const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
     if (!primary) return;
-    // 回了 NO_REPLY 的一轮不算：只有真的说出了话才占今天的上限
-    await this.runtime.router.event(primary.id, this.factsText(fresh, state.items), { proactive: true }, undefined, (outcome) => { if (this.spoke(outcome)) this.recordSpoken(now); });
+    this.looking = true;
+    const keys = fresh.map((fact) => fact.key);
+    try {
+      const accepted = await this.runtime.router.event(primary.id, "主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。", { proactive: true, proactiveFacts: keys, ...(!this.canSpeak(now) ? { proactiveSilent: true as const } : {}) }, undefined, (outcome) => {
+        this.looking = false;
+        if (outcome.error) return;
+        const latest = this.state();
+        const current = this.collectFacts(now);
+        const items = Object.fromEntries(Object.entries(latest.items).filter(([key]) => current.some((fact) => fact.key === key)));
+        for (const fact of fresh) {
+          if (current.some((item) => item.key === fact.key && item.fingerprint === fact.fingerprint)) items[fact.key] = { fingerprint: fact.fingerprint, label: fact.label, at: now.toISOString() };
+        }
+        this.save({ ...latest, lastLookAt: now.toISOString(), items });
+        if (this.spoke(outcome)) this.recordSpoken(now);
+      });
+      if (!accepted) this.looking = false;
+    } catch (error) {
+      this.looking = false;
+      throw error;
+    }
+  }
+
+  canSpeak(now = new Date()): boolean {
+    const limit = this.settings().dailyLimit;
+    const spoken = this.state().spoken;
+    return !limit || spoken?.date !== localDate(this.timezone, now) || spoken.count < limit;
+  }
+
+  /** 排队结束、真正交给模型之前重新取状态。 */
+  prepareLook(keys: string[], now = new Date(), prefix?: string): string | undefined {
+    const facts = this.collectFacts(now).filter((fact) => keys.includes(fact.key));
+    if (keys.length && !facts.length) return;
+    const availability = this.actionUnavailable(now);
+    return `${this.factsText(facts, this.state().items, prefix)}\n\n主动做：${availability ?? "现在可以开始；用 start_job 承接一件事，便于计数、限时和交付结果。"}\n${this.canSpeak(now) ? "" : "今天主动消息额度已用完，这轮不展示文字或找用户的卡片；主动做仍可在自己的额度内进行。"}`;
+  }
+
+  actionUnavailable(now = new Date()): string | undefined {
+    const settings = this.settings();
+    if (!settings.enabled || !settings.actionLimit) return "每天主动做已关闭。";
+    if (this.isQuiet(now, settings)) return "现在是安静时段。";
+    if (this.isBusy(now)) return "用户最近 15 分钟在说话。";
+    const jobs = this.runtime.store.jobs().filter((job) => job.origin === "proactive");
+    if (this.actionStarting || jobs.some((job) => ["queued", "running", "waiting"].includes(job.status))) return "已经有一件主动做的事在进行。";
+    const actions = this.state().actions;
+    const count = actions?.date === localDate(this.timezone, now) ? actions.count : 0;
+    if (count >= settings.actionLimit) return "今天主动做的额度已用完。";
+    return undefined;
+  }
+
+  actionStarted(jobId: string, now = new Date()): void {
+    const state = this.state();
+    const job = this.runtime.store.job(jobId);
+    // 接受任务时已查过开始门禁；启动只记账。日期切换或重启后也按同一任务的首轮识别续做。
+    if (state.actions?.jobIds?.includes(jobId) || job?.startedAt || job?.rounds?.some((round) => round.startedAt)) return;
+    const date = localDate(this.timezone, now);
+    const today = state.actions?.date === date ? state.actions : undefined;
+    this.save({ ...state, actions: { date, count: (today?.count ?? 0) + 1, jobIds: [...(today?.jobIds ?? []), jobId] } });
+  }
+
+  reserveAction(): () => void {
+    const reason = this.actionUnavailable();
+    if (reason) throw new Error(reason);
+    this.actionStarting = true;
+    return () => { this.actionStarting = false; };
+  }
+
+  private repliedAfter(conversation: ConversationRef, at: string): boolean {
+    const same = (record: { assistantId?: string; groupId?: string; topicId?: string }) =>
+      (conversation.place?.groupId ? record.groupId === conversation.place.groupId : record.assistantId === conversation.assistantId && !record.groupId && record.topicId === conversation.place?.topicId);
+    if (this.runtime.store.approvals().some((approval) => same(approval) && approval.status === "answered" && (approval.answeredAt ?? "") >= at)) return true;
+    return this.runtime.store.cards().some((card) => same({ ...card, assistantId: card.owner.assistantId }) && card.status === "done" && (card.updatedAt ?? card.createdAt) >= at);
   }
 
   /** 记一次真的发出了话的主动看一眼；按设置时区的日历日，跨天重新算。 */
@@ -364,13 +431,14 @@ export class ProactiveService {
   /** 这一轮真的发出了东西（文字、卡片或交出去的事），而不是回了 NO_REPLY 或报错。 */
   private spoke(outcome: TurnOutcome): boolean {
     if (outcome.error || outcome.silent) return false;
-    return Boolean(outcome.text || outcome.dispatched);
+    return Boolean(outcome.text);
   }
 
   /** 用户最近 15 分钟里在任何一个对话（单聊、话题、群）中发过消息；助手转进会话的交接不算。 */
   isBusy(now: Date = new Date()): boolean {
     const since = now.getTime() - BUSY_WINDOW_MS;
     for (const conversation of this.conversations()) {
+      if (this.repliedAfter(conversation, new Date(since).toISOString())) return true;
       for (let index = conversation.items.length - 1; index >= 0; index -= 1) {
         const item = conversation.items[index]!;
         if (item.kind !== "user") continue;
@@ -385,12 +453,12 @@ export class ProactiveService {
     return false;
   }
 
-  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>): string {
-    const lines = ["主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"];
+  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>, prefix = "主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"): string {
+    const lines = [prefix];
     const line = (fact: ProactiveFact) => {
       const previous = listed[fact.key];
-      if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.where}：${fact.body}（上次提到时：${previous.label}；现在：${fact.label}）`;
-      return `${fact.where}：${fact.body}（${fact.label}）`;
+      if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.where}：${fact.body}（上次提到时：${previous.label}；现在：${fact.label}）[${fact.key}]`;
+      return `${fact.where}：${fact.body}（${fact.label}）[${fact.key}]`;
     };
     for (const group of FACT_ORDER) {
       const groupFacts = facts.filter((fact) => fact.group === group);
@@ -405,7 +473,6 @@ export class ProactiveService {
     const store = this.runtime.store;
     const out: ConversationRef[] = [];
     for (const assistant of store.assistants()) {
-      const main: Place | undefined = undefined;
       out.push({
         key: `assistant:${assistant.id}`,
         assistantId: assistant.id,
@@ -433,6 +500,7 @@ export class ProactiveService {
       if (group.parentId || group.closedAt) continue;
       out.push({
         key: `group:${group.id}`,
+        place: { groupId: group.id },
         assistantId: group.ownerId,
         label: this.groupLabel(group),
         items: store.groupItems(group.id),
@@ -443,6 +511,7 @@ export class ProactiveService {
         if (topic.parentId !== group.id || topic.closedAt) continue;
         out.push({
           key: `group:${topic.id}`,
+          place: { groupId: topic.id },
           assistantId: group.ownerId,
           label: this.groupLabel(topic),
           items: store.groupItems(topic.id),
@@ -484,37 +553,30 @@ export class ProactiveService {
   }
 
   /** 事实清单：每条都带所在的对话，方便模型说清是哪个助手、哪个话题。 */
-  collectFacts(now: Date = new Date(), lastLookAt?: string): ProactiveFact[] {
+  collectFacts(now: Date = new Date(), options: { includeAssistantSteps?: boolean } = {}): ProactiveFact[] {
     const facts: ProactiveFact[] = [];
     const conversations = this.conversations();
 
     for (const conversation of conversations) {
       const where = conversation.label;
-      // 没做完的待办，以及多久没动
-      let book: { items: { text: string; status: "todo" | "doing" | "done" }[]; updatedAt?: string };
-      try {
-        book = readTodoBook(conversation.todoPath);
-      } catch (error) {
-        console.error(`读取待办失败：${conversation.todoPath}`, error);
-        book = { items: [] };
-      }
-      for (const item of book.items) {
-        if (item.status === "done") continue;
-        const bucket = book.updatedAt ? durationBucket(now.getTime() - Date.parse(book.updatedAt)) : { key: "unknown", idle: "有一阵没动" };
-        const state = item.status === "doing" ? "做到一半" : "还没开始";
-        const place = conversation.place;
-        const key = `todo:${conversation.assistantId}:${place?.groupId ?? place?.topicId ?? "main"}:${item.text}`;
-        facts.push({ key, group: "todos", assistantId: conversation.assistantId, where, body: item.text, label: `${state}，${bucket.idle}`, fingerprint: `${item.status}|${bucket.key}` });
+      // 首页推荐仍可引用执行步骤；主动联系不把它们当成用户未办事项。
+      if (options.includeAssistantSteps) {
+        const book = readTodoBook(conversation.todoPath);
+        for (const item of book.items) {
+          if (item.status === "done") continue;
+          const bucket = book.updatedAt ? durationBucket(now.getTime() - Date.parse(book.updatedAt)) : { key: "unknown", idle: "有一阵没动" };
+          facts.push({ key: `todo:${conversation.key}:${item.text}`, group: "todos", assistantId: conversation.assistantId, where, body: item.text, label: `${item.status === "doing" ? "做到一半" : "还没开始"}，${bucket.idle}`, fingerprint: `${item.status}|${bucket.key}` });
+        }
       }
 
       // 助手问过用户、超过半天没回
       const last = [...conversation.items].reverse().find((item) => item.kind === "user" || item.kind === "assistant");
-      if (last?.kind === "assistant" && /[?？]/.test(last.text)) {
+      if (last?.kind === "assistant" && /[?？]/.test(last.text) && !this.repliedAfter(conversation, last.at)) {
         const age = now.getTime() - Date.parse(last.at);
         if (Number.isFinite(age) && age >= NO_REPLY_MS) {
           const bucket = durationBucket(age);
           facts.push({
-            key: `asked:${last.id}`,
+            key: `asked:${conversation.key}:${last.id}`,
             group: "asked",
             assistantId: conversation.assistantId,
             where,
@@ -598,12 +660,19 @@ export class ProactiveService {
       }
     }
 
-    // 上次主动看之后，定时检查命中过的
-    const since = lastLookAt ? Date.parse(lastLookAt) : now.getTime();
+    // 近期命中：投递/处理中的先不列，失败的或用户尚未读到的保留。
+    const since = now.getTime() - UNSEEN_JOB_DAYS * 24 * 60 * 60 * 1000;
     for (const routine of this.runtime.store.routines()) {
       for (const entry of routine.checks?.history ?? []) {
-        if (entry.outcome !== "hit") continue;
+        if (entry.outcome !== "hit" || this.runtime.routines.isDelivering(routine.id, entry.at)) continue;
         if (!(Date.parse(entry.at) > since)) continue;
+        const seenAt = readAt.get(this.placeKey(routine.assistantId, routine));
+        const conversation = conversations.find((item) => item.key === this.placeKey(routine.assistantId, routine));
+        const delivered = conversation?.items.some((item) => item.at >= entry.at && (
+          (item.kind === "note" && item.routineId === routine.id) ||
+          (item.kind === "assistant" && item.routine?.id === routine.id)
+        ));
+        if (entry.delivered !== false && delivered && seenAt && seenAt >= entry.at) continue;
         facts.push({
           key: `check:${routine.id}:${entry.at}`,
           group: "checks",
@@ -616,6 +685,10 @@ export class ProactiveService {
       }
     }
 
+    for (const post of this.runtime.feed.posts().filter((post) => post.kind === "done" && post.reaction).slice(0, 30)) {
+      const label = post.reaction === "stop" ? "以后别做这类" : "有用";
+      facts.push({ key: `feedback:${post.id}`, group: "feedback", assistantId: post.assistantId, where: "动态", body: post.text, label, fingerprint: post.reaction! });
+    }
     return facts;
   }
 

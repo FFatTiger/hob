@@ -9,11 +9,11 @@ import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browserShellEnv, desktopScreenUsers, DesktopToolSession } from "../src/desktop-tools.ts";
 import { createApp } from "../src/http.ts";
-import { ensurePlaywrightCli } from "../src/playwright-cli.ts";
+import { ensurePlaywrightCli, filterPlaywrightSnapshot, formatPlaywrightSnapshotNotice, wrapPlaywrightCode } from "../src/playwright-cli.ts";
 import { browserCommandLabel } from "../src/transcript.ts";
 import { activityLabel } from "../src/router-activity.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
-import { bundledPlaywrightSkillDir } from "../src/skills.ts";
+import { hobBuiltinSkillFile } from "../src/skills.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
 import { writeSecret } from "../src/secrets.ts";
 
@@ -21,6 +21,37 @@ const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
 
 describe("playwright-cli", () => {
+  it("保留 ref 的同时只保留视口内节点和必要祖先", () => {
+    const snapshot = [
+      "- main [ref=e1] [box=0,0,100,1000]:",
+      "  - button [ref=e2] [box=10,10,20,20]: Save",
+      "  - button [ref=e3] [box=10,500,20,20]: Later",
+      "- footer [ref=e4] [box=10,1200,20,20]: Footer",
+    ].join("\n");
+    const result = filterPlaywrightSnapshot(snapshot, { width: 100, height: 100 });
+    expect(result.snapshot).toContain("[ref=e1]");
+    expect(result.snapshot).toContain("[ref=e2]");
+    expect(result.snapshot).not.toContain("[ref=e3]");
+    expect(result.snapshot).not.toContain("[ref=e4]");
+    expect(result.outside).toBe(2);
+    expect(result.snapshot).not.toContain("[box=");
+    expect(filterPlaywrightSnapshot(snapshot, { width: 100, height: 100 }, true).snapshot).toContain("[box=10,10,20,20]");
+    expect(formatPlaywrightSnapshotNotice(result.outside)).toContain("playwright-cli snapshot --full");
+  });
+
+  it("run-code 在结束和抛错后恢复原来的动作与导航超时", async () => {
+    const wrapped = wrapPlaywrightCode("async page => { page.events.push([page._timeoutSettings.defaultTimeout(), page._timeoutSettings.defaultNavigationTimeout()]); throw new Error(\"stop\"); }");
+    const run = new Function(`return (${wrapped});`)() as (page: unknown) => Promise<unknown>;
+    const page = {
+      events: [],
+      _timeoutSettings: { defaultTimeout: () => 7_000, defaultNavigationTimeout: () => 42_000 },
+      setDefaultTimeout(value: number) { this.events.push(["action", value]); },
+      setDefaultNavigationTimeout(value: number) { this.events.push(["navigation", value]); },
+    };
+    await expect(run(page)).rejects.toThrow("stop");
+    expect(page.events).toEqual([["action", 3_000], ["navigation", 30_000], [7_000, 42_000], ["action", 7_000], ["navigation", 42_000]]);
+  });
+
   it("识别带 cd 和 session 参数的浏览器命令，并让未知命令走普通显示", () => {
     expect(browserCommandLabel("cd /tmp/site && playwright-cli -s=assistant open https://example.test/page")).toBe("浏览器 · 打开 example.test");
     expect(browserCommandLabel("playwright-cli -s assistant snapshot")).toBe("浏览器 · 读取页面");
@@ -46,6 +77,9 @@ describe("playwright-cli", () => {
     const executable = join(engine, "bin", "playwright-cli");
     expect(existsSync(executable)).toBe(true);
     expect(readFileSync(executable, "utf8")).toContain("playwright-core/lib/tools/cli-client/program.js");
+    expect(readFileSync(executable, "utf8")).toContain('PLAYWRIGHT_MCP_TIMEOUT_ACTION = "3000"');
+    expect(readFileSync(executable, "utf8")).toContain('PLAYWRIGHT_MCP_TIMEOUT_NAVIGATION = "30000"');
+    expect(readFileSync(executable, "utf8")).toContain('PLAYWRIGHT_MCP_TIMEOUT_SETTLE = "0"');
     const result = spawnSync(executable, ["open", "https://example.test"], { encoding: "utf8", env: { ...process.env, PLAYWRIGHT_MCP_CDP_ENDPOINT: "", PLAYWRIGHT_MCP_CDP_HEADERS: "" } });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("云桌面没有开启");
@@ -85,7 +119,7 @@ describe("playwright-cli", () => {
       const send = buildRouterTools(hob.runtime, "hob", undefined, opened[0].cwd).find((tool) => tool.name === "send_file")!;
       expect((await send.execute("send", { path: "notes.txt" })).isError).not.toBe(true);
       expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "file" && item.path === join(opened[0].cwd, "notes.txt"))).toBe(true);
-      expect((await read.execute("skill", { path: join(bundledPlaywrightSkillDir(), "SKILL.md") })).content[0].text).toContain("Browser Automation with playwright-cli");
+      expect(readFileSync(hobBuiltinSkillFile("playwright-cli"), "utf8")).toContain("Browser Automation with playwright-cli");
     } finally { hob.close(); }
   });
 

@@ -65,6 +65,7 @@ export class DesktopEvents {
         connected: this.connected,
         ...(maxScreens !== undefined ? { maxScreens } : {}),
         ...(capabilities !== undefined ? { capabilities } : {}),
+        ...this.runtime.desktopScreens.desktopVersionState(),
       });
     } catch (error) {
       console.error(`云桌面屏幕状态推送失败：${error instanceof Error ? error.message : String(error)}`);

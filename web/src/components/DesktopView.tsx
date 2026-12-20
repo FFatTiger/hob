@@ -26,6 +26,8 @@ import {
 import { characterKeysym, compositionInput, isPasteShortcut, keyboardKeysym, textInputMethod } from "../desktop-input.ts";
 import { deleteDesktopScreen, setDesktopScreenKeepRunning, startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf, desktopUserWhere } from "../panel-stack.ts";
+import { DesktopMockScreen } from "./DesktopMockScreen.tsx";
+import { DesktopAgentGlow } from "./DesktopAgentGlow.tsx";
 import { desktopVncUrl } from "../desktop-vnc.ts";
 import { fmtBytes, fmtWhen } from "../util.ts";
 import type { DesktopScreenFileEntry, DesktopScreenFileList, DesktopScreenFileUploadResult } from "../api.ts";
@@ -41,7 +43,6 @@ type FileBanner =
   | { kind: "done"; count: number; name: string; desktopPath: string; copyValue: string }
   | { kind: "error"; message: string; uploadedCount?: number; desktopPath?: string; copyValue?: string };
 
-const MOCK_SHOT = "mock/desktop.jpg";
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const DRAG_IDLE_MS = 1500;
 const BANNER_DISMISS_MS = 14_000;
@@ -101,7 +102,8 @@ export function DesktopMini({ screen, preview = false }: { screen: string; previ
   return (
     <>
       <div className="desktop-canvas" ref={target} />
-      {MOCK ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
+      {MOCK ? <DesktopMockScreen /> : null}
+      <DesktopAgentGlow screen={screen} taken={false} />
       {phase === "ready" ? null : <div className="now-msg">{phase === "connecting" ? t("正在连接云桌面…") : t("云桌面连接已断开，正在重连…")}</div>}
     </>
   );
@@ -1332,7 +1334,8 @@ export function DesktopView({
                 event.currentTarget.value = "";
               }}
             /> : null}
-            {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={appUrl(MOCK_SHOT)} alt="" /> : null}
+            {MOCK && phase === "ready" && !vanished ? <DesktopMockScreen /> : null}
+            <DesktopAgentGlow screen={screen} taken={control.taken} />
             {vanished ? (
               <div className="desktop-msg desktop-vanished" role="status">
                 <Icon name="info" size={22} />

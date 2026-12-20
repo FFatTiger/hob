@@ -51,5 +51,8 @@ describe("单轮执行过程接口", () => {
 
     await expect(realApi.turnTranscript("hob", "a-3", { topicId: "tp-1" })).resolves.toEqual(turn);
     expect(fetch).toHaveBeenCalledWith("/api/assistants/hob/topics/tp-1/turns/a-3", expect.objectContaining({ credentials: "same-origin" }));
+
+    await realApi.turnTranscript("server", "current", { groupId: "g-home" }, "2026-11-27T09:00:00.000Z");
+    expect(fetch).toHaveBeenCalledWith("/api/groups/g-home/turns/current?assistantId=server&since=2026-11-27T09%3A00%3A00.000Z", expect.objectContaining({ credentials: "same-origin" }));
   });
 });

@@ -8,10 +8,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { answerApproval } from "../src/actions.ts";
 import { installMarketApp } from "../src/app-market.ts";
 import { collectAppReleaseFiles, startAppPublishJob } from "../src/app-publish.ts";
+import { deliverApprovalAnswer } from "../src/approval-answer.ts";
 import { assistantAppDataDir, assistantAppReleasesDir } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
+import { createRuntime } from "../src/runtime.ts";
 import type { Approval } from "../../shared/types.ts";
-import { makeHob, type TestHob } from "./helpers.ts";
+import { makeHob, text, type TestHob } from "./helpers.ts";
 
 const dirs: string[] = [];
 const hobs: TestHob[] = [];
@@ -191,6 +193,20 @@ async function waitFor<T>(fn: () => T | undefined, timeoutMs = 10_000): Promise<
     await new Promise((r) => setTimeout(r, 25));
   }
   throw new Error("Timed out waiting for condition");
+}
+
+/** 会话文件里 [hob-event] 那几段的正文（去掉【现在】前缀）。 */
+function events(file: string): string[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      const entry = JSON.parse(line) as { type?: string; customType?: string; content?: unknown };
+      if (entry.type !== "custom_message" || entry.customType !== "hob.event" || typeof entry.content !== "string") return [];
+      const at = entry.content.indexOf("[hob-event] ");
+      return at < 0 ? [] : [entry.content.slice(at + "[hob-event] ".length)];
+    });
 }
 
 afterEach(async () => {
@@ -536,5 +552,75 @@ createServer((_req, res) => res.end("counter-v1")).listen(Number(process.env.POR
     expect(installed.app.status).toBe("running");
     expect(installed.app.assistantId).toBe("helper");
     expect(existsSync(join(assistantAppDataDir(hob.home, "helper", installed.app.id), "started.txt"))).toBe(true);
+  });
+
+  it("发布确认卡答完叫醒助手：重启后任务不再跑了，就把选了什么、导出到哪、推送还没做交回助手会话，且只投递一次", async () => {
+    const { bareDir } = makeBareSourceRepo();
+    const hob = makeHob({}, { memory: "off" });
+    hobs.push(hob);
+    await setupConnectedGitHubPlugin(hob);
+    const source = await hob.runtime.plugins.store.sources.add(pathToFileURL(bareDir).href);
+
+    const appDir = join(hob.home, "assistants/hob/work/wake-app");
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(
+      join(appDir, "app.json"),
+      JSON.stringify({ id: "wake-app", version: "1.0.0", name: "叫醒测试", description: "测试", run: "node s.mjs", web: true, autostart: true, license: "MIT" }),
+    );
+    writeFileSync(join(appDir, "s.mjs"), "console.log('ok');");
+    registerAssistantApp(hob, { id: "wake-app", name: "叫醒测试", dir: appDir, command: "node s.mjs" });
+
+    hob.faux.setResponses([fauxAssistantMessage([fauxToolCall("submit_app_release", {})])]);
+    const job = await startAppPublishJob(hob.runtime, "wake-app", { sourceId: source.id });
+    const approval = await waitFor<Approval>(() =>
+      hob.runtime.store.approvals().find((a) => a.jobId === job.id && a.status === "pending"),
+    );
+    expect(hob.runtime.store.job(job.id)?.status).toBe("waiting");
+
+    // 模拟 Hob 重启：新进程里没有这个任务的 Worker 在等它，任务自己也不会接着跑
+    const restarted = createRuntime({ home: hob.home, config: hob.runtime.config, pi: hob.runtime.pi });
+    cleanups.push(() => {
+      restarted.jobs.disposeAll();
+      restarted.router.disposeAll();
+      restarted.cleanup.stop();
+      restarted.desktopControl.dispose();
+      restarted.desktopEvents.stop();
+    });
+    const file = restarted.store.routerFile("hob");
+
+    // 先看选 B（取消）：没导出、没推送
+    restarted.store.saveApproval({ ...approval, id: "q-wake-cancel" });
+    hob.faux.setResponses([text("知道了，不发布。")]);
+    expect((await answerApproval(restarted, "q-wake-cancel", { key: "B" })).status).toBe(200);
+    await waitFor(() => (events(file).length === 1 ? true : undefined));
+    expect(events(file)[0]).toContain("用户选择了 B：取消（确认卡「确认发布「叫醒测试」v1.0.0？」）");
+    expect(events(file)[0]).toContain("Hob 没有导出、也没有推送，应用「叫醒测试」（wake-app）的发布记录没有变。");
+    expect(existsSync(join(assistantAppReleasesDir(hob.home, "hob", "wake-app"), "1.0.0"))).toBe(false);
+    await restarted.router.waitIdle("hob");
+
+    // 再选 A（发布）：导出到 app-releases，说清推送还没做
+    hob.faux.setResponses([text("知道了，这次发布还没推送。")]);
+    const res = await answerApproval(restarted, approval.id, { key: "A" });
+    expect(res.status).toBe(200);
+    await waitFor(() => (events(file).length === 2 ? true : undefined));
+
+    const exportDir = join(assistantAppReleasesDir(hob.home, "hob", "wake-app"), "1.0.0");
+    expect(existsSync(join(exportDir, "app.json"))).toBe(true);
+    expect(events(file)[1]).toContain(`导出到 ${exportDir}`);
+    expect(events(file)[1]).toContain("用户选择了 A：发布（确认卡「确认发布「叫醒测试」v1.0.0？」）");
+    expect(events(file)[1]).toContain("Hob 已核对文件，把「叫醒测试」（wake-app）v1.0.0");
+    expect(events(file)[1]).toContain("这一步由发布任务做");
+    expect(events(file)[1]).toContain("接不了这个答复，交给你");
+    await restarted.router.waitIdle("hob");
+
+    // 重复点击：409，不再叫醒也不再多投
+    const calls = hob.faux.state.callCount;
+    expect((await answerApproval(restarted, approval.id, { key: "A" })).status).toBe(409);
+    expect(hob.faux.state.callCount).toBe(calls);
+    // 重启后再投一次同一个 deliveryId：会话里仍只有那两条，也不多一轮
+    await deliverApprovalAnswer(restarted, approval, restarted.store.approval(approval.id)!, "用户选择了 A：发布（重复投递）");
+    await restarted.router.waitIdle("hob");
+    expect(events(file)).toHaveLength(2);
+    expect(hob.faux.state.callCount).toBe(calls);
   });
 });

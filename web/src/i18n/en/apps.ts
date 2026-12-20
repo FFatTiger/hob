@@ -310,4 +310,7 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "已保存 {name}": "Saved {name}",
   "已取消配置 {name}": "Canceled updating {name}",
   "请输入": "Enter a value",
+  // 票 490：应用导出成 zip
+  "导出成 zip": "Export as zip",
+  "已开始下载": "Download started",
 };

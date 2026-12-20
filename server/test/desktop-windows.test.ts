@@ -520,6 +520,46 @@ describe("Hob 云桌面非浏览器 GUI 窗口工具（P2B-4）", () => {
     }
   });
 
+  it.each([true, false])("screenshot reports verified empty windows (router=%s), preserving query failures", async (router) => {
+    const desktopd = await startMockDesktopd();
+    const hob = makeHob();
+    enableDesktop(hob, desktopd.url, desktopd.token);
+    await hob.runtime.desktopScreens.refreshHealth();
+    const session = new DesktopToolSession(hob.runtime, "hob", true, "空桌面测试", router);
+    try {
+      const shot = session.tools().find((t) => t.name === "desktop_screenshot")!;
+      const textOf = (result: any) => result.content.find((c: any) => c.type === "text").text;
+      const withWindows = await shot.execute("open", {});
+      expect(withWindows.isError).not.toBe(true);
+      expect(textOf(withWindows)).not.toContain("没有可见的普通应用窗口");
+
+      desktopd.screens.get("hob")!.windows = [];
+      desktopd.screens.get("hob")!.running = false;
+      for (const params of [{}, { region: { x: 0, y: 0, w: 100, h: 100 } }]) {
+        const empty = await shot.execute("empty", params);
+        expect(empty.isError).not.toBe(true);
+        expect(empty.content.some((c: any) => c.type === "image")).toBe(true);
+        expect(textOf(empty)).toContain("没有可见的普通应用窗口");
+        expect(textOf(empty)).toContain("使用 playwright-cli 浏览器命令会打开浏览器");
+      }
+      expect(desktopd.screens.get("hob")!.running).toBe(true);
+
+      const request = hob.runtime.desktop.request.bind(hob.runtime.desktop);
+      vi.spyOn(hob.runtime.desktop, "request").mockImplementation((path, options) => {
+        if (path.endsWith("/windows")) return Promise.reject(new Error("windows unavailable"));
+        return request(path, options);
+      });
+      const unknown = await shot.execute("unknown", {});
+      expect(unknown.isError).not.toBe(true);
+      expect(textOf(unknown)).toContain("未能查询窗口列表");
+      expect(textOf(unknown)).not.toContain("没有可见的普通应用窗口");
+    } finally {
+      await session.dispose();
+      await desktopd.close();
+      hob.close();
+    }
+  });
+
   it("旧镜像缺少 windows 能力时：保留原有整屏截图和屏幕坐标输入，窗口操作与新参数明确报升级且绝不误点", async () => {
     const desktopd = await startMockDesktopd({ capabilities: [...MULTI_SCREEN_CAPABILITIES, "screen-files"] });
     const hob = makeHob();
@@ -565,6 +605,8 @@ describe("Hob 云桌面非浏览器 GUI 窗口工具（P2B-4）", () => {
       const legacyShot = await shotTool.execute("s-old", {});
       expect(legacyShot.isError).not.toBe(true);
       expect(legacyShot.content.some((c: any) => c.type === "image")).toBe(true);
+      expect(legacyShot.content.find((c: any) => c.type === "text").text).not.toContain("没有可见的普通应用窗口");
+      expect(desktopd.requests.some((r) => r.pathname.includes("/windows"))).toBe(false);
 
       const legacyShotFocusOnly = await shotTool.execute("s-old-focus", { focus: false });
       expect(legacyShotFocusOnly.isError).not.toBe(true);

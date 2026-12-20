@@ -10,7 +10,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Assistant, FeedLink, FeedPost, FeedSettings, FeedWatchGroup, FeedWatchItem, FeedWatchKind, FeedWatchView } from "../../shared/types.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { assistantDir } from "./config.ts";
-import { fitThinking, thinkingLevelsOf, assistantForPlace, jobModel } from "./models.ts";
+import { assistantForPlace, backgroundModelPick, compactionSummaryOptions } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { WebSearch, searchTools, webFetchTool } from "./search.ts";
 import { agoText, nowText } from "./time.ts";
@@ -19,6 +19,12 @@ import { fetchViaGenericHtml } from "@juicesharp/rpiv-web-tools/providers/fetch-
 import { failureReason } from "./failure-reason.ts";
 import {
   CANDIDATE_DAYS,
+  CANDIDATE_SUMMARY_CHARS,
+  WATCH_POST_INTERVAL_MS,
+  GITHUB_DAILY_POSTS,
+  githubTarget,
+  mergeCandidates,
+  roundRobinCandidates,
   WATCH_MAX_ITEMS,
   WATCH_MAX_SEEN,
   diffPage,
@@ -44,13 +50,18 @@ export const FEED_PROMPT = [
   "这一轮可以一条都不发。找不到够好的，不发比凑数好：动态里凑数的多了，用户就不来翻了。",
 ].join("\n\n");
 
-/** 每日一轮里维护关注清单的那一段（票 361，原文照抄）。 */
-export const WATCH_PROMPT = "除了发动态，你还要维护一份关注清单。代码会照着清单每隔一阵去查，查到新东西才叫你来看，所以清单决定了用户在意的事有了变化时，你能多快知道。清单里放用户在意、而且以后还会有新消息的具体东西：他在用的项目出新版本，他在等的政策、公告或者上市，他常看的人或团队发新文章。每一项写清楚去哪里查：能落到一个 GitHub 仓库、一个 RSS 地址或者一个会更新的网页最好，代码查起来准；找不到固定来源的才用搜索词。再写上为什么盯它，引用他说过的话。已经办完、他不再提的，或者一直在报错、一直查不到东西的，换掉或者拿掉。这一轮也照常发动态，清单管的是平时，这一轮管的是清单盯不到的新东西。";
+/** 每日一轮里维护关注清单与探索来源。 */
+export const WATCH_PROMPT = [
+  "除了发动态，你还要维护一份关注清单。代码会照着清单每隔一阵去查，查到新东西才叫你来看，所以清单决定了用户在意的事有了变化时，你能多快知道。清单里放用户在意、而且以后还会有新消息的具体东西，写清楚为什么盯它，引用他说过的话。已经办完、他不再提的，或者一直在报错、一直查不到东西的，换掉或者拿掉。",
+  "用户的兴趣不只在代码里。新闻、博客、论坛讨论、活动、本地生活、工具和产品的评测、他提过的爱好，都可能有和他有关的变化。清单的来源要能代表这些实际兴趣：找对应的 RSS、会更新的网页或搜索词。仓库适合用户自己在用、版本变化会影响他的项目。不同来源能补上彼此看不到的东西，让一天的动态有不同的内容；如果他当前只关心几个项目，就围绕这些项目找有用的变化，不必为了种类齐全添无关的东西。",
+  "清单适合持续跟进已经知道的来源，也容易让视野停在原地。每日这一轮用搜索预算，从用户的兴趣出发找清单没有覆盖的新来源、新话题，看看有没有他还不知道、现在知道正好的东西。有合适的发现时，一天留一两条给这种探索；没有就空着，不把份额当任务。找到持续提供有用内容的好来源，可以加进清单。",
+].join("\n\n");
 
 /** 判断会话的系统提示词（票 361，原文照抄）。 */
 export const JUDGE_PROMPT = [
   "这一轮不是在对话，用户不在。你替用户盯着几件他在意的事，代码刚查到一些新冒出来的东西，你来判断哪些值得发成动态。",
   "动态是用户闲下来时自己来翻的一列内容，不推送，不打断他。值得发的，是他看到会觉得「这跟我有关，我还不知道，现在知道正好」的东西。每条新东西旁边写着当初为什么盯这件事，照着它判断：是他在意的那件事本身有了变化，还是只沾了个关键词、换了个日期、换了个说法。",
+  "版本发布值得发，是因为其中有用户会用到的新功能、会影响现有用法的破坏性变化，或者需要他处理的安全问题。判断的是这些变化和他的关系，不是版本号新不新。只是修小问题的版本，即使合并了很多个，也不会因此变得值得发。一天的动态应该让用户看到不同的东西；结合今天已经发过的内容，挑对他有新的用处的变化。",
   "今天别的助手发过的动态、最近主动联系对他说过的话也列在下面。同一件事已经有人告诉过他了，就不再发。",
   "每条只说一件事。开头说是什么，再用一句话说为什么跟他有关、他可能怎么用。只写你读到的：摘要不够判断时读一下原文，日期、数字、名字照原文。",
   "这一批可以一条都不发。查到的新东西大多是噪音，不发比凑数好：动态里凑数的多了，用户就不来翻了。",
@@ -64,10 +75,14 @@ interface FeedRecord {
   text: string;
   link?: FeedLink;
   image?: string;
-  reaction?: "less";
+  kind?: "done";
+  jobId?: string;
+  reaction?: FeedPost["reaction"];
   seen?: boolean;
   /** 用户点过「聊聊」几次 */
   chats?: number;
+  /** 外部内容的来源；主动做的动态不设置这一项。 */
+  source?: { kind: FeedWatchKind; target: string };
 }
 
 interface FeedState {
@@ -88,6 +103,8 @@ interface DismissedWatch {
 interface WatchState {
   assistants: Record<string, WatchItemState[]>;
   dismissed?: Record<string, DismissedWatch[]>;
+  /** 恢复时已有的负反馈，按助手、来源类型和目标保留，独立于关注项 id。 */
+  resumed?: Record<string, { kind: FeedWatchKind; target: string; lessIds: string[] }[]>;
 }
 
 /** 最近 7 天和用户说过话的助手才安排；最近 14 天的话带进这一轮。 */
@@ -333,7 +350,8 @@ export class FeedService {
         text: record.text,
         ...(record.link ? { link: record.link } : {}),
         ...(record.image ? { image: record.image } : {}),
-        ...(record.reaction === "less" ? { reaction: "less" as const } : {}),
+        ...(record.kind ? { kind: record.kind, jobId: record.jobId } : {}),
+        ...(record.reaction ? { reaction: record.reaction } : {}),
         ...(starred.has(record.id) ? { starred: true } : {}),
         ...(record.seen ? {} : { unread: true }),
       }));
@@ -341,6 +359,26 @@ export class FeedService {
 
   record(id: string): FeedRecord | undefined {
     return this.records().find((record) => record.id === id);
+  }
+
+  /** 主动做的交付走独立入口，不占外部资讯的条数，也不参与网址去重。 */
+  addActionResult(job: import("../../shared/types.ts").Job): void {
+    const id = `done-${job.id}-${job.rounds?.length ?? 0}`;
+    if (this.record(id)) return;
+    const record: FeedRecord = {
+      id, kind: "done", jobId: job.id, assistantId: job.assistantId,
+      at: job.endedAt ?? new Date().toISOString(),
+      text: `${job.title}\n${job.summary ?? job.statusReason ?? "任务没有交代结果"}`,
+    };
+    const file = postsFile(this.runtime.home);
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, `${JSON.stringify(record)}\n`);
+    this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
+  }
+
+  actionFeedback(): string {
+    const records = this.records().filter((record) => record.kind === "done" && record.reaction).slice(-30);
+    return records.length ? `用户对主动做的反馈：\n${records.map((record) => `[${record.id}] ${record.text}（${this.reactionText(record, new Set())}）`).join("\n")}` : "";
   }
 
   /** 一条动态在收藏里的样子（POST /api/stars 用）。 */
@@ -359,13 +397,60 @@ export class FeedService {
   }
 
   /** 标「不感兴趣」或撤销（null）。 */
-  setReaction(id: string, reaction: "less" | null): FeedPost | undefined {
+  setReaction(id: string, reaction: NonNullable<FeedPost["reaction"]> | null): FeedPost | undefined {
     const post = this.update(id, (record) => {
       const { reaction: _old, ...rest } = record;
       return reaction ? { ...rest, reaction } : rest;
     });
-    if (post) this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
+    if (post) {
+      const record = this.record(id)!;
+      const source = this.recordSource(record);
+      if (source) {
+        const state = this.watch();
+        for (const item of state.assistants[record.assistantId] ?? []) {
+          if (item.kind !== source.kind || !sameWatchTarget(item.kind, item.target, source.target)) continue;
+          this.replaceWatchItem(record.assistantId, { ...item, ...this.watchFeedback(record.assistantId, item, state) });
+        }
+      }
+      this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
+    }
     return post;
+  }
+
+  private recordSource(record: FeedRecord): FeedRecord["source"] {
+    if ("kind" in record && record.kind === "done") return undefined;
+    if (record.source) return record.source;
+    const target = githubTarget(record.link?.url);
+    return target ? { kind: "github", target } : undefined;
+  }
+
+  private lessIds(assistantId: string, item: Pick<FeedWatchItem, "kind" | "target">): string[] {
+    return this.records().filter((record) => {
+      const source = this.recordSource(record);
+      return record.assistantId === assistantId && record.reaction === "less" && source?.kind === item.kind && sameWatchTarget(item.kind, source.target, item.target);
+    }).map((record) => record.id);
+  }
+
+  private watchFeedback(assistantId: string, item: Pick<FeedWatchItem, "kind" | "target">, state: WatchState): { lessCount: number; paused: boolean } {
+    const ids = this.lessIds(assistantId, item);
+    const resumed = state.resumed?.[assistantId]?.find((entry) => entry.kind === item.kind && sameWatchTarget(item.kind, entry.target, item.target));
+    const ignored = new Set(resumed?.lessIds ?? []);
+    return { lessCount: ids.length, paused: ids.filter((id) => !ignored.has(id)).length >= 2 };
+  }
+
+  resumeWatchItem(assistantId: string, itemId: string): FeedWatchView | undefined {
+    const state = this.watch();
+    const items = state.assistants[assistantId] ?? [];
+    const item = items.find((entry) => entry.id === itemId);
+    if (!item) return undefined;
+    const lessIds = this.lessIds(assistantId, item);
+    const resumed = (state.resumed?.[assistantId] ?? []).filter((entry) => entry.kind !== item.kind || !sameWatchTarget(item.kind, entry.target, item.target));
+    this.saveWatch({
+      ...state,
+      assistants: { ...state.assistants, [assistantId]: items.map((entry) => entry.id === item.id ? { ...entry, paused: false, lessCount: lessIds.length } : entry) },
+      resumed: { ...state.resumed, [assistantId]: [...resumed, { kind: item.kind, target: item.target, lessIds }] },
+    });
+    return this.watchView();
   }
 
   /** 看过：去掉未读点；点过「聊聊」的，下一轮知道这条被拿去聊过。 */
@@ -378,7 +463,7 @@ export class FeedService {
   /** 今天已经发了几条（按设置时区的日历日，所有助手一起算）。 */
   postedToday(now: Date = new Date()): number {
     const today = localDate(this.timezone, now);
-    return this.records().filter((record) => localDate(this.timezone, new Date(record.at)) === today).length;
+    return this.records().filter((record) => record.kind !== "done" && localDate(this.timezone, new Date(record.at)) === today).length;
   }
 
   /**
@@ -458,7 +543,24 @@ export class FeedService {
           && typeof (entry as DismissedWatch).at === "string");
         if (valid.length) dismissed[assistantId] = valid;
       }
-      return Object.keys(dismissed).length ? { assistants, dismissed } : { assistants };
+      const resumed: NonNullable<WatchState["resumed"]> = {};
+      for (const [assistantId, entries] of Object.entries(raw.resumed ?? {})) {
+        if (!Array.isArray(entries)) continue;
+        const valid = entries.filter((entry) => entry && isWatchKind(entry.kind) && typeof entry.target === "string"
+          && Array.isArray(entry.lessIds) && entry.lessIds.every((id) => typeof id === "string"));
+        if (valid.length) resumed[assistantId] = valid;
+      }
+      for (const [assistantId, items] of Object.entries(assistants)) {
+        for (const item of items) {
+          if (!Array.isArray(item.resumedLessIds)) continue;
+          const entries = resumed[assistantId] ??= [];
+          if (!entries.some((entry) => entry.kind === item.kind && sameWatchTarget(item.kind, entry.target, item.target))) {
+            entries.push({ kind: item.kind, target: item.target, lessIds: item.resumedLessIds.filter((id) => typeof id === "string") });
+          }
+          delete item.resumedLessIds;
+        }
+      }
+      return { assistants, ...(Object.keys(dismissed).length ? { dismissed } : {}), ...(Object.keys(resumed).length ? { resumed } : {}) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取关注清单失败：", error);
       return { assistants: {} };
@@ -472,9 +574,11 @@ export class FeedService {
     for (const [assistantId, entries] of Object.entries(state.dismissed ?? {})) {
       if (entries.length) cleanedDismissed[assistantId] = entries;
     }
-    const payload: WatchState = Object.keys(cleanedDismissed).length
-      ? { assistants: state.assistants, dismissed: cleanedDismissed }
-      : { assistants: state.assistants };
+    const payload: WatchState = {
+      assistants: state.assistants,
+      ...(Object.keys(cleanedDismissed).length ? { dismissed: cleanedDismissed } : {}),
+      ...(state.resumed ? { resumed: state.resumed } : {}),
+    };
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`);
     renameSync(tmp, file);
@@ -505,6 +609,7 @@ export class FeedService {
       { kind: removed.kind, target: removed.target, at: now.toISOString() },
     ];
     this.saveWatch({
+      ...state,
       assistants: { ...state.assistants, [assistantId]: nextItems },
       dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
     });
@@ -534,6 +639,7 @@ export class FeedService {
       (entry) => !(entry.kind === stashed.item.kind && sameWatchTarget(stashed.item.kind, entry.target, stashed.item.target)),
     );
     this.saveWatch({
+      ...state,
       assistants: { ...state.assistants, [assistantId]: current },
       dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
     });
@@ -568,6 +674,8 @@ export class FeedService {
       ...(item.foundAt ? { foundAt: item.foundAt } : {}),
       ...(item.error ? { error: item.error } : {}),
       ...(item.failedAt ? { failedAt: item.failedAt } : {}),
+      ...(item.paused ? { paused: true } : {}),
+      ...(item.lessCount ? { lessCount: item.lessCount } : {}),
     };
   }
 
@@ -608,12 +716,14 @@ export class FeedService {
         restored.add(dismissedEntry);
       }
       const kept = previous.find((old) => old.kind === kind && sameWatchTarget(kind, old.target, target));
+      const feedback = this.watchFeedback(assistantId, { kind, target }, state);
       items.push(kept
-        ? { ...kept, why }
-        : { id: newId("w-", 6), kind, target, why, createdAt: now.toISOString(), seen: [] });
+        ? { ...kept, why, ...feedback }
+        : { id: newId("w-", 6), kind, target, why, createdAt: now.toISOString(), seen: [], ...feedback });
     }
     const nextDismissed = dismissed.filter((entry) => !restored.has(entry));
     this.saveWatch({
+      ...state,
       assistants: { ...state.assistants, [assistantId]: items },
       dismissed: { ...(state.dismissed ?? {}), [assistantId]: nextDismissed },
     });
@@ -627,12 +737,13 @@ export class FeedService {
       ? ["你现在的关注清单：（空）", "关注清单可以先用 set_watch 立起来。"]
       : [`你现在的关注清单（${items.length} 项）：`];
     for (const item of items) {
-      const status = item.error
+      const status = item.paused ? `已暂停：累计 ${item.lessCount ?? 0} 次不感兴趣，用户可在关注清单恢复`
+        : item.error
         ? `上次巡查失败：${item.error}`
         : item.foundAt
           ? `上次查到新东西：${agoText(this.timezone, new Date(item.foundAt), now)}`
           : "一直没查到新东西";
-      lines.push(`- [${item.kind}] ${item.target}：${item.why}（${status}）`);
+      lines.push(`- [${item.kind}] ${item.target}（id: ${item.id}）：${item.why}（${status}）`);
     }
     const dismissed = this.dismissedWatchTargets(assistantId);
     if (dismissed.length) {
@@ -645,12 +756,11 @@ export class FeedService {
   }
 
   /** 候选文件：只认结构完整的行；超过 3 天没判断的丢掉。 */
-  private candidates(now: Date = new Date()): FeedCandidate[] {
+  private candidates(now: Date = new Date(), exclude?: Set<string>): FeedCandidate[] {
     const file = candidatesFile(this.runtime.home);
     if (!existsSync(file)) return [];
     const kept: FeedCandidate[] = [];
     let dropped = false;
-    const expire = now.getTime() - CANDIDATE_EXPIRE_MS;
     for (const line of readFileSync(file, "utf8").split("\n")) {
       if (!line.trim()) continue;
       let candidate: FeedCandidate;
@@ -660,15 +770,37 @@ export class FeedService {
         dropped = true;
         continue;
       }
+      if (exclude?.has(candidate.id)) {
+        dropped = true;
+        continue;
+      }
       const foundAt = Date.parse(candidate.foundAt);
-      if (!Number.isFinite(foundAt) || foundAt < expire || !candidate.id || !candidate.assistantId || !candidate.target) {
+      if (!Number.isFinite(foundAt) || !candidate.id || !candidate.assistantId || !candidate.target || !isWatchKind(candidate.kind)) {
+        dropped = true;
+        continue;
+      }
+      const lastPost = this.watchPostedAt(candidate);
+      const expiresAt = Math.max(foundAt + CANDIDATE_EXPIRE_MS, lastPost ? lastPost + WATCH_POST_INTERVAL_MS + CANDIDATE_EXPIRE_MS : 0);
+      if (expiresAt < now.getTime()) {
         dropped = true;
         continue;
       }
       kept.push(candidate);
     }
-    if (dropped) this.saveCandidates(kept);
-    return kept.sort((a, b) => a.foundAt.localeCompare(b.foundAt));
+    const weekly = new Map<string, FeedCandidate[]>();
+    const ready: FeedCandidate[] = [];
+    for (const candidate of kept) {
+      candidate.summary = candidate.summary?.slice(0, CANDIDATE_SUMMARY_CHARS);
+      const lastPost = this.watchPostedAt(candidate);
+      if (!lastPost) { ready.push(candidate); continue; }
+      const key = `${candidate.assistantId}\0${candidate.itemId}`;
+      const group = weekly.get(key) ?? [];
+      group.push(candidate);
+      weekly.set(key, group);
+    }
+    for (const group of weekly.values()) ready.push(mergeCandidates(group, true));
+    if (dropped || weekly.size) this.saveCandidates(ready);
+    return ready.sort((a, b) => a.foundAt.localeCompare(b.foundAt));
   }
 
   private saveCandidates(candidates: FeedCandidate[]): void {
@@ -688,7 +820,7 @@ export class FeedService {
 
   private removeCandidates(ids: Set<string>, now: Date = new Date()): void {
     if (!ids.size) return;
-    this.saveCandidates(this.candidates(now).filter((candidate) => !ids.has(candidate.id)));
+    this.saveCandidates(this.candidates(now, ids));
   }
 
   /** 还没判断的新东西；超过 3 天的读的时候就丢掉。 */
@@ -763,6 +895,7 @@ export class FeedService {
     const searches: { assistantId: string; item: WatchItemState; last: number }[] = [];
     for (const [assistantId, items] of Object.entries(state.assistants)) {
       for (const item of items) {
+        if (item.paused) continue;
         // 成功和失败都算查过：失败的也等到下一次，一直打不开的地址不会每一拍都去撞
         const last = Math.max(item.checkedAt ? Date.parse(item.checkedAt) : 0, item.failedAt ? Date.parse(item.failedAt) : 0);
         if (item.kind === "search") {
@@ -808,6 +941,9 @@ export class FeedService {
   private async checkWatchItem(assistantId: string, item: WatchItemState, now: Date): Promise<void> {
     try {
       const result = await this.inspectWatchItem(item);
+      const current = this.watchItems(assistantId).find((entry) => entry.id === item.id);
+      if (!current || current.paused) return;
+      item = current;
       const first = !item.checkedAt;
       const seen = new Set(item.seen);
       const fresh = first || result.unchanged ? [] : result.entries.filter((entry) => !seen.has(entry.fingerprint));
@@ -826,7 +962,7 @@ export class FeedService {
       delete next.failedAt;
       this.replaceWatchItem(assistantId, next);
       if (fresh.length) {
-        this.appendCandidates(fresh.map((entry) => ({
+        this.appendCandidates([mergeCandidates(fresh.map((entry) => ({
           id: newId("c-", 6),
           assistantId,
           itemId: item.id,
@@ -838,7 +974,7 @@ export class FeedService {
           ...(entry.date ? { date: entry.date } : {}),
           ...(entry.summary ? { summary: entry.summary } : {}),
           foundAt: now.toISOString(),
-        })));
+        })))]);
       }
     } catch (error) {
       const current = this.watchItems(assistantId).find((entry) => entry.id === item.id);
@@ -933,7 +1069,10 @@ export class FeedService {
     }
     for (const assistant of this.runtime.store.assistants()) {
       if (this.remainingToday(now) <= 0 || this.tooSoon(now)) break;
-      const batch = (byAssistant.get(assistant.id) ?? []).slice(0, JUDGE_BATCH);
+      const batch = roundRobinCandidates((byAssistant.get(assistant.id) ?? []).filter((candidate) => {
+        const item = this.watchItems(assistant.id).find((entry) => entry.id === candidate.itemId);
+        return !item?.paused && !this.sourceBlocked(candidate, now);
+      }), JUDGE_BATCH);
       if (!batch.length) continue;
       await this.runJudge(assistant, batch, now);
     }
@@ -951,9 +1090,18 @@ export class FeedService {
     const picked = this.judgeModel(assistant);
     if (!picked) return;
     let blockedByInterval = false;
+    const postedCandidates = new Set<string>();
     const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
     const tools: ToolDefinition<any, any>[] = [
-      this.postFeedTool(assistant.id, { maxPosts: JUDGE_POSTS, onBlocked: (blocked) => { if (blocked === "interval") blockedByInterval = true; } }),
+      this.postFeedTool(assistant.id, {
+        candidates: batch,
+        onPosted: (id) => {
+          postedCandidates.add(id);
+          this.removeCandidates(new Set([id]), now);
+        },
+        maxPosts: JUDGE_POSTS,
+        onBlocked: (blocked) => { if (blocked !== "round") blockedByInterval = true; },
+      }),
       webFetchTool(fetchService),
     ];
     const dir = assistantFeedDir(this.runtime.home, assistant.id);
@@ -967,6 +1115,8 @@ export class FeedService {
         model: picked.ref,
         thinking: picked.thinking,
         memory: "off",
+        prune: { enabled: false },
+        ...compactionSummaryOptions(this.runtime),
         systemPrompt: () => this.judgeSystemPrompt(assistant, memory),
         tools: tools.map((tool) => tool.name),
         customTools: tools,
@@ -976,29 +1126,19 @@ export class FeedService {
       } finally {
         opened.session.dispose();
       }
-      if (!blockedByInterval) this.removeCandidates(new Set(batch.map((candidate) => candidate.id)), now);
+      this.removeCandidates(blockedByInterval ? postedCandidates : new Set(batch.map((candidate) => candidate.id)), now);
     } catch (error) {
-      // 判断没跑完：这一批留着，下一次巡查后再判断
+      // 判断没跑完：已发出的移除，其余留着，下一次巡查后再判断。
+      this.removeCandidates(postedCandidates, now);
       console.error(`动态判断失败（${assistant.id}）：`, error);
     }
   }
 
-  /** 判断用的模型：有推荐模型用它，否则用这个助手的任务模型；思考档都用低档。 */
+  /** 判断用的模型：单独选了「动态」模型就用它，否则跟随该助手的任务执行模型；思考档收至低档。 */
   private judgeModel(assistant: Assistant): { ref: string; thinking: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" } | undefined {
     const settings = this.runtime.settings.settings.models;
-    const suggested = settings.suggest;
-    let ref: string | undefined;
-    if (suggested?.ref && this.runtime.models.find(suggested.ref)) ref = suggested.ref;
-    else {
-      try {
-        ref = jobModel({ settings, assistant: assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, settings), catalog: this.runtime.models }).model.ref;
-      } catch (error) {
-        console.error(`动态判断没有可用模型（${assistant.id}）：`, error);
-        return undefined;
-      }
-    }
-    if (!ref || !this.runtime.models.find(ref)) return undefined;
-    return { ref, thinking: fitThinking(thinkingLevelsOf(this.runtime.models.find(ref)), "low") };
+    const effective = assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, settings);
+    return backgroundModelPick("feed", settings, this.runtime.models, { assistant: effective, maxThinking: "low" });
   }
 
   /** 每日一轮：跟着巡查节拍走，一次最多一个；安静结束后的第一拍只巡查和判断。 */
@@ -1083,7 +1223,7 @@ export class FeedService {
     const starred = new Set(this.runtime.store.stars().filter((star) => star.conversation.kind === "feed").map((star) => star.itemId));
     const lines = [
       `【现在】${nowText(this.timezone, now)}`,
-      `今天还能发 ${this.remainingToday(now)} 条。`,
+      `今天还能发 ${this.remainingToday(now)} 条；搜索预算还剩 ${Math.max(0, this.settings().searchBudget - this.searchesToday(now))} 次。`,
       "",
       "用户最近 14 天对你说的话（原话，按时间排）：",
       ...(kept.length ? kept.map((entry) => `- ${entry.text}`) : ["（没有）"]),
@@ -1116,10 +1256,10 @@ export class FeedService {
       `这一批新东西（${batch.length} 条）：`,
     ];
     for (const candidate of batch) {
-      lines.push(`- ${candidate.title}`);
+      lines.push(`- [${candidate.id}] ${candidate.title}（关注项 ${candidate.itemId}）`);
       lines.push(`  链接：${candidate.url ?? "（没有）"}`);
       lines.push(`  日期：${candidate.date ?? "（原文没有写）"}`);
-      const summary = candidate.summary?.trim();
+      const summary = candidate.summary?.trim().slice(0, CANDIDATE_SUMMARY_CHARS);
       if (!summary) {
         lines.push("  摘要：（原文没有摘要，需要时读链接那一页）");
       } else if (summary.includes("\n")) {
@@ -1138,6 +1278,8 @@ export class FeedService {
   }
 
   private reactionText(record: FeedRecord, starred: Set<string>): string {
+    if (record.reaction === "useful") return "有用";
+    if (record.reaction === "stop") return "以后别做这类";
     if (record.reaction === "less") return "不感兴趣";
     if (starred.has(record.id)) return "收藏了";
     if ((record.chats ?? 0) > 0) return "拿去聊过";
@@ -1192,8 +1334,26 @@ export class FeedService {
     return lines.length ? lines : ["（最近 24 小时没有主动联系说过话）"];
   }
 
+  private watchPostedAt(source: { kind: FeedWatchKind; target: string }): number {
+    return this.records().reduce((last, record) => {
+      const previous = this.recordSource(record);
+      return previous?.kind === source.kind && sameWatchTarget(source.kind, previous.target, source.target)
+        ? Math.max(last, Date.parse(record.at) || 0) : last;
+    }, 0);
+  }
+
+  private sourceBlocked(source: { kind: FeedWatchKind; target: string; url?: string }, now: Date): string | undefined {
+    const last = this.watchPostedAt(source);
+    if (last && now.getTime() - last < WATCH_POST_INTERVAL_MS) return "同一关注项 7 天内已发过，候选会保留并合并，到期再判断。";
+    const today = localDate(this.timezone, now);
+    if ((source.kind === "github" || githubTarget(source.url)) && this.records().filter((record) => !("kind" in record && record.kind === "done") && (this.recordSource(record)?.kind === "github" || githubTarget(record.link?.url)) && localDate(this.timezone, new Date(record.at)) === today).length >= GITHUB_DAILY_POSTS) {
+      return `所有助手今天合计已发 ${GITHUB_DAILY_POSTS} 条 GitHub 动态，候选留到后续判断。`;
+    }
+    return undefined;
+  }
+
   /** 发一条：先挡发满、间隔、重复网址、网址打不开，再存下来。 */
-  async addPost(assistantId: string, text: string, url?: string, now: Date = new Date(), options: { sameSession?: boolean } = {}): Promise<{ ok: true; post: FeedPost; remaining: number } | { ok: false; reason: string; blocked?: "interval" | "daily" }> {
+  async addPost(assistantId: string, text: string, url?: string, now: Date = new Date(), options: { sameSession?: boolean; source?: FeedRecord["source"] } = {}): Promise<{ ok: true; post: FeedPost; remaining: number } | { ok: false; reason: string; blocked?: "interval" | "daily" | "source" }> {
     const body = text.trim();
     if (!body) return { ok: false, reason: "正文是空的。写两三句到五六句，说清是什么、为什么跟用户有关。" };
     const settings = this.settings();
@@ -1212,9 +1372,19 @@ export class FeedService {
       };
     }
     const wanted = url?.trim();
+    const repo = githubTarget(wanted);
+    const pending = wanted ? this.candidates(now).find((candidate) => candidate.assistantId === assistantId && candidate.url && sameUrl(candidate.url, wanted)) : undefined;
+    const matched = pending ?? this.watchItems(assistantId).find((item) => item.kind === "github" ? repo && sameWatchTarget(item.kind, item.target, repo) : wanted && sameUrl(item.target, wanted));
+    const source = options.source ?? (matched ? { kind: matched.kind, target: matched.target } : repo ? { kind: "github" as const, target: repo } : undefined);
+    if (source) {
+      const paused = this.watchItems(assistantId).some((item) => item.paused && item.kind === source.kind && sameWatchTarget(item.kind, item.target, source.target));
+      if (paused) return { ok: false, reason: "这个关注项已因用户反馈暂停，可在关注清单恢复。", blocked: "source" };
+      const blocked = this.sourceBlocked({ ...source, url: wanted }, now);
+      if (blocked) return { ok: false, reason: blocked, blocked: "source" };
+    }
     if (wanted) {
       const since = now.getTime() - URL_DAYS * 24 * 60 * 60 * 1000;
-      const used = this.records().find((record) => record.link && sameUrl(record.link.url, wanted) && Date.parse(record.at) >= since);
+      const used = this.records().find((record) => !("kind" in record && record.kind === "done") && record.link && sameUrl(record.link.url, wanted) && Date.parse(record.at) >= since);
       if (used) return { ok: false, reason: `这个网址 ${URL_DAYS} 天内发过（${used.at}），换一条新的，或者不发。` };
     }
     let link: FeedLink | undefined;
@@ -1225,12 +1395,18 @@ export class FeedService {
         return { ok: false, reason: `网址打不开：${error instanceof Error ? error.message : String(error)}。换一个能打开的页面，或者不发。` };
       }
     }
+    // 抓链接期间别的工具调用可能已发布，落盘前重新检查来源上限。
+    if (source) {
+      const blocked = this.sourceBlocked({ ...source, url: wanted }, now);
+      if (blocked) return { ok: false, reason: blocked, blocked: "source" };
+    }
     const record: FeedRecord = {
       id: newId("f-", 6),
       assistantId,
       at: now.toISOString(),
       text: body,
       ...(link ? { link } : {}),
+      ...(source ? { source } : {}),
     };
     const file = postsFile(this.runtime.home);
     mkdirSync(dirname(file), { recursive: true });
@@ -1243,6 +1419,7 @@ export class FeedService {
   /** 最近一条动态的时间（毫秒）；还没有发过是 0。 */
   private latestPostAt(): number {
     return this.records().reduce((last, record) => {
+      if ("kind" in record && record.kind === "done") return last;
       const at = Date.parse(record.at);
       return Number.isFinite(at) && at > last ? at : last;
     }, 0);
@@ -1255,7 +1432,7 @@ export class FeedService {
   }
 
   /** post_feed 工具：链接块由代码取，模型只给正文和依据的那一页。 */
-  postFeedTool(assistantId: string, options: { maxPosts?: number; onBlocked?: (blocked: "interval" | "daily" | "round") => void } = {}): ToolDefinition<any, any> {
+  postFeedTool(assistantId: string, options: { candidates?: FeedCandidate[]; onPosted?: (id: string) => void; maxPosts?: number; onBlocked?: (blocked: "interval" | "daily" | "round" | "source") => void } = {}): ToolDefinition<any, any> {
     let posted = 0;
     return {
       name: "post_feed",
@@ -1264,18 +1441,24 @@ export class FeedService {
       parameters: Type.Object({
         text: Type.String({ description: "正文，两三句到五六句" }),
         url: Type.Optional(Type.String({ description: "这条依据的网页地址" })),
+        ...(options.candidates ? { candidateId: Type.String({ description: "这一批中依据的候选 id" }) } : { watchId: Type.Optional(Type.String({ description: "来自关注清单时填关注项 id；探索到的新来源不填" })) }),
       }),
       execute: async (_id: string, params: any) => {
         if (options.maxPosts !== undefined && posted >= options.maxPosts) {
           options.onBlocked?.("round");
           return { content: [{ type: "text" as const, text: `这一轮最多发 ${options.maxPosts} 条，这一条不发。` }], details: undefined, isError: true };
         }
-        const result = await this.addPost(assistantId, String(params.text ?? ""), typeof params.url === "string" ? params.url : undefined, new Date(), { sameSession: posted > 0 });
+        const candidate = options.candidates?.find((entry) => entry.id === params.candidateId);
+        const watch = params.watchId ? this.watchItems(assistantId).find((entry) => entry.id === params.watchId) : undefined;
+        if ((options.candidates && !candidate) || (params.watchId && !watch)) return { content: [{ type: "text" as const, text: "来源 id 不在当前清单中，请使用事实里列出的 id。" }], details: undefined, isError: true };
+        const source = candidate ?? watch;
+        const result = await this.addPost(assistantId, String(params.text ?? ""), typeof params.url === "string" ? params.url : candidate?.url, new Date(), { sameSession: posted > 0, ...(source ? { source: { kind: source.kind, target: source.target } } : {}) });
         if (!result.ok) {
           if (result.blocked) options.onBlocked?.(result.blocked);
           return { content: [{ type: "text" as const, text: result.reason }], details: undefined, isError: true };
         }
         posted += 1;
+        if (candidate) options.onPosted?.(candidate.id);
         return { content: [{ type: "text" as const, text: `已发出，今天还能发 ${result.remaining} 条。` }], details: { id: result.post.id } };
       },
     };
@@ -1286,10 +1469,10 @@ export class FeedService {
     return {
       name: "set_watch",
       label: "更新关注清单",
-      description: "整份替换这个助手的关注清单。items 每项写 { kind, target, why }：kind 是 github、rss、page 或 search；github 的 target 是 owner/repo，rss 和 page 是 http(s) 地址，search 是搜索词；why 写为什么盯它，引用用户说过的话。一个助手最多 12 项，同一个目标只留一项。",
+      description: "整份替换这个助手关注不同兴趣的长期来源清单。items 每项写 { kind, target, why }：kind 是 rss、page、search 或 github；rss 和 page 的 target 是 http(s) 地址，search 是搜索词，github 是用户在用的项目的 owner/repo；why 写为什么盯它，引用用户说过的话。一个助手最多 12 项，同一个目标只留一项。",
       parameters: Type.Object({
         items: Type.Array(Type.Object({
-          kind: Type.Union([Type.Literal("github"), Type.Literal("rss"), Type.Literal("page"), Type.Literal("search")]),
+          kind: Type.Union([Type.Literal("rss"), Type.Literal("page"), Type.Literal("search"), Type.Literal("github")]),
           target: Type.String(),
           why: Type.String(),
         })),
@@ -1312,7 +1495,15 @@ export class FeedService {
   async runRound(assistant: Assistant, now: Date = new Date()): Promise<void> {
     if (!this.settings().enabled) return;
     if (this.remainingToday(now) <= 0) return;
-    const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general);
+    const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general).map((tool) => {
+      if (tool.name !== "web_search") return tool;
+      return { ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
+        const at = new Date();
+        if (this.searchesToday(at) >= this.settings().searchBudget) return { content: [{ type: "text" as const, text: "今天的搜索预算已用完，已有网页仍可读取。" }], details: undefined, isError: true };
+        this.countSearch(at);
+        return tool.execute(...args);
+      } };
+    });
     // 没有联网搜索就没法去外面找新东西：这一轮不跑，也不占今天的次数
     if (!tools.length) {
       console.error(`动态这一轮跳过：「${assistant.name}」没有可用的联网搜索。`);
@@ -1325,11 +1516,13 @@ export class FeedService {
       console.error(`动态这一轮读不到模型列表（${assistant.id}）：`, error);
       return;
     }
-    const picked = jobModel({
-      settings: this.runtime.settings.settings.models,
-      assistant: assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, this.runtime.settings.settings.models),
-      catalog: this.runtime.models,
-    });
+    const settings = this.runtime.settings.settings.models;
+    const effective = assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, settings);
+    const picked = backgroundModelPick("feed", settings, this.runtime.models, { assistant: effective });
+    if (!picked) {
+      console.error(`动态这一轮没有可用模型（${assistant.id}）。`);
+      return;
+    }
     const dir = assistantFeedDir(this.runtime.home, assistant.id);
     mkdirSync(dir, { recursive: true });
     const stamp = now.toISOString().replace(/[:.]/g, "-");
@@ -1338,9 +1531,11 @@ export class FeedService {
       const opened = await this.runtime.pi.open({
         file: join(dir, `${stamp}.jsonl`),
         cwd: dir,
-        model: picked.model.ref,
-        thinking: picked.model.thinking,
+        model: picked.ref,
+        thinking: picked.thinking,
         memory: "off",
+        prune: { enabled: false },
+        ...compactionSummaryOptions(this.runtime),
         systemPrompt: () => this.systemPrompt(assistant, memory),
         tools: [...tools.map((tool) => tool.name), "post_feed", "set_watch"],
         customTools: [...tools, this.postFeedTool(assistant.id, { maxPosts: DAILY_ROUND_POSTS }), this.setWatchTool(assistant.id)],

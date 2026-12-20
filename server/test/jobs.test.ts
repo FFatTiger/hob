@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Job } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
 import { JobManager, assistantJobResultEvent, jobResultEvent } from "../src/jobs.ts";
+import { createRuntime } from "../src/runtime.ts";
 import { assistantSkillsDir, saveSkill } from "../src/assistant-skills.ts";
 
 const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1], jobId?: string) =>
@@ -21,6 +22,20 @@ function isRunning(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/** 会话文件里 [hob-event] 那几段的正文（去掉【现在】前缀）。 */
+function events(file: string): string[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      const entry = JSON.parse(line) as { type?: string; customType?: string; content?: unknown };
+      if (entry.type !== "custom_message" || entry.customType !== "hob.event" || typeof entry.content !== "string") return [];
+      const at = entry.content.indexOf("[hob-event] ");
+      return at < 0 ? [] : [entry.content.slice(at + "[hob-event] ".length)];
+    });
 }
 
 describe("任务", () => {
@@ -417,6 +432,45 @@ describe("任务", () => {
       const done = hob.runtime.store.job(job.id)!;
       expect(done.status).toBe("done");
       expect(done.summary).toBe("删了 3 个旧报告");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("任务已经不在了（重启后）才答任务里问的审批：答复交回助手会话，只投递一次", async () => {
+    const hob = makeHob();
+    try {
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue();
+      hob.faux.setResponses([call("ask_user", { title: "旧报告删吗？", options: [{ label: "删" }, { label: "别删" }] })]);
+      const job = await hob.runtime.jobs.start("hob", { title: "清旧报告", instruction: "删掉旧报告" });
+      await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting");
+      const approval = hob.runtime.store.approvals()[0]!;
+      expect(approval).toMatchObject({ source: "job", jobId: job.id, status: "pending" });
+
+      // 模拟 Hob 重启：新进程里没有这个任务的 Worker 在等它；不再 mock event，事件真的进会话
+      event.mockRestore();
+      const restarted = createRuntime({ home: hob.home, config: hob.runtime.config, pi: hob.runtime.pi });
+      try {
+        const file = restarted.store.routerFile("hob");
+        hob.faux.setResponses([text("知道了，旧报告还没删。")]);
+        expect((await answerApproval(restarted, approval.id, { key: "A" })).status).toBe(200);
+        await waitFor(() => events(file).length === 1);
+        expect(events(file)[0]).toContain(`任务「清旧报告」（${job.id}）现在等你回复，接不了这个答复，交给你：`);
+        expect(events(file)[0]).toContain("用户选择了 A：删");
+        await restarted.router.waitIdle("hob");
+        // 重复点和重投都不会再多一条，也不多叫醒一次
+        const calls = hob.faux.state.callCount;
+        expect((await answerApproval(restarted, approval.id, { key: "A" })).status).toBe(409);
+        await restarted.router.waitIdle("hob");
+        expect(events(file)).toHaveLength(1);
+        expect(hob.faux.state.callCount).toBe(calls);
+      } finally {
+        restarted.jobs.disposeAll();
+        restarted.router.disposeAll();
+        restarted.cleanup.stop();
+        restarted.desktopControl.dispose();
+        restarted.desktopEvents.stop();
+      }
     } finally {
       hob.close();
     }

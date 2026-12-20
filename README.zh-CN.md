@@ -10,7 +10,7 @@
 [![npm 版本](https://img.shields.io/npm/v/hob-bot?color=e8590c)](https://www.npmjs.com/package/hob-bot)
 [![Docker 镜像](https://img.shields.io/badge/docker-ghcr.io%2Fffattiger%2Fhob-2496ed)](https://github.com/FFatTiger/hob/pkgs/container/hob)
 ![需要 Node.js 22 或更高版本](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
-[![CNB 一键体验](https://img.shields.io/badge/CNB-30s%20%E4%BD%93%E9%AA%8C-e8590c)](https://cnb.cool/znb/preview/hob)
+[![CNB 一键体验](https://img.shields.io/badge/CNB-30s%20%E4%BD%93%E9%AA%8C-e8590c)](https://cnb.cool/hob-bot/hob)
 [![MIT 许可证](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [官网](https://hob-bot.com) · [微信交流群](https://github.com/FFatTiger/hob/issues/69) · [English](README.md) · [快速开始](#快速开始) · [部署](#部署) · [架构说明](docs/architecture.md)
@@ -124,7 +124,7 @@ curl -X POST "http://<你的 Hob 地址>/api/webhooks/in/wh_xxxx" \
 
 ## 快速开始
 
-**30 秒体验，不用安装也不用 API Key：** 打开 [CNB 一键启动](https://cnb.cool/znb/preview/hob)，点「🚀 一键启动 Hob」。它会拉起 Hob、云桌面和 ModelBridge，自动配好 CNB 内置模型，约 30 秒就能进入可交互的环境，登录密码 `hob123456`。
+**30 秒体验，不用安装也不用 API Key：** 打开 [CNB 一键启动](https://cnb.cool/hob-bot/hob)，点「🚀 一键启动 Hob」。它会拉起 Hob、云桌面和 ModelBridge，自动配好 CNB 内置模型，约 30 秒就能进入可交互的环境，登录密码 `hob123456`。
 
 需要 Node.js 22 或更高版本，以及至少一个模型服务商的 API Key。
 

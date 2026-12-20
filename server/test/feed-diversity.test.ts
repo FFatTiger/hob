@@ -19,6 +19,76 @@ function page() { return new Response("<html><title>更新</title><body>新内�
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("动态来源与候选", () => {
+  it("合并按 RFC 822 日期的实际时间排序，缺失或无效日期退回发现时间", () => {
+    const older = { ...candidate("older", "w-rss", "rss"), date: "Wed, 02 Dec 2026 12:00:00 GMT", summary: "旧说明" };
+    const newer = { ...candidate("newer", "w-rss", "rss"), date: "Thu, 03 Dec 2026 12:00:00 GMT", summary: "新说明" };
+    expect(mergeCandidates([older, newer])).toMatchObject({ firstTitle: "older", lastTitle: "newer", url: newer.url });
+    const invalid = { ...candidate("invalid"), date: "not a date", foundAt: at(-1).toISOString() };
+    expect(mergeCandidates([invalid, newer]).url).toBe(newer.url);
+    expect(mergeCandidates([newer, { ...invalid, foundAt: at(4).toISOString() }]).url).toBe(invalid.url);
+    expect(mergeCandidates([newer, { ...candidate("undated"), foundAt: at(5).toISOString() }]).lastTitle).toBe("undated");
+  });
+
+  it("已合并候选再次合并时从原始摘要重建，保留标题且不嵌套其余更新", () => {
+    const older = { ...candidate("v1"), date: at(0).toISOString(), summary: "旧说明" };
+    const newer = { ...candidate("v3"), date: at(2).toISOString(), summary: "最新原始说明" };
+    const middle = { ...candidate("v2"), date: at(1).toISOString(), summary: "中间说明" };
+    const merged = mergeCandidates([newer, older]);
+    const weekly = mergeCandidates([merged, middle], true);
+    expect(weekly.summary?.match(/其余更新：/g)).toHaveLength(1);
+    expect(weekly.summary).toContain("最新原始说明");
+    expect(weekly.summary).toContain("v1");
+    expect(weekly.summary).toContain("v2");
+    expect(weekly.summary).not.toContain("中间说明");
+    expect(weekly.count).toBe(3);
+    expect(mergeCandidates([weekly], true).summary).toBe(weekly.summary);
+    // 已落盘的旧版聚合没有原始摘要字段，也要在重建时去掉生成的附录。
+    const legacy = { ...newer, count: 2, firstTitle: "v1", lastTitle: "v3", summary: "最新原始说明\n其余更新：\nv1" };
+    expect(mergeCandidates([legacy, middle], true).summary?.match(/其余更新：/g)).toHaveLength(1);
+  });
+
+  it("周判断的一条候选沿用标题，其余更新只保留完整标题", () => {
+    expect(mergeCandidates([candidate("只有一条")], true).title).toBe("只有一条");
+    const latest = { ...candidate("最新"), date: at(3).toISOString(), summary: "最新说明" };
+    const first = { ...candidate("甲".repeat(900)), date: at(2).toISOString() };
+    const second = { ...candidate("乙".repeat(900)), date: at(1).toISOString() };
+    const merged = mergeCandidates([latest, first, second]);
+    expect(merged.summary).toContain(first.title);
+    expect(merged.summary).not.toContain("乙");
+    expect(merged.summary!.length).toBeLessThanOrEqual(CANDIDATE_SUMMARY_CHARS);
+  });
+
+  it("同批发布前入队和被来源门禁挡下的候选到期合并，已发布的排除", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at(1));
+    vi.stubGlobal("fetch", vi.fn(async () => page()));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const batch = [0, 0.1, 0.2].map((day, index) => ({ ...candidate(`v${index + 1}`), foundAt: at(day).toISOString() }));
+      seed(hob.home, "candidates.jsonl", batch);
+      const outcomes: unknown[] = [];
+      const open = vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => ({
+        session: {
+          prompt: async () => {
+            const tool = options.customTools!.find((tool) => tool.name === "post_feed")!;
+            outcomes.push(await tool.execute("first", { text: "第一条", candidateId: "v1" }));
+            outcomes.push(await tool.execute("second", { text: "第二条", candidateId: "v2" }));
+          },
+          dispose: () => undefined,
+        },
+      }) as never);
+      await hob.runtime.feed.runJudge(hob.runtime.store.assistant("hob")!, batch, at(1));
+      expect(open).toHaveBeenCalledOnce();
+      expect(outcomes[1]).toMatchObject({ isError: true });
+      expect(hob.runtime.feed.posts()).toHaveLength(1);
+      const run = vi.spyOn(hob.runtime.feed, "runJudge").mockResolvedValue();
+      await hob.runtime.feed.judge(at(8));
+      expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0]![1]).toHaveLength(1);
+      expect(run.mock.calls[0]![1][0]).toMatchObject({ count: 2, firstTitle: "v2", lastTitle: "v3", title: "这周新增 2 个版本：最早 v2，最新 v3" });
+    } finally { hob.close(); }
+  });
+
   it("30 个版本一次巡查只产生一个候选，保留最新说明、最早/最新标题与其余标题", async () => {
     let releases = 0;
     vi.stubGlobal("fetch", vi.fn(async () => new Response(`<feed xmlns="http://www.w3.org/2005/Atom">${Array.from({ length: releases + 1 }, (_, index) => {

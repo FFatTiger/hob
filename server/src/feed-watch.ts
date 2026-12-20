@@ -47,22 +47,47 @@ export interface FeedCandidate {
   count?: number;
   firstTitle?: string;
   lastTitle?: string;
+  /** 聚合前的最新摘要与完整标题，重建摘要时不使用已拼接的 summary。 */
+  rawSummary?: string;
+  otherTitles?: string[];
+  /** 聚合覆盖的最早和最新时间；foundAt 仍保留最初入队时间。 */
+  firstAt?: number;
+  lastAt?: number;
 }
 
-/** 合成一项的更新；无日期时沿用订阅通常的最新在前顺序。 */
+/** 按实际发布时间合成更新；日期缺失或无效时按发现时间，相同时间保持输入顺序。 */
 export function mergeCandidates(entries: FeedCandidate[], weekly = false): FeedCandidate {
-  const sorted = [...entries].sort((a, b) => (b.date ?? b.foundAt).localeCompare(a.date ?? a.foundAt));
+  const time = (entry: FeedCandidate): number => {
+    const published = Date.parse(entry.date ?? "");
+    return entry.lastAt ?? (Number.isFinite(published) ? published : Date.parse(entry.foundAt));
+  };
+  const sorted = [...entries].sort((a, b) => time(b) - time(a));
   const latest = sorted[0]!;
-  const oldest = sorted.at(-1)!;
+  const oldest = sorted.reduce((oldest, entry) => (entry.firstAt ?? time(entry)) < (oldest.firstAt ?? time(oldest)) ? entry : oldest, sorted.at(-1)!);
   const count = entries.reduce((n, entry) => n + (entry.count ?? 1), 0);
   const firstTitle = oldest.firstTitle ?? oldest.title;
   const lastTitle = latest.lastTitle ?? latest.title;
-  const title = count === 1 && !weekly ? latest.title
+  const title = count === 1 ? lastTitle
     : `${weekly ? "这周" : ""}新增 ${count} 个${latest.kind === "github" ? "版本" : "更新"}：最早 ${firstTitle}，最新 ${lastTitle}`;
-  const others = sorted.slice(1).map((entry) => entry.title).join("\n");
-  const suffix = others ? `\n其余更新：\n${others.slice(0, 1_500)}` : "";
-  const summary = `${(latest.summary ?? "").slice(0, CANDIDATE_SUMMARY_CHARS - suffix.length)}${suffix}`;
-  return { ...latest, title, summary, count, firstTitle, lastTitle, foundAt: entries.reduce((at, entry) => entry.foundAt < at ? entry.foundAt : at, latest.foundAt) };
+  const marker = "\n其余更新：\n";
+  // 兼容旧版聚合记录：它们尚未单独保存原始摘要和标题。
+  const legacyParts = (entry: FeedCandidate): string[] => (entry.count ?? 1) > 1 ? (entry.summary ?? "").split(marker) : [entry.summary ?? ""];
+  const rawSummary = (latest.rawSummary ?? legacyParts(latest)[0]!).slice(0, CANDIDATE_SUMMARY_CHARS);
+  const titles = sorted.flatMap((entry, index) => [
+    ...(index ? [entry.lastTitle ?? entry.title] : []),
+    ...(entry.otherTitles ?? legacyParts(entry).slice(1).flatMap((part) => part.split("\n"))),
+  ]);
+  const otherTitles: string[] = [];
+  let titleChars = 0;
+  for (const title of titles) {
+    const length = title.length + (otherTitles.length ? 1 : 0);
+    if (titleChars + length > 1_500) break;
+    otherTitles.push(title);
+    titleChars += length;
+  }
+  const suffix = otherTitles.length ? `${marker}${otherTitles.join("\n")}` : "";
+  const summary = `${rawSummary.slice(0, CANDIDATE_SUMMARY_CHARS - suffix.length)}${suffix}`;
+  return { ...latest, title, summary, rawSummary, otherTitles, count, firstTitle, lastTitle, firstAt: oldest.firstAt ?? time(oldest), lastAt: time(latest), foundAt: entries.reduce((at, entry) => entry.foundAt < at ? entry.foundAt : at, latest.foundAt) };
 }
 
 /** 每个关注项先取一条，再取第二条；保持项内与首次出现的先后顺序。 */

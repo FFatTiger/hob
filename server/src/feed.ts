@@ -696,7 +696,7 @@ export class FeedService {
   }
 
   /** 候选文件：只认结构完整的行；超过 3 天没判断的丢掉。 */
-  private candidates(now: Date = new Date()): FeedCandidate[] {
+  private candidates(now: Date = new Date(), exclude?: Set<string>): FeedCandidate[] {
     const file = candidatesFile(this.runtime.home);
     if (!existsSync(file)) return [];
     const kept: FeedCandidate[] = [];
@@ -707,6 +707,10 @@ export class FeedService {
       try {
         candidate = JSON.parse(line) as FeedCandidate;
       } catch {
+        dropped = true;
+        continue;
+      }
+      if (exclude?.has(candidate.id)) {
         dropped = true;
         continue;
       }
@@ -728,7 +732,7 @@ export class FeedService {
     for (const candidate of kept) {
       candidate.summary = candidate.summary?.slice(0, CANDIDATE_SUMMARY_CHARS);
       const lastPost = this.watchPostedAt(candidate);
-      if (!lastPost || Date.parse(candidate.foundAt) < lastPost) { ready.push(candidate); continue; }
+      if (!lastPost) { ready.push(candidate); continue; }
       const key = `${candidate.assistantId}\0${candidate.itemId}`;
       const group = weekly.get(key) ?? [];
       group.push(candidate);
@@ -756,7 +760,7 @@ export class FeedService {
 
   private removeCandidates(ids: Set<string>, now: Date = new Date()): void {
     if (!ids.size) return;
-    this.saveCandidates(this.candidates(now).filter((candidate) => !ids.has(candidate.id)));
+    this.saveCandidates(this.candidates(now, ids));
   }
 
   /** 还没判断的新东西；超过 3 天的读的时候就丢掉。 */
@@ -1029,7 +1033,15 @@ export class FeedService {
     const postedCandidates = new Set<string>();
     const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers);
     const tools: ToolDefinition<any, any>[] = [
-      this.postFeedTool(assistant.id, { candidates: batch, onPosted: (id) => postedCandidates.add(id), maxPosts: JUDGE_POSTS, onBlocked: (blocked) => { if (blocked !== "round") blockedByInterval = true; } }),
+      this.postFeedTool(assistant.id, {
+        candidates: batch,
+        onPosted: (id) => {
+          postedCandidates.add(id);
+          this.removeCandidates(new Set([id]), now);
+        },
+        maxPosts: JUDGE_POSTS,
+        onBlocked: (blocked) => { if (blocked !== "round") blockedByInterval = true; },
+      }),
       webFetchTool(fetchService),
     ];
     const dir = assistantFeedDir(this.runtime.home, assistant.id);

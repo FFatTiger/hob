@@ -753,7 +753,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 
 ## 云桌面
 
-助手操作提示由 Hob 管，不改 desktopd，也不在容器画面里画东西。真实屏幕与演示模式都由 `DesktopAgentGlow.tsx` 叠加原有黑色箭头、淡蓝光晕与点击波纹。浏览器本轮首次操作前，`desktop-browser-activity.ts` 只读查询窗口位置、内容区偏移、屏幕尺寸和焦点，经 desktopd 现有 `move` 把系统鼠标停到 `(宽-1, 高-1)`；同一屏幕的连接共享停靠状态，后续浏览器操作不再移动它，避免触发鼠标离开、关掉悬停菜单。`desktop_action` 原生输入使停靠状态失效，下一次浏览器输入前再停一次；接管期间不移动。停靠与几何查询各有 2 秒超时，失败只影响观看、不使助手命令失败，也不在每个动作上重试停靠，最多多一个系统鼠标。
+助手操作提示由 Hob 管，不改 desktopd，也不在容器画面里画东西。真实屏幕与演示模式都由 `DesktopAgentGlow.tsx` 叠加原有黑色箭头、淡蓝光晕与点击波纹。浏览器本轮首次操作前，`desktop-browser-activity.ts` 只读查询窗口位置、内容区偏移、屏幕尺寸和焦点，经 desktopd 现有 `move` 把系统鼠标停到 `(宽-1, 高-1)`；同一屏幕的连接共享停靠状态，后续浏览器操作不再移动它，避免触发鼠标离开、关掉悬停菜单。原生桌面工具进入本轮操作时同样先停靠，没有 CDP 几何则从 desktopd 的 `/api/health.display` 取得真实尺寸；退出期间才返回的尺寸查询不会再移动鼠标。`desktop_action` 原生输入使停靠状态失效，下一次浏览器输入前再停一次；接管期间不移动。停靠与几何查询各有 2 秒超时，失败只影响观看、不使助手命令失败，也不在每个动作上重试停靠，最多多一个系统鼠标。
 
 `desktop-agent-glow.ts` 按屏幕与来源维护活动状态，经 `desktop-agent-activity` 推送，`GET /api/desktop/screens.agentActivity` 提供刷新与重连快照。契约含 `navigate/reload/back/forward/type/read`、落点、屏幕尺寸与 `content` 内容区矩形。浏览器转发保持命令顺序，缺几何先补查；导航、刷新及前后退按 Chrome 顶栏固定偏移估算屏幕坐标，历史方向由 `Page.getNavigationHistory` 当前索引判断，脚本跳转观察 `Page.frameRequestedNavigation` 的 `scriptInitiated`。点击、悬停、拖动、滚动沿用真实落点；键盘和脚本填写完成后合并只读焦点查询。输入、导航、有 userGesture 的页面执行、主动截图/页面快照及桌面动作/窗口工具算操作，协议订阅、保活和流式读帧确认不算。对话 `agent_settled`、任务释放、转发连接关闭清理对应来源；60 秒无动作兜底退出。
 

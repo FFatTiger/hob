@@ -148,6 +148,8 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
       </svg>
       {typing && point.action === "navigate" ? <span className="desktop-agent-typing"><i /><i /><i /><i /></span> : null}
     </div> : null}
-    {working && click ? <span className="desktop-agent-click-wave" key={`wave-${click.key}`} style={{ ...style(click), translate: "-50% -50%" }} /> : null}
+    {working && click ? <span className="desktop-agent-click-point" key={`wave-${click.key}`} style={style(click)}>
+      <span className="desktop-agent-click-wave" />
+    </span> : null}
   </div>;
 }

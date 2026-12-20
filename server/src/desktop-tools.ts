@@ -22,7 +22,7 @@ import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
 import { BrowserAgentObserver } from "./desktop-browser-activity.ts";
-import { emitDesktopAgentActivity, stopDesktopAgentActivity } from "./desktop-agent-glow.ts";
+import { desktopAgentSnapshot, emitDesktopAgentActivity, parkDesktopPointer, stopDesktopAgentActivity } from "./desktop-agent-glow.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
 import {
   detectPlaywrightOutputNativeUiHints,
@@ -1212,9 +1212,14 @@ export class DesktopToolSession {
             verifyCurrent();
             release = this.claim(screen);
             signal?.throwIfAborted();
-            if (name === "desktop_window") emitDesktopAgentActivity(this.runtime, screen, undefined, undefined, undefined, this);
             const value = await run(params ?? {}, { screen, verifyCurrent, signal });
-            signal?.throwIfAborted();
+            verifyCurrent();
+            if (name !== "desktop_action") {
+              const entering = !desktopAgentSnapshot(this.runtime)[screen]?.active;
+              emitDesktopAgentActivity(this.runtime, screen, name === "desktop_screenshot" ? "read" : undefined, undefined, undefined, this);
+              if (entering) await parkDesktopPointer(this.runtime, screen, undefined, verifyCurrent);
+              verifyCurrent();
+            }
             if (typeof value === "string") {
               return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, screen, value) }], details: undefined };
             }

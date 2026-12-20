@@ -37,22 +37,27 @@ export function desktopPointerMoved(runtime: HobRuntime, screen: string): void {
 }
 
 /** Best effort: unsupported input or a failed request can leave a second pointer in the stream. */
-export async function parkDesktopPointer(runtime: HobRuntime, screen: string, size?: { width: number; height: number }): Promise<void> {
-  if (!size || runtime.desktopControl?.state("", screen).taken) return;
+export async function parkDesktopPointer(runtime: HobRuntime, screen: string, size?: { width: number; height: number }, verifyCurrent?: () => void): Promise<void> {
+  if (runtime.desktopControl?.state("", screen).taken) return;
   let screens = parked.get(runtime);
   if (!screens) parked.set(runtime, screens = new Map());
   const existing = screens.get(screen);
   if (existing) return existing;
-  const request = (async () => {
+  const request = Promise.resolve().then(async () => {
     try {
+      // Native tools have no CDP geometry. desktopd reports its actual display dimensions in health.
+      const display = size ?? (await (await runtime.desktop.request("/api/health", { signal: AbortSignal.timeout(2_000) })).json()).display;
+      if (!display || ![display.width, display.height].every((n) => Number.isFinite(n) && n > 0)
+        || screens.get(screen) !== request || runtime.desktopControl?.state("", screen).taken) return;
+      verifyCurrent?.();
       const response = await runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/input`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ actions: [{ type: "move", x: size.width - 1, y: size.height - 1 }] }),
+        body: JSON.stringify({ actions: [{ type: "move", x: display.width - 1, y: display.height - 1 }] }),
         signal: AbortSignal.timeout(2_000),
       });
       await response.body?.cancel();
     } catch { /* Viewing only: do not fail the agent command or retry on every action. */ }
-  })();
+  });
   screens.set(screen, request);
   return request;
 }

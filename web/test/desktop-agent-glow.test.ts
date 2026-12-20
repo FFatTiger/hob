@@ -84,6 +84,11 @@ describe.skipIf(!findChromeExecutable())("desktop agent theatrics in Chrome", ()
       await page.clock.runFor(200);
       expect(await page.locator(".desktop-agent-typing").count()).toBe(1);
       expect(await page.locator(".desktop-agent-click-wave").count()).toBe(1);
+      const rippleOffset = await page.locator(".desktop-agent-click-wave").evaluate((el) => {
+        const wave = el.getBoundingClientRect(), anchor = el.parentElement!.getBoundingClientRect();
+        return Math.hypot(wave.x + wave.width / 2 - anchor.x, wave.y + wave.height / 2 - anchor.y);
+      });
+      expect(rippleOffset).toBeLessThan(1);
       await page.clock.runFor(500);
       expect(await page.locator(".desktop-agent-typing").count()).toBe(0);
       await emit(page, { ...event, at: 2, action: "reload", x: 100, y: 61 });

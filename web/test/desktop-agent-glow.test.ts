@@ -36,7 +36,7 @@ async function emit(page: Page, event: object) {
   await page.evaluate((event) => (window as any).agent.emit(event), event);
 }
 async function waitActive(page: Page, active: boolean) {
-  await page.waitForFunction((active) => document.querySelector(".desktop-agent-glow")?.classList.contains("is-active") === active, active);
+  await page.waitForFunction((active) => document.querySelector(".desktop-agent-glow")?.classList.contains("is-working") === active, active);
 }
 
 describe.skipIf(!findChromeExecutable())("desktop agent glow in Chrome", () => {
@@ -78,7 +78,7 @@ describe.skipIf(!findChromeExecutable())("desktop agent glow in Chrome", () => {
     page.on("pageerror", (error) => errors.push(error.message));
     try {
       await page.goto(`${vite.url}/__agent-glow`);
-      await page.waitForSelector(".desktop-agent-glow", { state: "attached" });
+      await page.waitForSelector(".desktop-agent-glow.is-active", { state: "attached" });
       const event = { type: "desktop-agent-activity", screen: "desk", active: true, at: 1 };
       await emit(page, event);
       await waitActive(page, true);
@@ -100,6 +100,7 @@ describe.skipIf(!findChromeExecutable())("desktop agent glow in Chrome", () => {
       await waitActive(page, true);
       await emit(page, { type: "desktop-control", screen: "desk", taken: true });
       await waitActive(page, false);
+      expect(await page.locator(".desktop-agent-glow.is-active").count()).toBe(0);
       expect(await page.locator(".desktop-agent-cursor").count()).toBe(0);
       await emit(page, { type: "desktop-control", screen: "desk", taken: false });
       await waitActive(page, true);
@@ -107,6 +108,8 @@ describe.skipIf(!findChromeExecutable())("desktop agent glow in Chrome", () => {
       expect(await page.locator(".desktop-agent-glow-edge").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
       await emit(page, { ...event, active: false, at: 4 });
       await waitActive(page, false);
+      // Between turns the glow stays on: the screen is still the assistant's until the user takes over.
+      expect(await page.locator(".desktop-agent-glow.is-active").count()).toBe(1);
       expect(await page.locator(".desktop-agent-cursor").count()).toBe(0);
       await emit(page, { ...event, at: 5 });
       await waitActive(page, true);

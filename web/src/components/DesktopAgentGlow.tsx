@@ -35,8 +35,9 @@ export function desktopAgentCursorSize(displayWidth: number, desktopWidth: numbe
   return Math.max(MIN_CURSOR_HEIGHT, SYSTEM_CURSOR_HEIGHT * displayWidth / desktopWidth);
 }
 
-export function desktopAgentGlowVisible(active: boolean, taken: boolean, controlTaken: boolean): boolean {
-  return active && !taken && !controlTaken;
+/** The edge glow marks the screen as the assistant's whenever the user has not taken over; it is not tied to a single action. */
+export function desktopAgentGlowVisible(taken: boolean, controlTaken: boolean): boolean {
+  return !taken && !controlTaken;
 }
 
 export function pointInFrame(point: CursorPoint, displayWidth: number, displayHeight: number): CursorPosition {
@@ -110,7 +111,8 @@ export function DesktopAgentGlow({ screen, taken, arrow = false }: DesktopAgentG
     setWave((value) => value + 1);
   }, [point]);
 
-  const visible = desktopAgentGlowVisible(active, taken, controlTaken);
+  const visible = desktopAgentGlowVisible(taken, controlTaken);
+  const working = visible && active;
   const cursorStyle = cursor ? {
     "--agent-size": `${cursor.size}px`,
     transform: `translate(${cursor.x}px, ${cursor.y}px)`,
@@ -121,14 +123,14 @@ export function DesktopAgentGlow({ screen, taken, arrow = false }: DesktopAgentG
   } as CSSProperties : undefined;
 
   return (
-    <div ref={frameRef} className={`desktop-agent-glow${visible ? " is-active" : ""}`} aria-hidden="true">
+    <div ref={frameRef} className={`desktop-agent-glow${visible ? " is-active" : ""}${working ? " is-working" : ""}`} aria-hidden="true">
       <div className="desktop-agent-glow-edge" />
-      {visible && point && cursor ? <div className="desktop-agent-cursor" style={cursorStyle} data-agent-action={point.action ?? "other"}>
+      {working && point && cursor ? <div className="desktop-agent-cursor" style={cursorStyle} data-agent-action={point.action ?? "other"}>
         {arrow ? <svg className="desktop-agent-cursor-arrow" viewBox="0 0 24 32" aria-hidden="true">
           <path d="M2 2 21 20.5 12.2 21.2 16.4 29.2 12.7 31 8.5 22.7 2 29.2Z" />
         </svg> : null}
       </div> : null}
-      {visible && click && clickStyle ? <span className="desktop-agent-click-wave" key={`wave-${wave}`} style={clickStyle} /> : null}
+      {working && click && clickStyle ? <span className="desktop-agent-click-wave" key={`wave-${wave}`} style={clickStyle} /> : null}
     </div>
   );
 }

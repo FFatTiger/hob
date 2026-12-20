@@ -21,10 +21,10 @@ describe("DesktopAgentGlow", () => {
     expect(pointInFrame(point, 1000, 400)).toEqual({ x: 280, y: 50, size: 10 });
   });
 
-  it("hides the overlay when the user has taken control", () => {
-    expect(desktopAgentGlowVisible(true, false, false)).toBe(true);
-    expect(desktopAgentGlowVisible(true, true, false)).toBe(false);
-    expect(desktopAgentGlowVisible(true, false, true)).toBe(false);
+  it("keeps the glow on until the user takes control", () => {
+    expect(desktopAgentGlowVisible(false, false)).toBe(true);
+    expect(desktopAgentGlowVisible(true, false)).toBe(false);
+    expect(desktopAgentGlowVisible(false, true)).toBe(false);
   });
 
   it("renders one restrained pointer overlay with no avatar or variant marker", () => {
@@ -33,6 +33,5 @@ describe("DesktopAgentGlow", () => {
     expect(html).not.toContain("data-agent-glow-mode");
     expect(html).not.toContain("cursor-avatar");
     expect(html).not.toContain("desktop-agent-label");
-    expect(desktopAgentGlowVisible(false, false, false)).toBe(false);
   });
 });

@@ -6,13 +6,19 @@ vi.stubGlobal("window", { matchMedia: () => ({ matches: false, addEventListener:
 vi.stubGlobal("document", { documentElement: { lang: "", classList: { toggle: () => undefined }, style: {} } });
 vi.stubGlobal("navigator", { languages: ["zh-CN"], userAgent: "" });
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
-const { DESKTOP_AGENT_IDLE_MS, DesktopAgentGlow, desktopAgentCursorSize, desktopAgentGlowVisible } = await import("./DesktopAgentGlow.tsx");
+const { DesktopAgentGlow, desktopAgentCursorSize, desktopAgentGlowVisible, pointInFrame } = await import("./DesktopAgentGlow.tsx");
 
 describe("DesktopAgentGlow", () => {
   it("scales the system cursor with the displayed desktop and keeps a small-screen lower bound", () => {
     expect(desktopAgentCursorSize(1280, 1280)).toBe(20);
     expect(desktopAgentCursorSize(640, 1280)).toBe(10);
     expect(desktopAgentCursorSize(200, 1280)).toBe(9);
+  });
+
+  it("aligns with a centered desktop on tall mobile and wide landscape frames", () => {
+    const point = { x: 200, y: 100, width: 1280, height: 800, key: 1 };
+    expect(pointInFrame(point, 640, 800)).toEqual({ x: 100, y: 250, size: 10 });
+    expect(pointInFrame(point, 1000, 400)).toEqual({ x: 280, y: 50, size: 10 });
   });
 
   it("hides the overlay when the user has taken control", () => {
@@ -27,6 +33,6 @@ describe("DesktopAgentGlow", () => {
     expect(html).not.toContain("data-agent-glow-mode");
     expect(html).not.toContain("cursor-avatar");
     expect(html).not.toContain("desktop-agent-label");
-    expect(DESKTOP_AGENT_IDLE_MS).toBe(3_000);
+    expect(desktopAgentGlowVisible(false, false, false)).toBe(false);
   });
 });

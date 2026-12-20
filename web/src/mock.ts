@@ -22,6 +22,7 @@ import type {
   AvatarGenView,
   PixelAvatarResult,
   Delegation,
+  DesktopAgentActivity,
   DesktopProxyPresetView,
   DesktopScreensView,
   DesktopView,
@@ -777,6 +778,16 @@ export function desktopMockScene(): DesktopScene {
   if (value === "ready" || value === "deployed" || value === "failed") return value;
   if (desktopMockMode() !== "" || desktopMockLoginScreens()) return "ready";
   return "none";
+}
+
+/** A shared 17-second mock operation, in desktop coordinates; no real browser input. */
+export function desktopDemoFrame(elapsed: number): { step: number; typed: number; scrolled: boolean; activity: DesktopAgentActivity } {
+  const ms = Math.max(0, elapsed) % 17_000;
+  const step = ms < 2_000 ? 0 : ms < 4_000 ? 1 : ms < 6_500 ? 2 : ms < 9_500 ? 3 : ms < 12_500 ? 4 : ms < 15_000 ? 5 : 6;
+  const points = [undefined, { x: 400, y: 329, action: "click" }, { x: 680, y: 329, action: "other" },
+    { x: 1110, y: 580, action: "scroll" }, { x: 930, y: 620, action: "click" }, { x: 930, y: 620, action: "other" }, undefined] as const;
+  return { step, typed: step < 2 ? 0 : step === 2 ? Math.min(1, (ms - 4_000) / 1_800) : 1, scrolled: step >= 3,
+    activity: { active: step !== 6, at: Math.floor(elapsed / 17_000) * 7 + step, screenWidth: 1280, screenHeight: 800, ...points[step] } };
 }
 
 function desktopMockUpdate(): boolean {

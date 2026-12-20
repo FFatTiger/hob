@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { subscribeEvents, MOCK } from "../store.ts";
 import { desktopMockScene } from "../mock.ts";
-
-export const DESKTOP_AGENT_IDLE_MS = 3_000;
+import { useDesktopScreens } from "../desktop-screens.ts";
+import { useDesktopDemo } from "./DesktopMockScreen.tsx";
 const DEFAULT_DESKTOP_WIDTH = 1280;
 const DEFAULT_DESKTOP_HEIGHT = 800;
 const SYSTEM_CURSOR_HEIGHT = 20;
@@ -37,23 +37,15 @@ export function desktopAgentGlowVisible(active: boolean, taken: boolean, control
   return active && !taken && !controlTaken;
 }
 
-function demoPoint(index: number): CursorPoint {
-  const points = [
-    { x: 0.24, y: 0.32, action: "move" as const },
-    { x: 0.52, y: 0.46, action: "click" as const },
-    { x: 0.72, y: 0.68, action: "drag" as const },
-    { x: 0.42, y: 0.58, action: "scroll" as const },
-  ];
-  const point = points[index % points.length]!;
-  return { x: point.x * DEFAULT_DESKTOP_WIDTH, y: point.y * DEFAULT_DESKTOP_HEIGHT, width: DEFAULT_DESKTOP_WIDTH, height: DEFAULT_DESKTOP_HEIGHT, action: point.action, key: index };
-}
-
-function pointInFrame(point: CursorPoint, displayWidth: number, displayHeight: number): CursorPosition {
-  const scale = displayWidth / point.width;
+export function pointInFrame(point: CursorPoint, displayWidth: number, displayHeight: number): CursorPosition {
+  // noVNC fits and centers its canvas; mobile frames can be much taller than the desktop.
+  const scale = Math.min(displayWidth / point.width, displayHeight / point.height);
+  const offsetX = (displayWidth - point.width * scale) / 2;
+  const offsetY = (displayHeight - point.height * scale) / 2;
   return {
-    x: Math.max(0, Math.min(displayWidth, point.x * scale)),
-    y: Math.max(0, Math.min(displayHeight, point.y * scale)),
-    size: desktopAgentCursorSize(displayWidth, point.width),
+    x: offsetX + Math.max(0, Math.min(point.width, point.x)) * scale,
+    y: offsetY + Math.max(0, Math.min(point.height, point.y)) * scale,
+    size: desktopAgentCursorSize(point.width * scale, point.width),
   };
 }
 
@@ -65,13 +57,18 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
   const [click, setClick] = useState<(CursorPosition & { key: number }) | null>(null);
   const [frameSize, setFrameSize] = useState({ width: DEFAULT_DESKTOP_WIDTH, height: DEFAULT_DESKTOP_HEIGHT });
   const [wave, setWave] = useState(0);
-  const timer = useRef<number | undefined>(undefined);
   const frameRef = useRef<HTMLDivElement>(null);
+  const snapshot = useDesktopScreens();
   const demo = MOCK && desktopMockScene() === "ready";
+  const demoFrame = useDesktopDemo(demo);
+  const activity = demo ? demoFrame.activity : snapshot.agentActivity?.[screen];
 
   useEffect(() => {
     setControlTaken(taken);
-  }, [taken]);
+    return subscribeEvents((event) => {
+      if (event.type === "desktop-control" && event.screen === screen) setControlTaken(event.taken);
+    });
+  }, [screen, taken]);
 
   useEffect(() => {
     const updateFrameSize = () => {
@@ -94,46 +91,22 @@ export function DesktopAgentGlow({ screen, taken }: DesktopAgentGlowProps) {
   }, [frameSize, point]);
 
   useEffect(() => {
-    let demoIndex = 0;
-    const activate = (next: CursorPoint | undefined) => {
-      if (next) {
-        const nextCursor = pointInFrame(next, frameSize.width, frameSize.height);
-        setPoint(next);
-        setCursor(nextCursor);
-        if (next.action === "click") {
-          setClick({ ...nextCursor, key: next.key });
-          setWave((value) => value + 1);
-        }
-      }
-      setActive(true);
-      window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => setActive(false), DESKTOP_AGENT_IDLE_MS);
-    };
-    const stop = subscribeEvents((event) => {
-      if (event.type === "desktop-control" && event.screen === screen) {
-        setControlTaken(event.taken);
-        return;
-      }
-      if (event.type !== "desktop-agent-activity" || event.screen !== screen || !event.active) return;
-      activate(event.x !== undefined && event.y !== undefined
-        ? {
-            x: event.x,
-            y: event.y,
-            width: event.screenWidth ?? DEFAULT_DESKTOP_WIDTH,
-            height: event.screenHeight ?? DEFAULT_DESKTOP_HEIGHT,
-            action: event.action,
-            key: event.at,
-          }
-        : undefined);
-    });
-    const interval = demo ? window.setInterval(() => activate(demoPoint(demoIndex++)), 1_050) : undefined;
-    if (demo) activate(demoPoint(demoIndex++));
-    return () => {
-      stop();
-      window.clearTimeout(timer.current);
-      if (interval !== undefined) window.clearInterval(interval);
-    };
-  }, [demo, frameSize.height, frameSize.width, screen]);
+    setActive(activity?.active === true);
+    if (!activity?.active || activity.x === undefined || activity.y === undefined) {
+      setPoint(null);
+      setCursor(null);
+      setClick(null);
+      return;
+    }
+    setPoint({ x: activity.x, y: activity.y, width: activity.screenWidth ?? DEFAULT_DESKTOP_WIDTH,
+      height: activity.screenHeight ?? DEFAULT_DESKTOP_HEIGHT, action: activity.action, key: activity.at });
+  }, [activity?.active, activity?.at, activity?.x, activity?.y, activity?.screenWidth, activity?.screenHeight, activity?.action, screen]);
+
+  useEffect(() => {
+    if (point?.action !== "click") return;
+    setClick({ ...pointInFrame(point, frameSize.width, frameSize.height), key: point.key });
+    setWave((value) => value + 1);
+  }, [point]);
 
   const visible = desktopAgentGlowVisible(active, taken, controlTaken);
   const cursorStyle = cursor ? {

@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import { t } from "../../shared/i18n.ts";
 import { DesktopHttpError } from "./desktop.ts";
 import { DesktopScreenError } from "./desktop-screens.ts";
-import { desktopActionPoint, emitDesktopAgentActivity } from "./desktop-agent-glow.ts";
+import { desktopActionPoint, emitDesktopAgentActivity, type DesktopAgentAction, type DesktopAgentPoint } from "./desktop-agent-glow.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 export const DESKTOP_WINDOWS_CAPABILITY = "windows";
@@ -599,6 +599,7 @@ export async function executeDesktopAction(
   screenId: string,
   params: DesktopActionParamsInput,
   hooks: {
+    onActivity?: (action: DesktopAgentAction, point?: DesktopAgentPoint) => void;
     ensureScreen: () => Promise<void>;
     verifyCurrent: () => void;
     signal?: AbortSignal;
@@ -636,11 +637,12 @@ export async function executeDesktopAction(
   verifyCurrent();
   ensureDesktopScreenKnown(runtime, screenId);
   signal?.throwIfAborted();
-  if (coordSpace !== "window") {
-    for (const action of mappedActions) {
-      const signal = desktopActionPoint(action);
-      emitDesktopAgentActivity(runtime, screenId, signal.action, signal.point);
-    }
+  for (const action of mappedActions) {
+    if (action.type === "wait") continue;
+    const activity = desktopActionPoint(action);
+    const point = coordSpace === "window" ? undefined : activity.point;
+    if (hooks.onActivity) hooks.onActivity(activity.action, point);
+    else emitDesktopAgentActivity(runtime, screenId, activity.action, point);
   }
 
   const body: Record<string, unknown> = { actions: mappedActions };

@@ -49,6 +49,7 @@ import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
 import { DesktopHttpError } from "./desktop.ts";
+import { desktopAgentSnapshot } from "./desktop-agent-glow.ts";
 import { desktopScreenUsers, openDesktopBrowserScreen, parseBrowserOpenUrl } from "./desktop-tools.ts";
 import {
   collectStoredDesktopProxySecrets,
@@ -621,6 +622,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       screens: runtime.desktopEvents.screens,
       profiles: Object.fromEntries(runtime.store.assistants().map((assistant) => [assistant.id, runtime.desktopScreens.primaryScreenId(assistant.id)])),
       catalog: runtime.desktopScreens.catalog(),
+      agentActivity: desktopAgentSnapshot(runtime),
       users: desktopScreenUsers(runtime),
       connected: runtime.desktopEvents.connected,
       ...(maxScreens !== undefined ? { maxScreens } : {}),

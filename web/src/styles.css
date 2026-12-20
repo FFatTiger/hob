@@ -515,6 +515,7 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .now-screen > .desktop-shot { overflow: hidden; border-radius: inherit; }
 .now-screen .desktop-canvas { position: absolute; inset: 0; }
 .desktop-shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.desktop-demo-page { transition: transform 650ms ease-out; }
 
 /* 助手操作叠加层：只在网页合成，不进入云桌面的 X 显示，也不拦截接管输入。 */
 .desktop-agent-glow { position: absolute; inset: 0; z-index: 5; pointer-events: none; opacity: 0; transition: opacity 300ms var(--ease-out); overflow: hidden; }
@@ -531,7 +532,7 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 @keyframes desktop-agent-wave { from { opacity: .7; transform: translate(0, 0) translate(-50%, -50%) scale(.65); } to { opacity: 0; transform: translate(0, 0) translate(-50%, -50%) scale(1); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .desktop-agent-glow, .desktop-agent-cursor { transition: none; }
+  .desktop-agent-glow, .desktop-agent-cursor, .desktop-demo-page { transition: none; }
   .desktop-agent-glow.is-active .desktop-agent-glow-edge { animation: none; }
   .desktop-agent-click-wave { animation: none; opacity: .55; transform: translate(0, 0) translate(-50%, -50%); }
 }
@@ -11501,8 +11502,8 @@ main.home { align-items: flex-start; }
 /* 深色下点选中的胶囊也用色调块，不反成白底（深色界面大面积亮色刺眼） */
 .dark .hc .hob-chip.on,
 .dark .hc .hob-chip.active {
-  background: color-mix(in srgb, var(--_siu-text) 22%, var(--_siu-bg));
-  color: var(--_siu-text);
+  background: color-mix(in srgb, var(--_siu-text, var(--text)) 22%, var(--_siu-bg, var(--bg)));
+  color: var(--_siu-text, var(--text));
 }
 /* 卡片宽度：电脑上比气泡略宽（最多 680px），手机上占满对话栏宽度 */
 .hov:has(> .hc) {

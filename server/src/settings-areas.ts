@@ -52,6 +52,7 @@ import type {
   UsagePriceSaved,
 } from "../../shared/types.ts";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { claudeStatus } from "./claude-status.ts";
 import { cacheDir } from "./config.ts";
 import { checkDesktopUrl } from "./desktop.ts";
@@ -350,10 +351,14 @@ export async function applySettingsPatch(
     }
   }
 
-  const hadLocale = runtime.settings.settings.general.locale !== undefined;
-  const prevCleanupEnabled = Boolean(runtime.settings.settings.cleanup?.enabled);
+  const previous = runtime.settings.settings;
+  const hadLocale = previous.general.locale !== undefined;
+  const prevCleanupEnabled = Boolean(previous.cleanup?.enabled);
   const next = runtime.settings.patch(revision, patch);
   if (!next) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  const timezoneChanged = previous.general.timezone !== next.settings.general.timezone;
+  const previousBackground = backgroundSettings(previous.general);
+  const nextBackground = backgroundSettings(next.settings.general);
 
   if (patch.cleanup !== undefined) {
     const nextCleanupEnabled = Boolean(next.settings.cleanup?.enabled);
@@ -361,19 +366,21 @@ export async function applySettingsPatch(
   }
   if (next.settings.general.locale) setLocale(next.settings.general.locale);
   if (!hadLocale && next.settings.general.locale) runtime.initializeLocale(next.settings.general.locale);
-  if (patch.general?.proxy !== undefined || patch.general?.noProxy !== undefined) {
+  if (previous.general.proxy !== next.settings.general.proxy || previous.general.noProxy !== next.settings.general.noProxy) {
     applyNetworkProxy(next.settings.general.proxy, next.settings.general.noProxy);
     await Promise.all(runtime.plugins.store.list().map((plugin) => runtime.plugins.reload(plugin.id)));
   }
-  if (patch.models || patch.general?.showPage !== undefined) ctx.releaseSessions();
-  runtime.jobs.pump();
-  runtime.routines.reload();
+  if (!isDeepStrictEqual(previous.models, next.settings.models) || previous.general.showPage !== next.settings.general.showPage) ctx.releaseSessions();
+  if (previous.work.maxJobs !== next.settings.work.maxJobs) runtime.jobs.pump();
+  // routines.reload 读回全部定时；首页推荐的 reload 同步扫描会话材料。
+  // 只在调度依赖改变时执行，模型等配置由下一轮刷新读取。
+  if (timezoneChanged) runtime.routines.reload();
   runtime.proactive.reload();
   runtime.feed.reload();
-  runtime.homeSuggestions.reload();
+  if (timezoneChanged || previousBackground.homeSuggestions !== nextBackground.homeSuggestions) runtime.homeSuggestions.reload();
   runtime.backup.reload();
   runtime.cleanup.reload();
-  if (!backgroundSettings(next.settings.general).followUp) runtime.router.clearAllSuggestions();
+  if (previousBackground.followUp && !nextBackground.followUp) runtime.router.clearAllSuggestions();
   emitSettingsChanged(ctx);
   return next;
 }

@@ -171,15 +171,18 @@ import {
 
 function useSaveFeedback() {
   const [message, setMessage, clear] = useSaveMessage();
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(0);
+  const latest = useRef(0);
   const save = async (patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch)) => {
-    setBusy(true);
+    const request = ++latest.current;
+    setPending((count) => count + 1);
+    clear();
     const ok = await saveSettings(patch, { quiet: true });
-    setBusy(false);
-    setMessage(ok ? t("已保存") : getState().settingsError ?? getState().notice ?? t("保存失败，请重试。"));
+    setPending((count) => count - 1);
+    if (!ok || request === latest.current) setMessage(ok ? t("已保存") : getState().settingsError ?? getState().notice ?? t("保存失败，请重试。"));
     return ok;
   };
-  return { save, busy, message, clear };
+  return { save, busy: pending > 0, message, clear };
 }
 
 /** toast：整页级的保存提示浮在右上角，出现和消失都不把页面内容顶下去。 */
@@ -755,7 +758,7 @@ function AppearanceSection() {
       <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像。")} />
       <Group>
         <div className="lbl">{t("主题")}</div>
-        <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
+        <Seg items={themes} value={s.theme} onChange={(theme) => void feedback.save({ general: { theme } })} />
         <SaveFeedback message={feedback.message} />
       </Group>
 
@@ -778,7 +781,7 @@ function AppearanceSection() {
 
       <Group>
         <div className="lbl">{t("界面语言")}</div>
-        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} disabled={feedback.busy} onChange={(locale) => setLocale(locale)} />
+        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} onChange={(locale) => setLocale(locale)} />
         <SaveFeedback message={feedback.message} />
       </Group>
 
@@ -860,7 +863,7 @@ function GeneralSection() {
 
       <Group>
         <div className="lbl">{t("展示页面")}</div>
-        <button className={`tog${s.settings.settings.general.showPage === false ? " off" : ""}`} aria-label={t("展示页面")} aria-pressed={s.settings.settings.general.showPage !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { showPage: s.settings.settings.general.showPage === false } })} />
+        <button className={`tog${s.settings.settings.general.showPage === false ? " off" : ""}`} aria-label={t("展示页面")} aria-pressed={s.settings.settings.general.showPage !== false} onClick={() => void feedback.save({ general: { showPage: s.settings.settings.general.showPage === false } })} />
         <SaveFeedback message={feedback.message} />
         <div className="note">{t("允许助手把适合可视化的内容展示为页面。")}</div>
       </Group>
@@ -3113,7 +3116,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
         </div>
         <div className="note">{t("助手分派任务时未指定模型，使用任务执行的模型。")}</div>
         <div className="lbl">{t("任务的思考档")}</div>
-        <Seg items={[{ key: "auto", label: t("助手按任务选择") }, { key: "fixed", label: t("固定使用默认档") }]} value={models.thinkingChoice ?? "auto"} disabled={feedback.busy} onChange={(thinkingChoice) => save({ thinkingChoice })} />
+        <Seg items={[{ key: "auto", label: t("助手按任务选择") }, { key: "fixed", label: t("固定使用默认档") }]} value={models.thinkingChoice ?? "auto"} onChange={(thinkingChoice) => save({ thinkingChoice })} />
         <div className="note">{t("按任务选择时，助手会给简单的活用低档、复杂的活用高档；固定时一律使用上面设置的默认档。")}</div>
       </Group>
 
@@ -3129,7 +3132,6 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
         <Seg
           items={[{ key: "smart", label: t("智能压缩") }, { key: "basic", label: t("基础压缩") }]}
           value={compactionMode}
-          disabled={feedback.busy}
           onChange={(compaction) => save({ compaction })}
         />
         <div className="note">{compactionMode === "basic"
@@ -3370,7 +3372,7 @@ function WorkSection() {
       <Group>
         <div className="lbl">{t("最大并行任务数")}</div>
         <div className="ctl">
-          <Select value={String(work.maxJobs)} disabled={feedback.busy} onChange={(value) => void save({ maxJobs: Number(value) })} options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ value: String(n), label: String(n) }))} />
+          <Select value={String(work.maxJobs)} onChange={(value) => void save({ maxJobs: Number(value) })} options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ value: String(n), label: String(n) }))} />
         </div>
         <div className="note">{t("同时运行的最大任务数，超出后排队。")}</div>
         <SaveFeedback message={feedback.message} />
@@ -3435,9 +3437,9 @@ function BackgroundSection() {
     void loadFeedWatch();
   }, []);
 
-  const saveBackground = (next: Partial<BackgroundSettings>) => void feedback.save({ general: { background: { ...background, ...next } } });
-  const saveProactive = (next: ProactiveSettings) => void feedback.save({ general: { proactive: next } });
-  const saveFeed = (next: FeedSettings) => void feedback.save({ general: { feed: next } });
+  const saveBackground = (next: Partial<BackgroundSettings>) => void feedback.save({ general: { background: next } });
+  const saveProactive = (next: Partial<ProactiveSettings>) => void feedback.save({ general: { proactive: next } });
+  const saveFeed = (next: Partial<FeedSettings>) => void feedback.save({ general: { feed: next } });
 
   /** 最近 7 天（按设置时区的今天往前数 6 天）这个来源花了多少；没有调用就不返回。 */
   const recentCost = (source: UsageSource): string | undefined => {
@@ -3476,7 +3478,6 @@ function BackgroundSection() {
           aria-label={label}
           aria-pressed={on}
           title={on ? t("关闭{name}", { name: label }) : t("开启{name}", { name: label })}
-          disabled={feedback.busy}
           onClick={onToggle}
         />
       </div>
@@ -3505,7 +3506,7 @@ function BackgroundSection() {
             t("动态"),
             t("助手列一份你在意的事，代码定时照清单去查，查到新东西才叫模型判断，放在动态页。"),
             feed.enabled,
-            () => saveFeed({ ...feed, enabled: !feed.enabled }),
+            () => saveFeed({ enabled: !feed.enabled }),
             "feed",
           )}
           {feed.enabled
@@ -3514,8 +3515,7 @@ function BackgroundSection() {
                 t("每天最多几条"),
                 <Select
                   value={String(feed.dailyLimit)}
-                  disabled={feedback.busy}
-                  onChange={(value) => saveFeed({ ...feed, dailyLimit: Number(value) })}
+                  onChange={(value) => saveFeed({ dailyLimit: Number(value) })}
                   options={[
                     { value: "3", label: "3" },
                     { value: "5", label: "5" },
@@ -3530,8 +3530,7 @@ function BackgroundSection() {
                 t("巡查每天最多搜几次"),
                 <Select
                   value={String(feed.searchBudget)}
-                  disabled={feedback.busy}
-                  onChange={(value) => saveFeed({ ...feed, searchBudget: Number(value) })}
+                  onChange={(value) => saveFeed({ searchBudget: Number(value) })}
                   options={FEED_SEARCH_BUDGETS.map((n) => ({ value: String(n), label: String(n) }))}
                 />,
                 t("清单里的搜索词按这个次数平均分到一天里轮流查，安静时段不搜。GitHub、RSS 和网页直接去对方网站查，不算在里面。"),
@@ -3567,7 +3566,7 @@ function BackgroundSection() {
             t("主动联系"),
             t("隔一段时间看一遍各处的状态，值得说的时候来找你，也可提前准备资料和草稿，结果放进动态。"),
             proactive.enabled,
-            () => saveProactive({ ...proactive, enabled: !proactive.enabled }),
+            () => saveProactive({ enabled: !proactive.enabled }),
             "proactive",
           )}
           {proactive.enabled ? (
@@ -3577,8 +3576,7 @@ function BackgroundSection() {
                 t("多久看一次"),
                 <Select
                   value={String(proactive.intervalMinutes)}
-                  disabled={feedback.busy}
-                  onChange={(value) => saveProactive({ ...proactive, intervalMinutes: Number(value) })}
+                  onChange={(value) => saveProactive({ intervalMinutes: Number(value) })}
                   options={[
                     { value: "30", label: t("30 分钟") },
                     { value: "60", label: t("1 小时") },
@@ -3592,8 +3590,7 @@ function BackgroundSection() {
                 t("每天最多找我几次"),
                 <Select
                   value={String(proactive.dailyLimit)}
-                  disabled={feedback.busy}
-                  onChange={(value) => saveProactive({ ...proactive, dailyLimit: Number(value) })}
+                  onChange={(value) => saveProactive({ dailyLimit: Number(value) })}
                   options={[
                     { value: "1", label: "1" },
                     { value: "2", label: "2" },
@@ -3606,17 +3603,17 @@ function BackgroundSection() {
               {detailRow(
                 "proactive-actions",
                 t("每天主动做"),
-                <Select value={String(proactive.actionLimit ?? 2)} disabled={feedback.busy}
-                  onChange={(value) => saveProactive({ ...proactive, actionLimit: Number(value) })}
+                <Select value={String(proactive.actionLimit ?? 2)}
+                  onChange={(value) => saveProactive({ actionLimit: Number(value) })}
                   options={[{ value: "0", label: t("关闭") }, { value: "1", label: "1" }, { value: "2", label: "2" }, { value: "4", label: "4" }]} />,
               )}
               {detailRow(
                 "proactive-quiet",
                 t("安静时段"),
                 <Fragment>
-                  <input className="proactive-time" type="time" value={proactive.quietStart} disabled={feedback.busy} onChange={(event) => event.target.value && saveProactive({ ...proactive, quietStart: event.target.value })} />
+                  <input className="proactive-time" type="time" value={proactive.quietStart} onChange={(event) => event.target.value && saveProactive({ quietStart: event.target.value })} />
                   <span className="hob-row-value">{t("到")}</span>
-                  <input className="proactive-time" type="time" value={proactive.quietEnd} disabled={feedback.busy} onChange={(event) => event.target.value && saveProactive({ ...proactive, quietEnd: event.target.value })} />
+                  <input className="proactive-time" type="time" value={proactive.quietEnd} onChange={(event) => event.target.value && saveProactive({ quietEnd: event.target.value })} />
                 </Fragment>,
               )}
             </Fragment>

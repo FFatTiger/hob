@@ -2,6 +2,8 @@
 import { appUrl } from "./base-url.ts";
 import { addRunScene, isRunScene, RUN_SCENE_UI, type RunSceneId } from "./mock-run.ts";
 import { configuredBackgroundModels, mergeBackgroundModels } from "../../shared/background.ts";
+import { feedSettings } from "../../shared/feed.ts";
+import { proactiveSettings } from "../../shared/proactive.ts";
 import type {
   Approval,
   ApprovalQuestion,
@@ -8972,6 +8974,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
             ...db.settings.settings.general,
             ...(patch.general ?? {}),
             aboutYou: { ...db.settings.settings.general.aboutYou, ...(patch.general?.aboutYou ?? {}) },
+            background: { ...db.settings.settings.general.background, ...patch.general?.background },
+            proactive: { ...proactiveSettings(db.settings.settings.general), ...patch.general?.proactive },
+            feed: { ...feedSettings(db.settings.settings.general), ...patch.general?.feed },
           },
           models: {
             roster: models.roster ?? db.settings.settings.models.roster,

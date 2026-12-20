@@ -298,7 +298,7 @@ export function StorageBackupSettingsSection() {
   const { stats, refreshing, cleaning, lastResult, error: storageError } = s.storage;
   const cleanup = cleanupSettings(s.settings.settings);
   const [cleanupSaveMessage, setCleanupSaveMessage] = useSaveMessage();
-  const [cleanupSaving, setCleanupSaving] = useState(false);
+  const cleanupRequest = useRef(0);
 
   const [view, setView] = useState<BackupView | null>(null);
   const [draft, setDraft] = useState<BackupSettings>(DEFAULT_BACKUP_SETTINGS);
@@ -460,10 +460,10 @@ export function StorageBackupSettingsSection() {
   };
 
   const updateCleanup = async (patch: Partial<CleanupSettings>): Promise<boolean> => {
-    setCleanupSaving(true);
-    const ok = await saveSettings({ cleanup: { ...cleanup, ...patch } }, { quiet: true });
-    setCleanupSaving(false);
-    setCleanupSaveMessage(ok ? "" : getState().settingsError ?? getState().notice ?? t("保存失败，请重试。"));
+    const request = ++cleanupRequest.current;
+    setCleanupSaveMessage("");
+    const ok = await saveSettings({ cleanup: patch }, { quiet: true });
+    if (!ok || request === cleanupRequest.current) setCleanupSaveMessage(ok ? "" : getState().settingsError ?? getState().notice ?? t("保存失败，请重试。"));
     return ok;
   };
 
@@ -1663,7 +1663,6 @@ export function StorageBackupSettingsSection() {
               className={`tog${cleanup.enabled ? "" : " off"}`}
               aria-label={t("自动清理")}
               aria-checked={cleanup.enabled}
-              disabled={cleanupSaving}
               onClick={() => void updateCleanup({ enabled: !cleanup.enabled })}
             />
           </div>
@@ -1677,7 +1676,6 @@ export function StorageBackupSettingsSection() {
                     type="checkbox"
                     aria-label={t("{name}自动清理", { name: categoryLabel("jobWork") })}
                     checked={cleanup.jobWork}
-                    disabled={cleanupSaving}
                     onChange={() => void updateCleanup({ jobWork: !cleanup.jobWork })}
                   />
                   <span className="sb-cleanup-main">
@@ -1703,7 +1701,6 @@ export function StorageBackupSettingsSection() {
                             min={CLEANUP_JOB_DAYS_MIN}
                             max={CLEANUP_JOB_DAYS_MAX}
                             ariaLabel={t("任务工作目录保留天数")}
-                            disabled={cleanupSaving}
                             onCommit={(next) => updateCleanup({ jobWorkDays: Math.round(next) })}
                           />
                           <span className="note">{t("天")}</span>
@@ -1717,7 +1714,6 @@ export function StorageBackupSettingsSection() {
                             min={1}
                             max={CLEANUP_JOB_MAX_GB_MAX}
                             ariaLabel={t("工作目录合计上限")}
-                            disabled={cleanupSaving}
                             onCommit={(next) => updateCleanup({ jobWorkMaxGb: next })}
                           />
                           <span className="note">GB</span>
@@ -1731,7 +1727,6 @@ export function StorageBackupSettingsSection() {
                             min={CLEANUP_DISK_FREE_MIN}
                             max={CLEANUP_DISK_FREE_MAX}
                             ariaLabel={t("磁盘剩余下限")}
-                            disabled={cleanupSaving}
                             onCommit={(next) => updateCleanup({ diskFreeMinPercent: Math.round(next) })}
                           />
                           <span className="note">%</span>
@@ -1756,7 +1751,6 @@ export function StorageBackupSettingsSection() {
                     type="checkbox"
                     aria-label={t("{name}自动清理", { name: categoryLabel("cache") })}
                     checked={cleanup.cache}
-                    disabled={cleanupSaving}
                     onChange={() => void updateCleanup({ cache: !cleanup.cache })}
                   />
                   <span className="sb-cleanup-main">
@@ -1780,7 +1774,6 @@ export function StorageBackupSettingsSection() {
                     type="checkbox"
                     aria-label={t("{name}自动清理", { name: categoryLabel("backups") })}
                     checked={cleanup.migrationBackups}
-                    disabled={cleanupSaving}
                     onChange={() => void updateCleanup({ migrationBackups: !cleanup.migrationBackups })}
                   />
                   <span className="sb-cleanup-main">

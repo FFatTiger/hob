@@ -33,8 +33,9 @@ interface ProactiveState {
   lastLookAt?: string;
   /** 列过的条目：键 → 上次列出时的样子。变了的才再列，不在了就删掉。 */
   items: Record<string, ListedFact>;
-  /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算 */
+  /** 今天首次启动的主动任务；ID 用于同日重复回调去重，续做另由任务首轮记录识别。 */
   actions?: { date: string; count: number; jobIds?: string[] };
+  /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算。 */
   spoken?: { date: string; count: number };
   deferred: DeferredDelivery[];
 }

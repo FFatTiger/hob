@@ -215,6 +215,21 @@ describe("主动做的额度与消息额度", () => {
     vi.setSystemTime(new Date("2026-11-28T01:30:00Z"));
     expect(hob.runtime.proactive.actionUnavailable()).toBeUndefined();
   });
+  it("按任务去重能跨服务重建和日期切换保留", () => {
+    hob.runtime.store.saveJob(proactiveJob({ startedAt: undefined }));
+    hob.runtime.proactive.actionStarted("t-1");
+    new ProactiveService(hob.runtime).actionStarted("t-1");
+    expect(hob.runtime.proactive.state().actions?.count).toBe(1);
+    hob.runtime.store.saveJob(proactiveJob());
+    vi.setSystemTime(new Date("2026-11-28T01:30:00Z"));
+    new ProactiveService(hob.runtime).actionStarted("t-1");
+    expect(hob.runtime.proactive.state().actions?.date).toBe("2026-11-27");
+    expect(hob.runtime.proactive.actionUnavailable()).toBeUndefined();
+    hob.runtime.store.saveJob(proactiveJob({ id: "t-new", startedAt: undefined }));
+    hob.runtime.proactive.actionStarted("t-new");
+    expect(hob.runtime.proactive.state().actions).toMatchObject({ date: "2026-11-28", count: 1 });
+  });
+
   it("关闭、安静时段、最近聊天都不开始；转交不当作用户聊天", async () => {
     settings({ actionLimit: 0 }); expect(() => hob.runtime.proactive.reserveAction()).toThrow(/关闭/);
     settings({}); vi.setSystemTime(new Date("2026-11-27T14:30:00Z"));

@@ -77,6 +77,19 @@ describe("主动做的来源、工具批准和交付", () => {
     expect(hob.runtime.store.job(job.id)?.statusReason).toBe("主动做超过 15 分钟总时长上限");
   });
 
+  it("任务首轮已经超过时限时，续做不再打开模型", async () => {
+    vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    hob.faux.setResponses([call("report", { outcome: "done", result: "初稿" }), text("完成")]);
+    const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "资料初稿", instruction: "整理" });
+    await hob.runtime.jobs.waitIdle();
+    const done = hob.runtime.store.job(job.id)!;
+    hob.runtime.store.saveJob({ ...done, startedAt: new Date(Date.now() - 16 * 60_000).toISOString() });
+    await hob.runtime.jobs.reply(job.id, "补充资料", "router");
+    await hob.runtime.jobs.waitIdle();
+    expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "failed", statusReason: "主动做超过 15 分钟总时长上限" });
+    expect(hob.runtime.proactive.state().actions?.count).toBe(1);
+  });
+
   it("后台任务先出卡，批准前不执行；同一工具的用户任务照常运行", async () => {
     const app = { id: "reading", assistantId: "hob", name: "阅读资料", dir: hob.home, running: true } as any;
     hob.runtime.apps.save(app);

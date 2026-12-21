@@ -58,9 +58,10 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
       await card.waitFor();
       await page.evaluate(() => document.fonts.ready);
       await card.locator(".qfill-options .opt").last().tap();
-      await card.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
-      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       const self = card.locator(".qacts .qfill-self");
+      // Q4 四行 44px 按钮让多账号审批卡总高超过 320×667 的滚动可视高度，按按钮自身滚入视野后核验可直接点中
+      await self.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       expect(await self.evaluate(el => {
         const box = el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
@@ -182,7 +183,7 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
         // 只有一个账号时不显示候选列表和序号
         expect(metrics.singleAccountOptions).toBe(0);
 
-        // 手机待答四颗按钮：主按钮占第 1 行，不允许/这次允许并排第 2 行，我自己登录在第 3 行（不出现 3+1）
+        // 手机待答四颗按钮（Q4/H01）：三种授权范围等宽且各占一行，「我自己登录」在最后一行，真实 ≥44px 高
         if (size.width < 768) {
           const rows = new Map<number, typeof metrics.pendingButtons>();
           for (const btn of metrics.pendingButtons) {
@@ -191,10 +192,16 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
             rows.set(key, [...(rows.get(key) ?? []), btn]);
           }
           const orderedRows = [...rows.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list);
-          expect(orderedRows.map((row) => row.length)).toEqual([1, 2, 1]);
+          expect(orderedRows.map((row) => row.length)).toEqual([1, 1, 1, 1]);
           expect(orderedRows[0]![0]!.text).toBe("这个网站以后都允许");
-          expect(orderedRows[2]![0]!.text).toBe("我自己登录");
-          expect(Math.abs(orderedRows[1]![0]!.width - orderedRows[1]![1]!.width)).toBeLessThanOrEqual(2);
+          expect(orderedRows[1]![0]!.text).toBe("这次允许");
+          expect(orderedRows[2]![0]!.text).toBe("不允许");
+          expect(orderedRows[3]![0]!.text).toBe("我自己登录");
+          const scopeWidths = [orderedRows[0]![0]!.width, orderedRows[1]![0]!.width, orderedRows[2]![0]!.width];
+          expect(Math.max(...scopeWidths) - Math.min(...scopeWidths)).toBeLessThanOrEqual(2);
+          for (const btn of metrics.pendingButtons) {
+            expect(btn.height).toBeGreaterThanOrEqual(44);
+          }
         }
 
         // 交互验收（深色手机）：选一个候选并点「这个网站以后都允许」，答完后按钮收起、只留结果与对齐的账号行
@@ -337,27 +344,31 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
           }
         }
 
-        // 独立登录待答：标注独立登录，无「以后都允许」，「这次允许」为主按钮
+        // 独立登录待答：标注独立登录，无「以后都允许」，「这次允许」为主按钮；Q4/H01 真实 ≥44px 高
         expect(isoPending.text).toContain("项目演示后台");
         expect(isoPending.text).toContain("独立登录");
         expect(isoPending.buttons.map((b) => b.text)).toEqual(["我自己登录", "不允许", "这次允许"]);
         expect(isoPending.buttons.find((b) => b.text === "这次允许")?.primary).toBe(true);
         for (const btn of isoPending.buttons) {
-          expect(btn.height).toBeLessThanOrEqual(36);
+          expect(btn.height).toBeGreaterThanOrEqual(44);
           expect(btn.overflow).toBeLessThanOrEqual(1);
         }
 
-        // 共享登录待答：标注共享登录，保留「这个网站以后都允许」为主按钮
+        // 共享登录待答：标注共享登录，保留「这个网站以后都允许」为主按钮；Q4/H01 三种授权范围等宽且真实 ≥44px 高
         expect(sharedPending.text).toContain("临时 · 文档站核查");
         expect(sharedPending.text).toContain("共享登录");
         expect(sharedPending.buttons.map((b) => b.text)).toEqual(["我自己登录", "不允许", "这次允许", "这个网站以后都允许"]);
         expect(sharedPending.buttons.find((b) => b.text === "这个网站以后都允许")?.primary).toBe(true);
         for (const btn of sharedPending.buttons) {
-          expect(btn.height).toBeLessThanOrEqual(36);
+          expect(btn.height).toBeGreaterThanOrEqual(44);
           expect(btn.overflow).toBeLessThanOrEqual(1);
         }
+        const sharedScopeBtns = sharedPending.buttons.filter((b) => b.text !== "我自己登录");
+        expect(Math.max(...sharedScopeBtns.map((b) => b.width)) - Math.min(...sharedScopeBtns.map((b) => b.width))).toBeLessThanOrEqual(2);
+        const isoScopeBtns = isoPending.buttons.filter((b) => b.text !== "我自己登录");
+        expect(Math.max(...isoScopeBtns.map((b) => b.width)) - Math.min(...isoScopeBtns.map((b) => b.width))).toBeLessThanOrEqual(2);
 
-        // 手机（含 390 与 320 窄屏）：独立屏三颗排 2+1，共享屏四颗排 1+2+1
+        // 手机（含 390 与 320 窄屏）：Q4/H01 授权范围各占一行（独立屏 [1,1,1]，共享屏 [1,1,1,1]）
         if (size.width < 768) {
           const groupRows = (buttons: typeof isoPending.buttons) => {
             const rows = new Map<number, typeof buttons>();
@@ -370,17 +381,15 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
           };
 
           const isoRows = groupRows(isoPending.buttons);
-          expect(isoRows.map((row) => row.length)).toEqual([2, 1]);
-          expect(isoRows[0]!.map((b) => b.text)).toEqual(["不允许", "这次允许"]);
-          expect(isoRows[1]![0]!.text).toBe("我自己登录");
-          expect(Math.abs(isoRows[0]![0]!.width - isoRows[0]![1]!.width)).toBeLessThanOrEqual(2);
+          expect(isoRows.map((row) => row.length)).toEqual([1, 1, 1]);
+          expect(isoRows.map((row) => row[0]!.text)).toEqual(["这次允许", "不允许", "我自己登录"]);
+          expect(Math.abs(isoRows[0]![0]!.width - isoRows[1]![0]!.width)).toBeLessThanOrEqual(2);
 
           const sharedRows = groupRows(sharedPending.buttons);
-          expect(sharedRows.map((row) => row.length)).toEqual([1, 2, 1]);
-          expect(sharedRows[0]![0]!.text).toBe("这个网站以后都允许");
-          expect(sharedRows[1]!.map((b) => b.text)).toEqual(["不允许", "这次允许"]);
-          expect(sharedRows[2]![0]!.text).toBe("我自己登录");
-          expect(Math.abs(sharedRows[1]![0]!.width - sharedRows[1]![1]!.width)).toBeLessThanOrEqual(2);
+          expect(sharedRows.map((row) => row.length)).toEqual([1, 1, 1, 1]);
+          expect(sharedRows.map((row) => row[0]!.text)).toEqual(["这个网站以后都允许", "这次允许", "不允许", "我自己登录"]);
+          const sw = [sharedRows[0]![0]!.width, sharedRows[1]![0]!.width, sharedRows[2]![0]!.width];
+          expect(Math.max(...sw) - Math.min(...sw)).toBeLessThanOrEqual(2);
         }
 
         // 独立登录与共享登录已答卡：均隐藏按钮，分别显示「已登录 · 这次允许」与「已登录 · 以后都允许」

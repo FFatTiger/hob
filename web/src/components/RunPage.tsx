@@ -212,7 +212,7 @@ export function StageBars({ rows, elapsedMs, height = 44, onPick }: {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
-      onClickCapture={(event) => { if (drag.current?.moved) event.stopPropagation(); }}
+      onClickCapture={(event) => { if (drag.current?.moved) { event.preventDefault(); event.stopPropagation(); } }}
     >
       {bars.map((bar, index) => {
         if (bar.ev) return <span key={bar.id} className="run-cut" />;
@@ -221,7 +221,9 @@ export function StageBars({ rows, elapsedMs, height = 44, onPick }: {
         const delay = delays.current.get(bar.key);
         const style = { height: barHeight(bar.ms, max, height), animationDelay: delay ? `${delay}ms` : undefined };
         return onPick ? (
-          <button key={bar.key} type="button" className={className} style={style} title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.id)} />
+          <button key={bar.key} type="button" className="run-bar-slot" title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.id)}>
+            <span className={className} style={style} aria-hidden="true" />
+          </button>
         ) : (
           <span key={bar.key} className={className} style={style} title={bar.label} />
         );

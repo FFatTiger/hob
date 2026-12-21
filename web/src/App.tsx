@@ -559,7 +559,7 @@ function AppShell() {
     </div>
   ) : s.updateReady ? (
     <button type="button" className="upd" onClick={() => void applyUpdate()}>
-      {t("有新版本，点击更新")}
+      {t("有新版本，立即更新")}
     </button>
   ) : null;
 

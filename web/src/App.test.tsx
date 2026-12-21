@@ -116,9 +116,9 @@ describe("桌面文件预览", () => {
     expect(html).not.toContain("fp-embedded");
   });
 
-  it("新版本就绪时顶部浮出「有新版本，点击更新」，正在显示别的提示时先让提示", () => {
+  it("新版本就绪时顶部浮出「有新版本，立即更新」，正在显示别的提示时先让提示", () => {
     state.updateReady = true;
-    expect(renderToStaticMarkup(<App />)).toContain('class="upd">有新版本，点击更新</button>');
+    expect(renderToStaticMarkup(<App />)).toContain('class="upd">有新版本，立即更新</button>');
     state.notice = "提示消息";
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain("提示消息");

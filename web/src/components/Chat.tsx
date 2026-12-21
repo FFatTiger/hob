@@ -1195,7 +1195,7 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
       {quote.mounted ? (
         <div className={`comp-quote${quote.leaving ? " leaving" : ""}`}>
           <div className="quote">{draft.quote?.text}</div>
-          <button className="hob-icon-btn" style={{ width: 20, height: 20 }} onClick={() => setQuote(null)} title={t("取消引用")}>
+          <button className="hob-icon-btn comp-quote-close" onClick={() => setQuote(null)} title={t("取消引用")} aria-label={t("取消引用")}>
             <Icon name="close" size={13} />
           </button>
         </div>

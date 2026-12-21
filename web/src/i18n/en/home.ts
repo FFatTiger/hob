@@ -70,4 +70,7 @@ export const homeEn: Record<string, TranslationEntry> = {
   "找不到请求的内容": "The requested content wasn't found.",
   "没有找到": "Nothing found",
   "清空筛选": "Clear filters",
+  "{time} · {n} 个事件": { one: "{time} · {n} event", other: "{time} · {n} events" },
+  "{n} 个事件": { one: "{n} event", other: "{n} events" },
+  "时间轴事件": "Timeline events",
 };

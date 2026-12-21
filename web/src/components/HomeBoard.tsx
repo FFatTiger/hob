@@ -14,6 +14,7 @@ import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
 import { chatFeed, clearFeedFocus, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, shallow, starFeed, useApp, useAppSelect, type State } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
+import { Disclosure } from "./Disclosure.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
@@ -120,11 +121,23 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
   );
 }
 
+export const FEED_COLLAPSE_REM = 13.75;
+export const FEED_COLLAPSE_HYSTERESIS_REM = 2.5;
+
+/** 判断动态正文是否超过折叠阈值（含迟滞余量，避免只多出半行就出现「展开全文」）。 */
+export function isFeedTextLong(scrollHeight: number, remPx: number): boolean {
+  const base = remPx > 0 ? remPx : 16;
+  return scrollHeight > (FEED_COLLAPSE_REM + FEED_COLLAPSE_HYSTERESIS_REM) * base;
+}
+
 /** 动态：助手发的一条条，头像、名字、时间、正文，带链接块或图；先放三条，点了再看全部。
  * 「聊聊」「收藏」「不感兴趣」在卡片底下；不感兴趣收成一行，可以撤销；划进画面一半算看过（仅当页面处于前台可见状态时才标记）。 */
-function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean; active?: boolean }) {
+export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean; active?: boolean }) {
   const s = useApp();
   const ref = useRef<HTMLElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+  const [long, setLong] = useState(false);
+  const [open, setOpen] = useState(false);
   // 打开时没看过的，这一趟一直标着：划进画面就记成看过（左栏的数马上减），点不能跟着就没了，不然一打开就分不出哪些是新的
   const [fresh, setFresh] = useState(post.unread === true);
   useEffect(() => {
@@ -143,6 +156,35 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
     observer.observe(el);
     return () => observer.disconnect();
   }, [active, post.id, post.unread]);
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el || post.reaction === "less" || post.reaction === "stop") {
+      setLong(false);
+      return;
+    }
+    const measure = () => {
+      const remPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const next = isFeedTextLong(el.scrollHeight, remPx);
+      setLong((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [post.text, post.reaction]);
+
+  const toggleOpen = () => {
+    const next = !open;
+    setOpen(next);
+    if (!next) {
+      const card = ref.current?.closest(".feed-card") ?? ref.current;
+      if (card && card.getBoundingClientRect().top < 0) {
+        card.scrollIntoView({ block: "nearest" });
+      }
+    }
+  };
 
   if (post.reaction === "less" || post.reaction === "stop") {
     return (
@@ -174,7 +216,17 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
           {fresh || post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
           {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
-        <Markdown className="hf-text md" text={post.text} />
+        <div className={`hf-text-wrap${long && !open ? " collapsed" : ""}`} ref={textRef}>
+          <Markdown className="hf-text md" text={post.text} />
+        </div>
+        {long ? (
+          <Disclosure
+            className="hf-toggle"
+            label={open ? t("收起") : t("展开全文")}
+            open={open}
+            onToggle={toggleOpen}
+          />
+        ) : null}
         {post.jobId ? <a className="hf-link" href={`#/chat/${encodeURIComponent(post.assistantId)}/job/${encodeURIComponent(post.jobId)}`} onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();

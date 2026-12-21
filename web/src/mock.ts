@@ -5772,6 +5772,63 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   }
   // 首页的动态：几个助手按聊过的事找来的东西，有链接、有图；一条标了不感兴趣，一条收藏了；README 和空状态里没有
   const feedPosts: FeedPost[] = scene === "home-empty" || scene.startsWith("readme") || feedMode === "empty" ? [] : [
+    ...(feedMode === "long"
+      ? [{
+          id: "feed-long-guide",
+          assistantId: "hob",
+          at: minsAgo(12),
+          unread: true,
+          text: L(
+            [
+              "整理了一份周末徒步与露营的轻量化核对清单，按「出发前」「路途上」「营地」三段拆开，方便临走前扫一眼。",
+              "",
+              "### 一、出发前一天",
+              "",
+              "- 核对山区逐小时降水与阵风预报，若傍晚降温超过 8℃，备一件薄抓绒。",
+              "- 把离线等高线地图下载到手机，顺便截一张下撤路线图存进相册。",
+              "- 充电宝充到满电，头灯装好备用电池，确认哨子和简易急救包在包顶袋。",
+              "",
+              "### 二、路上节奏与补给",
+              "",
+              "- 前 30 分钟放慢步频热身，每爬升 300 米歇 5 分钟补水，不要一次猛喝。",
+              "- 午餐选免开火的高热量干粮（坚果、能量棒、咸味饼干），避免中途耽误太久。",
+              "- 下午三点半前如果还没到垭口，按预案折返，宁可早下山也不赶夜路。",
+              "",
+              "### 三、营地与撤收",
+              "",
+              "- 避开低洼河床和孤立高树，风大时优先找背风坡面搭帐篷。",
+              "- 做饭远离帐篷门厅，收尾时把炉头气罐拧紧，垃圾全部装袋带回山下。",
+              "- 临睡前把鞋放进前庭、手机贴身放睡袋里，省得低温掉电太快。",
+              "",
+              "这份清单适合两天一夜、海拔 2000 米以内的常规路线；如果临时改成重装或雨天出行，需要额外加防雨罩和干燥备用袜。",
+            ].join("\n"),
+            [
+              "Put together a lightweight weekend hiking and camping checklist split into three phases so you can scan it quickly before leaving.",
+              "",
+              "### 1. The day before",
+              "",
+              "- Check hourly rain and wind-gust forecasts for the ridge; pack a light fleece if the evening drop exceeds 8°C.",
+              "- Download offline topo maps and save a screenshot of the bail-out trail to your photos.",
+              "- Top up the power bank, check spare headlamp batteries, and keep a whistle and basic first-aid kit in the top lid.",
+              "",
+              "### 2. Pace and fuel on the trail",
+              "",
+              "- Warm up slowly for the first 30 minutes and take a 5-minute water break every 300 m of gain.",
+              "- Bring no-cook, calorie-dense lunches (nuts, bars, salted crackers) so stops stay brief.",
+              "- Set a strict 3:30 pm turnaround if you have not reached the saddle yet.",
+              "",
+              "### 3. Camp and pack-out",
+              "",
+              "- Avoid low stream beds and lone tall trees; favor sheltered slopes when winds pick up.",
+              "- Cook away from the vestibule, shut fuel valves tightly, and pack out every piece of trash.",
+              "- Tuck boots under the vestibule and keep your phone inside the sleeping bag overnight.",
+              "",
+              "This list covers standard two-day routes under 2,000 m; add a pack cover and extra dry socks for rain or heavier loads.",
+            ].join("\n"),
+          ),
+          link: { site: L("户外手记", "Trail notes"), title: L("两天一夜轻量化装备参考表", "Lightweight two-day gear checklist"), url: "https://trails.example.test/lightweight-list" },
+        }]
+      : []),
     ...(scene === "home-idle" || scene === "home-idle-day" || scene === "home-feed-only" || scene === "home-one-ask"
       ? [{
           id: "feed-hidden-book",

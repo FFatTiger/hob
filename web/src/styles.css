@@ -10586,6 +10586,68 @@ main.home { align-items: flex-start; }
   font-size: var(--fs-lg);
   line-height: 1.75;
 }
+.hf-text-wrap {
+  margin-top: var(--sp-1);
+}
+.feed-card .hf-text-wrap {
+  margin-top: var(--sp-3);
+}
+.hf-text-wrap > .hf-text,
+.feed-card .hf-text-wrap > .hf-text {
+  margin-top: 0;
+}
+.hf-text-wrap.collapsed {
+  max-height: 13.75rem;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent);
+}
+.hf-toggle {
+  margin-top: var(--sp-2);
+}
+.hf-toggle > .disclosure-row {
+  display: inline-flex;
+  width: auto;
+  min-height: 32px;
+  gap: var(--sp-2);
+  margin-left: calc(var(--sp-4) * -1);
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text2);
+  font-size: var(--fs-md);
+  transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.hf-toggle .disclosure-label {
+  flex: none;
+}
+.hf-toggle .disclosure-end {
+  gap: var(--sp-1);
+  color: inherit;
+}
+.hf-toggle .disclosure-arrow {
+  color: inherit;
+}
+.hf-toggle > .disclosure-row:not(:disabled):active {
+  transform: none;
+  background: var(--sel);
+  color: var(--text);
+}
+.hf-toggle > .disclosure-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .hf-toggle > .disclosure-row:hover {
+    background: var(--sel);
+    color: var(--text);
+  }
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .hf-toggle > .disclosure-row {
+    min-height: 44px;
+  }
+}
 .feed-card .hf-img {
   max-height: 420px;
   margin-top: var(--sp-7);

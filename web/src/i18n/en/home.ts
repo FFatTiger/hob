@@ -40,6 +40,7 @@ export const homeEn: Record<string, TranslationEntry> = {
   "不感兴趣": "Not interested",
   "已减少这类推荐": "Showing fewer like this",
   "撤销": "Undo",
+  "展开全文": "Show more",
   "动态加载失败": "Couldn't load the feed",
   "去和 Hob 聊聊": "Talk to Hob",
   "动态操作失败：{error}": "Feed action failed: {error}",

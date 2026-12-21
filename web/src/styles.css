@@ -993,14 +993,18 @@ html.dark[data-palette="rose"] {
   --u-strong: #ff9fb3;
 }
 
-/* 主操作按钮（卡片底条、表单提交），放在不含 --bg 的独立块里以自动适配全部配色主题；用户气泡仍用 --user */
+/* 主操作按钮与用户气泡，放在不含 --bg 的独立块里以自动适配全部配色主题；深色统一轻压至 94% 柔白 */
 :root {
   --cta: var(--user);
   --cta-text: var(--utext);
+  --ubub: var(--user);
+  --ubub-text: var(--utext);
 }
 .dark {
   --cta: color-mix(in srgb, var(--user) 94%, var(--panel));
   --cta-text: var(--utext);
+  --ubub: color-mix(in srgb, var(--user) 94%, var(--panel));
+  --ubub-text: var(--utext);
 }
 
 /* 换主题时的那一下：只在切换的 ~200ms 里打开颜色过渡，平时不加，免得每次点按、滚动都带渐变 */
@@ -2204,8 +2208,8 @@ html[data-kbd-focus="1"] .mcomp:has(.ta:focus-visible) {
   align-self: flex-end;
   max-width: min(500px, 100%);
   min-width: 0;
-  background: var(--user);
-  color: var(--utext);
+  background: var(--ubub);
+  color: var(--ubub-text);
   overflow-wrap: anywhere;
   overflow-x: clip;
 }
@@ -2823,7 +2827,7 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
 }
 .u.quote-flash { animation: quote-flash-user 1s ease-out; }
 @keyframes quote-flash-user {
-  20% { background-color: color-mix(in srgb, var(--accent) 18%, var(--user)); }
+  20% { background-color: color-mix(in srgb, var(--accent) 18%, var(--ubub)); }
 }
 .message-row { position: relative; width: 100%; display: flex; justify-content: flex-start; }
 .message-row.right { justify-content: flex-end; }

@@ -107,17 +107,26 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
   const { name, purpose, cwd, members, ownerId, from, error, confirmDiscard } = draft;
   const [busy, setBusy] = useState(false);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const returnToNameRef = useRef(false);
   const dirty = isGroupCreateDirty(draft);
 
   useEffect(() => {
-    if (!confirmDiscard) return;
-    const raf = requestAnimationFrame(() => keepEditingRef.current?.focus());
-    return () => cancelAnimationFrame(raf);
+    if (confirmDiscard) {
+      const raf = requestAnimationFrame(() => keepEditingRef.current?.focus());
+      return () => cancelAnimationFrame(raf);
+    }
+    if (returnToNameRef.current) {
+      returnToNameRef.current = false;
+      const raf = requestAnimationFrame(() => nameInputRef.current?.focus());
+      return () => cancelAnimationFrame(raf);
+    }
   }, [confirmDiscard]);
 
   const requestClose = () => {
     if (busy) return;
     if (confirmDiscard) {
+      returnToNameRef.current = true;
       updateGroupCreate({ confirmDiscard: false });
       return;
     }
@@ -173,7 +182,7 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
         <div className="gcreate-discard" role="alertdialog" aria-label={t("放弃未保存的内容？")}>
           <span>{t("放弃未保存的内容？")}</span>
           <div className="gcreate-discard-acts">
-            <button ref={keepEditingRef} type="button" className="hob-btn hob-btn-sm" onClick={() => updateGroupCreate({ confirmDiscard: false })}>{t("继续编辑")}</button>
+            <button ref={keepEditingRef} type="button" className="hob-btn hob-btn-sm" onClick={() => { returnToNameRef.current = true; updateGroupCreate({ confirmDiscard: false }); }}>{t("继续编辑")}</button>
             <button type="button" className="hob-btn hob-btn-sm hob-btn-danger" onClick={discardAndClose}>{t("放弃更改")}</button>
           </div>
         </div>
@@ -188,7 +197,7 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
         ) : null}
         <label className="gcreate-field">
           <span>{t("群名")}</span>
-          <input autoFocus value={name} placeholder={t("按用途命名，例如「家庭服务器」")} onChange={(event) => updateGroupCreate({ name: event.target.value, confirmDiscard: false })} />
+          <input ref={nameInputRef} autoFocus value={name} placeholder={t("按用途命名，例如「家庭服务器」")} onChange={(event) => updateGroupCreate({ name: event.target.value, confirmDiscard: false })} />
         </label>
         <label className="gcreate-field">
           <span>{t("职责")}</span>

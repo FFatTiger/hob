@@ -144,6 +144,7 @@ export function SeriesFaceSheet({ entry, series, choices, busy, canGenerate, onR
 }) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const dragStartY = useRef<number | null>(null);
   const dragDeltaY = useRef(0);
   const dragActive = useRef(false);
@@ -158,8 +159,8 @@ export function SeriesFaceSheet({ entry, series, choices, busy, canGenerate, onR
   const onDragStart = (event: ReactPointerEvent<HTMLElement>, fromHandle: boolean) => {
     if (event.button > 0) return;
     if (!fromHandle) {
-      const card = cardRef.current;
-      if (!card || card.scrollTop > 0) return;
+      const scroller = scrollRef.current;
+      if (!scroller || scroller.scrollTop > 0) return;
       if (event.target instanceof Element && event.target.closest("button, a, input, select, textarea")) return;
     }
     dragStartY.current = event.clientY;
@@ -175,8 +176,8 @@ export function SeriesFaceSheet({ entry, series, choices, busy, canGenerate, onR
     if (dragStartY.current === null) return;
     const rawDy = event.clientY - dragStartY.current;
     if (!dragActive.current) {
-      const card = cardRef.current;
-      if (!card || card.scrollTop > 0 || rawDy < -6) {
+      const scroller = scrollRef.current;
+      if (!scroller || scroller.scrollTop > 0 || rawDy < -6) {
         dragStartY.current = null;
         return;
       }
@@ -216,51 +217,55 @@ export function SeriesFaceSheet({ entry, series, choices, busy, canGenerate, onR
         onPointerUp={onDragEnd}
         onPointerCancel={onDragEnd}
       >
-        <div
-          className="series-sheet-grab"
-          aria-hidden="true"
-          onPointerDown={(event) => { event.stopPropagation(); onDragStart(event, true); }}
-          onPointerMove={(event) => { event.stopPropagation(); onDragMove(event); }}
-          onPointerUp={(event) => { event.stopPropagation(); onDragEnd(); }}
-          onPointerCancel={(event) => { event.stopPropagation(); onDragEnd(); }}
-        >
-          <span />
+        <div className="series-sheet-head">
+          <div
+            className="series-sheet-grab"
+            aria-hidden="true"
+            onPointerDown={(event) => { event.stopPropagation(); onDragStart(event, true); }}
+            onPointerMove={(event) => { event.stopPropagation(); onDragMove(event); }}
+            onPointerUp={(event) => { event.stopPropagation(); onDragEnd(); }}
+            onPointerCancel={(event) => { event.stopPropagation(); onDragEnd(); }}
+          >
+            <span />
+          </div>
         </div>
         <button type="button" className="hob-icon-btn series-sheet-close" aria-label={t("关闭")} title={t("关闭")} onClick={onClose}>
           <Icon name="close" size={16} />
         </button>
-        <div className={`series-sheet-face${entry.running ? " running" : ""}`}>
-          {picture ? <Avatar series={series} character={picture.id} sprite={entry.sprite} size={128} /> : <FlamePlaceholder face={entry.face} sprite={entry.sprite} size={128} />}
-          {entry.failed ? <span className="series-dot" aria-hidden="true" /> : null}
-        </div>
-        {entry.failed ? <div className="series-sheet-reason">{failReason(entry.failed)}</div> : null}
-        {canGenerate ? (
-          entry.drawn ? (
-            <button type="button" className="hob-btn hob-btn-primary" disabled={busy || entry.running} onClick={onRedraw}>{t("重画")}</button>
-          ) : (
-            <button type="button" className="hob-btn hob-btn-primary" disabled={busy || entry.running} onClick={onRedraw}>{t("生成")}</button>
-          )
-        ) : null}
-        {target && choices.length ? (
-          <div className="series-choices-wrap">
-            {entry.assistants.length > 1 ? (
-              <div className="seg" style={{ "--seg-count": entry.assistants.length, "--seg-index": entry.assistants.indexOf(target) } as CSSProperties}>
-                {entry.assistants.map((assistant) => (
-                  <button key={assistant.id} type="button" className={assistant.id === target.id ? "on" : undefined} onClick={() => setWho(assistant.id)}>{assistant.name}</button>
+        <div ref={scrollRef} className="series-sheet-body">
+          <div className={`series-sheet-face${entry.running ? " running" : ""}`}>
+            {picture ? <Avatar series={series} character={picture.id} sprite={entry.sprite} size={128} /> : <FlamePlaceholder face={entry.face} sprite={entry.sprite} size={128} />}
+            {entry.failed ? <span className="series-dot" aria-hidden="true" /> : null}
+          </div>
+          {entry.failed ? <div className="series-sheet-reason">{failReason(entry.failed)}</div> : null}
+          {canGenerate ? (
+            entry.drawn ? (
+              <button type="button" className="hob-btn hob-btn-primary" disabled={busy || entry.running} onClick={onRedraw}>{t("重画")}</button>
+            ) : (
+              <button type="button" className="hob-btn hob-btn-primary" disabled={busy || entry.running} onClick={onRedraw}>{t("生成")}</button>
+            )
+          ) : null}
+          {target && choices.length ? (
+            <div className="series-choices-wrap">
+              {entry.assistants.length > 1 ? (
+                <div className="seg" style={{ "--seg-count": entry.assistants.length, "--seg-index": entry.assistants.indexOf(target) } as CSSProperties}>
+                  {entry.assistants.map((assistant) => (
+                    <button key={assistant.id} type="button" className={assistant.id === target.id ? "on" : undefined} onClick={() => setWho(assistant.id)}>{assistant.name}</button>
+                  ))}
+                </div>
+              ) : null}
+              <div className="series-choices" role="group" aria-label={t("换一个头像")}>
+                {choices.map((face) => (
+                  <button key={face} type="button" className={`series-cell${face === entry.face ? " on" : ""}`} aria-pressed={face === entry.face} title={faceNameOf(face)} disabled={busy} onClick={() => onPick(target.id, face)}>
+                    <span className="series-cell-face">
+                      <Avatar series={series} sprite={faceSprite(face, parseSprite(target.sprite)?.color ?? "slate")} size={64} />
+                    </span>
+                  </button>
                 ))}
               </div>
-            ) : null}
-            <div className="series-choices" role="group" aria-label={t("换一个头像")}>
-              {choices.map((face) => (
-                <button key={face} type="button" className={`series-cell${face === entry.face ? " on" : ""}`} aria-pressed={face === entry.face} title={faceNameOf(face)} disabled={busy} onClick={() => onPick(target.id, face)}>
-                  <span className="series-cell-face">
-                    <Avatar series={series} sprite={faceSprite(face, parseSprite(target.sprite)?.color ?? "slate")} size={64} />
-                  </span>
-                </button>
-              ))}
             </div>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </div>
     </div>
   );

@@ -23,6 +23,7 @@ const FOCUSABLE_SELECTOR = [
 
 /** 浮层菜单/下拉框/轻提示可能 portal 到 body 下，隔离背景时保留其交互。 */
 const KEEP_INTERACTIVE_SELECTOR = "[role='menu'], [role='listbox'], .amenu, .plus-menu, .mention-pop, .select-popup, .toast-stack, [data-modal-keep]";
+const NON_RENDERED_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE"]);
 
 function isVisible(el: HTMLElement): boolean {
   if (el.hidden || el.getAttribute("aria-hidden") === "true") return false;
@@ -56,6 +57,7 @@ function syncModalInert(): void {
   while (node && node !== document.body && node.parentElement) {
     for (const sibling of Array.from(node.parentElement.children)) {
       if (sibling === node || !(sibling instanceof HTMLElement)) continue;
+      if (NON_RENDERED_TAGS.has(sibling.tagName)) continue;
       if (sibling.matches(KEEP_INTERACTIVE_SELECTOR)) continue;
       if (sibling.inert) continue;
       sibling.inert = true;

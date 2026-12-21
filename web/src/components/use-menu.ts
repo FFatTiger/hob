@@ -80,7 +80,9 @@ export function useMenu(align: "left" | "right" = "right", options?: { onEscape?
         return;
       }
       if (e.key === "Tab") {
+        const anchor = menu.anchor;
         setMenu(null);
+        if (anchor.isConnected && !anchor.closest("[inert]")) anchor.focus();
         return;
       }
       if (moveMenuFocus(box.current, e.key)) {

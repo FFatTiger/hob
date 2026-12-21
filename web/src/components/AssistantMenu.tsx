@@ -55,7 +55,10 @@ export function AssistantMenu() {
         return;
       }
       if (e.key === "Tab") {
+        const opener = openerRef.current;
+        openerRef.current = null;
         closeAssistantMenu();
+        if (opener && opener.isConnected && !opener.closest("[inert]")) opener.focus();
         return;
       }
       if (moveMenuFocus(box.current, e.key)) {

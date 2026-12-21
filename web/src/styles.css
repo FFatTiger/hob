@@ -996,6 +996,16 @@ html.dark[data-palette="rose"] {
   --u-strong: #ff9fb3;
 }
 
+/* 用户消息气泡独立配色：浅色沿用 --user/--utext，深色单独覆盖，避免影响发送按钮、筛选块和 --cta */
+:root {
+  --ubub: var(--user);
+  --ubub-text: var(--utext);
+}
+.dark {
+  --ubub: color-mix(in srgb, var(--text) 15%, var(--panel));
+  --ubub-text: var(--text);
+}
+
 /* 换主题时的那一下：只在切换的 ~200ms 里打开颜色过渡，平时不加，免得每次点按、滚动都带渐变 */
 html.theme-switching,
 html.theme-switching *:not(img):not(video):not(canvas),
@@ -2190,8 +2200,8 @@ svg.i {
   align-self: flex-end;
   max-width: min(500px, 100%);
   min-width: 0;
-  background: var(--user);
-  color: var(--utext);
+  background: var(--ubub);
+  color: var(--ubub-text);
   overflow-wrap: anywhere;
   overflow-x: clip;
 }
@@ -2793,7 +2803,7 @@ svg.i {
 }
 .u.quote-flash { animation: quote-flash-user 1s ease-out; }
 @keyframes quote-flash-user {
-  20% { background-color: color-mix(in srgb, var(--accent) 18%, var(--user)); }
+  20% { background-color: color-mix(in srgb, var(--accent) 18%, var(--ubub)); }
 }
 .message-row { position: relative; width: 100%; display: flex; justify-content: flex-start; }
 .message-row.right { justify-content: flex-end; }
@@ -7913,6 +7923,7 @@ button.screen,
 .delegation-actions { display: flex; flex-wrap: wrap; gap: var(--sp-8); margin-top: var(--sp-6); color: var(--accent); font-size: var(--fs-md); }
 .delegation-card .st.bad { color: var(--danger); }
 .forward-label { display: flex; align-items: center; gap: var(--sp-2); color: var(--accent); font-size: var(--fs-sm); font-weight: 600; margin-bottom: var(--sp-2); }
+.dark .u .forward-label { color: color-mix(in srgb, var(--accent) 55%, var(--ubub-text)); }
 
 /* 各个滚动区滚到头就停，不把拖动传给外层 */
 .side-scroll,
@@ -8599,7 +8610,7 @@ button.screen,
   color: #ffb08a;
 }
 .dark .u .at {
-  color: #d4581f;
+  color: color-mix(in srgb, var(--accent) 55%, var(--ubub-text));
 }
 /* 引用回复：灰色竖线 +「名字：内容」 */
 .quote.named {
@@ -8612,7 +8623,8 @@ button.screen,
   color: rgb(255 255 255 / 0.72);
 }
 .dark .u .quote.named {
-  color: rgb(0 0 0 / 0.6);
+  border-left-color: color-mix(in srgb, var(--accent) 55%, var(--ubub-text));
+  color: color-mix(in srgb, var(--ubub-text) 72%, transparent);
 }
 /* @ 点名弹层：挂在 body 上，浮在输入框上面、左边和它对齐；群主排第一。底色用卡片色，深色下比气泡亮一档，看得出浮在上面 */
 .mention-pop {

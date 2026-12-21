@@ -210,8 +210,9 @@ describe("插件页分类数量与市场分页", () => {
     );
     expect(hitSizes.length).toBeGreaterThanOrEqual(2);
     for (const size of hitSizes) {
-      expect(size.width).toBeGreaterThanOrEqual(44);
-      expect(size.height).toBeGreaterThanOrEqual(44);
+      // 允许亚像素浮点误差（如 43.99998），避免不同 DPI/字形舍入下误报
+      expect(size.width).toBeGreaterThanOrEqual(43.9);
+      expect(size.height).toBeGreaterThanOrEqual(43.9);
     }
   });
 

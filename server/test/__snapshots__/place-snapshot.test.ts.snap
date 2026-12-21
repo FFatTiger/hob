@@ -75,17 +75,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -241,17 +241,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -428,17 +428,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -622,17 +622,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -817,17 +817,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -987,17 +987,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -3922,17 +3922,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -4032,17 +4032,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -4154,17 +4154,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -4276,17 +4276,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -4402,17 +4402,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方
@@ -4516,17 +4516,17 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
 - 关键数字：\`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />\`（要一眼看到的几个数，连写横排；有近几期的数，写进 trend 画成小走势线）
 - 数字挤在一行不好认时，用 \`<stats layout="grid">…</stats>\` 把几个 stat 对齐。stat 可用 \`icon\` 区分指标、\`unit\` 标单位、\`badge\` 和 \`badge-tone\` 标状态。
 - 徽标：\`<badge tone="success|info|warning|danger|neutral">词</badge>\`（短状态词，可放在标题、条目、表格单元格里）
-- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样。常用图标：check、alert、clock、user、doc、file、star、info
+- 条目：\`<item icon="图标" title="题" sub="小字" badge="状态" tone="…" />\`（一组同类的东西，连写自动加细线）；右侧三选一：\`badge\`、\`value="值"\`、或一个子 \`<button>\`，只写一样；可加 \`copy\` 一键复制、\`secret\` 遮掩显隐（单值可省 \`title\`）。常用图标：check、alert、clock、user、doc、file、star、info
 - 条目的值需要解释时，加 \`value-sub="说明"\`、\`value-tone="good|bad|neutral"\` 交代含义和好坏。已有评分还可单独占右侧，用 \`rating="4.5"\` 方便比较，替代上面三种。
 - 进度：\`<progress steps="步1|步2|步3" current="2" />\`（走到第几步）或 \`<progress value="8" total="12" />\`（几个里的几个）；没有依据的百分比不画
 - 占比：\`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>\`（几样东西加起来是一个整体，要看各占多少；数值照原样写，百分比由卡片算；没有依据的比例不画）
-- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算）
-- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写）
+- 趋势：\`<trend labels="1月|2月|3月" values="12|15|11" unit="单位" style="line|bar" />\`（一个数随时间怎么变；数值照原样写，刻度由卡片算；\`bar\` 配 \`<series>\` 画分组柱图）
+- 条形：\`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>\`（几样各自独立的数放在一起比大小，它们不组成一个整体；数值照原样写；写 \`<series>\` 自动转分组柱图）
 - 每项都有上下界时，用 \`<bars mode="range"><part label="名" min="2" max="5" />…</bars>\` 看范围宽窄、有没有重叠。
 - 时间线：\`<timeline><event time="时间" title="发生了什么" sub="一两句说明" tone="success|warning|danger" /></timeline>\`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）
 - 提示框：\`<callout tone="info|warning|danger" title="题">内容</callout>\`（要特别留意的提醒或风险）
 - 提醒里用 \`badge\`、\`badge-tone\` 点明状态，成功用 \`tone="success"\`。要就此做个决定，末尾可放一个子 \`<button>\`，让人对着提醒操作。
-- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
+- 分栏、折叠：\`<columns><col>…</col></columns>\`（并排对比少量内容，也可直接并排 2–3 个短表单字段，窄屏回退单列）；\`<details><summary>题</summary>…</details>\`（默认收起的次要细节）
 - 几组只读内容只需看其中一组，用 \`<tabs><tab label="题">…</tab>…</tabs>\` 切换，省去上下翻找。要先想再揭晓，用 \`<flashcards><flash front="题" back="答" />…</flashcards>\` 逐张翻面自测。
 - 几张图一起看，连续写独占一行的 Markdown 图片会自动拼贴，也可用 \`<collage>…</collage>\` 圈出一组。每张图还要带各自的要点，用 \`<carousel><slide title="题" cover="https://…" points="要点|要点" />…</carousel>\` 横向翻看，图文跟在一起。
 - 交互：\`<input name="…" label="…" />\`、\`<choice name="…" label="…" options="A|B|C" required />\`（加 \`multiple\` 多选、\`allow-custom\` 允许自己写）、\`<date name="…" label="…" />\`、\`<time name="…" label="…" />\`、\`<toggle name="…" label="…" />\`，每个字段有不重复的 \`name\`；\`<button primary submit>动作</button>\` 是用户回话的地方

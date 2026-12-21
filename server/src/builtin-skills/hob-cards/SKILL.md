@@ -16,7 +16,8 @@ metadata:
   # 463 核过：actions.ts 移除归档助手时的渠道解绑调用，不影响卡片写法或交互语义。
   # 2026-12-16 核过：473 升级 simple-intelligent-ui 0.4.3，正文同步包内 CARD_GUIDE_ZH（新增 spark/search/tag 图标，未知图标改画圆点占位）。
   # 2026-12-17 核过：484 审批答复的投递去向改走 approval-answer.ts，不影响回复正文内联卡片写法与交互语义。
-  checked: 2026-12-17
+  # 2026-12-21 核过：升级 simple-intelligent-ui 0.5.0，正文同步包内 CARD_GUIDE_ZH（新增 <item> copy/secret 键值行、<columns> 直接并排 2–3 个短表单字段、<trend style="bar"> 多系列分组柱图及 <bars><series> 兼容）。
+  checked: 2026-12-21
   sources: server/src/cards.ts server/src/actions.ts
 ---
 
@@ -106,7 +107,17 @@ metadata:
 | `thumb` | 否 | 左侧缩略图，`https://` 地址；和 `icon` 二选一 |
 | `badge` + `tone` | 否 | 右侧徽标 |
 | `value` | 否 | 右侧数字或短值 |
+| `copy` | 否 | 布尔值（裸写或 `true`）提供一键复制按钮；也可填自定义复制文本（最多 4096 字，不填默认复制 `value`，无 `value` 时复制 `title`）。纯本地交互，卡片定格/只读后仍可用，仅流式输出时禁用 |
+| `secret` | 否 | 默认将 `value` 遮掩为 `••••••••` 并提供显隐切换（兼容别名 `mask`、`masked`）；纯本地切换且纯文本降级同样遮掩，定格后仍可用 |
 | 子 `<button>` | 否 | 右侧一个按钮 |
+
+带 `copy` 或 `secret` 且有 `value` 时渲染为无框底色对齐的键值行，也可省略 `title` 作为单值复制行（如分享链接）：
+
+```xml
+<item title="API_ENDPOINT" value="https://api.example.com" copy />
+<item title="DB_CONN" value="postgres://app:demo@db.internal/main" secret copy />
+<item value="https://app.example.com/invite/x8f2k" copy />
+```
 
 **右侧只能放一样：`badge`、`value`、子 `<button>`、`rating` 四选一。** 两样都写时只显示第一样。
 
@@ -197,7 +208,7 @@ metadata:
 | `unit` | 否 | 数值的单位 |
 | `title` | 否 | 这一块的小标题 |
 
-几条线一起比：每条线写一个子 `<series label="名字" values="…" />`，一到三条，多于一条时自动带图例。
+几条线或几组柱子一起比：每条系列写一个子 `<series label="名字" values="…" />`，一到三条，多于一条时自动带居中图例。`style="bar"` 渲染带水平参考网格线、圆角柱体、合理柱宽上限、分组悬浮高亮与生长动效的分组柱图，正负值共用零轴。
 
 只有一两个点的、数值不是数的，不画图，照条目列出，卡片也会告诉你哪里可以改。
 
@@ -223,7 +234,7 @@ metadata:
 
 子标签 `<part>` 的属性同占比：`label`（名字）、`value`（数值）、`sub`（名字下面一行小字）。数值可以是负数（比如盈亏里的亏损），负数的条从零轴往左画；数值不是数、或者全是 0 时，不画图，照条目列出。
 
-适合：几样各自独立的数比大小（各片区盈亏、各家报价、各项报名人数），或要一眼看出排行。不适合：各项加起来是一个整体（用 `<share>`）；还要按同样的几个方面逐项看（用表格）。
+适合：几样各自独立的数比大小（各片区盈亏、各家报价、各项报名人数），或要一眼看出排行。不适合：各项加起来是一个整体（用 `<share>`）；还要按同样的几个方面逐项看（用表格）。若在 `<bars>` 内直接写了 `<series>`，会自动按 `<trend style="bar">` 分组柱图渲染（规范写法仍用 `<trend style="bar">`）。
 
 ### 时间线 `<timeline>`
 
@@ -286,6 +297,15 @@ metadata:
 ```
 
 `weights` 可选，用空格分隔各栏权重，默认等宽。
+
+表单里也可以把 2–3 个短字段放进 `<columns>` 并排（可写 `<col>`，也可直接放 2–3 个字段自动分列）；窄容器或手机端会自动回退成单列，栏内字段的校验、取值、提交与公式引用和根级字段完全一致。
+
+```xml
+<columns>
+<input name="city" label="城市" placeholder="如：上海" required />
+<choice name="region" label="地区" options="华东|华北|华南" default="华东" />
+</columns>
+```
 
 ### 折叠 `<details>`
 

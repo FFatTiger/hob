@@ -1,5 +1,5 @@
 // 模型参数的编辑：设置 → 服务商（兼容接口）和插件页（供应商插件）共用同一套行，改法一样。
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { thinkingText } from "../../../shared/thinking.ts";
 import type { ModelThinkingView, SettingsFile, ThinkingLevel, ThinkingLevelMapSetting } from "../../../shared/types.ts";
@@ -79,6 +79,8 @@ export function ThinkingLevels({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const thinkIds = useId();
+  const hintId = `${thinkIds}-hint`;
   useEffect(() => {
     if (!saved) return;
     const timer = setTimeout(() => setSaved(false), 3000);
@@ -131,12 +133,13 @@ export function ThinkingLevels({
       <div className="thinkrows">
             {rows.map((row) => (
               <div className="thinkrow" key={row.level}>
-                <span className="tname">{thinkingText(row.level)}</span>
+                <label className="tname" htmlFor={`${thinkIds}-${row.level}`}>{thinkingText(row.level)}</label>
                 <input
+                  id={`${thinkIds}-${row.level}`}
                   className="ttext"
                   value={row.text}
                   placeholder={t("默认")}
-                  title={t("留空则按服务商协议的默认值发送")}
+                  aria-describedby={hintId}
                   onChange={(e) =>
                     edit(
                       rows.map((item) => (item.level === row.level ? { ...item, text: e.target.value } : item)),
@@ -181,7 +184,7 @@ export function ThinkingLevels({
               </button>
             ) : null}
           </div>
-          <div className="note">
+          <div className="note" id={hintId}>
             {t("留空则按服务商协议的默认值发送；填写后按所填的值发送（例如 DeepSeek 的「中」填 high）。「关闭」这一档不能删除，其余档删除后不再出现在思考强度中。")}
           </div>
           {error ? <div className="badline">{error}</div> : null}

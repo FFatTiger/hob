@@ -2,7 +2,8 @@ import { Select } from "./Select.tsx";
 import { formatProxyEndpoint } from "./DesktopEnvSettings.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 import { useMenu } from "./use-menu.ts";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useModal } from "./use-modal.ts";
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import RFB from "@novnc/novnc";
 import { Icon, type IconName } from "../icons.tsx";
@@ -130,6 +131,7 @@ export function DesktopView({
   usedBy?: string;
   embedded?: boolean;
 }) {
+  const overlayRef = useRef<HTMLDivElement>(null);
   const target = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -174,6 +176,7 @@ export function DesktopView({
   moreOpenRef.current = moreOpen;
   closeMoreMenuRef.current = closeMoreMenu;
   const [filesOpen, setFilesOpen] = useState(false);
+  const takeWarnId = useId();
   const [fileTab, setFileTab] = useState<FileTab>("downloads");
   const [fileList, setFileList] = useState<DesktopScreenFileList | null>(null);
   const [filesLoading, setFilesLoading] = useState(false);
@@ -1194,10 +1197,14 @@ export function DesktopView({
     return list;
   })();
 
+  useModal({ ref: overlayRef, active: !embedded, onClose: handleClose });
+
   const view = (
     <div
+      ref={overlayRef}
       className={`desktop-overlay${embedded ? " embedded" : ""}`}
       role={embedded ? "region" : "dialog"}
+      aria-modal={embedded ? undefined : true}
       aria-label={t("云桌面")}
       data-desktop-drop-zone={filesEnabled ? "1" : undefined}
       onDragEnter={onDesktopDragEnter}
@@ -1215,7 +1222,7 @@ export function DesktopView({
         {isKeepRunning ? (
           <span className="hob-tag desktop-screen-tag desktop-keep-tag"><Icon name="pin" size={12} />{t("保持运行")}</span>
         ) : null}
-        {takenByOther ? <span className="desktop-note">{t("其他人正在接管")}</span> : !control.mine && liveUsedBy && !vanished ? <span className="desktop-note">{t("正在被「{where}」使用，接管会打断那边", { where: liveUsedBy })}</span> : null}
+        {takenByOther ? <span id={takeWarnId} className="desktop-note desktop-note-interrupt">{t("其他人正在接管")}</span> : !control.mine && liveUsedBy && !vanished ? <span id={takeWarnId} className="desktop-note desktop-note-interrupt">{t("正在被「{where}」使用，接管会打断那边", { where: liveUsedBy })}</span> : null}
         {control.mine && clipboard ? <span className="desktop-clipboard">{t("云桌面复制了文字")} <button className="hob-btn" onClick={() => {
           setError("");
           void copyText(clipboard).then((ok) => {
@@ -1271,6 +1278,7 @@ export function DesktopView({
             type="button"
             className="hob-btn hob-btn-primary desktop-primary-btn"
             disabled={!canToggle}
+            aria-describedby={takenByOther || (!control.mine && liveUsedBy && !vanished) ? takeWarnId : undefined}
             title={takenByOther ? t("其他人正在接管") : !control.mine && liveUsedBy ? t("接管会打断「{where}」的操作", { where: liveUsedBy }) : undefined}
             onClick={() => isLoginFinish ? void finishLogin() : void toggle()}
           >

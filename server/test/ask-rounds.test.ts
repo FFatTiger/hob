@@ -152,7 +152,7 @@ describe("一张卡问几个问题", () => {
       expect(hob.runtime.store.approvals()[0]?.questions).toBeUndefined();
 
       await run(hob, { title: "发吗", options: [{ label: "发" }, { label: "不发" }], remember: "发公众号" });
-      const remembered = hob.runtime.store.approvals()[1]!;
+      const remembered = hob.runtime.store.approvals().find((approval) => approval.ruleText === "发公众号")!;
       expect(remembered.options).toEqual([
         { key: "A", label: "发" },
         { key: "B", label: "不发" },
@@ -489,7 +489,9 @@ describe.skipIf(!doc)("工具说明和设计稿逐字一致", () => {
         { title: "放哪", options: [{ label: "1. 对话框" }, { label: "2. 页面上（推荐）" }] },
         { title: "导出哪段", options: [{ label: "① 当前月" }, { label: "② 全部" }], recommended: "② 全部（推荐）" },
       ] });
-      const [single, multi] = hob.runtime.store.approvals();
+      const approvals = hob.runtime.store.approvals();
+      const single = approvals.find((approval) => approval.title === "怎么改")!;
+      const multi = approvals.find((approval) => approval.title === "问几句")!;
       expect(single).toMatchObject({ options: [{ key: "A", label: "先改" }, { key: "B", label: "后改" }], recommended: "A" });
       expect(multi.questions).toEqual([
         { title: "放哪", options: [{ key: "A", label: "对话框" }, { key: "B", label: "页面上" }], recommended: "B" },

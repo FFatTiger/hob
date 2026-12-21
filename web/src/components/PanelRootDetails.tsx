@@ -5,7 +5,7 @@ import { DelayedText } from "./Empty.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { isPreviewImage } from "../image-group.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Icon } from "../icons.tsx";
@@ -15,6 +15,7 @@ import { appsInPlace, AssistantApps } from "./Apps.tsx";
 import { groupSidebarFiles, routineSummary, sidebarInfoValues } from "../sidebar-data.ts";
 import { assistantSessionKey, ensureFeedWatch, focusComposer, loadAssistantSkills, loadAssistantTopicConfig, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openFilePreview, openJob, openKnowledge, openPlugins, openSidebarPage, useApp } from "../store.ts";
 import { exportConversationMarkdown } from "../download.ts";
+import { getSidebarTab, setSidebarTab, type SidebarTab } from "../ui-state.ts";
 import { fmtBytes, fmtDuration, fmtElapsed, fmtWhen } from "../util.ts";
 
 function LoadingRow() { return <div className="sidebar-loading" role="status"><DelayedText text={t("正在读取…")} /></div>; }
@@ -33,8 +34,13 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const a = profile?.assistant ?? s.assistants.find((item) => item.id === aid);
   const routines = s.routines.filter((item) => groupId ? (isTopic ? item.groupId === groupId : item.groupId === groupId || s.groups.some((g) => g.id === item.groupId && g.parentId === groupId)) : item.assistantId === aid && !item.groupId && (!topicId || item.topicId === topicId));
   const skills = s.assistantSkills[skillsId];
-  // 页签的键不跟语言走，显示的标签渲染时再翻
-  const [tab, setTab] = useState<"jobs" | "files" | "apps">("jobs");
+  // 页签的键不跟语言走，显示的标签渲染时再翻；跨 768 断点重挂载时保留当前会话选中的页签
+  const [tab, setTabState] = useState<SidebarTab>(() => getSidebarTab(cacheKey));
+  const setTab = (next: SidebarTab) => {
+    setSidebarTab(cacheKey, next);
+    setTabState(next);
+  };
+  const prevCacheKey = useRef(cacheKey);
   const [exporting, setExporting] = useState(false);
   const [collectionsError, setCollectionsError] = useState("");
   const [collectionsLoading, setCollectionsLoading] = useState(!s.knowledge.collectionsLoaded);
@@ -48,14 +54,17 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const freshJobs = jobsPage?.loaded ? new Set(jobs.filter((job) => !seenJobs.current!.ids.has(job.id)).map((job) => job.id)) : new Set<string>();
   useEffect(() => { if (!jobsPage?.loaded) { jobsReady.current = false; return; } jobs.forEach((job) => seenJobs.current?.ids.add(job.id)); jobsReady.current = true; });
   useEffect(() => {
-    setTab("jobs");
+    if (prevCacheKey.current !== cacheKey) {
+      prevCacheKey.current = cacheKey;
+      setTabState(getSidebarTab(cacheKey));
+    }
     if (part !== "tabs") {
       void loadAssistantSkills(skillsId);
       if (groupId) void loadGroupProfile(groupId);
       else if (topicId) void loadAssistantTopicConfig(aid, topicId);
     }
     if (part !== "info") void loadSidebarJobs(aid, false, topicId);
-  }, [aid, skillsId, groupId, topicId, part]);
+  }, [aid, skillsId, groupId, topicId, part, cacheKey]);
   useEffect(() => { if (!groupId && !topicId && !s.knowledge.collectionsLoaded) { setCollectionsLoading(true); setCollectionsError(""); void loadSidebarCollections().catch((e: unknown) => setCollectionsError(e instanceof Error ? e.message : String(e))).finally(() => setCollectionsLoading(false)); } }, [groupId, topicId, s.knowledge.collectionsLoaded]);
   useEffect(() => { if (tab === "files") void loadSidebarFiles(aid, false, topicId); }, [aid, topicId, tab]);
   const page = tab === "jobs" ? jobsPage : tab === "files" ? filesPage : undefined;
@@ -64,7 +73,21 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const hasApps = appsHere.length > 0;
   useEffect(() => { if (!groupId && !isAssistantTopic) ensureFeedWatch(); }, [groupId, isAssistantTopic]);
   const watchCount = !groupId && !isAssistantTopic ? (s.feedWatch?.groups.find((group) => group.assistantId === aid)?.items.length ?? 0) : 0;
+  const tabIds = useId();
   const tabs: { key: typeof tab; label: string }[] = [{ key: "jobs", label: t("任务") }, { key: "files", label: t("文件") }, ...(hasApps ? [{ key: "apps" as const, label: t("应用") }] : [])];
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabs.length - 1;
+    if (nextIndex === null) return;
+    const nextTab = tabs[nextIndex];
+    if (!nextTab) return;
+    event.preventDefault();
+    setTab(nextTab.key);
+    event.currentTarget.ownerDocument.getElementById(`${tabIds}-tab-${nextTab.key}`)?.focus();
+  };
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = sentinel.current;
@@ -113,8 +136,8 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
       ) : null}
     </div> : null}
     {part !== "info" ? <>
-    <div className="sidebar-tabs"><div className="seg" style={{ "--seg-count": tabs.length, "--seg-index": tabs.findIndex((item) => item.key === tab) } as React.CSSProperties}>{tabs.map(({ key, label }) => <button key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}</div></div>
-    <div key={tab} className="sidebar-tab-content"><div className="group-card sidebar-list" data-image-group="">
+    <div className="sidebar-tabs"><div className="seg" role="tablist" aria-label={t("详情页签")} style={{ "--seg-count": tabs.length, "--seg-index": tabs.findIndex((item) => item.key === tab) } as React.CSSProperties}>{tabs.map(({ key, label }, index) => <button type="button" role="tab" id={`${tabIds}-tab-${key}`} tabIndex={tab === key ? 0 : -1} aria-selected={tab === key} aria-controls={tab === key ? `${tabIds}-panel-${key}` : undefined} key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)} onKeyDown={(event) => onTabKeyDown(event, index)}>{label}</button>)}</div></div>
+    <div key={tab} id={`${tabIds}-panel-${tab}`} role="tabpanel" aria-labelledby={`${tabIds}-tab-${tab}`} className="sidebar-tab-content"><div className="group-card sidebar-list" data-image-group="">
       {tab === "apps" ? <AssistantApps apps={appsHere} showAssistant={Boolean(groupId)} /> : tab === "jobs" ? jobs.map((job) => <div className={`srow${jobsReady.current && freshJobs.has(job.id) ? " enter" : ""}`} key={job.id}><div className="srowclip"><DetailRow leading={jobStatusIcon(job.status, 16)} title={<>{job.routineId ? "⏱ " : ""}{job.title}</>} detail={`${groupId ? `${s.assistants.find((item) => item.id === job.assistantId)?.name ?? job.assistantName ?? job.assistantId} · ` : topicLabel(job.topicId)}${fmtWhen(job.startedAt ?? job.createdAt)}${job.status === "running" || job.status === "waiting" ? ` · ${t("已进行 {time}", { time: fmtElapsed(job.startedAt ?? job.createdAt) })}` : job.durationMs !== undefined ? ` · ${t("用时 {duration}", { duration: fmtDuration(job.durationMs) })}` : ""}`} onClick={() => openJob(job.id)} /></div></div>) : ([ [t("本周"), groups.week], [t("更早"), groups.older] ] as const).map(([label, items]) => items.length ? <div key={label}><div className="sidebar-group-label">{label}</div>{items.map((entry) => <DetailRow key={entry.id} leading={<Icon name={fileIcon(entry.name)} size={18} />} title={entry.name} detail={`${topicLabel(entry.source?.topicId)}${fmtBytes(entry.size)} · ${fmtWhen(entry.updatedAt)}`} data-image-path={isPreviewImage(entry.path) ? entry.path : undefined} data-image-name={entry.name} onClick={e => openFilePreview(entry.path, entry.name, { origin: e.currentTarget })} />)}</div> : null)}
       {tab !== "apps" && page?.loaded && !(tab === "jobs" ? jobs.length : files.length) && !page.error ? (
         <EmptyState

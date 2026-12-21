@@ -77,7 +77,6 @@ import type {
   MemoryConfig,
   MemoryProvider,
   ModelPick,
-  PageLive,
   PluginInstallProgress,
   PluginSignInSessionView,
   PluginUpdate,
@@ -109,7 +108,6 @@ import { defaultSearch, type SearchProviderName, type SearchSettings } from "../
 import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type FeedWatchView, type HobApi } from "./api.ts";
 import type { AssistantWebhookLimitResult, WebhookCredential, WebhookInput, WebhookPatch, WebhookReceipt, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
 import { applyDelta, ITEM_LIMIT, mergeItems } from "./merge.ts";
-import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
 import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage } from "./outbox.ts";
 import { isImagePath } from "../../shared/media.ts";
@@ -123,7 +121,7 @@ import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type P
 import { applyLayout, readStoredLayout, storeLayout, type Layout } from "./layout.ts";
 import { sideHiddenOf } from "./side-fit.ts";
 import { isNarrow, resolveTheme, updateManifest, updateStatusColor } from "./theme.ts";
-import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type AssistantField, type AssistantPick, type PanelPage } from "./panel-stack.ts";
+import { popPage, pushPage, replacePage, selectPanelStack, type AssistantField, type AssistantPick, type PanelPage } from "./panel-stack.ts";
 export type { AssistantField, AssistantPick, FilePreviewState, PanelPage } from "./panel-stack.ts";
 
 export type Theme = "system" | "light" | "dark";
@@ -213,6 +211,16 @@ export interface NoticeItem {
   action?: NoticeAction;
 }
 
+export interface UnwatchedFeedEntry {
+  key: string;
+  assistantId: string;
+  assistantName: string;
+  groupIndex: number;
+  itemIndex: number;
+  beforeIds: string[];
+  item: FeedWatchItem;
+}
+
 export interface State {
   stars: StarredMessage[];
   starsLoaded: boolean;
@@ -232,6 +240,10 @@ export interface State {
   feedWatch: FeedWatchView | null;
   feedWatchLoading: boolean;
   feedWatchError: string | null;
+  /** 本地持久保留的已取消关注项，供用户在列表原位按目标恢复或显式收起（不自动超时消失）。 */
+  unwatchedFeedItems: UnwatchedFeedEntry[];
+  /** 每个助手在出现取消关注暂留项时记录的完整顺序，保证恢复与原位显示顺序稳定。 */
+  feedWatchOrder: Record<string, string[]>;
   feedWatchOpen: boolean; // 动态页下面打开了完整关注清单
   feedFromTab: boolean; // 手机从底部「动态」标签打开关注清单，返回回到标签页
   /** 从首页点某条动态预览跳到动态页时定位到这一条；滚到后清掉 */
@@ -325,7 +337,6 @@ export interface State {
   panelStack: PanelPage[];
   viewer: ImageGroup | null; // 全屏看图
   textReader: TextReaderState | null; // 手机长按「选择文字」全屏阅读页
-  livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
   jobContext: Record<string, { percent?: number; compacting?: boolean }>; // 任务会话的上下文比例和压缩态（在跑时服务端推）
   turns: Record<string, TurnTranscript>; // 打开了过程面板的回复轮次
@@ -542,6 +553,8 @@ function initial(): State {
     feedWatch: null,
     feedWatchLoading: false,
     feedWatchError: null,
+    unwatchedFeedItems: [],
+    feedWatchOrder: {},
     feedWatchOpen: false,
     feedFromTab: false,
     feedFocusId: null,
@@ -603,7 +616,6 @@ function initial(): State {
     panelStack: [],
     viewer: null,
     textReader: null,
-    livePages: {},
     steps: {},
     jobContext: {},
     turns: {},
@@ -1893,7 +1905,6 @@ async function loadBootstrap(reconnect = false) {
   }
 }
 
-const closedLivePages = new Set<string>();
 export function applyEvent(ev: HobEvent) {
   applyEventState(ev);
   notify(eventListeners, ev);
@@ -1942,15 +1953,6 @@ function applyEventState(ev: HobEvent) {
     case "rules":
       if (state.page === "settings" && state.section === "rules") void loadRules();
       break;
-    case "page-live": {
-      const first = !state.livePages[ev.callId];
-      set((s) => ({
-        livePages: { ...s.livePages, [ev.callId]: ev },
-        ...(shouldOpenLive(ev, { seen: !first, closed: closedLivePages.has(ev.callId), assistantId: s.sel, topicId: s.gsel || s.newTopic ? null : s.tsel, inChat: s.page === "main" && !s.gsel && !s.newTopic && (s.mobile === "chat" || !isNarrow()) })
-          ? { panelStack: pushPage(s.panelStack, { kind: "file", path: "", full: false, liveId: ev.callId }) } : {}),
-      }));
-      break;
-    }
     case "assistant": {
       const current = state.assistants.find((a) => a.id === ev.assistant.id);
       const read = ev.assistant.unread > 0 && viewing(ev.assistant.id);
@@ -2015,7 +2017,6 @@ function applyEventState(ev: HobEvent) {
         const items = Object.fromEntries(Object.entries(s.items).filter(([key]) => keepKey(key)));
         const itemPages = Object.fromEntries(Object.entries(s.itemPages).filter(([key]) => keepKey(key)));
         const itemGen = Object.fromEntries(Object.entries(s.itemGen).filter(([key]) => keepKey(key)));
-        const livePages = Object.fromEntries(Object.entries(s.livePages).filter(([, page]) => page.assistantId !== ev.id));
         const removingCurrent = s.sel === ev.id;
         return {
           assistants: s.assistants.filter((a) => a.id !== ev.id),
@@ -2025,7 +2026,6 @@ function applyEventState(ev: HobEvent) {
           items,
           itemPages,
           itemGen,
-          livePages,
           composerDrafts: drafts,
           sel: removingCurrent ? (s.assistants.find((a) => a.primary)?.id ?? null) : s.sel,
           ...(removingCurrent ? { tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true } : {}),
@@ -2692,7 +2692,7 @@ export async function selectGroup(id: string, nav = true, keepStack = false, for
     set((s) => ({ groups: s.groups.map((x) => (x.id === id ? { ...x, unread: 0 } : x)) }));
     void api.markGroupRead(id).catch(() => {});
   }
-  if (!skipLoad) await loadGroupItems(id);
+  if (!skipLoad && !opensTopics) await loadGroupItems(id);
 }
 
 /** 手机上从话题列表进综合：还是这个群，手机切到对话页。 */
@@ -2721,7 +2721,6 @@ export async function openNoteGroup(id: string) {
 
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
-  for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
   set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, textReader: null, mobile: "list", scrollTarget: null, settingsAnchor: null, focusComposerNonce: 0, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
 }
 
@@ -2738,8 +2737,6 @@ function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | 
 export function applyRoute(hash: string) {
   const route = parseRoute(hash);
   scrollNonce += 1;
-  const keepLiveId = route.panel?.kind === "file" ? route.panel.liveId : undefined;
-  for (const page of state.panelStack) if (page.kind === "file" && page.liveId && page.liveId !== keepLiveId) closedLivePages.add(page.liveId);
   if (route.plugins) {
     set({
       page: "plugins",
@@ -2865,7 +2862,26 @@ export async function select(id: string, nav = true, keepStack = false, forceCha
   if (a && !opensTopics && (a.unread > 0 || hasUnseenSessionEnd(id, undefined, a.readAt))) {
     markAssistantRead(id);
   }
-  await Promise.all([skipLoad ? Promise.resolve() : loadItems(id), loadProfile(id)]);
+  if (!opensTopics) {
+    await Promise.all([skipLoad ? Promise.resolve() : loadItems(id), loadProfile(id)]);
+  }
+}
+
+/** 窄屏停在话题列表时跳过了对话消息预拉；切回宽屏直接露出对话区时补拉一次，避免空消息区。 */
+export function ensureVisibleChatLoaded() {
+  if (state.gsel) {
+    if (state.groupItems[state.gsel] === undefined && !state.groupPages[state.gsel]?.initLoading) {
+      void loadGroupItems(state.gsel);
+    }
+    return;
+  }
+  if (state.sel && !state.newTopic) {
+    const key = assistantSessionKey(state.sel, state.tsel);
+    if (state.items[key] === undefined && !state.itemPages[key]?.initLoading) {
+      void loadItems(state.sel, state.tsel ?? undefined);
+    }
+    if (!state.profiles[state.sel]) void loadProfile(state.sel);
+  }
 }
 
 /** 手机上从多话题助手二级页进主对话：同 openGroupHome。 */
@@ -3006,7 +3022,6 @@ async function loadItems(id: string, topicId?: string | null, around?: string) {
       },
     },
   }));
-  const knownLive = new Set(Object.keys(state.livePages));
   try {
     const query = around ? { around, limit: 60 } : undefined;
     const page = topicId ? await api.assistantTopicItems(id, topicId, query) : await api.items(id, query);
@@ -3014,14 +3029,6 @@ async function loadItems(id: string, topicId?: string | null, around?: string) {
     const events = itemEvents.get(key) ?? [];
     itemEvents.delete(key);
     clearFresh(); // 这一批是历史，不播入场
-    if (!around) {
-      const active = new Set((page.pageLive ?? []).map((live) => live.callId));
-      set((s) => {
-        const livePages = Object.fromEntries(Object.entries(s.livePages).filter(([k, live]) => live.assistantId !== id || (live.topicId ?? null) !== (topicId ?? null) || live.state === "done" || !knownLive.has(k) || active.has(k)));
-        return { livePages, panelStack: removeMissingLivePages(s.panelStack, livePages) };
-      });
-      for (const live of page.pageLive ?? []) applyEvent({ type: "page-live", ...live });
-    }
     const hasMoreAfter = Boolean(around && page.hasMoreAfter);
     const starKey = conversationStarKey({ kind: topicId ? "topic" : "assistant", id: topicId ?? id });
     set((s) => ({
@@ -4644,13 +4651,10 @@ export function openJobs(assistantId: string | null = null) {
 }
 
 export function backPanel() {
-  const top = state.panelStack.at(-1);
-  if (top?.kind === "file" && top.liveId) closedLivePages.add(top.liveId);
   set((s) => ({ panelStack: popPage(s.panelStack) }));
 }
 
 export function closePanelPages() {
-  for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
   set({ panelStack: [] });
 }
 
@@ -5140,25 +5144,80 @@ export async function loadFeedWatch(): Promise<{ ok: true; view: FeedWatchView }
   }
 }
 
-async function restoreUnwatchedFeed(
-  assistantId: string,
-  assistantName: string,
-  groupIndex: number,
-  itemIndex: number,
-  item: FeedWatchItem,
-): Promise<void> {
-  const seq = ++feedWatchSeq;
-  if (state.feedWatch) {
-    set({ feedWatch: insertWatchItemAt(state.feedWatch, assistantId, assistantName, groupIndex, itemIndex, item), feedWatchError: null });
+function mergeWatchOrder(existing: string[] | undefined, activeIds: string[]): string[] {
+  const order = existing ? [...existing] : [];
+  for (const id of activeIds) {
+    if (!order.includes(id)) order.push(id);
   }
+  return order;
+}
+
+function activeInsertIndex(activeIds: string[], order: string[], targetId: string, fallbackIndex: number): number {
+  const targetPos = order.indexOf(targetId);
+  if (targetPos < 0) return fallbackIndex;
+  const before = new Set(order.slice(0, targetPos));
+  let idx = 0;
+  for (const id of activeIds) {
+    if (before.has(id)) idx += 1;
+  }
+  return idx;
+}
+
+function pruneWatchOrder(
+  orderMap: Record<string, string[]>,
+  unwatched: UnwatchedFeedEntry[],
+  assistantId: string,
+): Record<string, string[]> {
+  if (unwatched.some((entry) => entry.assistantId === assistantId)) return orderMap;
+  if (!(assistantId in orderMap)) return orderMap;
+  const next = { ...orderMap };
+  delete next[assistantId];
+  return next;
+}
+
+export function dismissUnwatchedFeed(assistantId: string, itemId: string): void {
+  const key = `${assistantId}:${itemId}`;
+  set((s) => {
+    const unwatchedFeedItems = s.unwatchedFeedItems.filter((entry) => entry.key !== key);
+    return {
+      unwatchedFeedItems,
+      feedWatchOrder: pruneWatchOrder(s.feedWatchOrder, unwatchedFeedItems, assistantId),
+    };
+  });
+}
+
+export async function restoreUnwatchedFeedEntry(assistantId: string, itemId: string): Promise<boolean> {
+  const key = `${assistantId}:${itemId}`;
+  const entry = state.unwatchedFeedItems.find((x) => x.key === key);
+  if (!entry) return false;
+  const seq = ++feedWatchSeq;
+  const order = state.feedWatchOrder[assistantId] ?? [...entry.beforeIds, entry.item.id];
+  const currentGroup = state.feedWatch?.groups.find((g) => g.assistantId === assistantId);
+  const insertIdx = currentGroup
+    ? activeInsertIndex(currentGroup.items.map((x) => x.id), order, entry.item.id, entry.itemIndex)
+    : entry.itemIndex;
+  set((s) => {
+    const unwatchedFeedItems = s.unwatchedFeedItems.filter((x) => x.key !== key);
+    return {
+      unwatchedFeedItems,
+      feedWatchOrder: pruneWatchOrder(s.feedWatchOrder, unwatchedFeedItems, assistantId),
+      ...(s.feedWatch
+        ? { feedWatch: insertWatchItemAt(s.feedWatch, assistantId, entry.assistantName, entry.groupIndex, insertIdx, entry.item), feedWatchError: null }
+        : {}),
+    };
+  });
   try {
-    const view = await queueFeedWatchWrite(() => api.restoreWatchFeed(assistantId, item.id));
+    const view = await queueFeedWatchWrite(() => api.restoreWatchFeed(assistantId, entry.item.id));
     if (seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
+    return true;
   } catch (error) {
-    if (state.feedWatch) {
-      set({ feedWatch: removeWatchItemFromView(state.feedWatch, assistantId, item.id) });
-    }
+    set((s) => ({
+      unwatchedFeedItems: s.unwatchedFeedItems.some((x) => x.key === key) ? s.unwatchedFeedItems : [...s.unwatchedFeedItems, entry],
+      feedWatchOrder: { ...s.feedWatchOrder, [assistantId]: order },
+      ...(s.feedWatch ? { feedWatch: removeWatchItemFromView(s.feedWatch, assistantId, entry.item.id) } : {}),
+    }));
     setNotice(t("恢复失败：{error}", { error: errText(error) }));
+    return false;
   }
 }
 
@@ -5173,7 +5232,7 @@ export async function resumeWatchFeed(assistantId: string, itemId: string): Prom
   }
 }
 
-/** 立刻取消关注某一项，并在底部提示条提供 6 秒撤销；点撤销放回原位置且不丢巡查状态。 */
+/** 立刻取消关注某一项，并在原位持久保留恢复入口（含目标名与原巡查状态，可显式收起），不自动超时消失。 */
 export async function unwatchFeed(assistantId: string, itemId: string): Promise<boolean> {
   const current = state.feedWatch;
   if (!current) return false;
@@ -5183,29 +5242,43 @@ export async function unwatchFeed(assistantId: string, itemId: string): Promise<
   const itemIndex = group.items.findIndex((item) => item.id === itemId);
   if (itemIndex < 0) return false;
   const removed = group.items[itemIndex]!;
+  const key = `${assistantId}:${itemId}`;
+  const order = mergeWatchOrder(state.feedWatchOrder[assistantId], group.items.map((x) => x.id));
+  const orderIndex = order.indexOf(itemId);
+  const entry: UnwatchedFeedEntry = {
+    key,
+    assistantId,
+    assistantName: group.assistantName,
+    groupIndex,
+    itemIndex: orderIndex >= 0 ? orderIndex : itemIndex,
+    beforeIds: orderIndex >= 0 ? order.slice(0, orderIndex) : group.items.slice(0, itemIndex).map((x) => x.id),
+    item: removed,
+  };
   const seq = ++feedWatchSeq;
-  set({ feedWatch: removeWatchItemFromView(current, assistantId, itemId), feedWatchError: null });
-  let undone = false;
-  const noticeId = setNotice(t("已取消关注"), {
-    label: t("撤销"),
-    onClick: () => {
-      undone = true;
-      dismissNotice(noticeId);
-      void restoreUnwatchedFeed(assistantId, group.assistantName, groupIndex, itemIndex, removed);
-    },
-  });
+  set((s) => ({
+    feedWatch: removeWatchItemFromView(current, assistantId, itemId),
+    feedWatchError: null,
+    unwatchedFeedItems: [...s.unwatchedFeedItems.filter((x) => x.key !== key), entry],
+    feedWatchOrder: { ...s.feedWatchOrder, [assistantId]: order },
+  }));
   try {
     const view = await queueFeedWatchWrite(() => api.unwatchFeed(assistantId, itemId));
-    if (!undone && seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
+    if (seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
     return true;
   } catch (error) {
-    if (!undone) {
-      dismissNotice(noticeId);
-      if (state.feedWatch) {
-        set({ feedWatch: insertWatchItemAt(state.feedWatch, assistantId, group.assistantName, groupIndex, itemIndex, removed) });
-      }
-      setNotice(t("取消关注失败：{error}", { error: errText(error) }));
-    }
+    set((s) => {
+      const stillPending = s.unwatchedFeedItems.some((x) => x.key === key);
+      if (!stillPending) return {};
+      const unwatchedFeedItems = s.unwatchedFeedItems.filter((x) => x.key !== key);
+      const grp = s.feedWatch?.groups.find((g) => g.assistantId === assistantId);
+      const idx = grp ? activeInsertIndex(grp.items.map((x) => x.id), order, itemId, itemIndex) : itemIndex;
+      return {
+        unwatchedFeedItems,
+        feedWatchOrder: pruneWatchOrder(s.feedWatchOrder, unwatchedFeedItems, assistantId),
+        ...(s.feedWatch ? { feedWatch: insertWatchItemAt(s.feedWatch, assistantId, group.assistantName, groupIndex, idx, removed) } : {}),
+      };
+    });
+    setNotice(t("取消关注失败：{error}", { error: errText(error) }));
     return false;
   }
 }
@@ -5896,6 +5969,7 @@ export function openGroupSheet(id: string) {
 
 export function openAssistantSheet(id: string) {
   set({ sel: id, tsel: null, sheet: true, panelStack: [] });
+  if (!state.profiles[id]) void loadProfile(id);
 }
 
 export function closeSheet() {
@@ -5996,10 +6070,6 @@ export function openTextReader(reader: TextReaderState) {
 
 export function closeTextReader() {
   set({ textReader: null });
-}
-
-export function openLivePreview(callId: string) {
-  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "file", path: "", full: false, liveId: callId }) }));
 }
 
 /** 桌面右栏和全宽之间切换（文件预览、任务详情）。 */

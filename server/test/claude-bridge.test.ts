@@ -28,6 +28,19 @@ describe("Claude 订阅模型", () => {
     } finally { hob.close(); }
   });
 
+  it("开着订阅时再改服务商，桥照样重新注册模型", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const executable = join(hob.home, "claude");
+      writeFileSync(executable, `#!${process.execPath}\nif (process.argv.includes('--version')) console.log('2.1.296'); else console.log(JSON.stringify({loggedIn:true, subscriptionType:'max'}));\n`);
+      chmodSync(executable, 0o755);
+      hob.runtime.settings.setClaude(hob.runtime.settings.get().revision, { enabled: true, plan: "max", executable });
+      await hob.runtime.providers.apply();
+      await hob.runtime.providers.apply();
+      expect((await hob.runtime.models.get()).some((m) => m.provider === "claude-bridge" && m.id.includes("sonnet"))).toBe(true);
+    } finally { hob.close(); }
+  });
+
   it("回放历史不发历史图片，只留文字占位；当前消息纯文字时整条没有 image 块", async () => {
     const hob = makeHob({}, { memory: "off" });
     vi.stubEnv("HOME", hob.home);

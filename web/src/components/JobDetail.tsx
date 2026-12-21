@@ -372,7 +372,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const steps = <ProcessSection rows={rows} elapsedMs={elapsedMs} cwd={job.cwd} process={process} live={!ended} loading={part.steps === undefined} />;
   const brief = part.instruction ? (
     <Disclosure label={index === 0 ? t("任务内容") : t("这一轮的要求")} count={charCount(part.instruction)} open={Boolean(open.brief)} onToggle={() => setOpen((prev) => ({ ...prev, brief: !prev.brief }))}>
-      {() => <Markdown className="run-brief-md" text={part.instruction!} />}
+      {() => <Markdown className="run-brief-md md" text={part.instruction!} />}
     </Disclosure>
   ) : null;
 
@@ -414,7 +414,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
         {brief}
         {job.summary ? (
           <Disclosure label={t("结论")} count={charCount(job.summary)} open={Boolean(open.report)} onToggle={() => setOpen((prev) => ({ ...prev, report: !prev.report }))}>
-            {() => <Markdown className="run-report" text={job.summary!} />}
+            {() => <Markdown className="run-report md" text={job.summary!} />}
           </Disclosure>
         ) : null}
         {rows.length || part.steps === undefined ? steps : null}

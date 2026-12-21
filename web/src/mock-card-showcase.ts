@@ -10,7 +10,7 @@ export interface ShowcaseEntry {
   user: string;
   reply: string;
   askUser?: { title: string; detail?: string; options: Array<{ label: string }> };
-  showPage?: { title: string; summary?: string };
+  legacyPage?: { title: string; summary?: string };
   error?: string;
 }
 
@@ -670,7 +670,7 @@ export const CARD_SHOWCASE_DATA: Record<ShowcaseModelKey, ShowcaseEntry[]> = {
       "title": "开放发挥：半年半马备赛总结与赛前安排",
       "user": "这是我过去 6 个月备战半程马拉松的训练记录和下周日比赛安排，用卡片把这件事做得尽量丰富、好看：\n- 月跑量（公里）：7月 62、8月 84、9月 108、10月 126、11月 142、12月 95（赛前减量）。总计 617 公里，最长单次 18 公里，最佳配速 5'18\"/km。\n- 训练类型占比：有氧慢跑 65%、节奏跑 20%、间歇跑 10%、力量与恢复 5%。\n- 赛前最后一周节点：周二 8 公里轻松跑、周四 5 公里配速体验、周五领参赛包、周六碳水补充与早睡、周日 07:30 鸣枪。\n- 装备还差确认：能量胶带 3 条还是 4 条、比赛鞋穿旧碳板还是新训练鞋。",
       "reply": "卡片做好了，备战全记录和比赛周计划都在里面，最后两个装备问题你可以直接在卡上选。",
-      "showPage": {
+      "legacyPage": {
         "title": "半马备战 6 个月总结",
         "summary": "617 公里、最长 18 公里、最佳配速 5'18\"/km——数据、结构和最后一周安排一页看全"
       }
@@ -680,7 +680,7 @@ export const CARD_SHOWCASE_DATA: Record<ShowcaseModelKey, ShowcaseEntry[]> = {
       "title": "开放发挥：阳台菜园春季计划",
       "user": "帮我把阳台菜园今年的春季种植计划做成卡片，尽量丰富、好看：\n- 预算 420 元：美植袋与花盆 150 元、营养土与羊粪肥 120 元、种苗与种子 90 元、滴灌配件 60 元。\n- 准备种 5 样：小番茄（已出苗 12 厘米，需搭架）、罗勒（刚发芽，喜光）、薄荷（长势很旺，要单独盆防串根）、迷迭香（越冬成活，控水）、生菜（待播种，周期 35 天）。\n- 目前阳台朝南日照 5 小时，西侧风比较大，番茄架要绑牢。\n- 周末打算采购缺的竹竿、绑带和缓释肥，顺便定一下每天自动滴灌的时间。",
       "reply": "",
-      "showPage": {
+      "legacyPage": {
         "title": "阳台菜园 · 春季种植计划",
         "summary": "预算 420 元 · 5 样作物 · 朝南阳台日照 5 小时 · 周末采购与滴灌设置"
       }

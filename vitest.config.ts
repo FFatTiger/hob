@@ -27,6 +27,7 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/knowledge-search.test.ts",
   "server/test/linux-runtime-reliability.test.ts",
   "server/test/login-compat-fixes-e2e.test.ts",
+  "server/test/login-decouple-e2e.test.ts",
   "server/test/login-execution-guard-e2e.test.ts",
   "server/test/login-flow-e2e.test.ts",
   "server/test/mcp.test.ts",

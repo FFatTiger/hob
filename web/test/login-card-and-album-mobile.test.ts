@@ -182,7 +182,7 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
         // 只有一个账号时不显示候选列表和序号
         expect(metrics.singleAccountOptions).toBe(0);
 
-        // 手机待答四颗按钮：主按钮占第 1 行，不允许/这次允许并排第 2 行，我自己登录在第 3 行（不出现 3+1）
+        // 手机待答四颗按钮：主按钮占第 1 行，不允许/这次允许并排第 2 行，我自己登录在第 3 行（不出现 3+1），按钮 36–38px 高
         if (size.width < 768) {
           const rows = new Map<number, typeof metrics.pendingButtons>();
           for (const btn of metrics.pendingButtons) {
@@ -195,6 +195,10 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
           expect(orderedRows[0]![0]!.text).toBe("这个网站以后都允许");
           expect(orderedRows[2]![0]!.text).toBe("我自己登录");
           expect(Math.abs(orderedRows[1]![0]!.width - orderedRows[1]![1]!.width)).toBeLessThanOrEqual(2);
+          for (const btn of metrics.pendingButtons) {
+            expect(btn.height).toBeGreaterThanOrEqual(36);
+            expect(btn.height).toBeLessThanOrEqual(38);
+          }
         }
 
         // 交互验收（深色手机）：选一个候选并点「这个网站以后都允许」，答完后按钮收起、只留结果与对齐的账号行
@@ -337,27 +341,37 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
           }
         }
 
-        // 独立登录待答：标注独立登录，无「以后都允许」，「这次允许」为主按钮
+        // 独立登录待答：标注独立登录，无「以后都允许」，「这次允许」为主按钮；手机 36–38px、桌面利落高度
         expect(isoPending.text).toContain("项目演示后台");
         expect(isoPending.text).toContain("独立登录");
         expect(isoPending.buttons.map((b) => b.text)).toEqual(["我自己登录", "不允许", "这次允许"]);
         expect(isoPending.buttons.find((b) => b.text === "这次允许")?.primary).toBe(true);
         for (const btn of isoPending.buttons) {
-          expect(btn.height).toBeLessThanOrEqual(36);
+          if (size.width < 768) {
+            expect(btn.height).toBeGreaterThanOrEqual(36);
+            expect(btn.height).toBeLessThanOrEqual(38);
+          } else {
+            expect(btn.height).toBeLessThanOrEqual(36);
+          }
           expect(btn.overflow).toBeLessThanOrEqual(1);
         }
 
-        // 共享登录待答：标注共享登录，保留「这个网站以后都允许」为主按钮
+        // 共享登录待答：标注共享登录，保留「这个网站以后都允许」为主按钮；手机 36–38px、桌面单行紧凑
         expect(sharedPending.text).toContain("临时 · 文档站核查");
         expect(sharedPending.text).toContain("共享登录");
         expect(sharedPending.buttons.map((b) => b.text)).toEqual(["我自己登录", "不允许", "这次允许", "这个网站以后都允许"]);
         expect(sharedPending.buttons.find((b) => b.text === "这个网站以后都允许")?.primary).toBe(true);
         for (const btn of sharedPending.buttons) {
-          expect(btn.height).toBeLessThanOrEqual(36);
+          if (size.width < 768) {
+            expect(btn.height).toBeGreaterThanOrEqual(36);
+            expect(btn.height).toBeLessThanOrEqual(38);
+          } else {
+            expect(btn.height).toBeLessThanOrEqual(36);
+          }
           expect(btn.overflow).toBeLessThanOrEqual(1);
         }
 
-        // 手机（含 390 与 320 窄屏）：独立屏三颗排 2+1，共享屏四颗排 1+2+1
+        // 手机（含 390 与 320 窄屏）：独立屏三颗排 2+1，共享屏四颗排 1+2+1；间隙 1/3/5px 不命中相反操作
         if (size.width < 768) {
           const groupRows = (buttons: typeof isoPending.buttons) => {
             const rows = new Map<number, typeof buttons>();
@@ -381,7 +395,51 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
           expect(sharedRows[1]!.map((b) => b.text)).toEqual(["不允许", "这次允许"]);
           expect(sharedRows[2]![0]!.text).toBe("我自己登录");
           expect(Math.abs(sharedRows[1]![0]!.width - sharedRows[1]![1]!.width)).toBeLessThanOrEqual(2);
+        } else {
+          // 桌面端单行排布，「我自己登录」靠左
+          const tops = sharedPending.buttons.map((b) => b.top);
+          expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(2);
+          expect(sharedPending.buttons[0]!.text).toBe("我自己登录");
+          expect(sharedPending.buttons[0]!.left + 40).toBeLessThan(sharedPending.buttons[1]!.left);
         }
+
+        // 撤掉相向 ::after 扩区：按钮间隙 1/3/5px 扫描绝不命中任何按钮
+        const gapHits = await page.evaluate((sel) => {
+          const card = [...document.querySelectorAll(`${sel} .b.q.qfill`)].find((c) => c.querySelector(".qfill-acts-multi"));
+          if (!card) return null;
+          card.scrollIntoView({ block: "center", behavior: "instant" });
+          const btns = [...card.querySelectorAll(".qacts .hob-btn")].map((b) => ({
+            text: b.textContent?.trim(),
+            afterContent: getComputedStyle(b, "::after").content,
+            rect: b.getBoundingClientRect(),
+          }));
+          const misses: string[] = [];
+          for (const a of btns) {
+            if (a.afterContent !== "none") misses.push(`after:${a.text}=${a.afterContent}`);
+            for (const b of btns) {
+              if (a === b) continue;
+              const sameRow = Math.abs(a.rect.top - b.rect.top) <= 4;
+              if (sameRow && b.rect.left >= a.rect.right) {
+                for (const d of [1, 3, 5]) {
+                  if (a.rect.right + d >= b.rect.left) continue;
+                  const hit = document.elementFromPoint(a.rect.right + d, a.rect.top + a.rect.height / 2)?.closest?.("button");
+                  if (hit) misses.push(`h:${a.text}->${b.text}@${d}:${hit.textContent?.trim()}`);
+                }
+              }
+              const sameCol = b.rect.left < a.rect.right && b.rect.right > a.rect.left;
+              if (!sameRow && sameCol && b.rect.top >= a.rect.bottom) {
+                for (const d of [1, 3, 5]) {
+                  if (a.rect.bottom + d >= b.rect.top) continue;
+                  const x = (Math.max(a.rect.left, b.rect.left) + Math.min(a.rect.right, b.rect.right)) / 2;
+                  const hit = document.elementFromPoint(x, a.rect.bottom + d)?.closest?.("button");
+                  if (hit) misses.push(`v:${a.text}->${b.text}@${d}:${hit.textContent?.trim()}`);
+                }
+              }
+            }
+          }
+          return misses;
+        }, scroller);
+        expect(gapHits).toEqual([]);
 
         // 独立登录与共享登录已答卡：均隐藏按钮，分别显示「已登录 · 这次允许」与「已登录 · 以后都允许」
         expect(isoAnswered.buttons).toHaveLength(0);

@@ -19,7 +19,7 @@ import {
   setNotice,
   useApp,
 } from "../store.ts";
-import { useMenu } from "./use-menu.ts";
+import { menuItemsIn, useMenu } from "./use-menu.ts";
 
 type Role = "conversation" | "work" | "default";
 
@@ -147,12 +147,36 @@ export function ComposerPlus({
 }) {
   const s = useApp();
   const input = useRef<HTMLInputElement>(null);
-  const menu = useMenu("left");
+  const lastRoleRef = useRef<Role | null>(null);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   // 首页是照片、文件、对话模型、任务模型；点模型那行换成那一种的模型列表
   const [page, setPage] = useState<"main" | Role>("main");
+  const pageRef = useRef<"main" | Role>("main");
+  pageRef.current = page;
+  const menu = useMenu("left", {
+    onEscape: () => {
+      if (pageRef.current === "main") return false;
+      lastRoleRef.current = pageRef.current;
+      setPage("main");
+      return true;
+    },
+  });
   const photos = useRef<HTMLInputElement>(null);
   useEffect(() => { void loadModels().then((view) => setModels(view?.models ?? null)); }, []);
+  useEffect(() => {
+    if (!menu.menu) return;
+    const raf = requestAnimationFrame(() => {
+      const box = menu.box.current;
+      if (!box) return;
+      if (page === "main" && lastRoleRef.current) {
+        const target = box.querySelector<HTMLElement>(`[data-role-item="${lastRoleRef.current}"]`);
+        lastRoleRef.current = null;
+        if (target) { target.focus(); return; }
+      }
+      menuItemsIn(box)[0]?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [menu.menu, page]);
   const isGroupTopic = Boolean(g?.parentId);
   const isAssistantTopic = Boolean(!g && a && topic);
   const topicKey = isAssistantTopic ? assistantSessionKey(a!.id, topic!.id) : "";
@@ -210,10 +234,10 @@ export function ComposerPlus({
             <button role="menuitem" onClick={pickPhotos}><span className="pm-ic"><Icon name="image" size={19} /></span><span>{t("照片")}</span></button>
             <button role="menuitem" onClick={pickFiles}><span className="pm-ic"><Icon name="file" size={19} /></span><span>{t("文件")}</span></button>
             {roles.map(([role, icon, label]) => (
-              <button key={role} role="menuitem" onClick={() => setPage(role)}><span className="pm-ic"><Icon name={icon} size={19} /></span><span>{label}</span><small>{currentRef(role) ? <BrandIcon plain size={16} brand={brandForRef(currentRef(role), models ?? [], s.settings.settings.providers)} /> : null}<span>{current(role)}</span></small><Icon name="chev" size={15} /></button>
+              <button key={role} data-role-item={role} role="menuitem" onClick={() => { lastRoleRef.current = role; setPage(role); }}><span className="pm-ic"><Icon name={icon} size={19} /></span><span>{label}</span><small>{currentRef(role) ? <BrandIcon plain size={16} brand={brandForRef(currentRef(role), models ?? [], s.settings.settings.providers)} /> : null}<span>{current(role)}</span></small><Icon name="chev" size={15} /></button>
             ))}
           </> : <>
-            <button className="pm-back" onClick={() => setPage("main")}><span className="pm-ic"><Icon name="left" size={19} /></span><span>{roles.find(([role]) => role === page)![2]}</span></button>
+            <button role="menuitem" className="pm-back" onClick={() => setPage("main")}><span className="pm-ic"><Icon name="left" size={19} /></span><span>{roles.find(([role]) => role === page)![2]}</span></button>
             {/* 模型多了只滚列表，返回那行留在顶上 */}
             <div className="pm-list">{[{ value: "", label: follow(page) }, ...rosterOptions(roster, own(page)?.ref, nameOf)].map((option) => (
               <button key={option.value || "follow"} role="menuitemradio" aria-checked={option.value === (own(page)?.ref ?? "")} onClick={() => void choose(page, option.value)}>

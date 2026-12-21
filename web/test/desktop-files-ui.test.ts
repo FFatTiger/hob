@@ -509,7 +509,7 @@ describe.skipIf(!CHROME)("云桌面拖放上传与顶栏文件抽屉（真实浏
       await mobilePage.waitForSelector('.mpane.chat button[title="助手信息"]');
       await mobilePage.locator('.mpane.chat button[title="助手信息"]').click();
       await mobilePage.waitForSelector(".now-desk .now-screen");
-      await mobilePage.locator('.now-desk button[aria-label="全屏查看云桌面"]').click();
+      await mobilePage.locator('.now-desk .now-btn[aria-label="全屏查看云桌面"]').click();
       await mobilePage.waitForSelector(".desktop-overlay .desktop-files-btn");
 
       const barRect = await mobilePage.locator(".desktop-bar").evaluate((el) => {

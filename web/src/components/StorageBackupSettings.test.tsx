@@ -235,6 +235,27 @@ class FakeElement extends FakeNode {
     if (k === "disabled") this.disabled = false;
   }
   hasAttribute(k: string) { return this.attributes.has(k); }
+  contains(other: FakeNode | null): boolean {
+    if (!other) return false;
+    if (other === this) return true;
+    let cur: FakeNode | null = other.parentNode;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  get parentElement(): FakeElement | null {
+    return this.parentNode instanceof FakeElement ? this.parentNode : null;
+  }
+  get children(): FakeElement[] {
+    return this.childNodes.filter((n): n is FakeElement => n instanceof FakeElement);
+  }
+  matches() { return false; }
+  querySelectorAll() { return []; }
   addEventListener(type: string, fn: (e: FakeEvent) => void) {
     let set = this.listeners.get(type);
     if (!set) { set = new Set(); this.listeners.set(type, set); }
@@ -320,6 +341,7 @@ async function installFakeDom() {
     Node: FakeNode,
     Event: FakeEvent,
     requestAnimationFrame: (cb: () => void) => { cb(); return 0; },
+    cancelAnimationFrame: () => {},
     setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args),
     clearTimeout: (...args: Parameters<typeof clearTimeout>) => globalThis.clearTimeout(...args),
     addEventListener() {},
@@ -335,6 +357,7 @@ async function installFakeDom() {
   vi.stubGlobal("HTMLIFrameElement", win.HTMLIFrameElement);
   vi.stubGlobal("Event", FakeEvent);
   vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame);
+  vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame);
   if (!cachedCreateRoot) {
     cachedCreateRoot = (await import("react-dom/client")).createRoot;
   }
@@ -623,6 +646,51 @@ describe("StorageBackupSettingsSection", () => {
     });
 
     expect(mockStore.clearSettingsAnchor).toHaveBeenCalled();
+
+    await dom.unmount();
+  });
+
+  it("立即清理先弹出确认框，取消与 Esc 均不发请求，确认才执行一次，未勾选类别时如实提示", async () => {
+    mockStore.loadBackup.mockResolvedValue(makeBackupView());
+    mockStore.state.settings.settings.cleanup = { ...DEFAULT_CLEANUP, enabled: false };
+    mockStore.state.storage.stats = makeStats();
+    mockStore.runStorageCleanup.mockClear();
+
+    const dom = await installFakeDom();
+    await dom.render(createElement(StorageBackupSettingsSection));
+
+    const body = dom.container.ownerDocument.body;
+    const openBtn = dom.container.find((el) => el.tagName === "BUTTON" && el.textContent === "立即清理")!;
+    await dom.click(openBtn);
+    expect(mockStore.runStorageCleanup).toHaveBeenCalledTimes(0);
+
+    const cancelBtn = body.find((el) => el.tagName === "BUTTON" && el.textContent === "取消")!;
+    await dom.click(cancelBtn);
+    expect(mockStore.runStorageCleanup).toHaveBeenCalledTimes(0);
+
+    await dom.click(openBtn);
+    // 确认清理按钮位于 form 内（type="submit"），触发 submit 确认执行一次
+    const form = body.find((el) => el.tagName === "FORM")!;
+    expect(body.textContent).toContain("将保留");
+    expect(body.textContent).toContain("无法撤销");
+    expect(body.textContent).not.toMatch(/预计释放/);
+    await act(async () => {
+      form.dispatchEvent(new FakeEvent("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(mockStore.runStorageCleanup).toHaveBeenCalledTimes(1);
+
+    // 未勾选任何类别时明确提示不会删除文件
+    mockStore.state.settings.settings.cleanup = {
+      ...DEFAULT_CLEANUP,
+      enabled: false,
+      jobWork: false,
+      cache: false,
+      migrationBackups: false,
+    };
+    await dom.render(createElement(StorageBackupSettingsSection));
+    await dom.click(dom.container.find((el) => el.tagName === "BUTTON" && el.textContent === "立即清理")!);
+    expect(body.textContent).toContain("当前未勾选任何自动清理类别，本次不会删除文件。");
+    expect(mockStore.runStorageCleanup).toHaveBeenCalledTimes(1);
 
     await dom.unmount();
   });

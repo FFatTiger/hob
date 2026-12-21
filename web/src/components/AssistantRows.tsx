@@ -243,17 +243,27 @@ export function PickRow({
   label,
   icon,
   checked,
+  role,
   onClick,
   disabled,
 }: {
   label: string;
   icon?: ReactNode;
   checked?: boolean;
+  role?: "radio" | "checkbox";
   onClick: () => void;
   disabled?: boolean;
 }) {
   return (
-    <button type="button" className={`pickrow${checked ? " on" : ""}`} onClick={onClick} disabled={disabled}>
+    <button
+      type="button"
+      className={`pickrow${checked ? " on" : ""}`}
+      role={role}
+      aria-checked={role ? Boolean(checked) : undefined}
+      aria-pressed={role ? undefined : Boolean(checked)}
+      onClick={onClick}
+      disabled={disabled}
+    >
       {icon ? <span className="lead">{icon}</span> : null}
       <span className="nm">{label}</span>
       {checked ? <Icon name="check" size={16} className="yes" /> : null}

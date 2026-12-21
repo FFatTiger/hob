@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { pageHtml } from "../../shared/page-shell.ts";
 import { CARD_ICONS, parseReply, validateCard } from "simple-intelligent-ui";
 import { CARD_GUIDE_ZH, getMermaidGuide } from "simple-intelligent-ui/prompt";
 import { CARD_CHEATSHEET_ZH } from "../src/prompt.ts";
@@ -11,7 +10,6 @@ import { hobBuiltinSkillFile, loadedVisibleSkills, visibleSkills } from "../src/
 import { makeHob } from "./helpers.ts";
 
 const CARDS_SKILL_FILE = hobBuiltinSkillFile("hob-cards");
-const PAGES_SKILL_FILE = hobBuiltinSkillFile("hob-pages");
 const INLINE_CARDS_SOURCE = fileURLToPath(new URL("../../node_modules/simple-intelligent-ui/dist/inline-cards.js", import.meta.url));
 
 /** 解析器按标签登记属性，包含只在容器内解析的子标签。 */
@@ -26,19 +24,18 @@ function skillTags(skillText: string): string[] {
   return [...new Set([...skillText.matchAll(/<([a-z][\w-]*)[\s/>]/gi)].map((m) => m[1]!))].sort();
 }
 
-describe("自带技能 hob-cards 与 hob-pages", () => {
-  it("两份技能在可见与已加载清单中，只读且文件可读", () => {
+describe("自带技能 hob-cards", () => {
+  it("hob-cards 在可见与已加载清单中，只读且文件可读，且不再包含 hob-pages", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const visible = visibleSkills(hob.runtime, "hob");
       const cardsSkill = visible.find((skill) => skill.name === "hob-cards");
-      const pagesSkill = visible.find((skill) => skill.name === "hob-pages");
       expect(cardsSkill).toMatchObject({ name: "hob-cards", title: "写卡片", scope: "general", editable: false, source: "builtin", path: CARDS_SKILL_FILE });
-      expect(pagesSkill).toMatchObject({ name: "hob-pages", title: "做页面", scope: "general", editable: false, source: "builtin", path: PAGES_SKILL_FILE });
+      expect(visible.some((skill) => skill.name === "hob-pages")).toBe(false);
 
       const loaded = loadedVisibleSkills(visible);
       expect(loaded.map((skill) => skill.name)).toContain("hob-cards");
-      expect(loaded.map((skill) => skill.name)).toContain("hob-pages");
+      expect(loaded.map((skill) => skill.name)).not.toContain("hob-pages");
 
       expect(readFileSync(CARDS_SKILL_FILE, "utf8")).toContain("# 写卡片");
       const skillBody = readFileSync(CARDS_SKILL_FILE, "utf8").replace(/^---[\s\S]*?---\n\n/, "");
@@ -47,11 +44,10 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
       expect(readFileSync(join(cardsDir, "references", "mermaid-zh.md"), "utf8")).toBe(getMermaidGuide("zh"));
       expect(readFileSync(join(cardsDir, "references", "mermaid.md"), "utf8")).toBe(getMermaidGuide("en"));
       expect(CARD_CHEATSHEET_ZH).toContain("references/mermaid-zh.md");
-      expect(readFileSync(PAGES_SKILL_FILE, "utf8")).toContain("# 做页面");
 
       const tools = buildRouterTools(hob.runtime, "hob");
       expect(tools.some((tool) => tool.name === "send_card")).toBe(false);
-      expect(tools.find((tool) => tool.name === "show_page")?.description).toContain(PAGES_SKILL_FILE);
+      expect(tools.some((tool) => tool.name === "show_page")).toBe(false);
     } finally {
       hob.close();
     }
@@ -160,27 +156,5 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
     // 技能里提到的图标名都能用
     const skillText = readFileSync(CARDS_SKILL_FILE, "utf8");
     for (const match of skillText.matchAll(/icon="([a-z]+)"/g)) expect(CARD_ICONS, `技能里的 icon="${match[1]}"`).toContain(match[1]);
-  });
-
-  it("hob-pages 里出现的类名和颜色变量在页面样式表里都有", () => {
-    const skillText = readFileSync(PAGES_SKILL_FILE, "utf8");
-    const html = pageHtml("测试页", "摘要", "<p>正文</p>");
-    const style = html.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
-    expect(style).not.toBe("");
-
-    const classes = ["cards", "card", "cols", "steps", "kpis", "kpi", "note", "tag", "ok", "warn", "bad", "box", "hl", "line", "muted"];
-    for (const cls of classes) {
-      expect(skillText, `hob-pages 缺少类名 ${cls}`).toMatch(new RegExp(`\\b${cls}\\b`));
-      expect(style, `页面样式表缺少 .${cls}`).toMatch(new RegExp(`\\.${cls}(?=[\\s.{,:>+~]|$)`));
-    }
-
-    const vars = ["--ink", "--muted", "--faint", "--line", "--soft", "--accent", "--accent-soft", "--ok", "--warn", "--bad"];
-    const lightRoot = style.match(/:root\{([^}]+)\}/)?.[1] ?? "";
-    const darkRoot = style.match(/:root\.dark\{([^}]+)\}/)?.[1] ?? "";
-    for (const cssVar of vars) {
-      expect(skillText, `hob-pages 缺少变量 ${cssVar}`).toContain(cssVar);
-      expect(lightRoot, `亮色样式缺少 ${cssVar}`).toContain(`${cssVar}:`);
-      expect(darkRoot, `暗色样式缺少 ${cssVar}`).toContain(`${cssVar}:`);
-    }
   });
 });

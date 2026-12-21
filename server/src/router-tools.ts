@@ -39,7 +39,6 @@ import { updateAssistant } from "./actions.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { assistantForPlace, defaultWorkRef, jobModel, noteOf, thinkingLevelsOf, usableRefs } from "./models.ts";
 import { overviewTool } from "./overview.ts";
-import { pageTool } from "./pages.ts";
 import { appTools } from "./apps-tools.ts";
 import { pushApproval } from "./push.ts";
 import { searchTools } from "./search.ts";
@@ -268,6 +267,9 @@ export function buildRouterTools(
     if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
     try {
       signal?.throwIfAborted();
+      if (approval.source === "router" && approval.status === "pending") {
+        router.expirePendingApprovals(assistantId, place, { excludeId: approval.id });
+      }
       await router.addItem(assistantId, { kind: "question", approvalId: approval.id }, place);
       signal?.throwIfAborted();
       bus.emit({ type: "approval", approval });
@@ -1318,7 +1320,6 @@ export function buildRouterTools(
     return { files };
   };
 
-  if (runtime.settings.settings.general.showPage !== false) tools.push(pageTool(runtime, assistantId, place));
   if (assistant().abilities?.exec !== false) tools.push(...appTools(runtime, assistantId, place, cwd));
 
   {

@@ -4,8 +4,9 @@ import { t } from "../../../shared/i18n.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
 import { useLayerMotion, useLeave } from "../motion.ts";
-import { closeTextReader, getState, setNotice, useAppSelect, type TextReaderState } from "../store.ts";
+import { closeTextReader, setNotice, useAppSelect, type TextReaderState } from "../store.ts";
 import { Markdown } from "./Markdown.tsx";
+import { useModal } from "./use-modal.ts";
 
 export function MessageTextReader({
   reader,
@@ -20,24 +21,13 @@ export function MessageTextReader({
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
   useLayerMotion(ref, { kind: "sheet", leaving });
+  useModal({ ref, active: !leaving, onClose });
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => {
     setCopied(false);
     window.clearTimeout(timer.current);
   }, [reader]);
-
-  useEffect(() => {
-    if (leaving) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || getState().viewer) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [leaving, onClose]);
 
   const copyAll = async () => {
     if (!(await copyText(reader.text))) {

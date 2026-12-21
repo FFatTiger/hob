@@ -6,8 +6,8 @@ function fixture(...types: string[]) {
   const url = "https://example.test/";
   const info: PageInfo = {url, pageUrl:url, host:"example.test",port:"443",frameUrl:url,frameOrdinal:0,inputs:fields};
   const form: NonNullable<PageInfo["selected"]> = {
-    ref:"f",frame:0,origin:url,fields,action:url,method:"post",target:"",safe:true,unsafe:false,signature:"private",ready:"complete",account:undefined,
-    submitters:[{ref:"b",safe:true,disabled:false,action:url,method:"post",target:""}],
+    ref:"f",hasForm:true,frame:0,origin:url,fields,action:url,method:"post",target:"",nativeSubmitSafe:true,unsafe:false,signature:"private",ready:"complete",account:undefined,
+    submitters:[{ref:"b",safe:true,explicitUnsafe:false,disabled:false,action:url,method:"post",target:""}],
   };
   info.forms = [form];
   return {info,form};

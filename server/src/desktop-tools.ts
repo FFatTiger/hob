@@ -1607,24 +1607,39 @@ export function desktopProfile(assistantId: string): string {
   return /^[a-z0-9-]{1,64}$/.test(assistantId) ? assistantId : `p-${createHash("sha256").update(assistantId).digest("hex").slice(0, 62)}`;
 }
 
-function parseSiteTarget(site?: string): { host: string; port?: string } | undefined {
+type SiteTarget = { host: string; port?: string; matchEndpointPort: boolean };
+
+function endpointKeyOfParsed(parsed: URL): string | undefined {
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host) return undefined;
+  return parsed.port ? `${host}:${parsed.port}` : host;
+}
+
+function parseSiteTarget(site?: string): SiteTarget | undefined {
   const trimmed = site?.trim();
   if (!trimmed) return undefined;
   const parsed = parseUrl(trimmed);
   if (!parsed) return undefined;
   const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (!host) return undefined;
-  // 纯网站名称（不含协议、点号、端口且非 localhost）不当作主机名匹配
-  if (!trimmed.includes("://") && !host.includes(".") && host !== "localhost" && !parsed.port) return undefined;
-  return { host, ...(parsed.port ? { port: portOfUrl(parsed) } : {}) };
+  const hasScheme = trimmed.includes("://");
+  // 纯网站名称（不含协议、点号、端口、IPv6 方括号且非 localhost）不当作主机名匹配
+  if (!hasScheme && !host.includes(".") && !host.startsWith("[") && host !== "localhost" && !parsed.port) return undefined;
+  return {
+    host,
+    ...(parsed.port ? { port: portOfUrl(parsed) } : {}),
+    matchEndpointPort: hasScheme || Boolean(parsed.port),
+  };
 }
 
-function urlMatchesSite(url: string, target: { host: string; port?: string }): 0 | 1 | 2 {
+function urlMatchesSite(url: string, target: SiteTarget): 0 | 1 | 2 {
   const parsed = parseUrl(url);
   if (!parsed || !/^https?:$/.test(parsed.protocol)) return 0;
   const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (!host) return 0;
-  if (target.port && portOfUrl(parsed) !== target.port) return 0;
+  if (target.matchEndpointPort) {
+    if ((parsed.port ? portOfUrl(parsed) : "") !== (target.port ?? "")) return 0;
+  }
   if (host === target.host) return 2;
   if (hostsMatch(host, target.host) || hostsMatch(target.host, host)) return 1;
   return 0;
@@ -1778,76 +1793,92 @@ export async function hasLiveWindowOpener(page: Page): Promise<boolean> {
 function targetChangedError(message: string): Error & { code: "LOGIN_TARGET_CHANGED" } {
   return Object.assign(new Error(message), { code: "LOGIN_TARGET_CHANGED" as const });
 }
-function collectProtectedHosts(inputs: Array<string | undefined>): Set<string> {
-  const hosts = new Set<string>();
+/**
+ * 收集受保护的站点端点键（与 displayHostOf / 同源端口隔离对齐）：
+ * - 完整 HTTP(S) URL 或带显式端口的主机（如 http://10.0.0.1:5244 或 10.0.0.1:5244）：非标准端口按 host:port 精确隔离，标准 HTTP/HTTPS 端口（80/443）归为 host（防同站 HTTP/HTTPS 降级混淆）；
+ * - 仅裸主机名（无协议且无端口）时，若已有同主机的精确端点则不再额外加入标准端口，避免无端口提示词误伤同机默认端口服务。
+ */
+function collectProtectedEndpoints(inputs: Array<string | undefined>): Set<string> {
+  const endpoints = new Set<string>();
+  const specificHosts = new Set<string>();
+  const bareHosts: string[] = [];
   for (const raw of inputs) {
     if (!raw) continue;
     const parsed = parseSiteTarget(raw);
-    if (parsed?.host) hosts.add(parsed.host);
+    if (!parsed) continue;
+    if (parsed.matchEndpointPort) {
+      specificHosts.add(parsed.host);
+      endpoints.add(parsed.port ? `${parsed.host}:${parsed.port}` : parsed.host);
+    } else {
+      bareHosts.push(parsed.host);
+    }
   }
-  return hosts;
+  for (const host of bareHosts) {
+    if (!specificHosts.has(host)) endpoints.add(host);
+  }
+  return endpoints;
 }
 
-function urlTouchesAnyHost(rawUrl: string, hosts: Set<string>): boolean {
+function urlTouchesAnyEndpoint(rawUrl: string, endpoints: Set<string>): boolean {
   const parsed = parseUrl(rawUrl);
   if (!parsed || !/^https?:$/.test(parsed.protocol)) return false;
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
-  return Boolean(host) && hosts.has(host);
+  const key = endpointKeyOfParsed(parsed);
+  return key !== undefined && endpoints.has(key);
 }
 
-function mainFrameTouchesAnyHost(page: Page, hosts: Set<string>): boolean {
-  if (!hosts.size) return false;
-  return urlTouchesAnyHost(page.url(), hosts);
+function mainFrameTouchesAnyEndpoint(page: Page, endpoints: Set<string>): boolean {
+  if (!endpoints.size) return false;
+  return urlTouchesAnyEndpoint(page.url(), endpoints);
 }
 
-function childFrameTouchesAnyHost(page: Page, hosts: Set<string>): boolean {
-  if (!hosts.size || typeof page.frames !== "function") return false;
+function childFrameTouchesAnyEndpoint(page: Page, endpoints: Set<string>): boolean {
+  if (!endpoints.size || typeof page.frames !== "function") return false;
   const main = typeof page.mainFrame === "function" ? page.mainFrame() : undefined;
   for (const frame of page.frames()) {
     if (main && frame === main) continue;
-    if (urlTouchesAnyHost(frame.url(), hosts)) return true;
+    if (urlTouchesAnyEndpoint(frame.url(), endpoints)) return true;
   }
   return false;
 }
 
-function pageTouchesAnyHost(page: Page, hosts: Set<string>): boolean {
-  return mainFrameTouchesAnyHost(page, hosts) || childFrameTouchesAnyHost(page, hosts);
+function pageTouchesAnyEndpoint(page: Page, endpoints: Set<string>): boolean {
+  return mainFrameTouchesAnyEndpoint(page, endpoints) || childFrameTouchesAnyEndpoint(page, endpoints);
 }
 
 /**
  * 判断 other 是否为已证实的跨源原站父窗口（例如嵌有 IdP 第三方登录按钮 iframe 的 RP 页），且正是它通过真实 opener 打开了当前绑定的 IdP 顶层弹窗：
- * - boundPage 必须是受保护主机上的顶层页（非 iframe 内登录）；
+ * - boundPage 必须是受保护端点上的顶层页（非 iframe 内登录）；
  * - other 必须是 boundPage 的直接真实 opener（同 browserContextId，未关闭）；
- * - other 的顶层主机绝不能本身就在受保护主机集合内（严格拒绝「父窗口本身同域」）；
- * - other 只能通过子 iframe 接触受保护主机，且 boundPage 的 openerFrameId 必须命中 other 仍存活的对应 IdP 子 frame（或者命中 other 仍存活的主 frame 且 window.opener 仍活着，排除 noopener 与原页跳转失联）。
+ * - other 的顶层端点绝不能本身就在受保护端点集合内（严格拒绝「父窗口本身同源/同端点」）；
+ * - other 只能通过子 iframe 接触受保护端点，且 boundPage 的 openerFrameId 必须命中 other 仍存活的对应 IdP 子 frame（或者命中 other 仍存活的主 frame 且 window.opener 仍活着，排除 noopener 与原页跳转失联）。
  */
 async function isVerifiedCrossOriginOpenerForTopLevelPopup(
   other: Page,
   boundPage: Page,
   otherIdentity: PageTargetIdentity | undefined,
   boundIdentity: PageTargetIdentity | undefined,
-  hosts: Set<string>,
+  endpoints: Set<string>,
   inSubframe?: boolean,
 ): Promise<boolean> {
   if (inSubframe === true) return false;
-  if (!mainFrameTouchesAnyHost(boundPage, hosts)) return false;
+  if (!mainFrameTouchesAnyEndpoint(boundPage, endpoints)) return false;
   if (!boundIdentity?.openerId || !otherIdentity?.targetId) return false;
   if (boundIdentity.openerId !== otherIdentity.targetId) return false;
   if (boundIdentity.browserContextId && otherIdentity.browserContextId && boundIdentity.browserContextId !== otherIdentity.browserContextId) {
     return false;
   }
-  // 父窗口本身同域：绝不豁免
-  if (mainFrameTouchesAnyHost(other, hosts)) return false;
-  if (!childFrameTouchesAnyHost(other, hosts)) return false;
+  // 父窗口本身同端点：绝不豁免
+  if (mainFrameTouchesAnyEndpoint(other, endpoints)) return false;
+  if (!childFrameTouchesAnyEndpoint(other, endpoints)) return false;
 
   const openerFrameId = boundIdentity.openerFrameId;
   if (!openerFrameId) return false;
 
   const openerTree = await inspectPageFrameTreeMeta(other);
-  // 1) 第三方按钮内嵌的 IdP iframe 直接打开弹窗：该 IdP 子 frame 必须仍存活在原站中且 URL 仍命中受保护主机
+  // 1) 第三方按钮内嵌的 IdP iframe 直接打开弹窗：该 IdP 子 frame 必须仍存活在原站中且 URL 仍命中受保护端点
   const matchingChild = openerTree.childFrames.find((child) => child.frameId === openerFrameId);
   if (matchingChild) {
-    return urlTouchesAnyHost(matchingChild.url, hosts);
+    return urlTouchesAnyEndpoint(matchingChild.url, endpoints);
   }
   // 2) 原站主 frame 亲自以非 noopener 打开弹窗（同时原站也嵌了 IdP iframe）：必须同时证明 window.opener 仍存活
   if (openerTree.mainFrameId && openerFrameId === openerTree.mainFrameId) {
@@ -1862,15 +1893,15 @@ async function assertNoSameHostTabAmbiguityWithIdentities(
   identities: Map<Page, PageTargetIdentity | undefined>,
   options: { site?: string; sameHostOrigins?: string[]; boundTargetId?: string; inSubframe?: boolean },
 ): Promise<void> {
-  const hosts = collectProtectedHosts([options.site, boundPage.url(), ...(options.sameHostOrigins ?? [])]);
-  if (!hosts.size) return;
+  const endpoints = collectProtectedEndpoints([options.site, boundPage.url(), ...(options.sameHostOrigins ?? [])]);
+  if (!endpoints.size) return;
   const boundIdentity = identities.get(boundPage);
   for (const other of pages) {
     if (other === boundPage) continue;
     if (typeof other.isClosed === "function" && other.isClosed()) continue;
-    if (!pageTouchesAnyHost(other, hosts)) continue;
+    if (!pageTouchesAnyEndpoint(other, endpoints)) continue;
     const otherIdentity = identities.get(other);
-    if (await isVerifiedCrossOriginOpenerForTopLevelPopup(other, boundPage, otherIdentity, boundIdentity, hosts, options.inSubframe)) {
+    if (await isVerifiedCrossOriginOpenerForTopLevelPopup(other, boundPage, otherIdentity, boundIdentity, endpoints, options.inSubframe)) {
       continue;
     }
     throw targetChangedError("检测到同域存在其他标签页，无法复用旧授权，已停止操作。请关闭多余同域标签页后重新确认登录。");

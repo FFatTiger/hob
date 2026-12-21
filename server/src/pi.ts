@@ -258,7 +258,7 @@ const TURN_DISPATCH_TOOLS = new Set([
 ]);
 const TURN_META_TOOLS = new Set([
   ...TURN_DISPATCH_TOOLS,
-  "stop_job", "check_job", "ask_user", "send_file", "show_page", "react", "login",
+  "stop_job", "check_job", "ask_user", "send_file", "react", "login",
   "fill_new_password", "close_topic", "update_todos", "set_rule", "remove_rule", "create_routine",
   "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "save_skill", "delete_skill", "review_job", "show_assistant",
   "show_group", "create_assistant", "update_assistant", "create_group", "update_group", "manage_topic",
@@ -1420,6 +1420,9 @@ export class PiHost {
     }, null, 2) + "\n", { mode: 0o600 });
     const path = new URL("../../vendor/claude-bridge/src/index.ts", import.meta.url).href;
     const factory = (await import(path)).default as ExtensionFactory;
+    // 桥只在进程里第一次加载时当场注册模型，之后的加载留到 session_start 才决定；Hob 每次改服务商都重新加载它，
+    // 所以先清掉这个进程级标记，和上游 /reload 清标记是同一条路。会话和续接状态存在别的进程级表里，新实例照样接得上。
+    (globalThis as Record<symbol, unknown>)[Symbol.for("claude-bridge:activeStreamSimple")] = undefined;
     const loader = new DefaultResourceLoader({
       cwd: home, agentDir: this.engineDir, settingsManager: SettingsManager.inMemory(),
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,

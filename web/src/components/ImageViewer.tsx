@@ -4,6 +4,7 @@
 import { t } from "../../../shared/i18n.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
 import { Icon } from "../icons.tsx";
+import { useModal } from "./use-modal.ts";
 import { VelocityTracker, glideMs, prefersReducedMotion, project, rubberClamp, rubberband, unrubberClamp, unrubberband, type Point } from "../motion.ts";
 
 export type View = { s: number; x: number; y: number };
@@ -101,6 +102,8 @@ export function swipeStep(dx: number, vx: number, width: number) {
 }
 
 export function ImageViewer({ images, initial = 0, onClose }: { images: ViewerSource[]; initial?: number; onClose: () => void }) {
+  const viewerRef = useRef<HTMLDivElement>(null);
+  useModal({ ref: viewerRef, active: true, onClose });
   const [index, setIndex] = useState(initial);
   const [drag, setDrag] = useState<number | null>(null);
   const { name, download } = images[index]!;
@@ -111,7 +114,7 @@ export function ImageViewer({ images, initial = 0, onClose }: { images: ViewerSo
   }, [count]);
 
   // 相邻两页的原图在屏幕外就位，翻页时沿用同一个 img，不重新等加载。
-  return <div className="iv" role="dialog" aria-label={name}>
+  return <div ref={viewerRef} className="iv" role="dialog" aria-modal="true" aria-label={name}>
     {[-1, 0, 1].map(offset => {
       const i = index + offset;
       const source = images[i];
@@ -139,6 +142,7 @@ function ImagePage({ source: { src, thumb, name }, offset, index, count, drag, s
   const image = useRef<HTMLImageElement>(null);
   const [img, setImg] = useState<Size | null>(null);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View | null>(null);
   /** 过渡要多久；null 是不过渡（跟手） */
   const [animMs, setAnimMs] = useState<number | null>(null);
@@ -378,12 +382,16 @@ function ImagePage({ source: { src, thumb, name }, offset, index, count, drag, s
       onDoubleClick={onDoubleClick}
     >
       <img
+        key={attempt}
         src={src}
         alt={name}
         draggable={false}
         ref={image}
         // 没写宽高的 svg 有的浏览器报 0：按 300×150（浏览器的默认尺寸）算
-        onLoad={(event) => setImg({ w: event.currentTarget.naturalWidth || 300, h: event.currentTarget.naturalHeight || 150 })}
+        onLoad={(event) => {
+          setFailed(false);
+          setImg({ w: event.currentTarget.naturalWidth || 300, h: event.currentTarget.naturalHeight || 150 });
+        }}
         onError={() => setFailed(true)}
         className={active ? "iv-img" : "iv-preload"}
         style={img && view ? { ...imageStyle(img, view), transition: animMs === null ? undefined : `transform ${animMs}ms var(--ease-in)` } : { visibility: "hidden" }}
@@ -394,7 +402,26 @@ function ImagePage({ source: { src, thumb, name }, offset, index, count, drag, s
           <span className="fp-img-spin" aria-label={t("图片加载中")}><Icon name="spin" size={18} w={2.2} className="spin" /></span>
         </div>
       ) : null}
-      {failed ? <div className="iv-wait"><span className="iv-error">{t("图片加载失败")}</span></div> : null}
+      {failed ? (
+        <div className="iv-wait iv-wait-error" role="alert">
+          <div className="iv-error-box" onPointerDown={stop} onPointerUp={stop} onClick={stop} onDoubleClick={stop}>
+            <span className="iv-error">{t("图片未能加载，请稍后重试")}</span>
+            <button
+              type="button"
+              className="hob-btn hob-btn-sm iv-retry"
+              onClick={() => {
+                setFailed(false);
+                setImg(null);
+                setView(null);
+                setAttempt((n) => n + 1);
+              }}
+            >
+              <Icon name="retry" size={14} />
+              {t("重试")}
+            </button>
+          </div>
+        </div>
+      ) : null}
       {active && img && view ? (
         <div className="iv-bar" onPointerDown={stop} onPointerUp={stop} onDoubleClick={stop}>
           <button title={t("缩小")} aria-label={t("缩小")} disabled={view.s <= fit * 1.001} onClick={() => zoomBy(1 / 1.5)}><Icon name="minus" size={18} /></button>

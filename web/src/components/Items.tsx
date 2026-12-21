@@ -6,7 +6,6 @@ import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, Fil
 import { attachmentName, isImagePath } from "../../../shared/media.ts";
 import { plainText as plain } from "../../../shared/plain-text.ts";
 import { isRoutineDueNote } from "../../../shared/routine-note.ts";
-import { visibleLiveCards } from "../page-live.ts";
 import { Markdown } from "./Markdown.tsx";
 import { splitTables } from "../markdown.ts";
 import { AppCard } from "./Apps.tsx";
@@ -44,7 +43,6 @@ import {
   openAddProvider,
   openFilePreview,
   openLoginDesktop,
-  openLivePreview,
   openNoteGroup,
   openJob,
   openTextReader,
@@ -224,9 +222,9 @@ const Tools = memo(function Tools({
   );
 });
 
-type Popup = { anchor: HTMLElement; item: Item | GroupItem; text: string; right: boolean };
+type Popup = { anchor: HTMLElement; item: Item | GroupItem; text: string; right: boolean; returnFocus?: HTMLElement | null; fromPointer?: boolean };
 
-function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; close: () => void; selectText: () => void; closing: boolean }) {
+function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; close: (restoreFocus?: boolean) => void; selectText: () => void; closing: boolean }) {
   const groupSpeaker = "speaker" in popup.item && typeof popup.item.speaker === "string" && popup.item.speaker !== "user" ? popup.item.speaker : null;
   const { convKind, convId, starred, assistantId, topicId, groupId } = useAppSelect((s) => {
     const conv = starConversation(s);
@@ -268,14 +266,18 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     const backdrop = (event: PointerEvent) => {
       if (event.target !== el) return;
       const r = el.getBoundingClientRect();
-      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) { event.stopPropagation(); close(); }
+      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) { event.stopPropagation(); close(false); }
     };
     el.addEventListener("pointerdown", backdrop);
-    // 浮起时手指还按着：这时就能选字，系统会把同一次长按接着当成选字。先清掉已有选区，松手后才放开选字
-    window.getSelection()?.removeAllRanges();
-    const allowSelect = () => el.classList.add("message-selectable");
     const ends = ["pointerup", "touchend", "touchcancel"] as const;
-    for (const type of ends) document.addEventListener(type, allowSelect, { once: true, capture: true });
+    const allowSelect = () => el.classList.add("message-selectable");
+    if (popup.fromPointer !== false) {
+      // 浮起时手指还按着：这时就能选字，系统会把同一次长按接着当成选字。先清掉已有选区，松手后才放开选字
+      window.getSelection()?.removeAllRanges();
+      for (const type of ends) document.addEventListener(type, allowSelect, { once: true, capture: true });
+    } else {
+      el.classList.add("message-selectable");
+    }
     return () => {
       for (const type of ends) document.removeEventListener(type, allowSelect, { capture: true });
       el.removeEventListener("pointerdown", backdrop);
@@ -289,25 +291,66 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     };
   }, [popup, close]);
   useLayoutEffect(() => { popup.anchor.classList.toggle("message-closing", closing); }, [popup, closing]);
-  useLayoutEffect(() => { if (position) menu.current?.showPopover(); }, [position]);
+  useLayoutEffect(() => {
+    if (!position) return;
+    menu.current?.showPopover();
+    if (popup.fromPointer === false) {
+      menu.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+    }
+  }, [position, popup.fromPointer]);
+  useEffect(() => {
+    if (!position) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      } else if (event.key === "Tab") {
+        if (popup.fromPointer === false && popup.returnFocus && popup.returnFocus.isConnected) {
+          popup.returnFocus.focus({ preventScroll: true });
+        }
+        close(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [position, close]);
   if (!position) return null;
   const run = (action: string) => {
-    if (action === "reply") { setQuote({ itemId: popup.item.id, text: plain(popup.text).slice(0, 60) }); focusComposer(); close(); }
-    if (action === "copy") void copyText(popup.text).then((ok) => { if (!ok) setNotice(t("复制失败：浏览器不允许写入剪贴板")); close(); });
-    if (action === "star") { void toggleStar(conversation, popup.item.id); close(); }
+    if (action === "reply") { setQuote({ itemId: popup.item.id, text: plain(popup.text).slice(0, 60) }); focusComposer(); close(false); }
+    if (action === "copy") void copyText(popup.text).then((ok) => { if (!ok) setNotice(t("复制失败：浏览器不允许写入剪贴板")); close(popup.fromPointer === false); });
+    if (action === "star") { void toggleStar(conversation, popup.item.id); close(popup.fromPointer === false); }
     if (action === "select") selectText();
-    if (action === "job" && popup.item.kind === "job") { openJob(popup.item.jobId); close(); }
+    if (action === "job" && popup.item.kind === "job") { openJob(popup.item.jobId); close(false); }
     if (action === "turn" && assistantId) {
       openTurn(assistantId, popup.item.id, { ...(topicId ? { topicId } : {}), ...(groupId ? { groupId } : {}) });
-      close();
+      close(false);
     }
   };
-  return createPortal(<div ref={menu} popover="manual" className={`message-popup-menu${popup.right ? " right" : ""}${position.above ? " above" : ""}${closing ? " closing" : ""}`} style={{ top: position.top, left: position.left }} onPointerDown={(event) => {
+  const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+    if (!buttons.length) return;
+    const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      buttons[(idx + 1) % buttons.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      buttons[idx <= 0 ? buttons.length - 1 : idx - 1]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      buttons[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      buttons[buttons.length - 1]?.focus();
+    }
+  };
+  return createPortal(<div ref={menu} role="menu" aria-label={t("消息操作")} popover="manual" className={`message-popup-menu${popup.right ? " right" : ""}${position.above ? " above" : ""}${closing ? " closing" : ""}`} style={{ top: position.top, left: position.left }} onKeyDown={onMenuKeyDown} onPointerDown={(event) => {
     if (event.target !== event.currentTarget) return;
     const r = event.currentTarget.getBoundingClientRect();
-    if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
+    if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close(false);
   }}>
-    {actions.map((action) => <button key={action} onClick={() => run(action)}>
+    {actions.map((action) => <button key={action} type="button" role="menuitem" onClick={() => run(action)}>
       <span>{action === "reply" ? t("回复") : action === "copy" ? t("复制") : action === "select" ? t("选择文字") : action === "star" ? (starred ? t("取消收藏") : tIn("消息", "收藏")) : action === "turn" ? t("查看过程") : t("查看任务详情")}</span>
       <Icon name={action === "reply" ? "reply" : action === "copy" ? "copy" : action === "select" ? "textSelect" : action === "star" ? (starred ? "starFilled" : "star") : action === "turn" ? "tasks" : "chev"} size={17} />
     </button>)}
@@ -1317,6 +1360,8 @@ const ItemView = memo(function ItemView({
   swipePart = 0,
   swipeTop,
   onTouchStartItem,
+  onOpenMenu,
+  menuOpen,
   mentions,
   quoteSenderName,
   forwarded,
@@ -1331,6 +1376,8 @@ const ItemView = memo(function ItemView({
   swipePart?: number;
   swipeTop?: number;
   onTouchStartItem?: (item: Item | GroupItem, event: React.PointerEvent) => void;
+  onOpenMenu?: (item: Item | GroupItem, trigger: HTMLElement) => void;
+  menuOpen?: boolean;
   /** 群里的成员名字：消息里的 @名字 标成强调色 */
   mentions?: string[];
   /** 群里的引用：被引用的那句是谁说的 */
@@ -1425,6 +1472,19 @@ const ItemView = memo(function ItemView({
         ) : null}
         {pend || !item.reactions?.length ? null : <Reactions itemId={item.id} reactions={item.reactions} group={Boolean(mentions)} />}
         {pend ? null : <Tools text={item.text} itemId={item.id} />}
+        {pend || !onOpenMenu ? null : (
+          <button
+            type="button"
+            className="msg-more-btn"
+            aria-label={t("消息操作")}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(menuOpen)}
+            title={t("消息操作")}
+            onClick={(event) => { event.stopPropagation(); onOpenMenu(item, event.currentTarget); }}
+          >
+            <Icon name="more" size={16} />
+          </button>
+        )}
         </div>
       </div>
     );
@@ -1489,6 +1549,19 @@ const ItemView = memo(function ItemView({
                 : undefined
             }
           />
+          {onOpenMenu ? (
+            <button
+              type="button"
+              className="msg-more-btn"
+              aria-label={t("消息操作")}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(menuOpen)}
+              title={t("消息操作")}
+              onClick={(event) => { event.stopPropagation(); onOpenMenu(item, event.currentTarget); }}
+            >
+              <Icon name="more" size={16} />
+            </button>
+          ) : null}
           </div>
         </div>
       </>
@@ -1604,14 +1677,21 @@ function useItemGestures(mentions?: string[]) {
   const popupRef = useRef(popup);
   popupRef.current = popup;
   const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  closingRef.current = closing;
   const closeTimer = useRef(0);
   const press = useRef<{ timer: number; pointerId: number; item: Item; text: string; anchor: HTMLElement; part: number; top?: number; swipe: SwipeState; ready: boolean } | null>(null);
   const suppressClick = useRef(false);
   const [swipe, setSwipe] = useState<{ id: string; part: number; top?: number; distance: number; ready: boolean } | null>(null);
-  const close = useCallback(() => {
+  const close = useCallback((restoreFocus = false) => {
+    const returnEl = restoreFocus ? popupRef.current?.returnFocus : null;
     setClosing(true);
     window.clearTimeout(closeTimer.current);
-    closeTimer.current = window.setTimeout(() => { setPopup(null); setClosing(false); }, 180);
+    closeTimer.current = window.setTimeout(() => {
+      setPopup(null);
+      setClosing(false);
+      if (returnEl && returnEl.isConnected) returnEl.focus({ preventScroll: true });
+    }, 180);
   }, []);
   useEffect(() => () => window.clearTimeout(closeTimer.current), []);
   useEffect(() => {
@@ -1621,10 +1701,10 @@ function useItemGestures(mentions?: string[]) {
       setSwipe(null);
     };
     const down = (event: PointerEvent) => {
-      if (popupRef.current && event.target instanceof Element && !event.target.closest(".message-popup-menu") && !popupRef.current.anchor.contains(event.target)) {
+      if (popupRef.current && event.target instanceof Element && !event.target.closest(".message-popup-menu") && !event.target.closest(".msg-more-btn") && !popupRef.current.anchor.contains(event.target)) {
         suppressClick.current = true;
         window.setTimeout(() => { suppressClick.current = false; }, 1000);
-        close();
+        close(false);
       }
     };
     const move = (event: PointerEvent) => {
@@ -1712,11 +1792,13 @@ function useItemGestures(mentions?: string[]) {
   const selectText = () => {
     if (!popup) return;
     const target = popup.item;
+    const returnFocus = popup.returnFocus;
     window.clearTimeout(closeTimer.current);
     suppressClick.current = false;
     setClosing(false);
     setPopup(null);
     if (target.kind === "user" || target.kind === "assistant") {
+      if (returnFocus && returnFocus.isConnected) returnFocus.focus({ preventScroll: true });
       openTextReader({
         kind: target.kind,
         text: itemCopyText(target),
@@ -1724,7 +1806,20 @@ function useItemGestures(mentions?: string[]) {
       });
     }
   };
-  return { touch, swipe, onTouchStartItem: touch ? startTouch : undefined, popup: popup ? <MessagePopup popup={popup} close={close} selectText={selectText} closing={closing} /> : null };
+  const openMenu = useCallback((item: Item | GroupItem, trigger: HTMLElement) => {
+    if (!actionsFor(item.kind).length) return;
+    if (!closingRef.current && popupRef.current?.item.id === item.id && popupRef.current.fromPointer === false) {
+      close(true);
+      return;
+    }
+    const row = trigger.closest<HTMLElement>(".message-row");
+    const anchor = row?.querySelector<HTMLElement>(".u,.b,.tablecard,.igen,.filecard,.imgcard,.media-audio,.media-video");
+    if (!anchor) return;
+    window.clearTimeout(closeTimer.current);
+    setClosing(false);
+    setPopup({ anchor, item, text: itemCopyText(item), right: item.kind === "user", returnFocus: trigger, fromPointer: false });
+  }, [close]);
+  return { touch, swipe, onTouchStartItem: touch ? startTouch : undefined, openMenu, menuItemId: popup && !closing ? popup.item.id : null, popup: popup ? <MessagePopup popup={popup} close={close} selectText={selectText} closing={closing} /> : null };
 }
 
 /**
@@ -1809,8 +1904,7 @@ export const ItemList = memo(function ItemList({
     return ids.join("\0");
   });
   const inlineDraftSet = useMemo(() => new Set(inlineDraftKeys ? inlineDraftKeys.split("\0") : []), [inlineDraftKeys]);
-  const livePages = useAppSelect((s) => visibleLiveCards(Object.values(s.livePages), s.sel, s.tsel), sameArrayRef);
-  const { touch, swipe, onTouchStartItem, popup } = useItemGestures();
+  const { touch, swipe, onTouchStartItem, openMenu, menuItemId, popup } = useItemGestures();
   const rows: VirtualRow[] = [];
   const hasFirstDiv = Boolean(items.length && !isToday(items[0].at) && items[0].kind !== "note");
   for (let i = 0; i < items.length; i++) {
@@ -1847,6 +1941,8 @@ export const ItemList = memo(function ItemList({
               swipePart={swiping ? swipe.part : 0}
               swipeTop={swiping ? swipe.top : undefined}
               onTouchStartItem={onTouchStartItem}
+              onOpenMenu={openMenu}
+              menuOpen={menuItemId === item.id}
               forwarded={item.kind === "user" ? item.forwardedFrom : undefined}
             />
           </GestureCard>
@@ -1866,12 +1962,6 @@ export const ItemList = memo(function ItemList({
         scrollTarget={scrollTarget}
         hasMoreAfter={hasMoreAfter}
       />
-      {livePages.map((page) => (
-        <button key={page.callId} className={`att filecard${page.state === "failed" ? " bad" : ""}`} onClick={() => openLivePreview(page.callId)}>
-          <span className="ico"><Icon name={page.state === "writing" ? "spin" : "close"} className={page.state === "writing" ? "spin" : ""} size={18} /></span>
-          <span><span className="n" style={{ display: "block" }}>{page.title || t("正在生成页面…")}</span><span className="m">{page.state === "failed" ? t("生成失败：{error}", { error: page.error ?? "" }) : t("生成中")}</span></span>
-        </button>
-      ))}
       {popup}
     </>
   );
@@ -1896,7 +1986,7 @@ export const GroupItemList = memo(function GroupItemList({
   const items = useMemo(() => visibleItems(all), [all]);
   const members = useMemo(() => membersOf(g, assistants), [g, assistants]);
   const names = useMemo(() => members.map((m) => m.name), [members]);
-  const { touch, swipe, onTouchStartItem, popup } = useItemGestures(names);
+  const { touch, swipe, onTouchStartItem, openMenu, menuItemId, popup } = useItemGestures(names);
   const quoteNames = useMemo(() => {
     const byId = new Map<string, string | "user">();
     for (const entry of items) byId.set(entry.id, entry.speaker);
@@ -1941,6 +2031,8 @@ export const GroupItemList = memo(function GroupItemList({
                 swipePart={swiping ? swipe.part : 0}
                 swipeTop={swiping ? swipe.top : undefined}
                 onTouchStartItem={onTouchStartItem}
+                onOpenMenu={openMenu}
+                menuOpen={menuItemId === item.id}
                 mentions={names}
                 quoteSenderName={quoteNames.get(item.id)}
                 forwarded={item.forwardedFrom}
@@ -1986,6 +2078,8 @@ export const GroupItemList = memo(function GroupItemList({
                       swipePart={swiping ? swipe.part : 0}
                       swipeTop={swiping ? swipe.top : undefined}
                       onTouchStartItem={onTouchStartItem}
+                      onOpenMenu={openMenu}
+                      menuOpen={menuItemId === entry.id}
                       mentions={names}
                       quoteSenderName={quoteNames.get(entry.id)}
                     />

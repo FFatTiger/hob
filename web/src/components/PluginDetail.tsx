@@ -159,7 +159,7 @@ interface ToolDeviceFlowState {
 }
 
 /** 文件类配置项：在网页里选一个文件，存它的文本内容（比如 GitHub 下载的私钥）。 */
-export function FileField({ configured, onChange, disabled = false }: { configured: boolean; onChange: (text: string) => void; disabled?: boolean }) {
+export function FileField({ configured, onChange, disabled = false, id, "aria-required": ariaRequired, "aria-invalid": ariaInvalid, "aria-describedby": ariaDescribedBy }: { configured: boolean; onChange: (text: string) => void; disabled?: boolean; id?: string; "aria-required"?: boolean; "aria-invalid"?: boolean; "aria-describedby"?: string }) {
   const input = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
@@ -171,7 +171,7 @@ export function FileField({ configured, onChange, disabled = false }: { configur
     onChange(await file.text());
   };
   return <div className="plugin-file">
-    <button type="button" className="hob-btn plugin-btn-white" disabled={disabled} onClick={() => input.current?.click()}>{configured || name ? t("重新选择文件") : t("选择文件")}</button>
+    <button id={id} type="button" className="hob-btn plugin-btn-white" disabled={disabled} aria-required={ariaRequired} aria-invalid={ariaInvalid} aria-describedby={ariaDescribedBy} onClick={() => input.current?.click()}>{configured || name ? t("重新选择文件") : t("选择文件")}</button>
     <span>{name ? t("已选 {name}，保存后生效", { name }) : configured ? t("已上传") : t("还没选文件")}</span>
     <input ref={input} type="file" hidden disabled={disabled} onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ""; }} />
     {error ? <span className="badline" role="alert">{error}</span> : null}

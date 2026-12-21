@@ -442,7 +442,6 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "交回": "Returning",
   "修改了自己的资料：{changes}": "Updated my profile: {changes}",
   "从和「{name}」的对话转来": "Forwarded from “{name}”’s conversation",
-  "生成页面": "Generating page",
   "正在查找资料": "Finding sources",
   "搜索": "Searching",
   "读取网页": "Reading web page",
@@ -776,7 +775,6 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "时区": "timezone",
   "网络代理": "proxy",
   "不走代理的地址": "proxy bypass rules",
-  "展示页面": "showcase page",
   "个人信息": "about you",
   "主题": "theme",
   "界面语言": "interface language",
@@ -888,6 +886,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "这张卡在等你在云桌面完成操作": "This card is waiting for you to finish on the cloud desktop.",
   "不支持的浏览器原生界面审批类型": "Unsupported browser UI approval type.",
   "密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并在当前登录页自动填写并提交登录，助手看不到密码。": "The password manager has no account for this site yet. Enter it once here: Hob will save it to {provider} and automatically fill and submit this sign-in form. Assistants never see the password.",
+  "密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并仅填写当前登录页（不自动提交），助手看不到密码。": "The password manager has no account for this site yet. Enter it once here: Hob will save it to {provider} and only fill this sign-in form without submitting it automatically. Assistants never see the password.",
   // 应用环境变量与配置
   "请求体无效": "Invalid request body.",
   "缺少必填配置项：{keys}": "Missing required configuration: {keys}.",

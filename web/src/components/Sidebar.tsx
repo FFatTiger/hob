@@ -104,11 +104,23 @@ export const Rail = memo(function Rail({ fixed }: { fixed?: boolean }) {
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const appUpdateCount = (s.appUpdates ?? []).length;
-  const item = (cls: string, on: boolean, icon: IconName, label: string, run: () => void, badge?: { count: number; needs?: boolean } | "dot") => (
-    <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
+  const appUpdateLabel = appUpdateCount ? t("{n} 个应用有新版本", { n: appUpdateCount }) : undefined;
+  const pluginUpdateLabel = pluginUpdateCount ? t("{n} 个插件有新版本", { n: pluginUpdateCount }) : undefined;
+  const settingsUpdateLabel = [
+    updateVersion ? t("有新版本 {version}", { version: updateVersion }) : null,
+    desktopUpdate ? t("云桌面需要更新") : null,
+  ].filter(Boolean).join(t("，")) || undefined;
+  const item = (cls: string, on: boolean, icon: IconName, label: string, run: () => void, badge?: { count: number; needs?: boolean } | "dot", dotLabel?: string) => (
+    <button
+      type="button"
+      className={`rail-i ${cls}${on ? " on" : ""}`}
+      onClick={run}
+      aria-current={on ? "page" : undefined}
+      aria-label={badge === "dot" && dotLabel ? `${label}${t("，")}${dotLabel}` : undefined}
+    >
       <span className="rail-ic">
         <Icon name={icon} size={22} />
-        {badge === "dot" ? <span className="rail-dot" /> : badge ? <span className={`rail-n${badge.needs ? " needs" : ""}`}>{badge.count > 99 ? "99+" : badge.count}</span> : null}
+        {badge === "dot" ? <span className="rail-dot" aria-hidden="true" /> : badge ? <span className={`rail-n${badge.needs ? " needs" : ""}`}>{badge.count > 99 ? "99+" : badge.count}</span> : null}
       </span>
       <span className="rail-t">{label}</span>
     </button>
@@ -117,12 +129,12 @@ export const Rail = memo(function Rail({ fixed }: { fixed?: boolean }) {
     <nav className={`rail${fixed ? " fixed" : ""}`} aria-label={t("导航")}>
       {item("side-home", home, "home", t("首页"), () => goHome(), waiting ? { count: waiting, needs: true } : undefined)}
       {item("side-feed", s.page === "feed", "spark", t("动态"), openFeed, fresh ? { count: fresh } : undefined)}
-      {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps, appUpdateCount ? "dot" : undefined)}
+      {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps, appUpdateCount ? "dot" : undefined, appUpdateLabel)}
       {item("rail-stars", s.page === "stars", "star", t("收藏"), openStars)}
       {item("rail-knowledge", s.page === "knowledge", "archive", t("知识库"), openKnowledge)}
-      {item("rail-plugins", s.page === "plugins", "plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? "dot" : undefined)}
+      {item("rail-plugins", s.page === "plugins", "plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? "dot" : undefined, pluginUpdateLabel)}
       <span className="sp" />
-      {item("rail-settings", s.page === "settings", "gear", t("设置"), openSettings, updateVersion || desktopUpdate ? "dot" : undefined)}
+      {item("rail-settings", s.page === "settings", "gear", t("设置"), openSettings, updateVersion || desktopUpdate ? "dot" : undefined, settingsUpdateLabel)}
     </nav>
   );
 });

@@ -4,6 +4,8 @@ export const pluginsEn = {
   "Hob 自带 · 存在这台机器上，加密保存": "Built into Hob · Stored on this machine, encrypted",
   "存网站的账号和密码。助手只看得到存了哪些账号，看不到密码；要登录、注册时，由 Hob 核对网址、请你批准后直接填进网页。": "Saves the usernames and passwords for your websites on this machine, encrypted. Assistants can see which logins you have and ask you to save new ones on a card, but never the passwords: when a site needs a login, Hob fills it into the page itself after you approve. The key is stored next to the vault in Hob's data folder, so anyone who can read that folder can read the vault.",
   "删除登录「{name}」？": "Delete the login “{name}”?",
+  "更多：{name}（{detail}）": "More: {name} ({detail})",
+  "更多：{name}": "More: {name}",
   "已复制，30 秒后尝试清空": "Copied. Will try to clear the clipboard in 30 seconds.",
   "已复制，请在用完后手动清空剪贴板。": "Copied. Clear the clipboard manually when you’re done.",
   "无用户名": "No username",

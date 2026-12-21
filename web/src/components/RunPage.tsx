@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { JobStep } from "../../../shared/types.ts";
-import { Icon } from "../icons.tsx";
+import { Icon, type IconName } from "../icons.tsx";
 import { fileUrl, loadModels, openFilePreview } from "../store.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -212,7 +212,7 @@ export function StageBars({ rows, elapsedMs, height = 44, onPick }: {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
-      onClickCapture={(event) => { if (drag.current?.moved) event.stopPropagation(); }}
+      onClickCapture={(event) => { if (drag.current?.moved) { event.preventDefault(); event.stopPropagation(); } }}
     >
       {bars.map((bar, index) => {
         if (bar.ev) return <span key={bar.id} className="run-cut" />;
@@ -221,7 +221,9 @@ export function StageBars({ rows, elapsedMs, height = 44, onPick }: {
         const delay = delays.current.get(bar.key);
         const style = { height: barHeight(bar.ms, max, height), animationDelay: delay ? `${delay}ms` : undefined };
         return onPick ? (
-          <button key={bar.key} type="button" className={className} style={style} title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.id)} />
+          <button key={bar.key} type="button" className="run-bar-slot" title={bar.label} aria-label={bar.label} onClick={() => onPick(bar.id)}>
+            <span className={className} style={style} aria-hidden="true" />
+          </button>
         ) : (
           <span key={bar.key} className={className} style={style} title={bar.label} />
         );
@@ -330,7 +332,7 @@ function ProcRows({ rows, elapsedMs, cwd, process }: { rows: ProcRow[]; elapsedM
 function ProcLine({ row, elapsedMs, open, onToggle, cwd }: { row: Exclude<ProcRow, { type: "event" }>; elapsedMs: number; open: boolean; onToggle: () => void; cwd?: string }) {
   const bad = row.type === "tool" && Boolean(row.step.isError);
   const ms = rowMs(row, elapsedMs);
-  const body = row.type === "tool" ? <ToolBody step={row.step} cwd={cwd} /> : row.type === "think" ? <div className="run-think">{row.text}</div> : <Markdown className="run-say" text={row.text} />;
+  const body = row.type === "tool" ? <ToolBody step={row.step} cwd={cwd} /> : row.type === "think" ? <div className="run-think">{row.text}</div> : <Markdown className="run-say md" text={row.text} />;
   const canOpen = row.type !== "tool" || hasBody(row.step);
   const obj = row.label.obj;
   return (
@@ -424,7 +426,15 @@ export function fileTone(name: string): { label: string; cls: string } {
   return { label, cls: "other" };
 }
 
-/** 交付的文件：每个一小块（角标、名字、大小），点开走文件预览；图片用缩略图代替角标。 */
+function fileIconName(cls: string): IconName {
+  if (cls === "table") return "table";
+  if (cls === "code") return "code";
+  if (cls === "img") return "image";
+  if (cls === "doc") return "doc";
+  return "file";
+}
+
+/** 交付的文件：每个一小块（类型图标或缩略图 + 完整文件名和后缀 + 大小），点开走文件预览。 */
 export function FileCards({ files }: { files: { path: string; name: string; size?: number; error?: boolean }[] }) {
   return (
     <div className="run-files">
@@ -433,7 +443,13 @@ export function FileCards({ files }: { files: { path: string; name: string; size
         const image = isPreviewImage(file.path);
         return (
           <button key={file.path} type="button" className="run-file" data-image-path={image ? file.path : undefined} onClick={(event) => openFilePreview(file.path, undefined, { origin: event.currentTarget })}>
-            {image ? <img className="run-file-thumb" src={fileUrl(file.path, { thumb: true })} alt="" /> : <span className={`run-ft ${tone.cls}`}>{tone.label}</span>}
+            {image ? (
+              <img className="run-file-thumb" src={fileUrl(file.path, { thumb: true })} alt="" />
+            ) : (
+              <span className={`run-ft ${tone.cls}`} aria-hidden="true">
+                <Icon name={fileIconName(tone.cls)} size={15} />
+              </span>
+            )}
             <span className="run-file-text">
               <b>{file.name}</b>
               <small>{file.error ? t("大小读取失败") : file.size !== undefined ? formatBytes(file.size) : ""}</small>

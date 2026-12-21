@@ -87,7 +87,6 @@ describe.skipIf(!doc)("第三版逐字对照", () => {
               : line(routerSource, name);
         expect(router.find((tool) => tool.name === name)?.description, name).toBe(expected);
       }
-      expect(router.find((tool) => tool.name === "show_page")?.description.startsWith(`${line(routerSource, "show_page")}\n`)).toBe(true);
       const secondary = buildRouterTools(hob.runtime, "other");
       expect(secondary.find((tool) => tool.name === "hand_back")?.description).toBe(line(routerSource, "hand_back"));
       const worker = [registerReportTool(hob.runtime, "t"), registerAskTool(hob.runtime, "t"), registerImageTool(hob.runtime, "t")];

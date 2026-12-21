@@ -14,10 +14,12 @@ import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
 import { chatFeed, clearFeedFocus, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, shallow, starFeed, useApp, useAppSelect, type State } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
+import { Disclosure } from "./Disclosure.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
-import { AskCard, HomeFeedSection, HomeSec, LiveRow, ResumeSection, StarterSection } from "./HomeBits.tsx";
+import { HomeFeedSection, HomeSec, LiveRow, ResumeSection, StarterSection, AskCard } from "./HomeBits.tsx";
+import { Markdown } from "./Markdown.tsx";
 import { Masonry } from "./Masonry.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 
@@ -68,9 +70,73 @@ function Live({ jobs, now }: { jobs: Job[]; now: number }) {
 }
 
 const HOUR = 3_600_000;
+const TIMELINE_CLUSTER_GAP_PX = 30;
 
-/** 今天：分组卡片顶上一根线，做完的实心点、还要跑的空心点、现在是橙点；下面列接下来的定时和今天做完的。 */
+type TimelineEvent = {
+  id: string;
+  kind: "done" | "next";
+  at: number;
+  title: string;
+  open: () => void;
+};
+
+type TimelineCluster = {
+  key: string;
+  pct: number;
+  events: TimelineEvent[];
+};
+
+function clusterTimelineEvents(events: TimelineEvent[], from: number, to: number, width: number): TimelineCluster[] {
+  const span = Math.max(1, to - from);
+  const w = Math.max(120, width);
+  const sorted = [...events].sort((a, b) => a.at - b.at);
+  const clusters: TimelineCluster[] = [];
+  for (const ev of sorted) {
+    const clamped = Math.min(Math.max(ev.at, from), to);
+    const pct = ((clamped - from) / span) * 100;
+    const prev = clusters[clusters.length - 1];
+    if (prev && ((pct - prev.pct) / 100) * w < TIMELINE_CLUSTER_GAP_PX) {
+      prev.events.push(ev);
+      prev.key = prev.events.map((item) => item.id).join("|");
+      const avgAt = prev.events.reduce((sum, item) => sum + Math.min(Math.max(item.at, from), to), 0) / prev.events.length;
+      prev.pct = ((avgAt - from) / span) * 100;
+      // 合并后均值可能向前回落，再和更早的簇检查一次避免重叠
+      while (clusters.length >= 2) {
+        const last = clusters[clusters.length - 1]!;
+        const before = clusters[clusters.length - 2]!;
+        if (((last.pct - before.pct) / 100) * w >= TIMELINE_CLUSTER_GAP_PX) break;
+        before.events.push(...last.events);
+        before.key = before.events.map((item) => item.id).join("|");
+        const mergedAt = before.events.reduce((sum, item) => sum + Math.min(Math.max(item.at, from), to), 0) / before.events.length;
+        before.pct = ((mergedAt - from) / span) * 100;
+        clusters.pop();
+      }
+    } else {
+      clusters.push({ key: ev.id, pct, events: [ev] });
+    }
+  }
+  return clusters;
+}
+
+/** 今天：分组卡片顶上一根线，做完的实心点、还要跑的空心点、现在是橙点；相近或同刻的事件合并成入口，点开列出全部。 */
 function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[]; now: number }) {
+  const lineRef = useRef<HTMLDivElement>(null);
+  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [lineWidth, setLineWidth] = useState(320);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const el = lineRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    setLineWidth(el.clientWidth || 320);
+    const ro = new ResizeObserver((entries) => {
+      const next = entries[0]?.contentRect.width ?? el.clientWidth;
+      if (next > 0) setLineWidth(next);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const midnight = new Date(now).setHours(0, 0, 0, 0);
   const doneAt = (job: Job) => new Date(job.endedAt ?? job.createdAt).getTime();
   const points = [...done.map(doneAt), ...upcoming.map((item) => item.at), now];
@@ -81,20 +147,110 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
   const to = midnight + last * HOUR;
   const x = (at: number) => `${(Math.min(Math.max(at, from), to) - from) / (to - from) * 100}%`;
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "short" });
+
+  const events: TimelineEvent[] = [
+    ...done.map((job) => ({
+      id: `job:${job.id}`,
+      kind: "done" as const,
+      at: doneAt(job),
+      title: job.title,
+      open: () => openJob(job.id),
+    })),
+    ...upcoming.map((item) => ({
+      id: `routine:${item.routine.id}`,
+      kind: "next" as const,
+      at: item.at,
+      title: item.routine.name,
+      open: () => openRoutine(item.routine.id),
+    })),
+  ];
+  const clusters = clusterTimelineEvents(events, from, to, lineWidth);
+  const activeCluster = openKey ? clusters.find((c) => c.key === openKey && c.events.length > 1) ?? null : null;
+
+  useEffect(() => {
+    if (openKey && !activeCluster) setOpenKey(null);
+  }, [openKey, activeCluster]);
+
+  const closeCluster = (key?: string) => {
+    setOpenKey(null);
+    if (key) triggerRefs.current[key]?.focus();
+  };
+
   return (
     <HomeSec title={t("今天")} aside={<span className="hd-date">{date}</span>}>
       <div className="hs-group hs-today-g">
-        <div className="hm-tl">
-          <div className="hd-line" style={{ "--now": x(now) } as CSSProperties}>
-            {done.map((job) => (
-              <button key={job.id} className="hd-dot done" style={{ left: x(doneAt(job)) }} title={`${clock(new Date(doneAt(job)))} ${job.title}`} onClick={() => openJob(job.id)} />
-            ))}
-            {upcoming.map((item) => (
-              <button key={item.routine.id} className="hd-dot next" style={{ left: x(item.at) }} title={`${clock(new Date(item.at))} ${item.routine.name}`} onClick={() => openRoutine(item.routine.id)} />
-            ))}
+        <div
+          className="hm-tl"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && activeCluster) {
+              event.stopPropagation();
+              closeCluster(activeCluster.key);
+            }
+          }}
+        >
+          <div className="hd-line" ref={lineRef} style={{ "--now": x(now) } as CSSProperties}>
+            {clusters.map((cluster) => {
+              if (cluster.events.length === 1) {
+                const ev = cluster.events[0]!;
+                const label = `${clock(new Date(ev.at))} ${ev.title}`;
+                return (
+                  <button
+                    key={cluster.key}
+                    type="button"
+                    className={`hd-dot ${ev.kind}`}
+                    style={{ left: `${cluster.pct}%` }}
+                    title={label}
+                    aria-label={label}
+                    onClick={ev.open}
+                  />
+                );
+              }
+              const firstTime = clock(new Date(cluster.events[0]!.at));
+              const lastTime = clock(new Date(cluster.events[cluster.events.length - 1]!.at));
+              const timeRange = firstTime === lastTime ? firstTime : `${firstTime}–${lastTime}`;
+              const label = t("{time} · {n} 个事件", { time: timeRange, n: cluster.events.length });
+              const expanded = activeCluster?.key === cluster.key;
+              return (
+                <button
+                  key={cluster.key}
+                  ref={(node) => { triggerRefs.current[cluster.key] = node; }}
+                  type="button"
+                  className={`hd-dot cluster${expanded ? " on" : ""}`}
+                  style={{ left: `${cluster.pct}%` }}
+                  title={label}
+                  aria-label={label}
+                  aria-expanded={expanded}
+                  onClick={() => setOpenKey(expanded ? null : cluster.key)}
+                >
+                  <span aria-hidden="true">{cluster.events.length}</span>
+                </button>
+              );
+            })}
             <span className="hd-now" style={{ left: x(now) }} title={t("现在")} />
           </div>
           <div className="hd-ticks"><span>{`${String(first).padStart(2, "0")}:00`}</span><span>{`${String(last).padStart(2, "0")}:00`}</span></div>
+          {activeCluster ? (
+            <div className="hd-cluster-pop" role="region" aria-label={t("时间轴事件")}>
+              <div className="hd-cluster-head">
+                <span>{t("{n} 个事件", { n: activeCluster.events.length })}</span>
+                <button type="button" className="hd-cluster-close" onClick={() => closeCluster(activeCluster.key)}>{t("收起")}</button>
+              </div>
+              {activeCluster.events.map((ev) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  className="hs-row hd-cluster-item"
+                  onClick={() => { setOpenKey(null); ev.open(); }}
+                >
+                  <span className={`hs-ic${ev.kind === "done" ? " done" : " soon"}`}>
+                    <Icon name={ev.kind === "done" ? "check" : "clock"} size={14} />
+                  </span>
+                  <span className="hs-main"><span className="hs-t">{ev.title}</span></span>
+                  <span className="hs-time">{clock(new Date(ev.at))}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
         {upcoming.map((item, idx) => (
           <button key={item.routine.id} className={`hs-row${idx === 0 ? " hs-next-up" : " hs-upcoming"}`} onClick={() => openRoutine(item.routine.id)}>
@@ -119,11 +275,23 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
   );
 }
 
+export const FEED_COLLAPSE_REM = 13.75;
+export const FEED_COLLAPSE_HYSTERESIS_REM = 2.5;
+
+/** 判断动态正文是否超过折叠阈值（含迟滞余量，避免只多出半行就出现「展开全文」）。 */
+export function isFeedTextLong(scrollHeight: number, remPx: number): boolean {
+  const base = remPx > 0 ? remPx : 16;
+  return scrollHeight > (FEED_COLLAPSE_REM + FEED_COLLAPSE_HYSTERESIS_REM) * base;
+}
+
 /** 动态：助手发的一条条，头像、名字、时间、正文，带链接块或图；先放三条，点了再看全部。
  * 「聊聊」「收藏」「不感兴趣」在卡片底下；不感兴趣收成一行，可以撤销；划进画面一半算看过（仅当页面处于前台可见状态时才标记）。 */
-function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean; active?: boolean }) {
+export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean; active?: boolean }) {
   const s = useApp();
   const ref = useRef<HTMLElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+  const [long, setLong] = useState(false);
+  const [open, setOpen] = useState(false);
   // 打开时没看过的，这一趟一直标着：划进画面就记成看过（左栏的数马上减），点不能跟着就没了，不然一打开就分不出哪些是新的
   const [fresh, setFresh] = useState(post.unread === true);
   useEffect(() => {
@@ -142,6 +310,35 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
     observer.observe(el);
     return () => observer.disconnect();
   }, [active, post.id, post.unread]);
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el || post.reaction === "less" || post.reaction === "stop") {
+      setLong(false);
+      return;
+    }
+    const measure = () => {
+      const remPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const next = isFeedTextLong(el.scrollHeight, remPx);
+      setLong((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [post.text, post.reaction]);
+
+  const toggleOpen = () => {
+    const next = !open;
+    setOpen(next);
+    if (!next) {
+      const card = ref.current?.closest(".feed-card") ?? ref.current;
+      if (card && card.getBoundingClientRect().top < 0) {
+        card.scrollIntoView({ block: "nearest" });
+      }
+    }
+  };
 
   if (post.reaction === "less" || post.reaction === "stop") {
     return (
@@ -173,7 +370,17 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
           {fresh || post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
           {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
-        <p className="hf-text">{post.text}</p>
+        <div className={`hf-text-wrap${long && !open ? " collapsed" : ""}`} ref={textRef}>
+          <Markdown className="hf-text md" text={post.text} />
+        </div>
+        {long ? (
+          <Disclosure
+            className="hf-toggle"
+            label={open ? t("收起") : t("展开全文")}
+            open={open}
+            onToggle={toggleOpen}
+          />
+        ) : null}
         {post.jobId ? <a className="hf-link" href={`#/chat/${encodeURIComponent(post.assistantId)}/job/${encodeURIComponent(post.jobId)}`} onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();

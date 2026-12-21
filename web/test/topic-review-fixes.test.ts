@@ -273,16 +273,12 @@ describe("issue 269 step 3 frontend store & target fixes", () => {
       expect(store.getState().assistantTopicConfigs["planner@tp-move"]?.value?.models.conversation.inherited.pick.ref).toBe("p/asst-new");
     });
 
-    // 3. assistant_removed 清理 pending、items、itemPages、itemGen、livePages 里的 aid 与 aid@tid 键
+    // 3. assistant_removed 清理 pending、items、itemPages、itemGen 里的 aid 与 aid@tid 键
     Object.assign(store.getState(), {
       pending: { planner: [{ localId: "p1", to: "planner", at: "", text: "a", status: "sending" }], "planner@tp-move": [{ localId: "p2", to: "planner", topicId: "tp-move", at: "", text: "b", status: "sending" }], bird: [] },
       items: { planner: [], "planner@tp-move": [], bird: [] },
       itemPages: { planner: { hasMore: false, loading: false, error: null }, "planner@tp-move": { hasMore: false, loading: false, error: null }, bird: { hasMore: false, loading: false, error: null } },
       itemGen: { planner: 1, "planner@tp-move": 2, bird: 3 },
-      livePages: {
-        "call-1": { assistantId: "planner", topicId: "tp-move", callId: "call-1", html: "<p>1</p>", state: "writing" },
-        "call-2": { assistantId: "bird", callId: "call-2", html: "<p>2</p>", state: "writing" },
-      },
     });
     store.applyEvent({ type: "assistant_removed", id: "planner" });
     const after = store.getState();
@@ -290,9 +286,7 @@ describe("issue 269 step 3 frontend store & target fixes", () => {
     expect("planner" in after.items || "planner@tp-move" in after.items).toBe(false);
     expect("planner" in after.itemPages || "planner@tp-move" in after.itemPages).toBe(false);
     expect("planner" in after.itemGen || "planner@tp-move" in after.itemGen).toBe(false);
-    expect("call-1" in after.livePages).toBe(false);
     expect("bird" in after.items).toBe(true);
-    expect("call-2" in after.livePages).toBe(true);
   });
 
   it("报告 17：英文词条按 docs/copy.md 统一使用 model 与 schedules", () => {

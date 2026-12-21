@@ -12,6 +12,7 @@ import { t } from "../../shared/i18n.ts";
 import { readTodos, releaseIdleTodos, todosBusy } from "./todos.ts";
 import { assistantTodosPath, assistantWorkDir, engineDir, systemDir } from "./config.ts";
 import type {
+  Approval,
   Assistant,
   AssistantSummary,
   Bootstrap,
@@ -24,7 +25,6 @@ import type {
   JobStatus,
   JobStep,
   NoteIcon,
-  PageLive,
   Place,
   Profile,
   SendMessageBody,
@@ -54,7 +54,9 @@ import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardCalculations, cardFieldLabel, formatBoundedCardValue, formatCardFieldValue } from "./actions.ts";
 import { cardInteractive, cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, cardSummary, cardTitle, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, mayHaveInlineCards, parseReply, prepareCardActions, recoverInlineCards, replyPlainText, validateCard, type ReplySegment } from "simple-intelligent-ui";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
-import { passkeysAvailable } from "./passkey.ts";
+import { disposePasskeySessionByKey, passkeysAvailable } from "./passkey.ts";
+import { stopLoginCaptureForApproval } from "./login-capture.ts";
+import { cancelLoginFlowForApproval } from "./login-flow.ts";
 import { contextPercentOf, deriveTurnTranscript, readTranscriptEntries, textOfContent } from "./transcript.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { degradedCards, repairCards } from "./card-repair.ts";
@@ -141,7 +143,6 @@ const TERMINATING_TOOLS = new Set([
   "open_topic",
   "close_topic",
   "manage_topic",
-  "show_page",
 ]);
 
 /**
@@ -933,8 +934,6 @@ function hasPendingMarkerInTail(file: string): boolean {
 export class RouterManager {
   private routers = new Map<string, RouterState>();
   private itemCache = new Map<string, CachedTail>();
-  private livePages = new Map<string, Map<string, { page: PageLive; timer?: NodeJS.Timeout; last: number }>>();
-  private liveJson = new Map<string, string>();
   private idleCompactionTimer?: NodeJS.Timeout;
   private suggestions = new Map<string, string[]>();
   private suggestionEpoch = new Map<string, number>();
@@ -952,43 +951,6 @@ export class RouterManager {
   private cardDeliveryTimers = new Map<string, NodeJS.Timeout>();
   private cardDeliveryAttempts = new Map<string, number>();
 
-  private liveUpdate(assistantId: string, callId: string, args: Record<string, unknown>, flush = false, place?: Place): void {
-    const key = sessionKey(assistantId, place);
-    let pages = this.livePages.get(key);
-    if (!pages) this.livePages.set(key, pages = new Map());
-    let live = pages.get(callId);
-    if (!live) {
-      live = {
-        page: {
-          assistantId,
-          ...(place?.topicId ? { topicId: place.topicId } : {}),
-          callId,
-          html: "",
-          state: "writing",
-        },
-        last: 0,
-      };
-      pages.set(callId, live);
-    }
-    live.page = { ...live.page, ...(typeof args.title === "string" ? { title: args.title } : {}), ...(typeof args.summary === "string" ? { summary: args.summary } : {}), ...(typeof args.html === "string" ? { html: args.html } : {}) };
-    const emit = () => { live!.timer = undefined; live!.last = Date.now(); this.bus.emit({ type: "page-live", ...live!.page }); };
-    if (flush || Date.now() - live.last >= 200) {
-      if (live.timer) clearTimeout(live.timer);
-      emit();
-    } else if (!live.timer) live.timer = setTimeout(emit, 200 - (Date.now() - live.last));
-  }
-
-  private liveFinish(assistantId: string, callId: string, path?: string, error?: string, place?: Place): void {
-    const pages = this.livePages.get(sessionKey(assistantId, place));
-    const live = pages?.get(callId);
-    if (!live) return;
-    this.liveUpdate(assistantId, callId, {}, true, place);
-    live.page = { ...live.page, state: path ? "done" : "failed", ...(path ? { path } : { error: error || "页面生成中断" }) };
-    this.bus.emit({ type: "page-live", ...live.page });
-    this.liveJson.delete(callId);
-    // 失败也不留：模型拿到错误通常会重写一页，留着的失败占位卡会一直钉在对话底部
-    pages!.delete(callId);
-  }
   /** 测试可改小：不给就看设置里的“回复多久无响应视为受阻” */
   stallOverrideMs?: number;
 
@@ -1475,7 +1437,6 @@ export class RouterManager {
           ...(currentMemory === memoryProvider && state.memoryBoot?.stablePrompt ? { memoryBoot: state.memoryBoot.stablePrompt } : {}),
           searchEnabled: this.runtime.settings.settings.search.some((provider) => provider.enabled),
           imageEnabled: tools.some((tool) => tool.name === "generate_image"),
-          showPageEnabled: tools.some((tool) => tool.name === "show_page"),
           desktopEnabled: desktopEnabled,
           credentialsEnabled: desktopEnabled && this.runtime.plugins.hasCredentialProvider(assistant.id),
           // 和工具清单一致：有 save_2fa_secret 才讲开启两步验证怎么做
@@ -1975,10 +1936,6 @@ export class RouterManager {
         if (event.isError && !blockedByCard) (state.turnCalls ??= new Map()).set(subject, label);
         else if (!event.isError) state.turnCalls?.delete(subject);
       }
-      if (event.toolName === "show_page") {
-        const result = event.result as { details?: { path?: string }; content?: { text?: string }[] } | undefined;
-        this.liveFinish(assistantId, event.toolCallId, event.isError ? undefined : result?.details?.path, result?.content?.[0]?.text, state.place);
-      }
       const toolFailed = event.isError || Boolean((event.result as { isError?: boolean } | undefined)?.isError);
       const terminated = Boolean((event.result as { terminate?: boolean } | undefined)?.terminate);
       if (event.toolName === "react" && !toolFailed) state.turnReacted = true;
@@ -2006,16 +1963,6 @@ export class RouterManager {
           state.activityLast = Date.now();
         }
       }
-      if (part?.type === "toolCall" && part.name === "show_page") {
-        if (update.type === "toolcall_start") this.liveJson.set(part.id, "");
-        if (update.type === "toolcall_delta") this.liveJson.set(part.id, (this.liveJson.get(part.id) ?? "") + update.delta);
-        const args = Object.keys(part.arguments).length ? part.arguments : parseStreamingJson(this.liveJson.get(part.id));
-        this.liveUpdate(assistantId, part.id, args, false, state.place);
-      }
-    }
-    if ((event.type === "message_end" && event.message.role === "assistant" && ["error", "aborted", "length"].includes(event.message.stopReason)) || event.type === "agent_end") {
-      const reason = event.type === "message_end" && event.message.role === "assistant" ? event.message.errorMessage : undefined;
-      for (const [id, live] of this.livePages.get(sessionKey(assistantId, state.place)) ?? []) if (live.page.state === "writing") this.liveFinish(assistantId, id, undefined, reason || "页面生成中断", state.place);
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
       if (state.turnProactiveSilent) return;
@@ -2370,22 +2317,10 @@ export class RouterManager {
     for (const groupId of groupIds) this.releaseSession(assistantId, { groupId });
   }
 
-  private clearLivePagesForKey(key: string): void {
-    const pages = this.livePages.get(key);
-    if (!pages) return;
-    for (const live of pages.values()) {
-      if (live.timer) clearTimeout(live.timer);
-    }
-    this.livePages.delete(key);
-  }
-
   /** 助手没了（归档）：关掉它的会话（含它所在的群会话和话题会话），内存里也不留 —— 它的目录随后会被移进归档。 */
   forget(assistantId: string): void {
     for (const key of [...this.itemCache.keys()]) {
       if (key === assistantId || key.startsWith(`${assistantId}@`)) this.itemCache.delete(key);
-    }
-    for (const key of [...this.livePages.keys()]) {
-      if (key === assistantId || key.startsWith(`${assistantId}@`)) this.clearLivePagesForKey(key);
     }
     for (const key of [...this.idleChecked.keys()]) {
       if (key === assistantId || key.startsWith(`${assistantId}@`)) this.idleChecked.delete(key);
@@ -2407,7 +2342,6 @@ export class RouterManager {
     const key = sessionKey(assistantId, place);
     this.itemCache.delete(key);
     this.idleChecked.delete(key);
-    this.clearLivePagesForKey(key);
     this.suggestions.delete(this.suggestionKey(assistantId, place));
     this.saveSuggestions();
     const state = this.routers.get(key);
@@ -3552,13 +3486,7 @@ export class RouterManager {
     this.clearSuggestions(assistantId, target);
     this.runtime.homeSuggestions.dismiss(assistantId);
     this.runtime.delegations.takeOver(assistantId, target);
-    for (const approval of this.store.approvals()) {
-      if (approval.assistantId !== assistantId || approval.source !== "router" || approval.status !== "pending") continue;
-      if (!samePlace(placeOf(approval), target)) continue;
-      const expired = { ...approval, status: "expired" as const };
-      this.store.saveApproval(expired);
-      this.bus.emit({ type: "approval", approval: expired });
-    }
+    this.expirePendingApprovals(assistantId, target);
     const gap = await this.modelGap(assistantId, target);
     if (gap) return this.sendWithoutModel(assistantId, body, gap, target);
     const state = await this.ensure(assistantId, target);
@@ -3596,6 +3524,7 @@ export class RouterManager {
       received,
       userInitiated: true,
       bypassBusy: true,
+      expirePendingApprovals: true,
     });
     return item;
   }
@@ -3614,6 +3543,32 @@ export class RouterManager {
     await state.session!.sendCustomMessage({ customType: CONTEXT_TYPE, content: `${nowBlock(this.runtime, assistantId, target)}\n\n[hob-event] ${text}`, display: false }, { triggerTurn: false });
   }
 
+  /**
+   * 将同一助手在同一会话（单聊、助手话题、群综合、群话题）下遗留的待答 router 审批卡标为过期：
+   * - 严格按 assistantId + samePlace + source === "router" + status === "pending" 过滤，不误伤其他成员、其他话题或 source === "job" 的审批；
+   * - 可传 excludeId 保护刚创建的新审批不被自己过期；
+   * - 同步清理旧审批关联的登录抓取、在途自动登录与通行密钥会话，并广播状态与刷新会话摘要。
+   */
+  expirePendingApprovals(assistantId: string, place?: Place, options?: { excludeId?: string }): number {
+    const target = placeOf(place);
+    const excludeId = options?.excludeId;
+    let expiredCount = 0;
+    for (const approval of this.store.pendingApprovals()) {
+      if (approval.id === excludeId) continue;
+      if (approval.assistantId !== assistantId || approval.source !== "router" || approval.status !== "pending") continue;
+      if (!samePlace(placeOf(approval), target)) continue;
+      stopLoginCaptureForApproval(this.runtime, approval.id);
+      cancelLoginFlowForApproval(this.runtime, approval.id);
+      void disposePasskeySessionByKey(this.runtime, approval.id);
+      const expired: Approval = { ...approval, status: "expired" };
+      this.store.saveApproval(expired);
+      this.bus.emit({ type: "approval", approval: expired });
+      expiredCount += 1;
+    }
+    if (expiredCount > 0) this.publishPlaceSummary(assistantId, target);
+    return expiredCount;
+  }
+
   async deliverMember(
     groupId: string,
     assistantId: string,
@@ -3621,7 +3576,7 @@ export class RouterManager {
     received?: () => void,
     files: string[] = [],
     workDone = true,
-    origin: { userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; memoryRecallQuery?: string; deliveryId?: string; onDelivered?: () => void } = {},
+    origin: { userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; expirePendingApprovals?: boolean; memoryRecallQuery?: string; deliveryId?: string; onDelivered?: () => void } = {},
   ): Promise<TurnOutcome | undefined> {
     const state = await this.ensure(assistantId, { groupId });
     return this.deliver(state, text, {
@@ -3631,6 +3586,7 @@ export class RouterManager {
       ...(origin.userInitiated ? { userInitiated: true } : {}),
       ...(origin.externalDriven ? { externalDriven: true } : {}),
       ...(origin.bypassBusy ? { bypassBusy: true } : {}),
+      ...(origin.expirePendingApprovals ? { expirePendingApprovals: true } : {}),
       ...(origin.memoryRecallQuery !== undefined ? { memoryRecallQuery: origin.memoryRecallQuery } : {}),
       ...(origin.deliveryId ? { deliveryId: origin.deliveryId } : {}),
       ...(origin.onDelivered ? { onDelivered: origin.onDelivered } : {}),
@@ -3674,7 +3630,11 @@ export class RouterManager {
     const cardChanges = this.peekCardValueChanges(assistantId, { groupId });
     const fullText = `${text}${cardChanges.text}`;
     const images = state.session.model?.input.includes("image") ? imageContents(this.safeImageFiles(files)) : [];
-    const unsubscribe = this.onUserReceived(state, fullText, received);
+    this.expirePendingApprovals(assistantId, { groupId });
+    const unsubscribe = this.onUserReceived(state, fullText, () => {
+      this.expirePendingApprovals(assistantId, { groupId });
+      received?.();
+    });
     if (state.manager) {
       state.manager.appendCustomEntry(TURN_ORIGIN_TYPE, { userInitiated: true, externalDriven: false });
     }
@@ -3695,7 +3655,7 @@ export class RouterManager {
   private async deliver(
     state: RouterState,
     text: string,
-    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; deliveryId?: string; onDelivered?: () => void } = {},
+    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; expirePendingApprovals?: boolean; deliveryId?: string; onDelivered?: () => void } = {},
   ): Promise<TurnOutcome | undefined> {
     if (options.deliveryId && this.hasDeliveredEvent(state.assistantId, state.place, options.deliveryId)) {
       options.onDelivered?.();
@@ -3739,7 +3699,14 @@ export class RouterManager {
       await this.refreshTools(state);
       // 对话模型能看图就把图片直接给它（路径照样写在「附件」里，派任务时还能交出去）；看不了图就只有路径
       const images = options.files?.length && state.session!.model?.input.includes("image") ? imageContents(this.safeImageFiles(options.files)) : [];
-      unsubscribeReceived = this.onUserReceived(state, promptText, options.received);
+      const isStreaming = Boolean(state.session!.isStreaming);
+      const receivedCallback = isStreaming && options.expirePendingApprovals
+        ? () => {
+            this.expirePendingApprovals(state.assistantId, state.place);
+            options.received?.();
+          }
+        : options.received;
+      unsubscribeReceived = this.onUserReceived(state, promptText, receivedCallback);
       let committedInitial = false;
       const commitInitial = () => {
         if (!committedInitial) {
@@ -3759,7 +3726,8 @@ export class RouterManager {
         queue.push(pendingMemoryEntry);
         if (queue.length > 32) queue.splice(0, queue.length - 32);
       }
-      if (state.session!.isStreaming) {
+      if (isStreaming) {
+        if (options.expirePendingApprovals) this.expirePendingApprovals(state.assistantId, state.place);
         if (state.place.groupId && state.manager) {
           state.manager.appendCustomEntry(TURN_ORIGIN_TYPE, {
             userInitiated: Boolean(options.userInitiated),
@@ -3782,6 +3750,7 @@ export class RouterManager {
         queued = true;
         releaseDelivery();
       } else {
+        if (options.expirePendingApprovals) this.expirePendingApprovals(state.assistantId, state.place);
         // 新开独立回合：直接覆盖回合来源标志，避免继承上轮残留的 turnUserInitiated / turnExternalDriven
         state.turnWorkDone = options.workDone ?? true;
         state.turnUserInitiated = Boolean(options.userInitiated);
@@ -4170,7 +4139,6 @@ export class RouterManager {
       ? this.store.stars().filter((star) => star.conversation.kind === convKind && star.conversation.id === convId && pageIds.has(star.itemId)).map((star) => star.itemId)
       : [];
     return {
-      ...(!options.before && !options.around ? { pageLive: [...(this.livePages.get(sessionKey(assistantId, place))?.values() ?? [])].map((live) => live.page) } : {}),
       items: resolvedPage,
       approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => { const job = this.store.job(id); return job ? [job] : []; }),

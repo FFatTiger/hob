@@ -43,7 +43,6 @@ const state = vi.hoisted(() => ({
   delegations: {} as Record<string, any>,
   cards: {} as Record<string, any>,
   drafts: {} as Record<string, any>,
-  livePages: {} as Record<string, any>,
   stars: [] as any[],
   assistantSkills: { "g-1": { loading: false, loaded: true, skills: [], error: null } } as Record<string, any>,
   knowledge: { collections: [], collectionsLoaded: true, loading: false, error: null },

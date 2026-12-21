@@ -47,7 +47,6 @@ describe("地址 hash", () => {
     expect(parseRoute(job)).toEqual({ sel: "hob", settings: false, section: null, panel: { kind: "job", id: "t-1" } });
     const file = route([{ kind: "file", path: "/a b/报告.md", full: true }]);
     expect(parseRoute(file).panel).toEqual({ kind: "file", path: "/a b/报告.md", full: false });
-    expect(route([{ kind: "file", path: "", full: false, liveId: "c1" }])).toBe("#/chat/hob");
     for (const h of ["#/chat/hob/nope", "#/chat/hob/job", "#/chat/hob/file/%E0"]) expect(parseRoute(h)).toEqual({ sel: "hob", settings: false, section: null });
   });
 

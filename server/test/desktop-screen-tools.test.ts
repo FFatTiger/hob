@@ -919,27 +919,6 @@ describe("ticket 428: Router desktop_screen tool (single chat, topic, group, con
       expect(card1.detail).toContain("浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复");
       expect(card1.detail).toContain("你确认之前不会删除");
 
-      // 英文环境下共享/独立长期屏删屏确认卡同样明确清除收件箱与下载目录文件且不可恢复
-      setLocale("en");
-      const sharedEnCreated = await screenTool.execute("c-shared-en", {
-        action: "create",
-        kind: "named",
-        name: "Docs Check",
-        isolated: false,
-        switch: false,
-      });
-      const sharedEnId = extractScreenId(resultText(sharedEnCreated), "sc-");
-      const sharedEnClose = await screenTool.execute("c-shared-en-close", { action: "close", screen_id: sharedEnId });
-      expect(sharedEnClose.isError).toBeFalsy();
-      const sharedEnCard = hob.runtime.store.pendingApprovals().find((a) => a.desktopScreenDelete?.screenId === sharedEnId)!;
-      expect(sharedEnCard).toBeDefined();
-      expect(sharedEnCard.detail).toContain("inbox and downloads");
-      expect(sharedEnCard.detail).toContain("cannot be undone");
-      expect(sharedEnCard.detail).toContain("shared sign-in");
-      hob.runtime.store.saveApproval({ ...sharedEnCard, status: "answered", answer: "B" });
-      await hob.runtime.desktopScreens.deleteScreen(sharedEnId);
-      setLocale("zh-CN");
-
       // 重复调 close 不重复刷第二张确认卡
       const dupReq = await screenTool.execute("c2-dup", { action: "close", screen_id: namedId });
       expect((dupReq as { terminate?: boolean }).terminate).toBe(true);
@@ -979,6 +958,28 @@ describe("ticket 428: Router desktop_screen tool (single chat, topic, group, con
       expect(hob.runtime.desktopScreens.sessionScreen(sessionKey("hob"), "hob")).toBe("hob");
       expect(desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${namedId}`)).toBe(true);
       await hob.runtime.router.waitIdle("hob");
+
+      // 5. 英文环境下共享/独立长期屏删屏确认卡同样明确清除收件箱与下载目录文件且不可恢复
+      // （放在 namedId 审批流程结束后执行，符合同会话单张待答 router 审批卡不变量）
+      setLocale("en");
+      const sharedEnCreated = await screenTool.execute("c-shared-en", {
+        action: "create",
+        kind: "named",
+        name: "Docs Check",
+        isolated: false,
+        switch: false,
+      });
+      const sharedEnId = extractScreenId(resultText(sharedEnCreated), "sc-");
+      const sharedEnClose = await screenTool.execute("c-shared-en-close", { action: "close", screen_id: sharedEnId });
+      expect(sharedEnClose.isError).toBeFalsy();
+      const sharedEnCard = hob.runtime.store.pendingApprovals().find((a) => a.desktopScreenDelete?.screenId === sharedEnId)!;
+      expect(sharedEnCard).toBeDefined();
+      expect(sharedEnCard.detail).toContain("inbox and downloads");
+      expect(sharedEnCard.detail).toContain("cannot be undone");
+      expect(sharedEnCard.detail).toContain("shared sign-in");
+      hob.runtime.store.saveApproval({ ...sharedEnCard, status: "answered", answer: "B" });
+      await hob.runtime.desktopScreens.deleteScreen(sharedEnId);
+      setLocale("zh-CN");
     } finally {
       hob.close();
       await desktopd.close();
@@ -1321,7 +1322,7 @@ function createFakeLoginPage(url = "https://example.test/login") {
     url: () => url,
     evaluate: async (_fn: unknown, field?: {index:number; value:string}) => {
       if (field) { filled.push(field); return true; }
-      return [{ ref: "login", safe: true, signature: "login", submitters: [{ref:"submit", safe:true}], fields: [
+      return [{ ref: "login", hasForm: true, nativeSubmitSafe: true, unsafe: false, signature: "login", submitters: [{ref:"submit", safe:true, explicitUnsafe:false}], fields: [
         { index: 0, ref: "user", type: "text", autocomplete: "username", editable: true },
         { index: 1, ref: "pass", type: "password", autocomplete: "current-password", editable: true },
       ] }];

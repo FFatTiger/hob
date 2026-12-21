@@ -19,15 +19,29 @@ export async function windows(page: Page) {
   });
 }
 
-export type Selection = Pick<LoginTargetBinding, "form" | "usernameField" | "codeField" | "submitter">;
+export type Selection = Pick<LoginTargetBinding, "form" | "usernameField" | "codeField" | "submitter" | "fillOnly">;
+export type SubmitMode = "native" | "assistant";
 export type InputInfo = { index: number; type: string; autocomplete: string; name: string; id: string; value: string; beforePassword: boolean; editable?: boolean; ref?: string };
 export interface PageInfo {
   url: string; pageUrl: string; host: string; port: string; frameUrl: string; frameOrdinal: number;
   inputs: InputInfo[];
   usernameIndex?: number; passwordIndex?: number; otpIndex?: number;
+  submitMode?: SubmitMode;
   targetBinding?: LoginTargetBinding;
   forms?: Form[]; selected?: Form; blocked?: string;
   windows?: Awaited<ReturnType<typeof windows>>; fedcm?: string;
+}
+
+const IGNORED_INPUT_TYPES = new Set(["button", "submit", "reset", "image", "checkbox", "hidden"]);
+function isCredentialCandidateField(field: InputInfo): boolean {
+  return Boolean(field.editable) && !IGNORED_INPUT_TYPES.has(field.type);
+}
+function isRecognizedCredentialField(field: InputInfo): boolean {
+  if (!isCredentialCandidateField(field)) return false;
+  return field.type === "password"
+    || field.type === "email"
+    || field.autocomplete.includes("username")
+    || field.autocomplete.includes("one-time-code");
 }
 
 // Keep node identity across reconnects, without writing markers into HTML. A replacement
@@ -49,24 +63,55 @@ async function scan(frame: Frame) {
         value: username ? el.value : "", beforePassword: false, id: "", name: "" };
     });
     const forms = [...Array.from(document.forms), null].map(form => {
+      const hasForm = form !== null;
       const controls = fields.filter(f => inputs[f.index]!.form === form);
       const shown = controls.filter(f => visible(inputs[f.index]!));
       const buttons = Array.from(document.querySelectorAll<HTMLInputElement | HTMLButtonElement>("button,input[type=submit],input[type=image]"))
         .filter(b => b.form === form && (b.type === "submit" || b.type === "image") && visible(b));
-      const destination = (b?: HTMLButtonElement | HTMLInputElement) => {
-        const action = b?.hasAttribute("formaction") ? b.formAction : form?.action || location.href;
-        const method = b?.hasAttribute("formmethod") ? b.formMethod : form?.method;
-        const target = b?.getAttribute("formtarget") ?? form?.getAttribute("target") ?? document.querySelector("base")?.target ?? "";
-        const safe = Boolean(form && method === "post" && URL.parse(action)?.origin === location.origin && (!target || target === "_self") && !form.noValidate && !b?.formNoValidate);
-        return { action, method, target, safe };
+      const hasOtherControls = Array.from(document.querySelectorAll("select,textarea"))
+        .some(c => (c as HTMLSelectElement | HTMLTextAreaElement).form === form && visible(c));
+      const inSearch = Boolean(form?.closest('[role=search],search')) || shown.some(f => Boolean(inputs[f.index]!.closest('[role=search],search')));
+      const formAction = form?.action || location.href;
+      const formMethod = form?.method.toLowerCase() ?? "";
+      const formTarget = form?.getAttribute("target") ?? document.querySelector("base")?.target ?? "";
+      const explicitGetForm = Boolean(form && form.hasAttribute("method") && formMethod === "get");
+      const formActionUnsafe = Boolean(form && URL.parse(formAction)?.origin !== location.origin);
+      const formTargetUnsafe = Boolean(form && formTarget && formTarget !== "_self");
+      const nativeSubmitSafe = Boolean(form && formMethod === "post" && !formActionUnsafe && !formTargetUnsafe && !form.noValidate);
+      const destination = (b: HTMLButtonElement | HTMLInputElement) => {
+        const action = b.hasAttribute("formaction") ? b.formAction : formAction;
+        const method = b.hasAttribute("formmethod") ? b.formMethod.toLowerCase() : formMethod;
+        const target = b.getAttribute("formtarget") ?? formTarget;
+        const actionUnsafe = URL.parse(action)?.origin !== location.origin;
+        const targetUnsafe = Boolean(target && target !== "_self");
+        const explicitGet = b.hasAttribute("formmethod") && b.formMethod.toLowerCase() === "get";
+        const explicitUnsafe = (b.hasAttribute("formaction") && actionUnsafe) || explicitGet || (b.hasAttribute("formtarget") && targetUnsafe);
+        const safe = Boolean(form && b.type === "submit" && method === "post" && !actionUnsafe && !targetUnsafe && !form.noValidate && !b.formNoValidate);
+        return { action, method, target, safe, explicitUnsafe };
       };
       const submitters = buttons.map(b => ({ ref: ref(b), disabled: b.matches(":disabled,[aria-disabled=true]"), ...destination(b) }));
-      const unsafe = !form || !!form.closest('[role=search],search') || controls.some(f => f.autocomplete.includes('new-password')) ||
-        shown.some(f => ["search","radio","checkbox","file"].includes(f.type)) || shown.filter(f => f.type === "password").length > 1 ||
-        Array.from(form.elements).some(c => (c instanceof HTMLSelectElement || c instanceof HTMLTextAreaElement) && visible(c));
-      const signature = JSON.stringify([ref(form ?? document.documentElement), controls.map(f => [f.ref, f.type, f.autocomplete, inputs[f.index]!.name, f.editable]), submitters.map(s => [s.ref,s.action,s.method,s.target,s.safe]), destination()]);
-      return { ref: ref(form ?? document.documentElement), fields: shown, submitters, ...destination(), unsafe, signature,
-        ready: document.readyState, account: controls.find(f => f.value)?.value };
+      const unsafe = inSearch ||
+        controls.some(f => f.autocomplete.includes("new-password")) ||
+        shown.some(f => ["search", "radio", "file"].includes(f.type)) ||
+        shown.filter(f => f.type === "password").length > 1 ||
+        hasOtherControls ||
+        explicitGetForm ||
+        formActionUnsafe ||
+        formTargetUnsafe;
+      const containerRef = ref(form ?? document.documentElement);
+      const signature = JSON.stringify([
+        containerRef,
+        hasForm,
+        controls.map(f => [f.ref, f.type, f.autocomplete, inputs[f.index]!.name, f.editable]),
+        submitters.map(s => [s.ref, s.action, s.method, s.target, s.safe, s.explicitUnsafe]),
+        { action: formAction, method: formMethod, target: formTarget, nativeSubmitSafe, unsafe },
+      ]);
+      return {
+        ref: containerRef, hasForm, fields: shown, submitters,
+        action: formAction, method: formMethod, target: formTarget,
+        nativeSubmitSafe, unsafe, signature,
+        ready: document.readyState, account: controls.find(f => f.value)?.value,
+      };
     });
     return forms.filter(f => f.fields.length || f.submitters.length);
   }));
@@ -74,7 +119,7 @@ async function scan(frame: Frame) {
 type Form = Awaited<ReturnType<typeof scan>>[number] & { frame: number; origin: string };
 
 export function selectFields(info: PageInfo, form: Form, selection: Selection) {
-  const editable = form.fields.filter(f => f.editable && !["button","submit","reset","image"].includes(f.type));
+  const editable = form.fields.filter(isCredentialCandidateField);
   const password = editable.find(f => f.type === "password");
   const texts = editable.filter(f => ["text","email","tel","number"].includes(f.type));
   const accounts = texts.filter(f => f.autocomplete.includes("username") || f.type === "email");
@@ -85,15 +130,37 @@ export function selectFields(info: PageInfo, form: Form, selection: Selection) {
   info.usernameIndex = account?.index;
   info.passwordIndex = password?.index;
   info.otpIndex = code?.index;
-  if (form.unsafe || !form.safe) return "unsafe_form";
+  info.submitMode = undefined;
+  if (form.unsafe) return "unsafe_form";
   if (selection.usernameField && selection.usernameField === selection.codeField) return "field_changed";
   if (selection.usernameField && account?.ref !== selection.usernameField || selection.codeField && code?.ref !== selection.codeField) return "field_changed";
   if (editable.some(f => f !== account && f !== password && f !== code) || (account && account === code)) return "unknown_field";
   if (!editable.length) return "no_fields";
   const buttons = form.submitters;
-  const button = selection.submitter ? buttons.find(b => b.ref === selection.submitter) : buttons.length === 1 ? buttons[0] : undefined;
-  if (!button) return buttons.length ? "select_submitter" : "no_submitter";
-  if (!button.safe) return "unsafe_submitter";
+  if (selection.submitter) {
+    const button = buttons.find(b => b.ref === selection.submitter);
+    if (!button) return buttons.length ? "select_submitter" : "no_submitter";
+    if (!button.safe) return "unsafe_submitter";
+    info.submitMode = selection.fillOnly ? "assistant" : "native";
+    return undefined;
+  }
+  if (!form.nativeSubmitSafe && buttons.some(b => b.explicitUnsafe)) return "unsafe_submitter";
+  if (buttons.length === 1 && buttons[0]!.explicitUnsafe) return "unsafe_submitter";
+  if (selection.fillOnly === true) {
+    info.submitMode = "assistant";
+    return undefined;
+  }
+  if (form.nativeSubmitSafe && buttons.length > 1) return "select_submitter";
+  if (form.nativeSubmitSafe && buttons.length === 1) {
+    const button = buttons[0]!;
+    if (button.safe) {
+      info.submitMode = "native";
+      return undefined;
+    }
+    info.submitMode = "assistant";
+    return undefined;
+  }
+  info.submitMode = "assistant";
   return undefined;
 }
 
@@ -103,7 +170,9 @@ export async function pageInfo(page: Page, selection: Selection = {}): Promise<P
     const raw = await scan(frame);
     return raw.map(form => ({ ...form, frame: i, origin: origin(frame.url()) }));
   }))).flat();
-  const candidates = forms.filter(f => !f.unsafe && f.fields.some(field => field.editable));
+  const editableCandidates = forms.filter(f => !f.unsafe && f.fields.some(isCredentialCandidateField));
+  const recognizedCandidates = editableCandidates.filter(f => f.fields.some(isRecognizedCredentialField));
+  const candidates = recognizedCandidates.length > 0 ? recognizedCandidates : editableCandidates;
   const selected = selection.form ? forms.find(f => f.ref === selection.form) : candidates.length === 1 ? candidates[0] : forms[0];
   const frame = frames[selected?.frame ?? 0]!;
   const url = frame.url(), parsed = parseUrl(url);
@@ -112,14 +181,23 @@ export async function pageInfo(page: Page, selection: Selection = {}): Promise<P
   if (!selected) info.blocked = selection.form ? "form_changed" : "no_form";
   else {
     info.blocked = selectFields(info, selected, selection);
-    if (!selection.form && candidates.length > 1) info.blocked = "select_form";
+    if (!selection.form && candidates.length > 1) {
+      info.blocked = "select_form";
+      info.submitMode = undefined;
+    }
   }
   return info;
 }
 
 export function describePage(info: PageInfo, reason?: string) {
-  return JSON.stringify({ status: reason ? "blocked" : "observed", reason, origin: origin(info.url), windows: info.windows, fedcm: info.fedcm,
-    forms: info.forms?.map(f => ({ form: f.ref, frame: f.frame, origin: f.origin, ready: f.ready, method: f.method, actionOrigin: origin(f.action),
+  const formSubmitMode = (f: Form): SubmitMode | undefined => {
+    if (f.unsafe) return undefined;
+    if (info.selected?.ref === f.ref && info.submitMode) return info.submitMode;
+    return f.nativeSubmitSafe && f.submitters.length === 1 && f.submitters[0]?.safe ? "native" : "assistant";
+  };
+  return JSON.stringify({ status: reason ? "blocked" : "observed", reason, origin: origin(info.url), submitMode: info.submitMode, windows: info.windows, fedcm: info.fedcm,
+    forms: info.forms?.map(f => ({ form: f.ref, hasForm: f.hasForm, frame: f.frame, origin: f.origin, ready: f.ready, method: f.method, actionOrigin: origin(f.action),
+      nativeSubmitSafe: f.nativeSubmitSafe, submitMode: formSubmitMode(f),
       fields: f.fields.map(({ref,type,autocomplete,editable}) => ({ref,type,autocomplete,editable})),
-      submitters: f.submitters.map(({ref,disabled,safe,method,action}) => ({ref,disabled,safe,method,actionOrigin:origin(action)})) })) });
+      submitters: f.submitters.map(({ref,disabled,safe,explicitUnsafe,method,action}) => ({ref,disabled,safe,explicitUnsafe,method,actionOrigin:origin(action)})) })) });
 }

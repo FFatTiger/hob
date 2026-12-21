@@ -148,14 +148,8 @@ export function PluginRow({
   const name = pluginName(manifest, id);
   const description = pluginSummaryText(manifest, pluginDescription(manifest, id));
   const clickable = Boolean(onOpen);
-  return (
-    <div
-      className={`hob-row plugin-list-row${clickable ? " clickable" : ""}`}
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onClick={onOpen}
-      onKeyDown={onOpen ? (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } } : undefined}
-    >
+  const body = (
+    <>
       <PluginIcon name={name} id={id} manifest={manifest} source={source} />
       <div className="info">
         <div className="name">{name}</div>
@@ -163,8 +157,19 @@ export function PluginRow({
         {sourceLabel && <div className="plugin-note">{sourceLabel}</div>}
         {problem && <div className="badline">{problem}</div>}
       </div>
+    </>
+  );
+  return (
+    <div className={`hob-row plugin-list-row${clickable ? " clickable" : ""}`}>
+      {clickable ? (
+        <button type="button" className="plugin-row-open" onClick={onOpen}>
+          {body}
+        </button>
+      ) : (
+        <div className="plugin-row-open-static">{body}</div>
+      )}
       <span className="plugin-row-end">
-        {action ? <button className="hob-btn plugin-install" onClick={(event) => { event.stopPropagation(); action.onClick(); }}>{action.label}</button> : badge ? <PluginBadge badge={badge} /> : installed ? <span className="plugin-state">{t("已安装")}</span> : null}
+        {action ? <button type="button" className="hob-btn plugin-install" onClick={action.onClick}>{action.label}</button> : badge ? <PluginBadge badge={badge} /> : installed ? <span className="plugin-state">{t("已安装")}</span> : null}
         {updateVersion ? <UpdateDot version={updateVersion} /> : null}
         {clickable && !action ? <Icon name="chev" size={15} className="plugin-row-chevron" /> : null}
       </span>
@@ -182,11 +187,20 @@ function PluginCard({ item, sourceLabel, update, onOpen, onInstall, onUpdate }: 
   const meta = [publisher, sourceLabel].filter(Boolean).join(" · ");
   const categories = pluginCategories(item.manifest, item.hasProviders).map(categoryName).join(" · ");
   const unofficial = isUnofficialPlugin(item.manifest, item.hasProviders);
-  const button = (label: string, onClick: () => void) => <button className="hob-btn plugin-install" onClick={(event) => { event.stopPropagation(); onClick(); }}>{label}</button>;
-  return <div className={`plugin-card${onOpen ? " clickable" : ""}`} role={onOpen ? "button" : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={onOpen ? (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } } : undefined}>
-    <div className="plugin-card-head">
+  const button = (label: string, onClick: () => void) => <button type="button" className="hob-btn plugin-install" onClick={onClick}>{label}</button>;
+  const head = (
+    <>
       <PluginIcon name={name} id={item.id} manifest={item.manifest} source={item.source} />
       <div className="plugin-card-title"><div className="name">{name}</div>{meta && <div className="plugin-card-meta">{meta}</div>}</div>
+    </>
+  );
+  return <div className={`plugin-card${onOpen ? " clickable" : ""}`}>
+    <div className="plugin-card-head">
+      {onOpen ? (
+        <button type="button" className="plugin-card-open" onClick={onOpen}>{head}</button>
+      ) : (
+        <div className="plugin-card-open-static">{head}</div>
+      )}
       {item.error ? null : update ? button(t("更新"), onUpdate) : item.installed ? <span className="plugin-state">{t("已安装")}</span> : button(t("安装"), onInstall)}
     </div>
     <div className="plugin-card-desc">{pluginSummaryText(item.manifest, pluginDescription(item.manifest, item.id))}</div>
@@ -229,7 +243,7 @@ export function SourceDialog({ sources, refresh, onClose }: { sources: NonNullab
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setRemoving(false); }
   };
-  return <DialogShell label={t("插件源")} title={t("插件源")} onClose={onClose} onSubmit={event => { event.preventDefault(); void add(); }} actions={<button className="hob-btn hob-btn-primary" disabled={busy || removing || !url.trim()}>{busy && <Icon name="spin" size={14} className="spin" />}{t("添加")}</button>}>
+  return <DialogShell label={t("插件源")} title={t("插件源")} onClose={onClose} onSubmit={event => { event.preventDefault(); void add(); }} actions={<><button type="button" className="hob-btn" disabled={removing} onClick={onClose}>{t("取消")}</button><button className="hob-btn hob-btn-primary" disabled={busy || removing || !url.trim()}>{busy && <Icon name="spin" size={14} className="spin" />}{t("添加")}</button></>}>
     <div className="plugin-source-list">{sources.map(source => {
       const displayName = sourceName(source);
       const addr = sourceAddress(source.url);
@@ -556,7 +570,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       <input ref={zipInput} type="file" accept=".zip,application/zip" hidden onChange={(event) => { void uploadZip(event.target.files?.[0]); event.target.value = ""; }} />
       <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在检查 zip…") : t("从 zip 安装插件或应用")}</button>
     </div>
-    <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件或应用")} onChange={(event) => updateQuery(event.target.value)} /></label>
+    <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input aria-label={t("搜索插件或应用")} value={query} placeholder={t("搜索插件或应用")} onChange={(event) => updateQuery(event.target.value)} /></label>
     <div className="plugin-market-bar">
       <div
         className="seg plugin-type-seg"
@@ -595,7 +609,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
         ) : null}
       </div>
     </div>
-    {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button key={slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
+    {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter" role="group" aria-label={t("插件分类")}><button type="button" aria-pressed={category === "all"} className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button type="button" key={slug} aria-pressed={category === slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
     {!catalog && loading ? (
       <DelayedSkeleton kind="cards" count={4} />
     ) : !catalog && (catalogError || error) ? (

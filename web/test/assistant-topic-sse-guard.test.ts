@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AssistantSummary, AssistantTopicSummary } from "../../shared/types.ts";
-import { visibleLiveCards } from "../src/page-live.ts";
 
 describe("web store topicId SSE 路由与隔离", () => {
   afterEach(() => {
@@ -8,7 +7,7 @@ describe("web store topicId SSE 路由与隔离", () => {
     vi.unstubAllGlobals();
   });
 
-  it("带 topicId 的 item / delta / router-activity / page-live 路由到对应话题且不污染主对话", async () => {
+  it("带 topicId 的 item / delta / router-activity 路由到对应话题且不污染主对话", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     vi.stubGlobal("localStorage", { getItem: () => null });
     vi.stubGlobal("window", {
@@ -54,7 +53,6 @@ describe("web store topicId SSE 路由与隔离", () => {
         writer: [{ kind: "assistant", id: "a-1", at: "2026-11-26T00:00:00.000Z", text: "主对话原消息" }],
         "writer@tp-123456": [],
       },
-      livePages: {},
       panelStack: [],
       page: "main",
       sel: "writer",
@@ -80,16 +78,6 @@ describe("web store topicId SSE 路由与隔离", () => {
       topicId: "tp-123456",
       activity: { state: "thinking", label: "正在思考…" },
     });
-    applyEvent({
-      type: "page-live",
-      assistantId: "writer",
-      topicId: "tp-123456",
-      callId: "call-live-1",
-      title: "话题页面",
-      summary: "仅在话题内展示",
-      html: "<h2>话题</h2>",
-      state: "writing",
-    });
 
     expect(getState().items.writer).toEqual([
       { kind: "assistant", id: "a-1", at: "2026-11-26T00:00:00.000Z", text: "主对话原消息" },
@@ -103,7 +91,5 @@ describe("web store topicId SSE 路由与隔离", () => {
       label: "正在思考…",
     });
     expect(getState().panelStack).toEqual([]);
-    expect(visibleLiveCards(Object.values(getState().livePages), "writer", null)).toEqual([]);
-    expect(visibleLiveCards(Object.values(getState().livePages), "writer", "tp-123456").map((p) => p.callId)).toEqual(["call-live-1"]);
   });
 });

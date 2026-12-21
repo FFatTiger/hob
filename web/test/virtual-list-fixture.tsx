@@ -78,7 +78,6 @@ window.__virt = {
       drafts: {},
       cards: {},
       delegations: {},
-      livePages: {},
       stars: [],
       conversationStars: {},
       composerDrafts: new Map(),

@@ -239,8 +239,7 @@ describe("可选能力和事件边界", () => {
         expect(prompt.includes("云桌面是一台独立的 Linux 桌面容器")).toBe(!!(mask & 8));
         expect(prompt.includes("网页上的事用 playwright-cli 命令操作当前屏幕的浏览器")).toBe(!!(mask & 8));
         expect(prompt).not.toContain("你和任务用的是同一个云桌面浏览器");
-        expect(prompt).not.toContain("做成页面（show_page）更好读");
-        expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, showPageEnabled: true })).toContain("做成页面（show_page）更好读");
+        expect(prompt).not.toContain("show_page");
         // 收起的助手（这里是默认带的那几位）照样能接转交，它们的回复也会送回来
         expect(prompt).toContain("其他助手的回复");
       }
@@ -479,7 +478,7 @@ describe("界面语言", () => {
       hob.runtime.store.saveJob({ id: "t-en", assistantId: "hob", title: "整理", instruction: "", status: "done", createdAt: "", cwd: "/work", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
       const { timezone, aboutYou } = hob.runtime.settings.settings.general;
       const prompt = buildWorkerPrompt(hob.runtime.store, "t-en", { timezone, aboutYou, locale: "en", memory: "off" });
-      expect(prompt).toContain("交给你的消息是「Hob」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。\n用户读英文：result 里的结论，以及要给用户看的文件、页面和技能的标题与正文，都用英文写。\n\n完成后调用 report");
+      expect(prompt).toContain("交给你的消息是「Hob」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。\n用户读英文：result 里的结论，以及要给用户看的文件和技能的标题与正文，都用英文写。\n\n完成后调用 report");
     } finally {
       hob.close();
     }

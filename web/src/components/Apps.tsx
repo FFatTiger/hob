@@ -285,7 +285,9 @@ function AppData({ app, stats }: { app: AppSummary; stats: AppStats | null }) {
   const web = Boolean(app.web);
   const running = app.status === "running";
   const recent = stats.days.reduce((sum, day) => sum + day.visits, 0);
-  const max = Math.max(1, ...stats.days.map((day) => day.visits));
+  const peak = Math.max(0, ...stats.days.map((day) => day.visits));
+  const max = Math.max(1, peak);
+  const chartSummary = t("最近 14 天共访问 {total} 次，单日最多 {peak} 次", { total: recent, peak });
   const note = [
     web && stats.lastVisitAt ? t("最近一次访问 {when}", { when: fmtWhen(stats.lastVisitAt) }) : null,
     web && stats.month.requests
@@ -317,18 +319,24 @@ function AppData({ app, stats }: { app: AppSummary; stats: AppStats | null }) {
         ) : null}
         <div className="app-stats-note">{note.map((part, index) => <span key={index}>{index ? " · " : null}<span className="app-stats-part">{part}</span></span>)}</div>
         {web ? (recent ? (
-          <div className="app-stats-chart">
+          <div className="app-stats-chart" role="region" aria-label={t("最近 14 天访问统计")}>
             <div className="app-stats-chart-t">{t("最近 14 天")}</div>
-            <div className="app-stats-bars" role="img" aria-label={t("最近 14 天每天访问 {n} 次", { n: recent })}>
+            <div className="app-stats-bars" role="img" aria-label={chartSummary}>
               {stats.days.map((day) => (
                 <span
                   key={day.date}
                   className={`app-stats-bar${day.visits ? "" : " zero"}`}
                   style={{ height: `${Math.max(4, Math.round((day.visits / max) * 100))}%` }}
                   title={`${dayText(day.date)} · ${t("{n} 次访问", { n: day.visits })}`}
+                  aria-hidden="true"
                 />
               ))}
             </div>
+            <ul className="sr-only" aria-label={t("最近 14 天每日访问")}>
+              {stats.days.map((day) => (
+                <li key={day.date}>{t("{day}：{n} 次访问", { day: dayText(day.date), n: day.visits })}</li>
+              ))}
+            </ul>
           </div>
         ) : <div className="app-stats-empty">{stats.month.visits ? t("最近 14 天没有人访问") : t("还没有人访问过")}</div>) : null}
       </div>
@@ -479,9 +487,18 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
           </div>
           <div className="app-fact">
             <span className="k">{t("谁能打开")}</span>
-            <div className="seg app-seg" role="group" aria-label={t("谁能打开")} style={{ "--seg-count": 3, "--seg-index": ACCESS_ORDER.indexOf(app.web.access) } as React.CSSProperties}>
+            <div className="seg app-seg" role="radiogroup" aria-label={t("谁能打开")} style={{ "--seg-count": 3, "--seg-index": ACCESS_ORDER.indexOf(app.web.access) } as React.CSSProperties}>
               {ACCESS_ORDER.map((access) => (
-                <button key={access} className={app.web!.access === access ? "on" : ""} onClick={() => void setAppAccess(app.id, access)}>{ACCESS_LABEL[access]()}</button>
+                <button
+                  key={access}
+                  type="button"
+                  role="radio"
+                  aria-checked={app.web!.access === access}
+                  className={app.web!.access === access ? "on" : ""}
+                  onClick={() => void setAppAccess(app.id, access)}
+                >
+                  {ACCESS_LABEL[access]()}
+                </button>
               ))}
             </div>
           </div>
@@ -1059,7 +1076,18 @@ export const AppCard = memo(function AppCard({ appId, fresh, itemId }: { appId: 
   const open = () => openApp(app.id, true);
   return (
     <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>
-      <div className="b appcard" role="button" tabIndex={0} onClick={open} onKeyDown={(event) => { if (event.key === "Enter") open(); }}>
+      <div
+        className="b appcard"
+        role="button"
+        tabIndex={0}
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (!event.repeat) open();
+          }
+        }}
+      >
         <AppShot app={app} className="appcard-shot" />
         <div className="appcard-main">
           <AppIcon app={app} size={34} />

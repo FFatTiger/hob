@@ -5,7 +5,7 @@ const state = vi.hoisted(() => ({
   phase: "ready", page: "main", mobile: "chat", sel: "hob", sheet: false,
   hasAssistantReply: false,
   assistants: [], panelStack: [] as Array<{ kind: string; id?: string; path?: string; full?: boolean }>,
-  livePages: {}, collapsed: true, nowWide: false,
+  collapsed: true, nowWide: false,
   settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } },
   notice: null as string | null, updateReady: false, offline: null,
   knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [{ id: "k-1", name: "测试文档.md", kind: "markdown", path: "/mock/test.md", size: 100, updatedAt: "2026-01-01T00:00:00Z", collections: [] }], collections: [], loading: false, hasMore: false, error: null },
@@ -116,9 +116,9 @@ describe("桌面文件预览", () => {
     expect(html).not.toContain("fp-embedded");
   });
 
-  it("新版本就绪时顶部浮出「有新版本，点击更新」，正在显示别的提示时先让提示", () => {
+  it("新版本就绪时顶部浮出「有新版本，立即更新」，正在显示别的提示时先让提示", () => {
     state.updateReady = true;
-    expect(renderToStaticMarkup(<App />)).toContain('class="upd">有新版本，点击更新</button>');
+    expect(renderToStaticMarkup(<App />)).toContain('class="upd">有新版本，立即更新</button>');
     state.notice = "提示消息";
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain("提示消息");

@@ -1,5 +1,5 @@
 // 设置 → 消耗：从会话文件统计的请求、token 和估算花费（数据来源见 docs/architecture.md“消耗”）。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { TokenPrice, UsageModelPrice, UsagePrices, UsageRange, UsageRow, UsageSource, UsageView } from "../../../shared/types.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
@@ -183,7 +183,11 @@ function UsagePage({
   const metrics = usageMetrics();
   const [metric, setMetric] = useState<UsageMetric>("requests");
   const [hover, setHover] = useState<string | null>(null);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const heatScroll = useRef<HTMLDivElement | null>(null);
+  const heatGrid = useRef<HTMLDivElement | null>(null);
+  const heatIds = useId();
+  const readoutId = `${heatIds}-readout`;
   const [editing, setEditing] = useState<string | null>(null);
   const [fields, setFields] = useState<PriceFields>({ input: "", output: "", cacheRead: "", cacheWrite: "" });
   const [busy, setBusy] = useState(false);
@@ -195,6 +199,37 @@ function UsagePage({
 
   const today = usageToday(view.timezone);
   const year = useMemo(() => usageDays(today, 365), [today]);
+  const activeDay = selectedDay && year.includes(selectedDay) ? selectedDay : year[year.length - 1] ?? today;
+  const selectAndReveal = (day: string) => {
+    setSelectedDay(day);
+    setHover(null);
+    requestAnimationFrame(() => {
+      const cell = heatGrid.current?.querySelector<HTMLElement>(`[data-day="${day}"]`);
+      cell?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    });
+  };
+  const onHeatKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const index = year.indexOf(activeDay);
+    if (index < 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowLeft") nextIndex = Math.max(0, index - 1);
+    else if (event.key === "ArrowRight") nextIndex = Math.min(year.length - 1, index + 1);
+    else if (event.key === "ArrowUp") nextIndex = Math.max(0, index - 7);
+    else if (event.key === "ArrowDown") nextIndex = Math.min(year.length - 1, index + 7);
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = year.length - 1;
+    else if (event.key === "Escape") {
+      event.preventDefault();
+      setSelectedDay(null);
+      setHover(null);
+      return;
+    }
+    if (nextIndex !== null) {
+      event.preventDefault();
+      const target = year[nextIndex];
+      if (target) selectAndReveal(target);
+    }
+  };
   const rangeItem = ranges.find((item) => item.key === range) ?? ranges[2]!;
   const rangeDays = rangeItem.days;
   const rangeLabel = rangeItem.label;
@@ -364,6 +399,15 @@ function UsagePage({
     const entry = perDay.get(day);
     return { requests: sum.requests + (entry?.requests ?? 0) };
   }, { requests: 0 });
+  const displayDay = hover ?? activeDay;
+  const displayEntry = perDay.get(displayDay);
+  const displayText = t("{day}：{requests} 次请求 · {tokens} token · {cost}", {
+    n: displayEntry?.requests ?? 0,
+    day: usageDayText(displayDay),
+    requests: displayEntry?.requests ?? 0,
+    tokens: usageCount(displayEntry?.tokens ?? 0),
+    cost: usageMoney(displayEntry?.cost ?? 0),
+  });
 
   const openEditor = (model: string) => {
     const price = priceOf(model)?.price;
@@ -425,7 +469,7 @@ function UsagePage({
 
       <Group>
         <div className="u-seg">
-          <Seg items={ranges.map(({ key, label }) => ({ key, label }))} value={range} onChange={onRangeChange} />
+          <Seg items={ranges.map(({ key, label }) => ({ key, label }))} value={range} ariaLabel={t("时间范围")} onChange={onRangeChange} />
         </div>
         <div className="group-card settings-card u-stats">
           <div className="u-stat">
@@ -464,44 +508,55 @@ function UsagePage({
       <Group>
         <div className="lbl">{t("最近一年 · 共 {n} 次请求", { n: usageCount(yearSums.requests) })}</div>
         <div className="u-seg">
-          <Seg items={metrics} value={metric} onChange={setMetric} />
+          <Seg items={metrics} value={metric} ariaLabel={t("着色指标")} onChange={setMetric} />
         </div>
         <div className="u-heatwrap">
           <div className="group-card settings-card u-heat" onMouseLeave={() => setHover(null)} style={{ "--weeks": heat.weeks.length } as CSSProperties}>
             <div className="u-scroll" ref={heatScroll}>
-              <div className="u-months">
+              <div className="u-months" aria-hidden="true">
                 {heat.months.map((label, index) => <span key={index}>{label}</span>)}
               </div>
               <div className="u-grid">
-                <div className="u-wd"><span>{t("一")}</span><span /><span>{t("三")}</span><span /><span>{t("五")}</span><span /><span /></div>
-                <div className="u-cells">
+                <div className="u-wd" aria-hidden="true"><span>{t("一")}</span><span /><span>{t("三")}</span><span /><span>{t("五")}</span><span /><span /></div>
+                <div
+                  className="u-cells"
+                  ref={heatGrid}
+                  tabIndex={0}
+                  role="group"
+                  aria-label={t("最近一年每日用量，共 {n} 次请求。使用方向键切换日期。", { n: usageCount(yearSums.requests) })}
+                  aria-describedby={readoutId}
+                  onKeyDown={onHeatKeyDown}
+                >
                   {heat.weeks.map((week, index) => (
                     <div className="hw" key={index}>
                       {week.map((day, at) => day ? (
                         <i
                           key={day}
-                          className={`l${heat.level(day)}${day === today ? " today" : ""}`}
+                          data-day={day}
+                          className={`l${heat.level(day)}${day === today ? " today" : ""}${day === activeDay ? " selected" : ""}`}
                           onMouseEnter={() => setHover(day)}
+                          onClick={() => {
+                            selectAndReveal(day);
+                            heatGrid.current?.focus({ preventScroll: true });
+                          }}
                           title={t("{day}：{requests} 次请求 · {tokens} token · {cost}", { n: perDay.get(day)?.requests ?? 0, day: usageDayText(day), requests: perDay.get(day)?.requests ?? 0, tokens: usageCount((perDay.get(day)?.tokens ?? 0)), cost: usageMoney(perDay.get(day)?.cost ?? 0) })}
+                          aria-hidden="true"
                         />
-                      ) : <i key={`empty-${at}`} />)}
+                      ) : <i key={`empty-${at}`} aria-hidden="true" />)}
                     </div>
                   ))}
                 </div>
               </div>
+            </div>
+            <div className="u-readout">
+              <span className="u-readout-val" id={readoutId} aria-live="polite" aria-atomic="true">{displayText}</span>
+              <span className="u-readout-hint">{t("点按或用方向键切换日期")}</span>
             </div>
             <div className="u-foot">
               <span>{t("每格一天，{metric}", { metric: metricText(metric) })}</span>
               <span className="u-legend">{t("少")} <i className="l0" /><i className="l1" /><i className="l2" /><i className="l3" /><i className="l4" /> {t("多")}</span>
             </div>
           </div>
-          {hover ? (
-            <div className="u-tip">
-              <b>{usageDayText(hover)}</b>
-              <br />
-              {t("{requests} 次请求 · {tokens} token · {cost}", { n: perDay.get(hover)?.requests ?? 0, requests: perDay.get(hover)?.requests ?? 0, tokens: usageCount(perDay.get(hover)?.tokens ?? 0), cost: usageMoney(perDay.get(hover)?.cost ?? 0) })}
-            </div>
-          ) : null}
         </div>
       </Group>
 

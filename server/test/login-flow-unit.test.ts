@@ -30,6 +30,7 @@ function fakePageInfo(url: string, fields: Partial<PageInfo> = {}): PageInfo {
     frameUrl: url,
     frameOrdinal: 0,
     inputs: [],
+    submitMode: "native",
     ...fields,
   };
 }

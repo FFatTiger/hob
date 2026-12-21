@@ -19,7 +19,6 @@ const state = vi.hoisted(() => ({
   approvals: {} as Record<string, any>,
   delegations: {} as Record<string, Delegation>,
   drafts: {} as Record<string, Draft>,
-  livePages: {} as Record<string, any>,
   assistantSkills: {} as Record<string, any>,
   sidebarJobs: {} as Record<string, any>,
   sidebarFiles: {} as Record<string, any>,

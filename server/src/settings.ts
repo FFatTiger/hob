@@ -124,7 +124,7 @@ export function systemTimezone(): string {
 
 export function defaultSettings(timezone = systemTimezone(), models: ModelSettings = seedModels()): Settings {
   return {
-    general: { theme: "system", timezone, showPage: true, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" }, proactive: { ...DEFAULT_PROACTIVE }, feed: { ...DEFAULT_FEED }, background: { ...DEFAULT_BACKGROUND } },
+    general: { theme: "system", timezone, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" }, proactive: { ...DEFAULT_PROACTIVE }, feed: { ...DEFAULT_FEED }, background: { ...DEFAULT_BACKGROUND } },
     providers: [],
     models,
     image: { source: "off" },
@@ -352,7 +352,6 @@ function normalize(raw: unknown, base: Settings): Settings {
       theme: THEMES.includes(theme) ? theme : base.general.theme,
       ...(general.locale === "zh-CN" || general.locale === "en" ? { locale: general.locale as Locale } : base.general.locale ? { locale: base.general.locale } : {}),
       timezone: checkTimezone(text(general.timezone, "") || base.general.timezone),
-      showPage: typeof general.showPage === "boolean" ? general.showPage : base.general.showPage !== false,
       avatarBackground: typeof general.avatarBackground === "boolean" ? general.avatarBackground : base.general.avatarBackground !== false,
       // 不认识的 id 原样留着（自己设计的系列被删、插件被卸载）：登记表看到它不在了会退回火苗并说清原因
       avatarSeries: typeof general.avatarSeries === "string" && general.avatarSeries.trim() ? general.avatarSeries : (base.general.avatarSeries ?? DEFAULT_AVATAR_SERIES),

@@ -7,7 +7,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
-import { Fragment, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
 import { appUrl } from "../base-url.ts";
@@ -190,7 +190,7 @@ function SaveFeedback({ message, toast = false }: { message: string | null; toas
   return message ? <SaveMessage message={message} toast={toast} /> : null;
 }
 
-function AutoField({ value, placeholder, multiline, onSave, onEdit }: { value: string; placeholder?: string; multiline?: boolean; onSave: (value: string) => Promise<boolean>; onEdit?: () => void }) {
+function AutoField({ id, value, placeholder, multiline, type, inputMode, autoComplete, ariaLabel, ariaLabelledBy, ariaDescribedBy, onSave, onEdit }: { id?: string; value: string; placeholder?: string; multiline?: boolean; type?: string; inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"]; autoComplete?: string; ariaLabel?: string; ariaLabelledBy?: string; ariaDescribedBy?: string; onSave: (value: string) => Promise<boolean>; onEdit?: () => void }) {
   const [text, setText] = useState(value);
   const [busy, setBusy] = useState(false);
   useEffect(() => setText(value), [value]);
@@ -202,9 +202,13 @@ function AutoField({ value, placeholder, multiline, onSave, onEdit }: { value: s
     if (!ok) setText(value);
   };
   const props = {
+    id,
     value: text,
     placeholder,
     disabled: busy,
+    "aria-label": ariaLabel,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       setText(e.target.value);
       onEdit?.();
@@ -217,7 +221,7 @@ function AutoField({ value, placeholder, multiline, onSave, onEdit }: { value: s
       }
     },
   };
-  return <div className="field">{multiline ? <textarea {...props} rows={3} /> : <input {...props} />}</div>;
+  return <div className="field">{multiline ? <textarea {...props} rows={3} /> : <input {...props} type={type} inputMode={inputMode} autoComplete={autoComplete} />}</div>;
 }
 
 function themeItems(): { key: Theme; label: string }[] {
@@ -255,16 +259,64 @@ function timezones(): string[] {
   return list ?? [];
 }
 
-function maskProxy(value: string): string {
-  if (!value) return "";
+export interface SplitProxy {
+  address: string;
+  username: string;
+  password: string;
+  hasUsername: boolean;
+  hasPassword: boolean;
+}
+
+function safeDecode(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
+/** 拆开完整代理 URL 中的地址与凭据；无效或非 http(s) 地址原样放在 address 中交由服务端校验。 */
+export function splitProxyUrl(raw: string): SplitProxy {
+  const trimmed = raw.trim();
+  if (!trimmed) return { address: "", username: "", password: "", hasUsername: false, hasPassword: false };
   try {
-    const parsed = new URL(value);
-    if (!parsed.username && !parsed.password) return value;
-    parsed.username = parsed.username ? "***" : "";
-    parsed.password = parsed.password ? "***" : "";
-    return parsed.toString();
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { address: trimmed, username: "", password: "", hasUsername: false, hasPassword: false };
+    }
+    const hasUsername = parsed.username !== "";
+    const hasPassword = parsed.password !== "";
+    const username = hasUsername ? safeDecode(parsed.username) : "";
+    const password = hasPassword ? safeDecode(parsed.password) : "";
+    parsed.username = "";
+    parsed.password = "";
+    const clean = parsed.pathname === "/" && !parsed.search && !parsed.hash ? parsed.origin : parsed.toString();
+    return { address: clean, username, password, hasUsername, hasPassword };
   } catch {
-    return value;
+    return { address: trimmed, username: "", password: "", hasUsername: false, hasPassword: false };
+  }
+}
+
+/** 合并代理地址与可选凭据回 backend 契约字符串 `general.proxy`。 */
+export function buildProxyUrl(
+  address: string,
+  username: string,
+  password: string,
+  savedProxy: string,
+  clearCreds = false,
+): string {
+  const trimmed = address.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) return trimmed;
+    const saved = splitProxyUrl(savedProxy);
+    const nextUser = clearCreds ? "" : username;
+    const nextPass = clearCreds ? "" : (password !== "" ? password : saved.password);
+    parsed.username = nextUser;
+    parsed.password = nextPass;
+    const out = parsed.toString();
+    return parsed.pathname === "/" && !parsed.search && !parsed.hash && !trimmed.endsWith("/")
+      ? out.replace(/\/$/, "")
+      : out;
+  } catch {
+    return trimmed;
   }
 }
 
@@ -741,6 +793,11 @@ function AppearanceSection() {
   const s = useApp();
   const themes = themeItems();
   const feedback = useSaveFeedback();
+  const ids = useId();
+  const themeLabelId = `${ids}-theme`;
+  const paletteLabelId = `${ids}-palette`;
+  const layoutLabelId = `${ids}-layout`;
+  const localeLabelId = `${ids}-locale`;
   if (s.sub?.kind === "avatarSeriesDesign") return <SeriesDesign id="new" />;
   if (s.sub?.kind === "avatarSeries") {
     // 自己设计的还在设计中：进去接着做；别的是详情页（不认识的 id 也走详情页，那里会说找不到）
@@ -757,16 +814,17 @@ function AppearanceSection() {
     <>
       <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像。")} />
       <Group>
-        <div className="lbl">{t("主题")}</div>
-        <Seg items={themes} value={s.theme} onChange={(theme) => void feedback.save({ general: { theme } })} />
+        <div className="lbl" id={themeLabelId}>{t("主题")}</div>
+        <Seg items={themes} value={s.theme} ariaLabelledBy={themeLabelId} onChange={(theme) => void feedback.save({ general: { theme } })} />
         <SaveFeedback message={feedback.message} />
       </Group>
 
       <Group>
-        <div className="lbl">{t("配色")}</div>
+        <div className="lbl" id={paletteLabelId}>{t("配色")}</div>
         <PalettePicker
           items={paletteItems()}
           value={s.palette}
+          ariaLabelledBy={paletteLabelId}
           dark={s.theme === "dark" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)}
           onChange={setPalette}
         />
@@ -774,14 +832,14 @@ function AppearanceSection() {
       </Group>
 
       <Group>
-        <div className="lbl">{t("界面样式")}</div>
-        <Seg items={layoutItems()} value={s.layout} onChange={setLayout} />
+        <div className="lbl" id={layoutLabelId}>{t("界面样式")}</div>
+        <Seg items={layoutItems()} value={s.layout} ariaLabelledBy={layoutLabelId} onChange={setLayout} />
         <div className="note">{t("只影响电脑上的布局，手机不变；和配色一样只存在这台设备的浏览器里。")}</div>
       </Group>
 
       <Group>
-        <div className="lbl">{t("界面语言")}</div>
-        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} onChange={(locale) => setLocale(locale)} />
+        <div className="lbl" id={localeLabelId}>{t("界面语言")}</div>
+        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} ariaLabelledBy={localeLabelId} onChange={(locale) => setLocale(locale)} />
         <SaveFeedback message={feedback.message} />
       </Group>
 
@@ -810,6 +868,7 @@ function AppearanceSection() {
 
 function GeneralSection() {
   const s = useApp();
+  const fieldIds = useId();
   const about = s.settings.settings.general.aboutYou;
   const feedback = useSaveFeedback();
   const timezoneFeedback = useSaveFeedback();
@@ -817,12 +876,57 @@ function GeneralSection() {
   const aboutFeedback = useSaveFeedback();
   const proxyValue = s.settings.settings.general.proxy;
   const noProxyValue = s.settings.settings.general.noProxy;
-  const [proxyInput, setProxyInput] = useState(proxyValue);
-  const [proxyFocused, setProxyFocused] = useState(false);
-  useEffect(() => setProxyInput(proxyValue), [proxyValue]);
+  const savedProxy = splitProxyUrl(proxyValue);
+  const [proxyAddress, setProxyAddress] = useState(savedProxy.address);
+  const [proxyUser, setProxyUser] = useState(savedProxy.username);
+  const [proxyPass, setProxyPass] = useState("");
+  const [showProxyPass, setShowProxyPass] = useState(false);
+  const [clearProxyCreds, setClearProxyCreds] = useState(false);
+  useEffect(() => {
+    const parsed = splitProxyUrl(proxyValue);
+    setProxyAddress(parsed.address);
+    setProxyUser(parsed.username);
+    setProxyPass("");
+    setShowProxyPass(false);
+    setClearProxyCreds(false);
+  }, [proxyValue]);
+
+  const hasSavedCreds = savedProxy.hasUsername || savedProxy.hasPassword;
+  const baselineProxyUrl = buildProxyUrl(savedProxy.address, savedProxy.username, "", proxyValue, false);
+  const nextProxyUrl = buildProxyUrl(proxyAddress, proxyUser, proxyPass, proxyValue, clearProxyCreds);
+  const proxyDirty = nextProxyUrl !== baselineProxyUrl || (clearProxyCreds && hasSavedCreds);
+
+  const applyPastedProxy = (raw: string): boolean => {
+    const parsed = splitProxyUrl(raw);
+    if (!parsed.hasUsername && !parsed.hasPassword) return false;
+    setProxyAddress(parsed.address);
+    setProxyUser(parsed.username);
+    setProxyPass(parsed.password);
+    setShowProxyPass(false);
+    setClearProxyCreds(false);
+    proxyFeedback.clear();
+    return true;
+  };
+
+  const resetProxyDraft = () => {
+    const parsed = splitProxyUrl(proxyValue);
+    setProxyAddress(parsed.address);
+    setProxyUser(parsed.username);
+    setProxyPass("");
+    setShowProxyPass(false);
+    setClearProxyCreds(false);
+    proxyFeedback.clear();
+  };
+
   const saveProxy = async () => {
-    if (proxyInput === proxyValue) return true;
-    return proxyFeedback.save({ general: { proxy: proxyInput } });
+    if (!proxyDirty) return true;
+    const ok = await proxyFeedback.save({ general: { proxy: nextProxyUrl } });
+    if (ok) {
+      setProxyPass("");
+      setShowProxyPass(false);
+      setClearProxyCreds(false);
+    }
+    return ok;
   };
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -845,37 +949,150 @@ function GeneralSection() {
 
       <Group>
         <div className="lbl">{t("网络代理")}</div>
-        <div className="field">
-          <input
-            value={proxyFocused ? proxyInput : maskProxy(proxyInput)}
-            placeholder={t("如 http://用户名:密码@127.0.0.1:7890")}
-            disabled={proxyFeedback.busy}
-            onFocus={() => setProxyFocused(true)}
-            onChange={(e) => { setProxyInput(e.target.value); proxyFeedback.clear(); }}
-            onBlur={() => { setProxyFocused(false); void saveProxy().then((ok) => { if (!ok) setProxyInput(proxyValue); }); }}
-          />
-        </div>
-        <SaveFeedback message={proxyFeedback.message} />
-        <div className="lbl sub">{t("不走代理的地址")}</div>
-        <AutoField value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onEdit={feedback.clear} onSave={(noProxy) => feedback.save({ general: { noProxy } })} />
+        <form
+          className="formcard proxy-card"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveProxy();
+          }}
+        >
+          <label className="lbl sub" htmlFor="proxy-address">{t("代理地址")}</label>
+          <div className="field">
+            <input
+              id="proxy-address"
+              inputMode="url"
+              autoComplete="off"
+              spellCheck={false}
+              value={proxyAddress}
+              placeholder={t("如 http://127.0.0.1:7890")}
+              disabled={proxyFeedback.busy}
+              onPaste={(e) => {
+                const text = e.clipboardData.getData("text");
+                if (applyPastedProxy(text)) e.preventDefault();
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (applyPastedProxy(next)) return;
+                setProxyAddress(next);
+                proxyFeedback.clear();
+              }}
+            />
+          </div>
+          <div className="desk-grid proxy-cred-grid">
+            <div className="desk-field">
+              <label className="lbl sub" htmlFor="proxy-username">{t("代理用户名（选填）")}</label>
+              <div className="field">
+                <input
+                  id="proxy-username"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={clearProxyCreds ? "" : proxyUser}
+                  placeholder={t("代理用户名")}
+                  disabled={proxyFeedback.busy || clearProxyCreds}
+                  onChange={(e) => {
+                    setProxyUser(e.target.value);
+                    setClearProxyCreds(false);
+                    proxyFeedback.clear();
+                  }}
+                />
+              </div>
+            </div>
+            <div className="desk-field">
+              <div className="proxy-pass-head">
+                <label className="lbl sub" htmlFor="proxy-password">{t("代理密码（选填）")}</label>
+                {hasSavedCreds ? (
+                  <button
+                    type="button"
+                    className="aac-clear-btn proxy-clear-creds"
+                    disabled={proxyFeedback.busy}
+                    onClick={() => {
+                      setClearProxyCreds((cur) => {
+                        const next = !cur;
+                        if (next) {
+                          setProxyPass("");
+                          setShowProxyPass(false);
+                        }
+                        return next;
+                      });
+                      proxyFeedback.clear();
+                    }}
+                  >
+                    {clearProxyCreds ? t("取消清除凭据") : t("清除已存凭据")}
+                  </button>
+                ) : null}
+              </div>
+              <div
+                className="field proxy-pass-field"
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setShowProxyPass(false);
+                }}
+              >
+                <input
+                  id="proxy-password"
+                  type={showProxyPass && proxyPass ? "text" : "password"}
+                  autoComplete="new-password"
+                  value={proxyPass}
+                  placeholder={clearProxyCreds ? t("保存后将清除已存的代理用户名和密码。") : savedProxy.hasPassword ? t("已保存，留空不变") : t("代理密码")}
+                  disabled={proxyFeedback.busy || clearProxyCreds}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setProxyPass(next);
+                    if (!next) setShowProxyPass(false);
+                    setClearProxyCreds(false);
+                    proxyFeedback.clear();
+                  }}
+                />
+                {proxyPass && !clearProxyCreds ? (
+                  <button
+                    type="button"
+                    className="qfill-toggle"
+                    aria-label={showProxyPass ? t("隐藏密码") : t("显示密码")}
+                    title={showProxyPass ? t("隐藏密码") : t("显示密码")}
+                    aria-pressed={showProxyPass}
+                    disabled={proxyFeedback.busy}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setShowProxyPass((v) => !v)}
+                  >
+                    <Icon name={showProxyPass ? "eyeoff" : "eye"} size={15} />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+          {clearProxyCreds ? (
+            <div className="note" role="status">{t("保存后将清除已存的代理用户名和密码。")}</div>
+          ) : (
+            <div className="note">{t("粘贴带账号密码的完整代理地址会自动拆分；已保存的密码不会回显。")}</div>
+          )}
+          <SaveRow
+            saved={proxyFeedback.message === t("已保存") && !proxyDirty}
+            error={proxyFeedback.message && proxyFeedback.message !== t("已保存") ? proxyFeedback.message : null}
+          >
+            {proxyDirty ? (
+              <button type="button" className="hob-btn" disabled={proxyFeedback.busy} onClick={resetProxyDraft}>
+                {t("取消")}
+              </button>
+            ) : null}
+            <button type="submit" className="hob-btn hob-btn-primary" disabled={proxyFeedback.busy || !proxyDirty}>
+              {proxyFeedback.busy ? t("正在保存…") : t("保存")}
+            </button>
+          </SaveRow>
+        </form>
+        <label className="lbl sub" htmlFor={`${fieldIds}-no-proxy`}>{t("不走代理的地址")}</label>
+        <AutoField id={`${fieldIds}-no-proxy`} value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onEdit={feedback.clear} onSave={(noProxy) => feedback.save({ general: { noProxy } })} />
+        <SaveFeedback message={feedback.message} />
         <div className="note">{t("填了以后，Hob 连接模型、插件、网页搜索，以及助手运行的命令，都通过这个代理。")}</div>
       </Group>
 
       <Group>
-        <div className="lbl">{t("展示页面")}</div>
-        <button className={`tog${s.settings.settings.general.showPage === false ? " off" : ""}`} aria-label={t("展示页面")} aria-pressed={s.settings.settings.general.showPage !== false} onClick={() => void feedback.save({ general: { showPage: s.settings.settings.general.showPage === false } })} />
-        <SaveFeedback message={feedback.message} />
-        <div className="note">{t("允许助手把适合可视化的内容展示为页面。")}</div>
-      </Group>
-
-      <Group>
         <div className="lbl">{t("个人信息")}</div>
-        <div className="lbl sub">{t("称呼")}</div>
-        <AutoField placeholder={t("如「王先生」")} value={about.name} onEdit={aboutFeedback.clear} onSave={(name) => aboutFeedback.save({ general: { aboutYou: { name: name.trim() } } })} />
-        <div className="lbl sub">{t("语言")}</div>
-        <AutoField placeholder={t("如「中文」")} value={about.language} onEdit={aboutFeedback.clear} onSave={(language) => aboutFeedback.save({ general: { aboutYou: { language: language.trim() } } })} />
-        <div className="lbl sub">{t("其他")}</div>
-        <AutoField multiline placeholder={t("如「不要看融资新闻」")} value={about.notes} onEdit={aboutFeedback.clear} onSave={(notes) => aboutFeedback.save({ general: { aboutYou: { notes } } })} />
+        <label className="lbl sub" htmlFor={`${fieldIds}-about-name`}>{t("称呼")}</label>
+        <AutoField id={`${fieldIds}-about-name`} placeholder={t("如「王先生」")} value={about.name} onEdit={aboutFeedback.clear} onSave={(name) => aboutFeedback.save({ general: { aboutYou: { name: name.trim() } } })} />
+        <label className="lbl sub" htmlFor={`${fieldIds}-about-lang`}>{t("语言")}</label>
+        <AutoField id={`${fieldIds}-about-lang`} placeholder={t("如「中文」")} value={about.language} onEdit={aboutFeedback.clear} onSave={(language) => aboutFeedback.save({ general: { aboutYou: { language: language.trim() } } })} />
+        <label className="lbl sub" htmlFor={`${fieldIds}-about-notes`}>{t("其他")}</label>
+        <AutoField id={`${fieldIds}-about-notes`} multiline placeholder={t("如「不要看融资新闻」")} value={about.notes} onEdit={aboutFeedback.clear} onSave={(notes) => aboutFeedback.save({ general: { aboutYou: { notes } } })} />
         <SaveFeedback message={aboutFeedback.message} />
         <div className="note">{t("所有助手都会参考这些信息；未填写的项不使用。")}</div>
       </Group>
@@ -883,7 +1100,7 @@ function GeneralSection() {
       <Group>
         <div className="formcard">
           <PasswordSection onDone={setNotice} />
-          {notice ? <div className="note">{notice}</div> : null}
+          {notice ? <div className="note okline" role="status">{notice}</div> : null}
         </div>
       </Group>
     </>
@@ -892,25 +1109,43 @@ function GeneralSection() {
 
 function TimezoneField({ value, onSave, onEdit }: { value: string; onSave: (zone: string) => Promise<boolean>; onEdit?: () => void }) {
   const all = timezones();
+  const listId = useId();
   const [query, setQuery] = useState(value);
   const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [error, setError] = useState<string | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
 
   useEffect(() => setQuery(value), [value]);
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {
-      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+      if (!wrap.current?.contains(event.target as Node)) {
+        setOpen(false);
+        setActiveIndex(-1);
+      }
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
 
   const matches = all.filter((zone) => zone.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 40);
+  const visible = open && matches.length > 0;
+
+  useEffect(() => {
+    if (!visible || activeIndex < 0) return;
+    listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [visible, activeIndex]);
+
+  const closeList = () => {
+    setOpen(false);
+    setActiveIndex(-1);
+  };
 
   const commit = (zone: string) => {
-    setOpen(false);
+    closeList();
     setError(null);
     setQuery(zone);
     if (zone !== value) void onSave(zone).then((ok) => { if (!ok) setQuery(value); });
@@ -920,17 +1155,80 @@ function TimezoneField({ value, onSave, onEdit }: { value: string; onSave: (zone
     <div className="tz" ref={wrap}>
       <label className="field">
         <input
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={visible}
+          aria-controls={visible ? listId : undefined}
+          aria-activedescendant={visible && activeIndex >= 0 && matches[activeIndex] ? `${listId}-opt-${activeIndex}` : undefined}
           value={query}
           placeholder={t("搜索时区，如 Berlin")}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
           onFocus={() => setOpen(true)}
-          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+          onKeyDown={(e) => {
+            if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === "ArrowDown") {
+              if (!matches.length) return;
+              e.preventDefault();
+              if (!open) {
+                setOpen(true);
+                setActiveIndex(0);
+              } else {
+                setActiveIndex((cur) => (cur + 1) % matches.length);
+              }
+              return;
+            }
+            if (e.key === "ArrowUp") {
+              if (!matches.length) return;
+              e.preventDefault();
+              if (!open) {
+                setOpen(true);
+                setActiveIndex(matches.length - 1);
+              } else {
+                setActiveIndex((cur) => (cur <= 0 ? matches.length - 1 : cur - 1));
+              }
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              closeList();
+              setQuery(value);
+              setError(null);
+              return;
+            }
+            if (e.key === "Tab") {
+              if (open) closeList();
+              return;
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const trimmed = query.trim();
+              const trimmedLower = trimmed.toLowerCase();
+              const picked =
+                visible && activeIndex >= 0 && matches[activeIndex]
+                  ? matches[activeIndex]!
+                  : matches.find((zone) => zone.toLowerCase() === trimmedLower)
+                    ?? (visible && matches.length === 1 ? matches[0]! : null)
+                    ?? (all.includes(trimmed) ? trimmed : null);
+              if (picked) {
+                commit(picked);
+              } else {
+                closeList();
+                setQuery(value);
+                setError(t("时区无效，请从列表中选择。"));
+              }
+            }
+          }}
           onChange={(e) => {
             setQuery(e.target.value);
+            setActiveIndex(-1);
             setError(null);
             onEdit?.();
             setOpen(true);
           }}
           onBlur={() => {
+            closeList();
             if (query.trim() !== value) {
               if (all.includes(query.trim())) commit(query.trim());
               else { setQuery(value); setError(t("时区无效，请从列表中选择。")); }
@@ -939,10 +1237,20 @@ function TimezoneField({ value, onSave, onEdit }: { value: string; onSave: (zone
         />
       </label>
       {error ? <div className="badline" role="status">{error}</div> : null}
-      {open && matches.length ? (
-        <div className="tzlist">
-          {matches.map((zone) => (
-            <button key={zone} className={zone === value ? "sel" : ""} onMouseDown={() => commit(zone)}>
+      {visible ? (
+        <div id={listId} ref={listRef} className="tzlist" role="listbox" aria-label={t("时区")}>
+          {matches.map((zone, index) => (
+            <button
+              key={zone}
+              id={`${listId}-opt-${index}`}
+              type="button"
+              role="option"
+              tabIndex={-1}
+              aria-selected={zone === value}
+              className={`${zone === value ? "sel" : ""}${index === activeIndex ? " active" : ""}`.trim()}
+              onMouseEnter={() => setActiveIndex(index)}
+              onMouseDown={(e) => { e.preventDefault(); commit(zone); }}
+            >
               {zone}
             </button>
           ))}
@@ -957,50 +1265,131 @@ function PasswordSection({ onDone }: { onDone: (text: string) => void }) {
   const [next, setNext] = useState("");
   const [again, setAgain] = useState("");
   const [busy, setBusy] = useState(false);
+  const [oldError, setOldError] = useState<string | null>(null);
+  const [nextError, setNextError] = useState<string | null>(null);
+  const [againError, setAgainError] = useState<string | null>(null);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const oldRef = useRef<HTMLInputElement>(null);
+  const nextRef = useRef<HTMLInputElement>(null);
+  const againRef = useRef<HTMLInputElement>(null);
+
+  const reset = () => {
+    setOld("");
+    setNext("");
+    setAgain("");
+    setOldError(null);
+    setNextError(null);
+    setAgainError(null);
+    setServerError(null);
+    onDone("");
+  };
 
   const submit = async () => {
     if (busy) return;
-    if (!old || !next) {
-      onDone(t("请填写旧密码和新密码。"));
-      return;
-    }
-    if (next !== again) {
-      onDone(t("两次输入的新密码不一致。"));
-      return;
-    }
+    setServerError(null);
+    const missingOld = !old ? t("请填写旧密码。") : null;
+    const missingNext = !next ? t("请填写新密码。") : null;
+    const mismatch = next && again !== next ? t("两次输入的新密码不一致。") : null;
+    setOldError(missingOld);
+    setNextError(missingNext);
+    setAgainError(mismatch);
+    if (missingOld) { oldRef.current?.focus(); return; }
+    if (missingNext) { nextRef.current?.focus(); return; }
+    if (mismatch) { againRef.current?.focus(); return; }
     setBusy(true);
     const error = await changePassword(old, next);
     setBusy(false);
     if (error) {
-      onDone(t("修改失败：{error}", { error }));
+      setServerError(t("修改失败：{error}", { error }));
       return;
     }
-    setOld("");
-    setNext("");
-    setAgain("");
+    reset();
     onDone(t("密码已修改。"));
   };
 
   return (
-    <>
+    <form
+      className="pw-form"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
       <div className="lbl">{t("登录密码")}</div>
-      <div className="field">
-        <input type="password" placeholder={t("旧密码")} value={old} onChange={(e) => setOld(e.target.value)} />
+      <label className="lbl sub" htmlFor="pw-old">{t("旧密码")}</label>
+      <div className={`field${oldError ? " field-invalid" : ""}`}>
+        <input
+          ref={oldRef}
+          id="pw-old"
+          type="password"
+          autoComplete="current-password"
+          aria-invalid={oldError ? true : undefined}
+          aria-describedby={oldError ? "pw-old-error" : undefined}
+          placeholder={t("旧密码")}
+          value={old}
+          onChange={(e) => {
+            setOld(e.target.value);
+            if (oldError) setOldError(null);
+            if (serverError) setServerError(null);
+          }}
+        />
       </div>
-      <div className="field">
-        <input type="password" placeholder={t("新密码")} value={next} onChange={(e) => setNext(e.target.value)} />
+      {oldError ? <div id="pw-old-error" className="sb-field-err" role="alert">{oldError}</div> : null}
+
+      <label className="lbl sub" htmlFor="pw-new">{t("新密码")}</label>
+      <div className={`field${nextError ? " field-invalid" : ""}`}>
+        <input
+          ref={nextRef}
+          id="pw-new"
+          type="password"
+          autoComplete="new-password"
+          aria-invalid={nextError ? true : undefined}
+          aria-describedby={nextError ? "pw-new-error" : undefined}
+          placeholder={t("新密码")}
+          value={next}
+          onChange={(e) => {
+            const val = e.target.value;
+            setNext(val);
+            if (nextError && val) setNextError(null);
+            if (againError && again && val === again) setAgainError(null);
+          }}
+        />
       </div>
-      <div className="field">
-        <input type="password" placeholder={t("再次输入新密码")} value={again} onChange={(e) => setAgain(e.target.value)} />
+      {nextError ? <div id="pw-new-error" className="sb-field-err" role="alert">{nextError}</div> : null}
+
+      <label className="lbl sub" htmlFor="pw-confirm">{t("再次输入新密码")}</label>
+      <div className={`field${againError ? " field-invalid" : ""}`}>
+        <input
+          ref={againRef}
+          id="pw-confirm"
+          type="password"
+          autoComplete="new-password"
+          aria-invalid={againError ? true : undefined}
+          aria-describedby={againError ? "pw-confirm-error" : undefined}
+          placeholder={t("再次输入新密码")}
+          value={again}
+          onChange={(e) => {
+            const val = e.target.value;
+            setAgain(val);
+            if (againError && (!val || val === next)) setAgainError(null);
+          }}
+          onBlur={() => {
+            if (again && next && again !== next) setAgainError(t("两次输入的新密码不一致。"));
+          }}
+        />
       </div>
+      {againError ? <div id="pw-confirm-error" className="sb-field-err" role="alert">{againError}</div> : null}
+
       <SaveRow saved={false} error={null}>
         {old || next || again ? <span className="note">{t("未保存的修改")}</span> : null}
-        <button className="hob-btn" disabled={busy || !(old || next || again)} onClick={() => { setOld(""); setNext(""); setAgain(""); onDone(""); }}>{t("取消")}</button>
-        <button className="hob-btn hob-btn-primary" onClick={() => void submit()} disabled={busy || !old || !next || !again}>
+        <button type="button" className="hob-btn" disabled={busy || !(old || next || again || oldError || nextError || againError || serverError)} onClick={reset}>{t("取消")}</button>
+        <button type="submit" className="hob-btn hob-btn-primary" disabled={busy || !old || !next || !again}>
           {busy ? t("正在验证…") : t("保存")}
         </button>
       </SaveRow>
-    </>
+      {serverError ? <div className="sb-field-err" role="alert">{serverError}</div> : null}
+    </form>
   );
 }
 
@@ -2671,6 +3060,9 @@ function ProviderForm({
             <div className="lbl sub">{t("服务地址")}</div>
             <div className="field">
               <input
+                inputMode="url"
+                autoComplete="url"
+                spellCheck={false}
                 value={draft.baseUrl}
                 placeholder="http://127.0.0.1:8080/v1"
                 onChange={(e) => patch({ baseUrl: e.target.value })}
@@ -3382,13 +3774,13 @@ function WorkSection() {
         <div className="lbl">{t("无响应判定时间")}</div>
         <div className="lbl sub">{t("任务")}</div>
         <div className="ctl">
-          <AutoField value={String(work.jobStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ jobStallMinutes: Number(value) })} />
+          <AutoField ariaLabel={t("任务无响应判定时间（分钟）")} value={String(work.jobStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ jobStallMinutes: Number(value) })} />
           <span className="note">{t("分钟")}</span>
         </div>
 
         <div className="lbl sub">{t("助手回复")}</div>
         <div className="ctl">
-          <AutoField value={String(work.routerStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ routerStallMinutes: Number(value) })} />
+          <AutoField ariaLabel={t("助手回复无响应判定时间（分钟）")} value={String(work.routerStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ routerStallMinutes: Number(value) })} />
           <span className="note">{t("分钟")}</span>
         </div>
         <SaveFeedback message={feedback.message} />
@@ -3784,7 +4176,7 @@ function PushSection() {
         <div className="lbl">{t("本机推送")}</div>
         {supported ? (
           <div className="ctl">
-            <span style={{ fontSize: 14 }}>{t("需要我回答或做完时通知我")}</span>
+            <span style={{ fontSize: "var(--fs-base)" }}>{t("需要我回答或做完时通知我")}</span>
             <span className="sp" />
             <button
               className={`tog${on ? "" : " off"}`}
@@ -3837,7 +4229,7 @@ function PushSection() {
 
       <Group>
         <div className="lbl">{t("推送服务联系邮箱（选填）")}</div>
-        <AutoField placeholder="name@example.com" value={s.settings.settings.push.email} onEdit={feedback.clear} onSave={(email) => feedback.save({ push: { email: email.trim() } })} />
+        <AutoField ariaLabel={t("推送服务联系邮箱（选填）")} type="email" autoComplete="email" placeholder="name@example.com" value={s.settings.settings.push.email} onEdit={feedback.clear} onSave={(email) => feedback.save({ push: { email: email.trim() } })} />
         <SaveFeedback message={feedback.message} />
         <div className="note">{t("推送服务使用此地址联系你；留空使用 Hob 的项目主页。")}</div>
       </Group>
@@ -4019,7 +4411,7 @@ function KnowledgeSection() {
     <PageHead title={t("知识库")} desc={t("配置向量模型，关闭时只按关键词查找。")} />
     <Group><div className="lbl">{t("向量模型")}</div><Seg items={IMAGE_SOURCE_KEYS.map((key) => ({ key, label: imageSourceLabel(key) }))} value={source} onChange={(next) => { setSource(next); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} /></Group>
     {source === "openai" ? <Group><div className="formcard">
-      <div className="lbl">{t("服务地址")}</div><div className="field"><input aria-label={t("服务地址")} value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} placeholder="http://127.0.0.1:8080/v1" /></div>
+      <div className="lbl">{t("服务地址")}</div><div className="field"><input inputMode="url" autoComplete="url" spellCheck={false} aria-label={t("服务地址")} value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} placeholder="http://127.0.0.1:8080/v1" /></div>
       <div className="lbl">{t("模型名称")}</div><div className="field"><input aria-label={t("模型名称")} value={model} onChange={(e) => { setModel(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} /></div>
       <div className="lbl">{t("API Key")}</div><div className="field"><input aria-label="API Key" type="password" value={apiKey} onChange={(e) => { setApiKey(e.target.value); setMessage((cur) => (cur && !cur.ok ? null : cur)); }} disabled={busy} placeholder={configured ? t("已保存，留空不变") : t("请输入 API Key")} /></div>
       <SaveRow saved={message?.text === t("已保存")} error={null} lead={<>
@@ -4032,6 +4424,7 @@ function KnowledgeSection() {
 
 function ImageSection() {
   const s = useApp();
+  const fieldIds = useId();
   const saved = s.settings.settings.image;
   const [source, setSource] = useState<ImageSettings["source"]>(saved.source);
   const [baseUrl, setBaseUrl] = useState(saved.source === "openai" ? saved.baseUrl : "");
@@ -4140,10 +4533,11 @@ function ImageSection() {
       />
 
       <Group>
-        <div className="lbl">{t("生成方式")}</div>
+        <div className="lbl" id={`${fieldIds}-source`}>{t("生成方式")}</div>
         <Seg
           items={IMAGE_SOURCE_KEYS.map((key) => ({ key, label: imageSourceLabel(key) }))}
           value={source}
+          ariaLabelledBy={`${fieldIds}-source`}
           onChange={(key) => {
             setTest(null);
             setError(null);
@@ -4166,18 +4560,23 @@ function ImageSection() {
       {source === "openai" ? (
         <Group>
           <div className="formcard">
-          <div className="lbl">{t("服务地址")}</div>
+          <label className="lbl" htmlFor={`${fieldIds}-base-url`}>{t("服务地址")}</label>
           <div className="field">
             <input
+              id={`${fieldIds}-base-url`}
+              inputMode="url"
+              autoComplete="url"
+              spellCheck={false}
               value={baseUrl}
               placeholder="http://127.0.0.1:8080/v1"
               onChange={(e) => { setBaseUrl(e.target.value); setError(null); }}
               disabled={busy}
             />
           </div>
-          <div className="lbl">{t("模型名称")}</div>
+          <label className="lbl" htmlFor={`${fieldIds}-model`}>{t("模型名称")}</label>
           <div className="field">
             <input
+              id={`${fieldIds}-model`}
               value={model}
               placeholder="gpt-image-1"
               onChange={(e) => { setModel(e.target.value); setError(null); }}
@@ -4186,19 +4585,21 @@ function ImageSection() {
           </div>
           <div className="lbl">{t("默认尺寸")}</div>
           <div className="ctl">
-            <Select className="grow" value={size} onChange={(v) => { setSize(v); setError(null); }} disabled={busy} options={[{ value: "", label: t("不指定，使用接口默认值") }, ...IMAGE_SIZES.map((item) => ({ value: item, label: item }))]} />
+            <Select className="grow" aria-label={t("默认尺寸")} value={size} onChange={(v) => { setSize(v); setError(null); }} disabled={busy} options={[{ value: "", label: t("不指定，使用接口默认值") }, ...IMAGE_SIZES.map((item) => ({ value: item, label: item }))]} />
           </div>
-          <div className="lbl">{t("API Key")}</div>
+          <label className="lbl" htmlFor={`${fieldIds}-api-key`}>{t("API Key")}</label>
           <div className="field">
             <input
+              id={`${fieldIds}-api-key`}
               type="password"
               value={apiKey}
               placeholder={keyConfigured ? t("已保存，留空不变") : "sk-…"}
+              aria-describedby={`${fieldIds}-key-note`}
               onChange={(e) => { setApiKey(e.target.value); setError(null); }}
               disabled={busy}
             />
           </div>
-          <div className="note">
+          <div className="note" id={`${fieldIds}-key-note`}>
             {t("API Key 只保存在本机，保存后不再显示。保存前会生成测试图片，可能产生费用。")}
           </div>
           {test ? (
@@ -4719,7 +5120,7 @@ function OpenAISearchDetail({
       <PageHead title="OpenAI" desc={searchDesc("openai")} />
       <Group>
         <div className="ctl">
-          <span style={{ fontSize: 14 }}>{t("启用")}</span>
+          <span style={{ fontSize: "var(--fs-base)" }}>{t("启用")}</span>
           <span className="sp" />
           <button
             className={`tog${provider.enabled ? "" : " off"}`}
@@ -4842,7 +5243,7 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
       <PageHead title={info.label} desc={searchDesc(provider.name)} />
       <Group>
         <div className="ctl">
-          <span style={{ fontSize: 14 }}>{t("启用")}</span>
+          <span style={{ fontSize: "var(--fs-base)" }}>{t("启用")}</span>
           <span className="sp" />
           <button className={`tog${provider.enabled ? "" : " off"}`} aria-label={t("{name}启用", { name: info.label })} aria-pressed={provider.enabled}
             disabled={busy || (!provider.enabled && !ready)} onClick={() => void apply({ ...provider, enabled: !provider.enabled })} />
@@ -4854,7 +5255,7 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
           {info.url ? (
             <>
               <div className="lbl">{t("服务地址")}</div>
-              <div className="field"><input value={url} onChange={(e) => { setUrl(e.target.value); setTest(null); setError(null); }} placeholder="http://127.0.0.1:8888" disabled={busy} /></div>
+              <div className="field"><input inputMode="url" autoComplete="url" spellCheck={false} value={url} onChange={(e) => { setUrl(e.target.value); setTest(null); setError(null); }} placeholder="http://127.0.0.1:8888" disabled={busy} /></div>
             </>
           ) : null}
           {info.keyless ? <div className="note">{t("不需要 API Key。")}</div> : (

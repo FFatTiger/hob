@@ -447,7 +447,7 @@ describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", ()
         version: 1,
         revision: 42,
         settings: {
-          general: { theme: "dark", locale: "en", showPage: true, background: { followUp: false } },
+          general: { theme: "dark", locale: "en", background: { followUp: false } },
           providers: [],
           models: { conversation: { ref: "p/m", thinking: "off" }, work: { ref: "p/m", thinking: "off" }, roster: [] },
           memory: { provider: "off" },

@@ -144,6 +144,8 @@ export function selectFields(info: PageInfo, form: Form, selection: Selection) {
     info.submitMode = selection.fillOnly ? "assistant" : "native";
     return undefined;
   }
+  if (!form.nativeSubmitSafe && buttons.some(b => b.explicitUnsafe)) return "unsafe_submitter";
+  if (buttons.length === 1 && buttons[0]!.explicitUnsafe) return "unsafe_submitter";
   if (selection.fillOnly === true) {
     info.submitMode = "assistant";
     return undefined;
@@ -155,7 +157,6 @@ export function selectFields(info: PageInfo, form: Form, selection: Selection) {
       info.submitMode = "native";
       return undefined;
     }
-    if (button.explicitUnsafe) return "unsafe_submitter";
     info.submitMode = "assistant";
     return undefined;
   }

@@ -201,6 +201,16 @@ describe.skipIf(!executablePath)("login form structure in Chrome", () => {
     expect(()=>verifyTargetConsistency({expectedBinding:binding,live})).toThrow();
   });
 
+  it("blocks explicitly unsafe submitters even on non-native forms or fillOnly", async () => {
+    await page.setContent(`<form><input type="password"><button type="submit" formaction="https://other.example/steal">Login</button></form>`);
+    expect((await pageInfo(page)).blocked).toBe("unsafe_submitter");
+    expect((await pageInfo(page, { fillOnly: true })).blocked).toBe("unsafe_submitter");
+    await page.setContent(`<form novalidate method="post"><input type="password"><button type="submit" formmethod="get">Login</button></form>`);
+    expect((await pageInfo(page)).blocked).toBe("unsafe_submitter");
+    await page.setContent(`<form method="post"><input type="password"><button type="submit" formtarget="_blank">Login</button></form>`);
+    expect((await pageInfo(page, { fillOnly: true })).blocked).toBe("unsafe_submitter");
+  });
+
   it("shows form owners, origins and actual opener without addresses, body, or values", async () => {
     await page.setContent(`<form method="post" action="/private/secretpath"><input type="password" value="unseen"><button>Go</button></form><form method="post"><input type="email" value="private@example.org"><button>進む</button></form>`);
     const info = await pageInfo(page);

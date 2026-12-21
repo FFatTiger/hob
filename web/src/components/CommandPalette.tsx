@@ -7,6 +7,7 @@ import type { HistoryMatch, Theme } from "../../../shared/types.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { useLeave } from "../motion.ts";
+import { useModal } from "./use-modal.ts";
 import { Avatar } from "../sprites.tsx";
 import {
   closePanelPages,
@@ -388,9 +389,11 @@ export function CommandPalette() {
   const [active, setActive] = useState(0);
   const [msgState, setMsgState] = useState<MessageSearchState | null>(null);
   const [msgRetry, setMsgRetry] = useState(0);
+  const maskRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const leave = useLeave(open, 165);
+  useModal({ ref: maskRef, active: open, onClose: () => setOpen(false), initialFocus: inputRef });
 
   const openPalette = () => {
     setQuery("");
@@ -555,6 +558,7 @@ export function CommandPalette() {
 
   return createPortal(
     <div
+      ref={maskRef}
       className={`cmdk-mask${leave.leaving ? " leaving" : ""}`}
       role="dialog"
       aria-modal="true"

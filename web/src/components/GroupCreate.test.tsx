@@ -14,6 +14,7 @@ vi.mock("./use-menu.ts", () => ({ useMenu: () => ({ menu: null, box: null, toggl
 vi.mock("react-dom", async (importOriginal) => ({ ...(await importOriginal<typeof import("react-dom")>()), createPortal: (node: unknown) => node }));
 
 import { createBody, draftError, MemberList, membersOfGroup, NewGroupDialog } from "./GroupCreate.tsx";
+import { isGroupCreateDirty } from "../ui-state.ts";
 
 function assistant(id: string, name: string, duty: string, hidden = false): AssistantSummary {
   return { id, name, duty, sprite: "page", primary: false, pinned: false, hidden, notify: false, createdAt: "2026-11-08T01:00:00.000Z", unread: 0, busy: false };
@@ -129,5 +130,15 @@ describe("建群", () => {
     } finally {
       state.groups = [];
     }
+  });
+
+  it("提供显式关闭按钮，并能识别未保存的建群草稿", () => {
+    const normal = dialog();
+    expect(normal).toContain('aria-label="关闭"');
+    expect(normal).not.toContain("放弃未保存的内容？");
+    expect(isGroupCreateDirty({ name: "  ", purpose: "", cwd: "", members: [], from: "" })).toBe(false);
+    expect(isGroupCreateDirty({ name: "运维", purpose: "", cwd: "", members: [], from: "" })).toBe(true);
+    expect(isGroupCreateDirty({ name: "", purpose: "", cwd: "", members: ["dev"], from: "" })).toBe(true);
+    expect(isGroupCreateDirty({ name: "", purpose: "", cwd: "/tmp/a", members: [], from: "" })).toBe(true);
   });
 });

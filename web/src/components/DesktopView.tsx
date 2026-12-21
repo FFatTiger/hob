@@ -2,6 +2,7 @@ import { Select } from "./Select.tsx";
 import { formatProxyEndpoint } from "./DesktopEnvSettings.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 import { useMenu } from "./use-menu.ts";
+import { useModal } from "./use-modal.ts";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import RFB from "@novnc/novnc";
@@ -130,6 +131,7 @@ export function DesktopView({
   usedBy?: string;
   embedded?: boolean;
 }) {
+  const overlayRef = useRef<HTMLDivElement>(null);
   const target = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -1194,10 +1196,14 @@ export function DesktopView({
     return list;
   })();
 
+  useModal({ ref: overlayRef, active: !embedded, onClose: handleClose });
+
   const view = (
     <div
+      ref={overlayRef}
       className={`desktop-overlay${embedded ? " embedded" : ""}`}
       role={embedded ? "region" : "dialog"}
+      aria-modal={embedded ? undefined : true}
       aria-label={t("云桌面")}
       data-desktop-drop-zone={filesEnabled ? "1" : undefined}
       onDragEnter={onDesktopDragEnter}

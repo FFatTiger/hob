@@ -229,7 +229,7 @@ export function SourceDialog({ sources, refresh, onClose }: { sources: NonNullab
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setRemoving(false); }
   };
-  return <DialogShell label={t("插件源")} title={t("插件源")} onClose={onClose} onSubmit={event => { event.preventDefault(); void add(); }} actions={<button className="hob-btn hob-btn-primary" disabled={busy || removing || !url.trim()}>{busy && <Icon name="spin" size={14} className="spin" />}{t("添加")}</button>}>
+  return <DialogShell label={t("插件源")} title={t("插件源")} onClose={onClose} onSubmit={event => { event.preventDefault(); void add(); }} actions={<><button type="button" className="hob-btn" disabled={removing} onClick={onClose}>{t("取消")}</button><button className="hob-btn hob-btn-primary" disabled={busy || removing || !url.trim()}>{busy && <Icon name="spin" size={14} className="spin" />}{t("添加")}</button></>}>
     <div className="plugin-source-list">{sources.map(source => {
       const displayName = sourceName(source);
       const addr = sourceAddress(source.url);

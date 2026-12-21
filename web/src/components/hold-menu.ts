@@ -1,6 +1,6 @@
 // 列表行 / 头像的右键与触屏长按菜单手势 + 浮层定位：助手菜单和话题菜单共用。
 import { useEffect, useLayoutEffect, useRef } from "react";
-import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 
 /** 长按多久算“长按”。 */
 export const HOLD_MS = 400;
@@ -13,6 +13,7 @@ export interface HoldMenuHandlers {
   onPointerMove: (e: ReactPointerEvent) => void;
   onPointerUp: () => void;
   onPointerCancel: () => void;
+  onKeyDown?: (e: ReactKeyboardEvent) => void;
 }
 
 /**
@@ -77,6 +78,15 @@ export function useHoldMenu(onOpen: (x: number, y: number) => void, enabled = tr
     },
     onPointerUp: stop,
     onPointerCancel: stop,
+    onKeyDown(e) {
+      if (!enabled) return;
+      if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+        e.preventDefault();
+        stop();
+        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        openRef.current(Math.round(rect.left + Math.min(24, rect.width / 2)), Math.round(rect.bottom));
+      }
+    },
   };
 
   return {

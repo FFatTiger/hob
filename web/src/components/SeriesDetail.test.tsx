@@ -155,9 +155,11 @@ describe("头像详情页：网格列的是头像", () => {
     expect(html).toContain("老系列");
     expect(html).toContain("使用");
     expect(html).not.toContain("生成 1 个");
-    // 点开一格：没有按钮
+    // 点开一格：保留显式关闭键，没有生成/重画按钮
     const sheet = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("leaf", { users: "敏捷", sprite: "leaf" })} series={legacy} busy={false} canGenerate={false} choices={[]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
-    expect(sheet).not.toContain("<button");
+    expect(sheet).toContain('aria-label="关闭"');
+    expect(sheet).not.toContain(">生成</button>");
+    expect(sheet).not.toContain(">重画</button>");
   });
 });
 
@@ -176,9 +178,11 @@ describe("点开一格", () => {
     expect(html).toContain("series-flame-placeholder");
   });
 
-  it("不能生成（矢量的、火苗的）：没有按钮", () => {
+  it("不能生成（矢量的、火苗的）：保留显式关闭键，没有生成/重画按钮", () => {
     const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("hob", { drawn: true, users: "Hob" })} series={series} busy={false} canGenerate={false} choices={[]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
-    expect(html).not.toContain("<button");
+    expect(html).toContain('aria-label="关闭"');
+    expect(html).not.toContain(">生成</button>");
+    expect(html).not.toContain(">重画</button>");
   });
 
   it("有助手在用：摆出这一套里有图的头像，当前的高亮，点了换这个助手", () => {

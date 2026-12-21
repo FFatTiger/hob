@@ -4,6 +4,7 @@
 import { t } from "../../../shared/i18n.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
 import { Icon } from "../icons.tsx";
+import { useModal } from "./use-modal.ts";
 import { VelocityTracker, glideMs, prefersReducedMotion, project, rubberClamp, rubberband, unrubberClamp, unrubberband, type Point } from "../motion.ts";
 
 export type View = { s: number; x: number; y: number };
@@ -101,6 +102,8 @@ export function swipeStep(dx: number, vx: number, width: number) {
 }
 
 export function ImageViewer({ images, initial = 0, onClose }: { images: ViewerSource[]; initial?: number; onClose: () => void }) {
+  const viewerRef = useRef<HTMLDivElement>(null);
+  useModal({ ref: viewerRef, active: true, onClose });
   const [index, setIndex] = useState(initial);
   const [drag, setDrag] = useState<number | null>(null);
   const { name, download } = images[index]!;
@@ -111,7 +114,7 @@ export function ImageViewer({ images, initial = 0, onClose }: { images: ViewerSo
   }, [count]);
 
   // 相邻两页的原图在屏幕外就位，翻页时沿用同一个 img，不重新等加载。
-  return <div className="iv" role="dialog" aria-label={name}>
+  return <div ref={viewerRef} className="iv" role="dialog" aria-modal="true" aria-label={name}>
     {[-1, 0, 1].map(offset => {
       const i = index + offset;
       const source = images[i];

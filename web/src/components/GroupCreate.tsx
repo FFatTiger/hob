@@ -1,14 +1,14 @@
 // 左上「+」的菜单（新建助手 / 建群）和建群对话框。
 import { Select } from "./Select.tsx";
 import { DialogShell } from "./DialogShell.tsx";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AssistantSummary, Group } from "../../../shared/types.ts";
 import { useMenu } from "./use-menu.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
 import { createGroup, newAssistant, useApp } from "../store.ts";
-import { closeGroupCreate, openGroupCreate, updateGroupCreate, useGroupCreateState } from "../ui-state.ts";
+import { closeGroupCreate, isGroupCreateDirty, openGroupCreate, updateGroupCreate, useGroupCreateState } from "../ui-state.ts";
 import { t } from "../../../shared/i18n.ts";
 
 /** 左上角的「+」：新建助手或建群。 */
@@ -28,7 +28,7 @@ export function PlusButton({ size = 18 }: { size?: number }) {
       {menu.menu ? createPortal(
         <div className="amenu" ref={menu.box} role="menu">
           <button role="menuitem" onClick={() => { menu.close(); newAssistant(); }}>{t("新建助手")}</button>
-          <button role="menuitem" onClick={() => { menu.close(); openGroupCreate(); }}>{t("建群")}</button>
+          <button role="menuitem" onClick={() => { const anchor = menu.menu?.anchor; menu.close(); anchor?.focus(); openGroupCreate(); }}>{t("建群")}</button>
         </div>,
         document.body,
       ) : null}
@@ -104,23 +104,50 @@ export function MemberList({ assistants, members, ownerId, onToggle, onOwner }: 
 export function NewGroupDialog({ onClose }: { onClose: () => void }) {
   const s = useApp();
   const draft = useGroupCreateState();
-  const { name, purpose, cwd, members, ownerId, from, error } = draft;
+  const { name, purpose, cwd, members, ownerId, from, error, confirmDiscard } = draft;
   const [busy, setBusy] = useState(false);
+  const keepEditingRef = useRef<HTMLButtonElement>(null);
+  const dirty = isGroupCreateDirty(draft);
+
+  useEffect(() => {
+    if (!confirmDiscard) return;
+    const raf = requestAnimationFrame(() => keepEditingRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+  }, [confirmDiscard]);
+
+  const requestClose = () => {
+    if (busy) return;
+    if (confirmDiscard) {
+      updateGroupCreate({ confirmDiscard: false });
+      return;
+    }
+    if (!dirty) {
+      closeGroupCreate(true);
+      onClose();
+      return;
+    }
+    updateGroupCreate({ confirmDiscard: true });
+  };
+
+  const discardAndClose = () => {
+    closeGroupCreate(true);
+    onClose();
+  };
 
   const toggle = (id: string) => {
     const next = members.includes(id) ? members.filter((x) => x !== id) : [...members, id];
     const nextOwner = next.includes(ownerId) ? ownerId : (next[0] ?? "");
-    updateGroupCreate({ members: next, ownerId: nextOwner });
+    updateGroupCreate({ members: next, ownerId: nextOwner, confirmDiscard: false });
   };
 
   const clone = (gid: string) => {
     const group = s.groups.find((g) => g.id === gid);
     if (!group) {
-      updateGroupCreate({ from: gid });
+      updateGroupCreate({ from: gid, confirmDiscard: false });
       return;
     }
     const picked = membersOfGroup(group);
-    updateGroupCreate({ from: gid, members: picked.members, ownerId: picked.ownerId, error: null });
+    updateGroupCreate({ from: gid, members: picked.members, ownerId: picked.ownerId, error: null, confirmDiscard: false });
   };
 
   const submit = async () => {
@@ -142,7 +169,17 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
   // 照着建的下拉只列群：话题不是能照着建的东西
   const clones = s.groups.filter((g) => !g.parentId);
 
-  return <DialogShell label={t("新建群")} title={t("新建群")} onClose={onClose} onSubmit={(event) => { event.preventDefault(); void submit(); }} actions={<><button type="button" className="hob-btn" onClick={onClose}>{t("取消")}</button><button type="submit" className="hob-btn hob-btn-primary" disabled={busy}>{t("建群")}</button></>}>
+  return <DialogShell label={t("新建群")} title={t("新建群")} onClose={requestClose} onSubmit={(event) => { event.preventDefault(); void submit(); }} actions={confirmDiscard ? (
+        <div className="gcreate-discard" role="alertdialog" aria-label={t("放弃未保存的内容？")}>
+          <span>{t("放弃未保存的内容？")}</span>
+          <div className="gcreate-discard-acts">
+            <button ref={keepEditingRef} type="button" className="hob-btn hob-btn-sm" onClick={() => updateGroupCreate({ confirmDiscard: false })}>{t("继续编辑")}</button>
+            <button type="button" className="hob-btn hob-btn-sm hob-btn-danger" onClick={discardAndClose}>{t("放弃更改")}</button>
+          </div>
+        </div>
+      ) : (
+        <><button type="button" className="hob-btn" onClick={requestClose}>{t("取消")}</button><button type="submit" className="hob-btn hob-btn-primary" disabled={busy}>{t("建群")}</button></>
+      )}>
         {clones.length ? (
           <label className="gcreate-field">
             <span>{t("沿用已有群的设置创建")}</span>
@@ -151,15 +188,15 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
         ) : null}
         <label className="gcreate-field">
           <span>{t("群名")}</span>
-          <input autoFocus value={name} placeholder={t("按用途命名，例如「家庭服务器」")} onChange={(event) => updateGroupCreate({ name: event.target.value })} />
+          <input autoFocus value={name} placeholder={t("按用途命名，例如「家庭服务器」")} onChange={(event) => updateGroupCreate({ name: event.target.value, confirmDiscard: false })} />
         </label>
         <label className="gcreate-field">
           <span>{t("职责")}</span>
-          <input value={purpose} placeholder={t("一句话，如「NAS 和服务器上的存储和备份」")} onChange={(event) => updateGroupCreate({ purpose: event.target.value })} />
+          <input value={purpose} placeholder={t("一句话，如「NAS 和服务器上的存储和备份」")} onChange={(event) => updateGroupCreate({ purpose: event.target.value, confirmDiscard: false })} />
         </label>
         <label className="gcreate-field">
           <span>{t("工作目录（可选）")}</span>
-          <input value={cwd} placeholder={t("如 /workspace/app，创建后不可修改")} onChange={(event) => updateGroupCreate({ cwd: event.target.value })} />
+          <input value={cwd} placeholder={t("如 /workspace/app，创建后不可修改")} onChange={(event) => updateGroupCreate({ cwd: event.target.value, confirmDiscard: false })} />
         </label>
         <div className="gcreate-label">{t("成员")}</div>
         <MemberList assistants={s.assistants} members={members} ownerId={ownerId} onToggle={toggle} onOwner={(id) => updateGroupCreate({ ownerId: id })} />

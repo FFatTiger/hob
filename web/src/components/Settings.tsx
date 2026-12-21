@@ -881,8 +881,9 @@ function GeneralSection() {
   }, [proxyValue]);
 
   const hasSavedCreds = savedProxy.hasUsername || savedProxy.hasPassword;
+  const baselineProxyUrl = buildProxyUrl(savedProxy.address, savedProxy.username, "", proxyValue, false);
   const nextProxyUrl = buildProxyUrl(proxyAddress, proxyUser, proxyPass, proxyValue, clearProxyCreds);
-  const proxyDirty = nextProxyUrl !== proxyValue.trim() || (clearProxyCreds && hasSavedCreds);
+  const proxyDirty = nextProxyUrl !== baselineProxyUrl || (clearProxyCreds && hasSavedCreds);
 
   const applyPastedProxy = (raw: string): boolean => {
     const parsed = splitProxyUrl(raw);

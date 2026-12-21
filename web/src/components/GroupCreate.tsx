@@ -221,8 +221,8 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
             <Select value={from} onChange={clone} options={[{ value: "", label: t("不沿用，自行选择成员") }, ...clones.map((g) => ({ value: g.id, label: t("沿用「{name}」创建", { name: g.name }) }))]} />
           </label>
         ) : null}
-        <label className="gcreate-field">
-          <span>{t("群名")}</span>
+        <div className="gcreate-field">
+          <label htmlFor="gcreate-name">{t("群名")}</label>
           <input
             ref={nameInputRef}
             id="gcreate-name"
@@ -236,7 +236,7 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
             onChange={(event) => updateGroupCreate({ name: event.target.value, confirmDiscard: false })}
           />
           {fieldErrors.name ? <div id="gcreate-name-error" className="gcreate-error" role="alert">{fieldErrors.name}</div> : null}
-        </label>
+        </div>
         <label className="gcreate-field">
           <span>{t("职责")}</span>
           <input value={purpose} placeholder={t("一句话，如「NAS 和服务器上的存储和备份」")} onChange={(event) => updateGroupCreate({ purpose: event.target.value, confirmDiscard: false })} />

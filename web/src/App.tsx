@@ -384,7 +384,7 @@ function AppShell() {
           if (headingOrBack.tagName === "H1" || headingOrBack.tagName === "H2") {
             if (!headingOrBack.hasAttribute("tabindex")) headingOrBack.setAttribute("tabindex", "-1");
           }
-          headingOrBack.focus();
+          headingOrBack.focus({ preventScroll: true });
         }
       });
     } else if (next === "list" || next === "topics") {
@@ -393,7 +393,7 @@ function AppShell() {
       const targetPane = next === "topics" ? mTopicsRef.current : mListRef.current;
       requestAnimationFrame(() => {
         if (restore && restore.isConnected && !restore.closest("[inert]")) {
-          restore.focus();
+          restore.focus({ preventScroll: true });
           return;
         }
         if (next === "topics" && targetPane && !targetPane.inert) {
@@ -404,7 +404,7 @@ function AppShell() {
             if (headingOrBack.tagName === "H1" || headingOrBack.tagName === "H2") {
               if (!headingOrBack.hasAttribute("tabindex")) headingOrBack.setAttribute("tabindex", "-1");
             }
-            headingOrBack.focus();
+            headingOrBack.focus({ preventScroll: true });
           }
         }
       });

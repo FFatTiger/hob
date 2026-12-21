@@ -118,16 +118,16 @@ export function useModal({
       if (!el) return;
       const target = initialFocusRef.current?.current;
       if (target && el.contains(target) && isVisible(target)) {
-        target.focus();
+        target.focus({ preventScroll: true });
         return;
       }
       if (el.contains(document.activeElement)) return;
       const first = getFocusableElements(el)[0];
       if (first) {
-        first.focus();
+        first.focus({ preventScroll: true });
       } else {
         if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
-        el.focus();
+        el.focus({ preventScroll: true });
       }
     });
 
@@ -180,7 +180,7 @@ export function useModal({
       if (idx >= 0) modalStack.splice(idx, 1);
       syncModalInert();
       if (wasTop && prevFocus && prevFocus.isConnected && !prevFocus.closest("[inert]")) {
-        prevFocus.focus();
+        prevFocus.focus({ preventScroll: true });
       }
     };
   }, [active, ref]);

@@ -4190,12 +4190,12 @@ button.pickrow:not(:disabled):active {
   cursor: pointer;
 }
 
-/* phones（宽 < 768px）：列表页和对话页是两层，切页时推入／滑出 */
+/* phones（宽 < 768px）：列表页和对话页是两层，切页时推入／滑出；用 overflow: clip 防止入场动画中聚焦子元素触发容器横向滚动 */
 .mapp {
   position: fixed;
   inset: 0;
   background: var(--bg);
-  overflow: hidden;
+  overflow: clip;
 }
 .mpane {
   position: absolute;

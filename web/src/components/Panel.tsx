@@ -727,11 +727,13 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
             <div className="now-screen">
               <button className="now-hit" title={openPreviewLabel} aria-label={openPreviewLabel} onClick={openPreview} />
               <Suspense fallback={null}><DesktopMini key={screenId} screen={screenId!} preview /></Suspense>
-              <span className="now-live" title={deskLabel}><span className="now-live-text">{deskLabel}</span></span>
-              <div className="now-acts">
-                {!mobile ? <button className="now-btn" title={t("在侧栏展开")} aria-label={t("在侧栏展开")} onClick={toggleNowWide}><Icon name="panel" size={15} /></button> : null}
-                <button className="now-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={openViewFullscreen}><Icon name="expand" size={15} /></button>
-                <button className="now-btn txt" title={t("接管云桌面")} aria-describedby={takeWarnText ? takeWarnId : undefined} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button>
+              <div className="now-top">
+                <span className="now-live" title={deskLabel}><span className="now-live-text">{deskLabel}</span></span>
+                <div className="now-acts">
+                  {!mobile ? <button className="now-btn" title={t("在侧栏展开")} aria-label={t("在侧栏展开")} onClick={toggleNowWide}><Icon name="panel" size={15} /></button> : null}
+                  <button className="now-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={openViewFullscreen}><Icon name="expand" size={15} /></button>
+                  <button className="now-btn txt" title={t("接管云桌面")} aria-describedby={takeWarnText ? takeWarnId : undefined} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button>
+                </div>
               </div>
             </div>
           ) : (

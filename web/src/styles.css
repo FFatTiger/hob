@@ -560,10 +560,11 @@ html[data-kbd-focus="1"] .knowledge-search:has(input:focus-visible) { outline: 2
 .now-hit { position: absolute; inset: 0; z-index: var(--z-base); cursor: zoom-in; }
 .now-hit:not(:disabled):active { transform: none; }
 .wide .now-hit { cursor: zoom-out; }
-.now-live { position: absolute; left: 8px; top: 8px; z-index: var(--z-base); pointer-events: none; display: flex; align-items: center; gap: var(--sp-2); max-width: calc(100% - 144px); height: 22px; padding: 0 var(--sp-4) 0 var(--sp-3); border-radius: var(--r-pill); background: #000000a6; color: #fff; font-size: var(--fs-xs); backdrop-filter: blur(8px); }
+.now-top { position: absolute; top: 8px; left: 8px; right: 8px; z-index: var(--z-base); display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); pointer-events: none; }
+.now-live { min-width: 0; flex: 0 1 auto; display: flex; align-items: center; gap: var(--sp-2); height: 22px; padding: 0 var(--sp-4) 0 var(--sp-3); border-radius: var(--r-pill); background: #000000a6; color: #fff; font-size: var(--fs-xs); backdrop-filter: blur(8px); overflow: hidden; }
 .now-live::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #34c759; animation: blink 2s ease-in-out infinite; }
 .now-live-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.now-acts { position: absolute; right: 8px; top: 8px; z-index: var(--z-base); display: flex; gap: var(--sp-3); }
+.now-acts { flex: none; display: flex; gap: var(--sp-3); margin-left: auto; pointer-events: auto; }
 .now-btn { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); height: 26px; min-width: 26px; border-radius: var(--r-md); background: #000000a6; color: #fff; font-size: var(--fs-sm); backdrop-filter: blur(8px); }
 .now-btn.txt { padding: 0 var(--sp-4) 0 var(--sp-3); }
 @media (hover: hover) { .now-btn:hover { background: #000000d0; } }
@@ -9316,13 +9317,20 @@ button.screen,
   z-index: var(--z-dialog);
   display: grid;
   place-items: center;
-  padding: var(--sp-9);
-  background: rgb(0 0 0 / 0.28);
+  padding: max(var(--sp-9), env(safe-area-inset-top, 0px)) max(var(--sp-9), env(safe-area-inset-right, 0px)) max(var(--sp-9), env(safe-area-inset-bottom, 0px)) max(var(--sp-9), env(safe-area-inset-left, 0px));
+  background: rgb(0 0 0 / 0.36);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+.dark .gcreate {
+  background: rgb(0 0 0 / 0.52);
 }
 .gcreate-card {
   width: min(420px, 100%);
   max-height: 86vh;
+  max-height: 86dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: var(--sp-5);
@@ -9484,6 +9492,19 @@ html[data-kbd-focus="1"] .gcreate-field input:focus-visible { outline: 2px solid
   justify-content: flex-end;
   gap: var(--sp-4);
   margin-top: var(--sp-2);
+}
+@media (max-width: 767px) {
+  .gcreate {
+    place-items: end stretch;
+    padding: max(var(--sp-9), env(safe-area-inset-top, 0px)) 0 0;
+  }
+  .gcreate > .gcreate-card {
+    width: 100%;
+    max-height: 88vh;
+    max-height: calc(100dvh - max(var(--sp-9), env(safe-area-inset-top, 0px)));
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    padding-bottom: max(var(--sp-8), env(safe-area-inset-bottom, 0px));
+  }
 }
 
 /* Markdown 里的标题：比正文略大 */
@@ -13340,7 +13361,6 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   .now-acts { gap: var(--sp-3); }
   .now-btn { min-width: 44px; min-height: 44px; }
   .now-btn.txt { padding: 0 var(--sp-5); }
-  .now-live { max-width: calc(100% - 176px); }
   .gc-owner { min-width: 44px; min-height: 44px; padding: 0 var(--sp-5); }
   .gm-dots { min-width: 44px; min-height: 44px; padding: 0; }
   .gm-add-head button { min-width: 44px; min-height: 44px; justify-content: flex-end; padding: 0 var(--sp-3); }
@@ -15017,6 +15037,14 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
     background: var(--bg);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
+  }
+  .gcreate {
+    background: rgb(0 0 0 / 0.48);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .dark .gcreate {
+    background: rgb(0 0 0 / 0.68);
   }
   .comp,
   .mcomp {

@@ -991,18 +991,14 @@ html.dark[data-palette="rose"] {
   --u-strong: #ff9fb3;
 }
 
-/* 派生色：主操作按钮（卡片底条、表单提交）与用户消息气泡，放在不含 --bg 的独立块里以自动适配全部配色主题 */
+/* 主操作按钮（卡片底条、表单提交），放在不含 --bg 的独立块里以自动适配全部配色主题；用户气泡仍用 --user */
 :root {
   --cta: var(--user);
   --cta-text: var(--utext);
-  --ubub: var(--user);
-  --ubub-text: var(--utext);
 }
 .dark {
   --cta: color-mix(in srgb, var(--user) 94%, var(--panel));
   --cta-text: var(--utext);
-  --ubub: color-mix(in srgb, var(--user) 82%, var(--panel));
-  --ubub-text: var(--utext);
 }
 
 /* 换主题时的那一下：只在切换的 ~200ms 里打开颜色过渡，平时不加，免得每次点按、滚动都带渐变 */
@@ -2199,8 +2195,8 @@ svg.i {
   align-self: flex-end;
   max-width: min(500px, 100%);
   min-width: 0;
-  background: var(--ubub);
-  color: var(--ubub-text);
+  background: var(--user);
+  color: var(--utext);
   overflow-wrap: anywhere;
   overflow-x: clip;
 }
@@ -2792,9 +2788,6 @@ svg.i {
   line-height: 1.5;
   margin: var(--sp-1) 0 var(--sp-2);
 }
-.dark .u .quote {
-  opacity: 0.72;
-}
 .quote-flash { animation: quote-flash 1s ease-out; }
 @keyframes quote-flash {
   20% { background-color: color-mix(in srgb, var(--accent) 13%, var(--bubble)); }
@@ -2805,7 +2798,7 @@ svg.i {
 }
 .u.quote-flash { animation: quote-flash-user 1s ease-out; }
 @keyframes quote-flash-user {
-  20% { background-color: color-mix(in srgb, var(--accent) 18%, var(--ubub)); }
+  20% { background-color: color-mix(in srgb, var(--accent) 18%, var(--user)); }
 }
 .message-row { position: relative; width: 100%; display: flex; justify-content: flex-start; }
 .message-row.right { justify-content: flex-end; }
@@ -7925,7 +7918,6 @@ button.screen,
 .delegation-actions { display: flex; flex-wrap: wrap; gap: var(--sp-8); margin-top: var(--sp-6); color: var(--accent); font-size: var(--fs-md); }
 .delegation-card .st.bad { color: var(--danger); }
 .forward-label { display: flex; align-items: center; gap: var(--sp-2); color: var(--accent); font-size: var(--fs-sm); font-weight: 600; margin-bottom: var(--sp-2); }
-.dark .u .forward-label { color: color-mix(in srgb, var(--accent) 35%, var(--ubub-text)); }
 
 /* 各个滚动区滚到头就停，不把拖动传给外层 */
 .side-scroll,
@@ -8612,7 +8604,7 @@ button.screen,
   color: #ffb08a;
 }
 .dark .u .at {
-  color: color-mix(in srgb, var(--accent) 35%, var(--ubub-text));
+  color: #d4581f;
 }
 /* 引用回复：灰色竖线 +「名字：内容」 */
 .quote.named {
@@ -8625,8 +8617,7 @@ button.screen,
   color: rgb(255 255 255 / 0.72);
 }
 .dark .u .quote.named {
-  border-left-color: color-mix(in srgb, var(--accent) 35%, var(--ubub-text));
-  color: color-mix(in srgb, var(--ubub-text) 72%, transparent);
+  color: rgb(0 0 0 / 0.6);
 }
 /* @ 点名弹层：挂在 body 上，浮在输入框上面、左边和它对齐；群主排第一。底色用卡片色，深色下比气泡亮一档，看得出浮在上面 */
 .mention-pop {

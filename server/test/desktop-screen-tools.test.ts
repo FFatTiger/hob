@@ -1321,7 +1321,7 @@ function createFakeLoginPage(url = "https://example.test/login") {
     url: () => url,
     evaluate: async (_fn: unknown, field?: {index:number; value:string}) => {
       if (field) { filled.push(field); return true; }
-      return [{ ref: "login", safe: true, signature: "login", submitters: [{ref:"submit", safe:true}], fields: [
+      return [{ ref: "login", hasForm: true, nativeSubmitSafe: true, unsafe: false, signature: "login", submitters: [{ref:"submit", safe:true, explicitUnsafe:false}], fields: [
         { index: 0, ref: "user", type: "text", autocomplete: "username", editable: true },
         { index: 1, ref: "pass", type: "password", autocomplete: "current-password", editable: true },
       ] }];

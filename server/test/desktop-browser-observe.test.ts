@@ -18,7 +18,11 @@ describe.skipIf(!executablePath)("login form structure in Chrome", () => {
   it.each([
     '<input autocomplete="new-password" type="password">',
     '<input type="password"><input type="password">',
-    '<input type="search">', '<input type="checkbox"><input type="password">',
+    '<input type="search">',
+    '<input type="radio"><input type="password">',
+    '<input type="file"><input type="password">',
+    '<select><option>a</option></select><input type="password">',
+    '<textarea></textarea><input type="password">',
     '<input type="text" autocomplete="current-password">',
     '<input><input>',
   ])("declines unsafe or ambiguous input %s", async fields => {
@@ -26,6 +30,148 @@ describe.skipIf(!executablePath)("login form structure in Chrome", () => {
     const info = await pageInfo(page);
     expect(info.blocked).toBeTruthy();
     if (fields.includes('type="text"')) expect(info.passwordIndex).toBeUndefined();
+  });
+
+  it("ignores checkbox and hidden/button auxiliary controls without blocking credential fill", async () => {
+    await page.setContent('<form method="post"><input type="hidden" name="csrf" value="tok"><input type="email"><input type="password"><input type="checkbox" checked><button type="submit">Continue</button></form>');
+    const info = await pageInfo(page);
+    expect(info.blocked).toBeUndefined();
+    expect(info.submitMode).toBe("native");
+    expect(info.usernameIndex).toBe(1);
+    expect(info.passwordIndex).toBe(2);
+    expect(info.selected?.account).toBeUndefined();
+    const state = describePage(info);
+    expect(state).not.toContain("tok");
+    expect(state).toContain('"hasForm":true');
+    expect(state).toContain('"submitMode":"native"');
+  });
+
+  it("allows SPA forms without method, novalidate forms, and formless divs in assistant submitMode", async () => {
+    // 1. SPA <form> without method attribute + checkbox + button[type=button]
+    await page.setContent('<form><input type="email"><input type="password"><input type="checkbox" id="keep" checked><button type="button">Sign in</button></form>');
+    const spaBtn = await pageInfo(page);
+    expect(spaBtn.blocked).toBeUndefined();
+    expect(spaBtn.submitMode).toBe("assistant");
+    expect(spaBtn.selected?.hasForm).toBe(true);
+    expect(spaBtn.selected?.nativeSubmitSafe).toBe(false);
+    expect(spaBtn.usernameIndex).toBe(0);
+    expect(spaBtn.passwordIndex).toBe(1);
+    expect(JSON.parse(describePage(spaBtn))).toMatchObject({
+      status: "observed",
+      submitMode: "assistant",
+      forms: [expect.objectContaining({ hasForm: true, nativeSubmitSafe: false, submitMode: "assistant" })],
+    });
+
+    // 2. SPA <form> without method attribute + button[type=submit]
+    await page.setContent('<form><input type="email"><input type="password"><input type="checkbox"><button type="submit">Sign in</button></form>');
+    const spaSubmit = await pageInfo(page);
+    expect(spaSubmit.blocked).toBeUndefined();
+    expect(spaSubmit.submitMode).toBe("assistant");
+
+    // 3. No <form> at all: <div> login region with custom button
+    await page.setContent('<div><input type="email"><input type="password"><button type="button">Continue</button></div>');
+    const formless = await pageInfo(page);
+    expect(formless.blocked).toBeUndefined();
+    expect(formless.submitMode).toBe("assistant");
+    expect(formless.selected?.hasForm).toBe(false);
+    expect(formless.selected?.nativeSubmitSafe).toBe(false);
+    expect(formless.usernameIndex).toBe(0);
+    expect(formless.passwordIndex).toBe(1);
+    expect(JSON.parse(describePage(formless))).toMatchObject({
+      status: "observed",
+      submitMode: "assistant",
+      forms: [expect.objectContaining({ hasForm: false, nativeSubmitSafe: false, submitMode: "assistant" })],
+    });
+
+    // 4. <form method="post" novalidate>
+    await page.setContent('<form method="post" novalidate><input type="email"><input type="password"><button type="submit">Log in</button></form>');
+    const novalidate = await pageInfo(page);
+    expect(novalidate.blocked).toBeUndefined();
+    expect(novalidate.submitMode).toBe("assistant");
+    expect(novalidate.selected?.hasForm).toBe(true);
+    expect(novalidate.selected?.nativeSubmitSafe).toBe(false);
+
+    // 5. <form method="post"> with single <button formnovalidate>
+    await page.setContent('<form method="post"><input type="email"><input type="password"><button type="submit" formnovalidate>Log in</button></form>');
+    const formNoVal = await pageInfo(page);
+    expect(formNoVal.blocked).toBeUndefined();
+    expect(formNoVal.submitMode).toBe("assistant");
+  });
+
+  it("ignores checkbox-only forms and unsafe search forms when selecting the unique SPA login region", async () => {
+    await page.setContent(`
+      <form role="search"><input type="search"></form>
+      <form><input type="checkbox" checked><button type="button">Accept</button></form>
+      <div><input type="email"><input type="password"><button type="button">Enter</button></div>
+    `);
+    const info = await pageInfo(page);
+    expect(info.blocked).toBeUndefined();
+    expect(info.submitMode).toBe("assistant");
+    expect(info.selected?.hasForm).toBe(false);
+    expect(info.usernameIndex).toBe(2);
+    expect(info.passwordIndex).toBe(3);
+  });
+
+  it("prefers a unique recognized credential container over unrelated generic text inputs", async () => {
+    await page.setContent(`
+      <input type="text" placeholder="Filter">
+      <form method="post"><input type="email"><input type="password"><button type="submit">Log in</button></form>
+    `);
+    const info = await pageInfo(page);
+    expect(info.blocked).toBeUndefined();
+    expect(info.selected?.hasForm).toBe(true);
+    expect(info.submitMode).toBe("native");
+    expect(info.usernameIndex).toBe(1);
+    expect(info.passwordIndex).toBe(2);
+
+    // Two recognized credential forms still require explicit form selection
+    await page.setContent(`
+      <form><input type="email"><input type="password"><button type="button">A</button></form>
+      <form method="post"><input type="email"><input type="password"><button type="submit">B</button></form>
+    `);
+    const two = await pageInfo(page);
+    expect(two.blocked).toBe("select_form");
+    expect(two.submitMode).toBeUndefined();
+  });
+
+  it("strictly rejects explicit unsafe form destinations, search containers, and formless select/textarea/search", async () => {
+    // Explicit method="get"
+    await page.setContent('<form method="get"><input type="email"><input type="password"><button type="submit">Go</button></form>');
+    expect((await pageInfo(page)).blocked).toBe("unsafe_form");
+
+    // Cross-origin action
+    await page.setContent('<form method="post" action="https://other.example/login"><input type="password"><button type="submit">Go</button></form>');
+    expect((await pageInfo(page)).blocked).toBe("unsafe_form");
+
+    // Non-_self target
+    await page.setContent('<form method="post" target="_blank"><input type="password"><button type="submit">Go</button></form>');
+    expect((await pageInfo(page)).blocked).toBe("unsafe_form");
+
+    // [role=search] wrapping login-like input
+    await page.setContent('<div role="search"><input type="email"><input type="password"></div>');
+    expect((await pageInfo(page)).blocked).toBe("unsafe_form");
+
+    // Formless select / textarea / search sharing null container
+    for (const extra of ['<select><option>x</option></select>', '<textarea></textarea>', '<input type="search">']) {
+      await page.setContent(`<div>${extra}<input type="email"><input type="password"></div>`);
+      expect((await pageInfo(page)).blocked).toBe("unsafe_form");
+    }
+
+    // Single submitter with explicit cross-origin formaction or explicit formmethod="get"
+    await page.setContent('<form method="post"><input type="password"><button type="submit" formaction="https://other.example/login">Go</button></form>');
+    expect((await pageInfo(page)).blocked).toBe("unsafe_submitter");
+    await page.setContent('<form method="post"><input type="password"><button type="submit" formmethod="get">Go</button></form>');
+    expect((await pageInfo(page)).blocked).toBe("unsafe_submitter");
+    await page.setContent('<form method="post"><input type="password"><button type="submit" formtarget="_blank">Go</button></form>');
+    expect((await pageInfo(page)).blocked).toBe("unsafe_submitter");
+  });
+
+  it("respects fillOnly selection by switching submitMode to assistant without blocking", async () => {
+    await page.setContent('<form method="post"><input type="email"><input type="password"><button>A</button><button>B</button></form>');
+    expect((await pageInfo(page)).blocked).toBe("select_submitter");
+    const fillOnly = await pageInfo(page, { fillOnly: true });
+    expect(fillOnly.blocked).toBeUndefined();
+    expect(fillOnly.submitMode).toBe("assistant");
   });
 
   it("binds a unique unmarked field to this form and document", async () => {

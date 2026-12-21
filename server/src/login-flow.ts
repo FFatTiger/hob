@@ -464,7 +464,7 @@ export async function captureTargetBinding(
     : {};
 
   const { pageDocId, frameDocId } = cdpMeta;
-  const textHash = targetFrame && (!info.selected || !info.selected.safe || info.selected.unsafe || !info.selected.fields.some(f=>f.editable))
+  const textHash = targetFrame && (!info.selected || info.selected.unsafe || (!info.selected.nativeSubmitSafe && info.blocked !== undefined) || !info.selected.fields.some(f => f.editable))
     ? hashOpaque(String(await targetFrame.evaluate(pageFunction(() => document.body?.innerText ?? "")))) : "";
   const formSignature = hashOpaque((info.selected?.signature ?? "") + textHash);
   const detectedAccount = normalizeAccountValue(info.selected?.account);
@@ -662,55 +662,58 @@ export async function runLoginStep(params: {
         const current = (await verify()).info;
         const field = current.inputs.find(f=>f.index === index);
         if (!field || otp && !runtime.plugins.fillsTotp(candidate.provider)) throw Error("字段或代填设置已改变。");
-        const filled = await frame.evaluate(pageFunction(({index, ref, value, kind, formRef}: {index:number; ref?:string; value:string; kind:string; formRef:string}) => {
+        const filled = await frame.evaluate(pageFunction(({index, ref, value, kind, formRef, hasForm}: {index:number; ref?:string; value:string; kind:string; formRef:string; hasForm:boolean}) => {
           const el = document.querySelectorAll("input")[index];
           const nodes = (document as Document & {__hobLoginNodes?: WeakMap<Element,string>}).__hobLoginNodes;
-          if (!el?.form || nodes?.get(el.form) !== formRef || nodes.get(el) !== ref || !el.isConnected || !el.getClientRects().length || el.matches(":disabled") || el.readOnly || (kind === "password") !== (el.type === "password")) return false;
+          const container = el?.form ?? document.documentElement;
+          if (!el || (el.form !== null) !== hasForm || nodes?.get(container) !== formRef || nodes.get(el) !== ref || !el.isConnected || !el.getClientRects().length || getComputedStyle(el).visibility !== "visible" || el.closest("[inert]") || el.matches(":disabled") || el.readOnly || (kind === "password") !== (el.type === "password")) return false;
           if (kind === "user" && el.value && el.value.trim().toLowerCase() !== value.toLowerCase()) return false;
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(el,value);
           el.dispatchEvent(new Event("input", {bubbles:true}));
           el.dispatchEvent(new Event("change", {bubbles:true}));
           return el.value === value;
-        }), {index, ref:field.ref, value, kind, formRef:current.selected!.ref}).catch(() => false);
+        }), {index, ref:field.ref, value, kind, formRef:current.selected!.ref, hasForm:current.selected!.hasForm}).catch(() => false);
         if (!filled) throw Error("字段已变化或没填上，未提交。");
       }
       let submitted = false;
       const statuses: number[] = [];
       let leftOrigin = false;
-      if (authorization.autoSubmit && !expected?.fillOnly) {
+      if (authorization.autoSubmit && !expected?.fillOnly && info.submitMode === "native") {
         const current = (await verify()).info;
-        const selected = current.selected!;
-        const button = expected?.submitter ?? selected.submitters[0]?.ref;
-        page.on("request", request => {
-          if (!request.isNavigationRequest()) return;
-          // Redirects can cross origins without committing an intermediate document.
-          try {
-            const source = request.frame();
-            if (source === frame && reportUrl(request.url()) !== reportUrl(info.url)) leftOrigin = true;
-            if (source === page.mainFrame() && reportUrl(request.url()) !== reportUrl(info.pageUrl)) leftOrigin = true;
-          } catch { leftOrigin = true; }
-        });
-        page.on("response", res => {
-          const request = res.request();
-          if (request.serviceWorker() || !["document", "fetch", "xhr"].includes(request.resourceType())) return;
-          if (request.frame() === frame) statuses.push(res.status());
-        });
-        page.on("framenavigated", f => { if (f === frame && reportUrl(f.url()) !== reportUrl(info.url)) leftOrigin = true; });
-        submitted = await frame.evaluate(pageFunction(({formRef, button}: {formRef:string;button?:string}) => {
-          const nodes = (document as Document & {__hobLoginNodes?:WeakMap<Element,string>}).__hobLoginNodes;
-          const form = Array.from(document.forms).find(f => nodes?.get(f) === formRef);
-          const b = Array.from(document.querySelectorAll<HTMLButtonElement|HTMLInputElement>("button,input")).find(el=>nodes?.get(el)===button);
-          if (!form || !b || b.form !== form || b.type !== "submit" || b.matches(":disabled,[aria-disabled=true]") || b.formNoValidate || form.noValidate) return false;
-          const action = b.hasAttribute("formaction") ? b.formAction : form.action;
-          const target = b.getAttribute("formtarget") ?? form.getAttribute("target") ?? document.querySelector("base")?.target;
-          if (URL.parse(action)?.origin !== location.origin || (b.hasAttribute("formmethod") ? b.formMethod : form.method) !== "post" || target && target !== "_self") return false;
-          let seen = false;
-          const listener = () => {seen=true;};
-          form.addEventListener("submit",listener,true);
-          try { HTMLFormElement.prototype.requestSubmit.call(form,b); } finally { form.removeEventListener("submit",listener,true); }
-          return seen;
-        }), {formRef:selected.ref,button}).catch(()=>false);
-        if (submitted) await new Promise(resolve=>setTimeout(resolve,450));
+        if (current.submitMode === "native") {
+          const selected = current.selected!;
+          const button = expected?.submitter ?? selected.submitters[0]?.ref;
+          page.on("request", request => {
+            if (!request.isNavigationRequest()) return;
+            // Redirects can cross origins without committing an intermediate document.
+            try {
+              const source = request.frame();
+              if (source === frame && reportUrl(request.url()) !== reportUrl(info.url)) leftOrigin = true;
+              if (source === page.mainFrame() && reportUrl(request.url()) !== reportUrl(info.pageUrl)) leftOrigin = true;
+            } catch { leftOrigin = true; }
+          });
+          page.on("response", res => {
+            const request = res.request();
+            if (request.serviceWorker() || !["document", "fetch", "xhr"].includes(request.resourceType())) return;
+            if (request.frame() === frame) statuses.push(res.status());
+          });
+          page.on("framenavigated", f => { if (f === frame && reportUrl(f.url()) !== reportUrl(info.url)) leftOrigin = true; });
+          submitted = await frame.evaluate(pageFunction(({formRef, button}: {formRef:string;button?:string}) => {
+            const nodes = (document as Document & {__hobLoginNodes?:WeakMap<Element,string>}).__hobLoginNodes;
+            const form = Array.from(document.forms).find(f => nodes?.get(f) === formRef);
+            const b = Array.from(document.querySelectorAll<HTMLButtonElement|HTMLInputElement>("button,input")).find(el=>nodes?.get(el)===button);
+            if (!form || !b || b.form !== form || b.type !== "submit" || b.matches(":disabled,[aria-disabled=true]") || b.formNoValidate || form.noValidate) return false;
+            const action = b.hasAttribute("formaction") ? b.formAction : form.action;
+            const target = b.getAttribute("formtarget") ?? form.getAttribute("target") ?? document.querySelector("base")?.target;
+            if (URL.parse(action)?.origin !== location.origin || (b.hasAttribute("formmethod") ? b.formMethod : form.method).toLowerCase() !== "post" || target && target !== "_self") return false;
+            let seen = false;
+            const listener = () => {seen=true;};
+            form.addEventListener("submit",listener,true);
+            try { HTMLFormElement.prototype.requestSubmit.call(form,b); } finally { form.removeEventListener("submit",listener,true); }
+            return seen;
+          }), {formRef:selected.ref,button}).catch(()=>false);
+          if (submitted) await new Promise(resolve=>setTimeout(resolve,450));
+        }
       }
       check();
       const error = statuses.find(s=>s>=400);
@@ -738,7 +741,12 @@ export async function runLoginStep(params: {
           }
         }
       }
-      const text = (submitted ? "已提交" : "已填写，未提交") + step + "。HTTP " + (statuses.join(",") || "未知") + "。核对原站登录状态、账号和下一步。" + next;
+      const notSubmittedHint = info.submitMode === "assistant" && authorization.autoSubmit && !expected?.fillOnly
+        ? "（当前为无原生 POST 提交或非标准表单，未自动提交）请检查页面后点击对应的登录/提交按钮，再核对原站登录状态、账号和下一步。"
+        : "。请检查页面后点击对应的登录/提交按钮，再核对原站登录状态、账号和下一步。";
+      const text = submitted
+        ? "已提交" + step + "。HTTP " + (statuses.join(",") || "未知") + "。核对原站登录状态、账号和下一步。" + next
+        : "已填写，未提交" + step + notSubmittedHint + next;
       return {kind:password?"filled":otp?"totp":"username",host,scope,username:secret.username,text,flow,steps:[step]};
     }, params.expectedUrl ?? host, options);
   } catch (error) {

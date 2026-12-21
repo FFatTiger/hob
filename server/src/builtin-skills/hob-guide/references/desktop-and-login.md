@@ -33,7 +33,7 @@
    - 若要离开后让软件继续运行，在主屏或长期屏点「更多」→「保持运行」。默认关闭。开启后整块屏幕免于闲置休眠，运行时占用一个屏幕名额。软件无需登记，意外退出也不会因此自动重启。关闭开关会重新计算闲置时间，不会立即停止程序。临时屏不支持这个开关。
    - 每屏文件在 `/data/files/<id>/`，下载进 `downloads/`，上传到 `inbox/`。默认单文件 100 MiB（`DESKTOP_MAX_FILE_BYTES`）、每屏 1 GiB（`DESKTOP_MAX_SCREEN_FILES_BYTES`），同名自动加序号，不接受文件夹或符号链接。剪贴板和中文粘贴上限 512 KB。
 3. **填写登录、独立登录、两步验证与通行密钥**
-   - `login` 默认 inspect 查看脱敏状态和关联页签。非登录表单不填。password 填账号或密码。多表单、多按钮、无标记账号或码框按快照选 form、submitter、usernameField、codeField。已提交就等回应，分别核实签名、身份提供方、原站和账号。
+   - `login` 默认 inspect 查看脱敏状态和关联页签。非登录表单（搜索框、`new-password`、多密码框、`radio`/`file`、可见 `<select>`/`<textarea>`、显式 `method="get"`、跨源 `action` 或非 `_self` `target`）不填。可见 `checkbox` 等辅助控件忽略、不读写。password 填账号或密码。原生安全 POST 表单按批准范围自动提交；现代 SPA、无 `<form>`、未写 `method`、带 `novalidate` 或无原生提交按钮的表单仅安全填写（`submitMode: "assistant"`），返回仅填写未提交（filled_only）后由助手点击页面上的提交按钮再核对结果。多表单、多按钮、无标记账号或码框按快照选 form、submitter、usernameField、codeField。已提交就等回应，分别核实签名、身份提供方、原站和账号。
    - `one-time-code` 不说明来源。读页面说明，手机收码交本人，能读的邮箱自己取码。验证器动态口令才用 totp，与密码同页用 password_totp。试错可能锁定或重发，拒绝后重读说明。
    - 第三方授权写清网站与权限，FedCM 用 desktop_browser_ui，网页用 ask_user，批准后代点。用户想自己登录、手机收码或扫码确认、无安全下一步用 `action=self`。拒绝、取消或接管时让位。密码填卡或云桌面，不进聊天。
    - 各库独立。共享屏每 5 秒同步 Cookie。**独立登录**不同步，不继承「以后都允许」。提交后连续同源，下一步可在 10 分钟内沿用同屏同条目的批准。

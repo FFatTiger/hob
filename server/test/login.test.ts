@@ -36,7 +36,7 @@ function fakeLoginDom(url:()=>string, mode:string, fill:(index:number,value:stri
     evaluate:async(fn:Function,arg?:any)=>{
       if(fn.toString().includes("innerText")) return "";
       if(arg?.kind) {fill(arg.index,arg.value);return true;}
-      return fields.length?[{ref:"form",fields,submitters:[{ref:"btn",safe:true}],safe:true,signature:"signature"}]:[];
+      return fields.length?[{ref:"form",hasForm:true,nativeSubmitSafe:true,unsafe:false,fields,submitters:[{ref:"btn",safe:true,explicitUnsafe:false}],signature:"signature"}]:[];
     },
   };
   return page;
@@ -415,7 +415,7 @@ describe("login safety boundaries", () => {
 
 describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob 算出验证码填，其余请用户自己填并说明原因", () => {
   const TOTP = "JBSWY3DPEHPK3PXP";
-  const otpPage = (url: string): PageInfo => ({ url, pageUrl: url, host: new URL(url).hostname, port: "", frameUrl: url, frameOrdinal: 0, inputs: [], otpIndex: 0 });
+  const otpPage = (url: string): PageInfo => ({ url, pageUrl: url, host: new URL(url).hostname, port: "", frameUrl: url, frameOrdinal: 0, inputs: [], otpIndex: 0, submitMode: "native" });
   const logins = [
     { id: "bank", name: "Example 银行", username: "lin@example.com", uris: ["https://bank.example.org/"], hasTotp: true },
     { id: "bank-no-totp", name: "Example 银行（没存密钥）", username: "lin2@example.com", uris: ["https://bank.example.org/"], hasTotp: false },

@@ -81,7 +81,7 @@ export function loginParameters(credentials: boolean) {
     form: ref, usernameField: ref, codeField: ref, submitter: ref, submit: Type.Optional(Type.Boolean()),
   } : {}) });
 }
-export const LOGIN_DESCRIPTION = "登录已打开的云桌面网站。site 填目标网址，reason 写用途，account 可指定账号。action 默认 inspect 只看脱敏结构，password 填账号或密码，totp 填验证器码，password_totp 同页填两者，passkey 挂通行密钥，self 请本人操作。多表单填 form，多按钮填 submitter，无标记账号或验证码框填 usernameField 或 codeField，均用本次快照中的 ref。submit 默认按批准范围提交，false 仅填写。详见 Hob 使用手册。";
+export const LOGIN_DESCRIPTION = "登录已打开的云桌面网站。site 填目标网址，reason 写用途，account 可指定账号。action 默认 inspect 只看脱敏结构，password 填账号或密码，totp 填验证器码，password_totp 同页填两者，passkey 挂通行密钥，self 请本人操作。多表单填 form，多按钮填 submitter，无标记账号或验证码框填 usernameField 或 codeField，均用本次快照中的 ref。submit 默认对原生安全 POST 表单按批准范围提交，现代 SPA / 无 <form> 等非原生提交表单仅安全填写（由你点击登录按钮），false 仅填写。详见 Hob 使用手册。";
 /** 没有凭据插件时的说明：只请用户自己登录。 */
 export const LOGIN_DESCRIPTION_PLAIN = "请用户在云桌面里登录一个网站：会出一张卡，用户登录完会告诉你；共享登录屏幕之间共用登录态，独立登录屏幕各自单独保存。site 写哪个网站，reason 一句话写为什么要登录。";
 
@@ -452,9 +452,10 @@ export async function decideLogin(
     if (disabled.length) return {kind:"failed",text:disabled.join("、")+" 的凭据读取工具已关闭。"};
     if (passkey || totp) return handoff(t("密码管理器里没有保存这个网站的登录，请在云桌面里完成验证。"));
   const providers = entryProviders(runtime, assistantId, options.providerId);
+  const canAutoSubmit = !passkey && options.submit !== false && info.submitMode === "native";
   if (providers.length) {
     const entryTarget = withTargetKind(info.targetBinding, "password");
-    return { kind: "entry", approval: { host: siteHost, pageUrl: sanitizeLoginUrl(info.url), ...(account ? { account } : {}), providers, state: "pending", scope: { methods: ["password"], autoSubmit: true }, ...(entryTarget ? { target: entryTarget } : {}) }, title: t("在 {site} 登录", { site: siteHost }), detail: entryDetail(providers[0]!.providerName) };
+    return { kind: "entry", approval: { host: siteHost, pageUrl: sanitizeLoginUrl(info.url), ...(account ? { account } : {}), providers, state: "pending", scope: { methods: ["password"], autoSubmit: canAutoSubmit }, ...(entryTarget ? { target: entryTarget } : {}) }, title: t("在 {site} 登录", { site: siteHost }), detail: entryDetail(providers[0]!.providerName, canAutoSubmit) };
   }
     return {kind:"failed",text:"没有可保存登录的密码库。"};
   }
@@ -492,13 +493,14 @@ export async function decideLogin(
     const filled = await fillCandidate(runtime,assistantId,candidate,siteHost,info.url,target);
     return {kind:"message",text:filled.text};
   }
+  const canAutoSubmit = !passkey && options.submit !== false && info.submitMode === "native";
   const methods: LoginAuthorizedMethod[] = passkey ? ["passkey"] : !withPassword ? ["totp"] : ready.some(c=>canUseForTotpLogin(c,runtime)) ? ["password","totp"] : ["password"];
   return {kind:"approval", isolated, passkey, totp,
     approval:{ host:siteHost,pageUrl:sanitizeLoginUrl(info.url),candidates:ready,...approvalQueryMeta(ready,query),state:"pending",target:binding,
-      scope:{methods,autoSubmit:!passkey && options.submit!==false},...(passkey?{passkey:{rpIds:[...new Set(ready.flatMap(c=>c.rpIds??[]))]}}:{}) },
+      scope:{methods,autoSubmit:canAutoSubmit},...(passkey?{passkey:{rpIds:[...new Set(ready.flatMap(c=>c.rpIds??[]))]}}:{}) },
     title: passkey ? t("用通行密钥登录 {site}", { site: siteHost }) : totp
       ? t("在 {site} 填两步验证码", { site: siteHost }) : t("在 {site} 登录", { site: siteHost }),
-    detail:appendUnavailableNote(passkey ? t("助手看不到通行密钥。") : options.submit === false
+    detail:appendUnavailableNote(passkey ? t("助手看不到通行密钥。") : !canAutoSubmit
       ? t("仅填写，助手看不到密码或验证码。") : t("Hob 只用所选账号填写并提交登录。助手看不到密码或验证码。"), query) };
 }
 /** 凭据插件 secret 返回的 passkeys 里形状对的那些（字段名对齐 Bitwarden 的 fido2Credentials）。 */
@@ -1063,8 +1065,10 @@ export async function preparePasskeyAdd(
   };
 }
 
-export function entryDetail(providerName: string): string {
-  return t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并在当前登录页自动填写并提交登录，助手看不到密码。", { provider: providerName });
+export function entryDetail(providerName: string, autoSubmit = true): string {
+  return autoSubmit
+    ? t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并在当前登录页自动填写并提交登录，助手看不到密码。", { provider: providerName })
+    : t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并仅填写当前登录页（不自动提交），助手看不到密码。", { provider: providerName });
 }
 
 /** 存进密码管理器的名称：助手写的网站名去掉「」这类引号；写的是网址时用主机名。 */

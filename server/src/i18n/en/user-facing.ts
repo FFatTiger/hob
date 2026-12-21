@@ -886,6 +886,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "这张卡在等你在云桌面完成操作": "This card is waiting for you to finish on the cloud desktop.",
   "不支持的浏览器原生界面审批类型": "Unsupported browser UI approval type.",
   "密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并在当前登录页自动填写并提交登录，助手看不到密码。": "The password manager has no account for this site yet. Enter it once here: Hob will save it to {provider} and automatically fill and submit this sign-in form. Assistants never see the password.",
+  "密码管理器里还没有这个网站的账号。在这里填一次，Hob 会存进{provider}，并仅填写当前登录页（不自动提交），助手看不到密码。": "The password manager has no account for this site yet. Enter it once here: Hob will save it to {provider} and only fill this sign-in form without submitting it automatically. Assistants never see the password.",
   // 应用环境变量与配置
   "请求体无效": "Invalid request body.",
   "缺少必填配置项：{keys}": "Missing required configuration: {keys}.",

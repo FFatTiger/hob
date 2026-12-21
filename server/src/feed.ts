@@ -1437,9 +1437,9 @@ export class FeedService {
     return {
       name: "post_feed",
       label: "发动态",
-      description: "发一条动态。text 是正文，两三句到五六句；url 是这条依据的网页，链接块的网站名、标题和图片由 Hob 从这个网页取。",
+      description: "发一条动态。text 是正文，两三句到五六句，超过三四句按内容分成两三小段；url 是这条依据的网页，链接块的网站名、标题和图片由 Hob 从这个网页取。",
       parameters: Type.Object({
-        text: Type.String({ description: "正文，两三句到五六句" }),
+        text: Type.String({ description: "正文，两三句到五六句，超过三四句按内容分成两三小段" }),
         url: Type.Optional(Type.String({ description: "这条依据的网页地址" })),
         ...(options.candidates ? { candidateId: Type.String({ description: "这一批中依据的候选 id" }) } : { watchId: Type.Optional(Type.String({ description: "来自关注清单时填关注项 id；探索到的新来源不填" })) }),
       }),

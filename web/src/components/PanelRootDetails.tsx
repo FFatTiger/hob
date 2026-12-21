@@ -5,7 +5,7 @@ import { DelayedText } from "./Empty.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { isPreviewImage } from "../image-group.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Icon } from "../icons.tsx";
@@ -73,6 +73,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const hasApps = appsHere.length > 0;
   useEffect(() => { if (!groupId && !isAssistantTopic) ensureFeedWatch(); }, [groupId, isAssistantTopic]);
   const watchCount = !groupId && !isAssistantTopic ? (s.feedWatch?.groups.find((group) => group.assistantId === aid)?.items.length ?? 0) : 0;
+  const tabIds = useId();
   const tabs: { key: typeof tab; label: string }[] = [{ key: "jobs", label: t("任务") }, { key: "files", label: t("文件") }, ...(hasApps ? [{ key: "apps" as const, label: t("应用") }] : [])];
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -122,8 +123,8 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
       ) : null}
     </div> : null}
     {part !== "info" ? <>
-    <div className="sidebar-tabs"><div className="seg" style={{ "--seg-count": tabs.length, "--seg-index": tabs.findIndex((item) => item.key === tab) } as React.CSSProperties}>{tabs.map(({ key, label }) => <button key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}</div></div>
-    <div key={tab} className="sidebar-tab-content"><div className="group-card sidebar-list" data-image-group="">
+    <div className="sidebar-tabs"><div className="seg" role="tablist" aria-label={t("详情页签")} style={{ "--seg-count": tabs.length, "--seg-index": tabs.findIndex((item) => item.key === tab) } as React.CSSProperties}>{tabs.map(({ key, label }) => <button type="button" role="tab" id={`${tabIds}-tab-${key}`} aria-selected={tab === key} aria-controls={`${tabIds}-panel-${key}`} key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}</div></div>
+    <div key={tab} id={`${tabIds}-panel-${tab}`} role="tabpanel" aria-labelledby={`${tabIds}-tab-${tab}`} className="sidebar-tab-content"><div className="group-card sidebar-list" data-image-group="">
       {tab === "apps" ? <AssistantApps apps={appsHere} showAssistant={Boolean(groupId)} /> : tab === "jobs" ? jobs.map((job) => <div className={`srow${jobsReady.current && freshJobs.has(job.id) ? " enter" : ""}`} key={job.id}><div className="srowclip"><DetailRow leading={jobStatusIcon(job.status, 16)} title={<>{job.routineId ? "⏱ " : ""}{job.title}</>} detail={`${groupId ? `${s.assistants.find((item) => item.id === job.assistantId)?.name ?? job.assistantName ?? job.assistantId} · ` : topicLabel(job.topicId)}${fmtWhen(job.startedAt ?? job.createdAt)}${job.status === "running" || job.status === "waiting" ? ` · ${t("已进行 {time}", { time: fmtElapsed(job.startedAt ?? job.createdAt) })}` : job.durationMs !== undefined ? ` · ${t("用时 {duration}", { duration: fmtDuration(job.durationMs) })}` : ""}`} onClick={() => openJob(job.id)} /></div></div>) : ([ [t("本周"), groups.week], [t("更早"), groups.older] ] as const).map(([label, items]) => items.length ? <div key={label}><div className="sidebar-group-label">{label}</div>{items.map((entry) => <DetailRow key={entry.id} leading={<Icon name={fileIcon(entry.name)} size={18} />} title={entry.name} detail={`${topicLabel(entry.source?.topicId)}${fmtBytes(entry.size)} · ${fmtWhen(entry.updatedAt)}`} data-image-path={isPreviewImage(entry.path) ? entry.path : undefined} data-image-name={entry.name} onClick={e => openFilePreview(entry.path, entry.name, { origin: e.currentTarget })} />)}</div> : null)}
       {tab !== "apps" && page?.loaded && !(tab === "jobs" ? jobs.length : files.length) && !page.error ? (
         <EmptyState

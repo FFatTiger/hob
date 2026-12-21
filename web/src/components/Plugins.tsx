@@ -570,7 +570,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       <input ref={zipInput} type="file" accept=".zip,application/zip" hidden onChange={(event) => { void uploadZip(event.target.files?.[0]); event.target.value = ""; }} />
       <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在检查 zip…") : t("从 zip 安装插件或应用")}</button>
     </div>
-    <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件或应用")} onChange={(event) => updateQuery(event.target.value)} /></label>
+    <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input aria-label={t("搜索插件或应用")} value={query} placeholder={t("搜索插件或应用")} onChange={(event) => updateQuery(event.target.value)} /></label>
     <div className="plugin-market-bar">
       <div
         className="seg plugin-type-seg"
@@ -609,7 +609,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
         ) : null}
       </div>
     </div>
-    {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button key={slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
+    {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter" role="group" aria-label={t("插件分类")}><button type="button" aria-pressed={category === "all"} className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button type="button" key={slug} aria-pressed={category === slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
     {!catalog && loading ? (
       <DelayedSkeleton kind="cards" count={4} />
     ) : !catalog && (catalogError || error) ? (

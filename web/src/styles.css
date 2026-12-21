@@ -3232,8 +3232,16 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
   flex-wrap: wrap;
   gap: var(--sp-3);
   max-width: 548px;
-  margin-top: var(--sp-4);
+  margin: var(--sp-4) 0 0;
+  padding: 0;
+  list-style: none;
   animation: followup-in 180ms ease both;
+}
+.followup-strip > li {
+  display: flex;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
 }
 .followup-strip.in-group { margin-left: 40px; }
 /* 手机上群消息不缩进（头像缩小放在名字前），推荐跟着气泡左对齐 */
@@ -8445,6 +8453,14 @@ button.screen,
   display: grid;
   grid-template-columns: repeat(var(--weeks), minmax(0, 1fr));
   gap: var(--sp-1);
+  border-radius: var(--r-sm);
+}
+.u-cells:focus-visible {
+  outline: none;
+}
+.u-heat:has(.u-cells:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .hw {
   display: grid;
@@ -8477,7 +8493,15 @@ button.screen,
   background: var(--u-l4);
 }
 .hw i.today {
+  outline: 1.5px solid var(--text3);
+  outline-offset: 1px;
+}
+.hw i.selected {
   outline: 1.5px solid var(--text);
+  outline-offset: 1px;
+}
+.u-cells:focus-visible .hw i.selected {
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .u-foot {
@@ -8501,25 +8525,25 @@ button.screen,
   border-radius: 3px;
   display: inline-block;
 }
-/* 悬停某一天：浮在热力图上面的小条 */
-.u-tip {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  z-index: var(--z-base);
-  max-width: 100%;
-  padding: var(--sp-3) var(--sp-5);
-  border-radius: var(--r-sm);
-  background: var(--text);
-  color: var(--bg);
+/* 选中/悬停那一天的精确读数：常驻展示，不靠悬停也能读到 */
+.u-readout {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-6);
+  margin-top: var(--sp-5);
   font-size: var(--fs-sm);
-  line-height: 1.55;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
-  pointer-events: none;
-  white-space: nowrap;
+  line-height: 1.45;
+  color: var(--text2);
 }
-.u-tip b {
-  font-weight: 600;
+.u-readout-val {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.u-readout-hint {
+  color: var(--text3);
+  font-size: var(--fs-xs);
 }
 /* 按模型：模型 / 占比 / 请求 / 输入 / 输出 / 缓存 / 花费 / 单价 */
 .u-mhead,

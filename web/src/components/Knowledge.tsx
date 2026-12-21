@@ -239,6 +239,7 @@ function Filters({ knowledge, assistants, search, onSearchChange, onCompositionS
       <label className="knowledge-search">
         <Icon name="search" size={16} />
         <input
+          aria-label={t("搜索知识库")}
           placeholder={t("搜索知识库")}
           value={search}
           onChange={(e) => onSearchChange(e.target.value, Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing))}

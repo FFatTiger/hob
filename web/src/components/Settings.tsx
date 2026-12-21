@@ -190,7 +190,7 @@ function SaveFeedback({ message, toast = false }: { message: string | null; toas
   return message ? <SaveMessage message={message} toast={toast} /> : null;
 }
 
-function AutoField({ value, placeholder, multiline, type, inputMode, autoComplete, onSave, onEdit }: { value: string; placeholder?: string; multiline?: boolean; type?: string; inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"]; autoComplete?: string; onSave: (value: string) => Promise<boolean>; onEdit?: () => void }) {
+function AutoField({ id, value, placeholder, multiline, type, inputMode, autoComplete, ariaLabel, ariaLabelledBy, ariaDescribedBy, onSave, onEdit }: { id?: string; value: string; placeholder?: string; multiline?: boolean; type?: string; inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"]; autoComplete?: string; ariaLabel?: string; ariaLabelledBy?: string; ariaDescribedBy?: string; onSave: (value: string) => Promise<boolean>; onEdit?: () => void }) {
   const [text, setText] = useState(value);
   const [busy, setBusy] = useState(false);
   useEffect(() => setText(value), [value]);
@@ -202,9 +202,13 @@ function AutoField({ value, placeholder, multiline, type, inputMode, autoComplet
     if (!ok) setText(value);
   };
   const props = {
+    id,
     value: text,
     placeholder,
     disabled: busy,
+    "aria-label": ariaLabel,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       setText(e.target.value);
       onEdit?.();
@@ -789,6 +793,11 @@ function AppearanceSection() {
   const s = useApp();
   const themes = themeItems();
   const feedback = useSaveFeedback();
+  const ids = useId();
+  const themeLabelId = `${ids}-theme`;
+  const paletteLabelId = `${ids}-palette`;
+  const layoutLabelId = `${ids}-layout`;
+  const localeLabelId = `${ids}-locale`;
   if (s.sub?.kind === "avatarSeriesDesign") return <SeriesDesign id="new" />;
   if (s.sub?.kind === "avatarSeries") {
     // 自己设计的还在设计中：进去接着做；别的是详情页（不认识的 id 也走详情页，那里会说找不到）
@@ -805,16 +814,17 @@ function AppearanceSection() {
     <>
       <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像。")} />
       <Group>
-        <div className="lbl">{t("主题")}</div>
-        <Seg items={themes} value={s.theme} onChange={(theme) => void feedback.save({ general: { theme } })} />
+        <div className="lbl" id={themeLabelId}>{t("主题")}</div>
+        <Seg items={themes} value={s.theme} ariaLabelledBy={themeLabelId} onChange={(theme) => void feedback.save({ general: { theme } })} />
         <SaveFeedback message={feedback.message} />
       </Group>
 
       <Group>
-        <div className="lbl">{t("配色")}</div>
+        <div className="lbl" id={paletteLabelId}>{t("配色")}</div>
         <PalettePicker
           items={paletteItems()}
           value={s.palette}
+          ariaLabelledBy={paletteLabelId}
           dark={s.theme === "dark" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)}
           onChange={setPalette}
         />
@@ -822,14 +832,14 @@ function AppearanceSection() {
       </Group>
 
       <Group>
-        <div className="lbl">{t("界面样式")}</div>
-        <Seg items={layoutItems()} value={s.layout} onChange={setLayout} />
+        <div className="lbl" id={layoutLabelId}>{t("界面样式")}</div>
+        <Seg items={layoutItems()} value={s.layout} ariaLabelledBy={layoutLabelId} onChange={setLayout} />
         <div className="note">{t("只影响电脑上的布局，手机不变；和配色一样只存在这台设备的浏览器里。")}</div>
       </Group>
 
       <Group>
-        <div className="lbl">{t("界面语言")}</div>
-        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} onChange={(locale) => setLocale(locale)} />
+        <div className="lbl" id={localeLabelId}>{t("界面语言")}</div>
+        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} ariaLabelledBy={localeLabelId} onChange={(locale) => setLocale(locale)} />
         <SaveFeedback message={feedback.message} />
       </Group>
 
@@ -858,6 +868,7 @@ function AppearanceSection() {
 
 function GeneralSection() {
   const s = useApp();
+  const fieldIds = useId();
   const about = s.settings.settings.general.aboutYou;
   const feedback = useSaveFeedback();
   const timezoneFeedback = useSaveFeedback();
@@ -1068,8 +1079,8 @@ function GeneralSection() {
             </button>
           </SaveRow>
         </form>
-        <div className="lbl sub">{t("不走代理的地址")}</div>
-        <AutoField value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onEdit={feedback.clear} onSave={(noProxy) => feedback.save({ general: { noProxy } })} />
+        <label className="lbl sub" htmlFor={`${fieldIds}-no-proxy`}>{t("不走代理的地址")}</label>
+        <AutoField id={`${fieldIds}-no-proxy`} value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onEdit={feedback.clear} onSave={(noProxy) => feedback.save({ general: { noProxy } })} />
         <div className="note">{t("填了以后，Hob 连接模型、插件、网页搜索，以及助手运行的命令，都通过这个代理。")}</div>
       </Group>
 
@@ -1082,12 +1093,12 @@ function GeneralSection() {
 
       <Group>
         <div className="lbl">{t("个人信息")}</div>
-        <div className="lbl sub">{t("称呼")}</div>
-        <AutoField placeholder={t("如「王先生」")} value={about.name} onEdit={aboutFeedback.clear} onSave={(name) => aboutFeedback.save({ general: { aboutYou: { name: name.trim() } } })} />
-        <div className="lbl sub">{t("语言")}</div>
-        <AutoField placeholder={t("如「中文」")} value={about.language} onEdit={aboutFeedback.clear} onSave={(language) => aboutFeedback.save({ general: { aboutYou: { language: language.trim() } } })} />
-        <div className="lbl sub">{t("其他")}</div>
-        <AutoField multiline placeholder={t("如「不要看融资新闻」")} value={about.notes} onEdit={aboutFeedback.clear} onSave={(notes) => aboutFeedback.save({ general: { aboutYou: { notes } } })} />
+        <label className="lbl sub" htmlFor={`${fieldIds}-about-name`}>{t("称呼")}</label>
+        <AutoField id={`${fieldIds}-about-name`} placeholder={t("如「王先生」")} value={about.name} onEdit={aboutFeedback.clear} onSave={(name) => aboutFeedback.save({ general: { aboutYou: { name: name.trim() } } })} />
+        <label className="lbl sub" htmlFor={`${fieldIds}-about-lang`}>{t("语言")}</label>
+        <AutoField id={`${fieldIds}-about-lang`} placeholder={t("如「中文」")} value={about.language} onEdit={aboutFeedback.clear} onSave={(language) => aboutFeedback.save({ general: { aboutYou: { language: language.trim() } } })} />
+        <label className="lbl sub" htmlFor={`${fieldIds}-about-notes`}>{t("其他")}</label>
+        <AutoField id={`${fieldIds}-about-notes`} multiline placeholder={t("如「不要看融资新闻」")} value={about.notes} onEdit={aboutFeedback.clear} onSave={(notes) => aboutFeedback.save({ general: { aboutYou: { notes } } })} />
         <SaveFeedback message={aboutFeedback.message} />
         <div className="note">{t("所有助手都会参考这些信息；未填写的项不使用。")}</div>
       </Group>
@@ -3769,13 +3780,13 @@ function WorkSection() {
         <div className="lbl">{t("无响应判定时间")}</div>
         <div className="lbl sub">{t("任务")}</div>
         <div className="ctl">
-          <AutoField value={String(work.jobStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ jobStallMinutes: Number(value) })} />
+          <AutoField ariaLabel={t("任务无响应判定时间（分钟）")} value={String(work.jobStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ jobStallMinutes: Number(value) })} />
           <span className="note">{t("分钟")}</span>
         </div>
 
         <div className="lbl sub">{t("助手回复")}</div>
         <div className="ctl">
-          <AutoField value={String(work.routerStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ routerStallMinutes: Number(value) })} />
+          <AutoField ariaLabel={t("助手回复无响应判定时间（分钟）")} value={String(work.routerStallMinutes)} onEdit={feedback.clear} onSave={(value) => save({ routerStallMinutes: Number(value) })} />
           <span className="note">{t("分钟")}</span>
         </div>
         <SaveFeedback message={feedback.message} />
@@ -4224,7 +4235,7 @@ function PushSection() {
 
       <Group>
         <div className="lbl">{t("推送服务联系邮箱（选填）")}</div>
-        <AutoField type="email" autoComplete="email" placeholder="name@example.com" value={s.settings.settings.push.email} onEdit={feedback.clear} onSave={(email) => feedback.save({ push: { email: email.trim() } })} />
+        <AutoField ariaLabel={t("推送服务联系邮箱（选填）")} type="email" autoComplete="email" placeholder="name@example.com" value={s.settings.settings.push.email} onEdit={feedback.clear} onSave={(email) => feedback.save({ push: { email: email.trim() } })} />
         <SaveFeedback message={feedback.message} />
         <div className="note">{t("推送服务使用此地址联系你；留空使用 Hob 的项目主页。")}</div>
       </Group>
@@ -4419,6 +4430,7 @@ function KnowledgeSection() {
 
 function ImageSection() {
   const s = useApp();
+  const fieldIds = useId();
   const saved = s.settings.settings.image;
   const [source, setSource] = useState<ImageSettings["source"]>(saved.source);
   const [baseUrl, setBaseUrl] = useState(saved.source === "openai" ? saved.baseUrl : "");
@@ -4527,10 +4539,11 @@ function ImageSection() {
       />
 
       <Group>
-        <div className="lbl">{t("生成方式")}</div>
+        <div className="lbl" id={`${fieldIds}-source`}>{t("生成方式")}</div>
         <Seg
           items={IMAGE_SOURCE_KEYS.map((key) => ({ key, label: imageSourceLabel(key) }))}
           value={source}
+          ariaLabelledBy={`${fieldIds}-source`}
           onChange={(key) => {
             setTest(null);
             setError(null);
@@ -4553,9 +4566,10 @@ function ImageSection() {
       {source === "openai" ? (
         <Group>
           <div className="formcard">
-          <div className="lbl">{t("服务地址")}</div>
+          <label className="lbl" htmlFor={`${fieldIds}-base-url`}>{t("服务地址")}</label>
           <div className="field">
             <input
+              id={`${fieldIds}-base-url`}
               inputMode="url"
               autoComplete="url"
               spellCheck={false}
@@ -4565,9 +4579,10 @@ function ImageSection() {
               disabled={busy}
             />
           </div>
-          <div className="lbl">{t("模型名称")}</div>
+          <label className="lbl" htmlFor={`${fieldIds}-model`}>{t("模型名称")}</label>
           <div className="field">
             <input
+              id={`${fieldIds}-model`}
               value={model}
               placeholder="gpt-image-1"
               onChange={(e) => { setModel(e.target.value); setError(null); }}
@@ -4576,19 +4591,21 @@ function ImageSection() {
           </div>
           <div className="lbl">{t("默认尺寸")}</div>
           <div className="ctl">
-            <Select className="grow" value={size} onChange={(v) => { setSize(v); setError(null); }} disabled={busy} options={[{ value: "", label: t("不指定，使用接口默认值") }, ...IMAGE_SIZES.map((item) => ({ value: item, label: item }))]} />
+            <Select className="grow" aria-label={t("默认尺寸")} value={size} onChange={(v) => { setSize(v); setError(null); }} disabled={busy} options={[{ value: "", label: t("不指定，使用接口默认值") }, ...IMAGE_SIZES.map((item) => ({ value: item, label: item }))]} />
           </div>
-          <div className="lbl">{t("API Key")}</div>
+          <label className="lbl" htmlFor={`${fieldIds}-api-key`}>{t("API Key")}</label>
           <div className="field">
             <input
+              id={`${fieldIds}-api-key`}
               type="password"
               value={apiKey}
               placeholder={keyConfigured ? t("已保存，留空不变") : "sk-…"}
+              aria-describedby={`${fieldIds}-key-note`}
               onChange={(e) => { setApiKey(e.target.value); setError(null); }}
               disabled={busy}
             />
           </div>
-          <div className="note">
+          <div className="note" id={`${fieldIds}-key-note`}>
             {t("API Key 只保存在本机，保存后不再显示。保存前会生成测试图片，可能产生费用。")}
           </div>
           {test ? (

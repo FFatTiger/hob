@@ -56,6 +56,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "拖动调整云桌面宽度": "Drag to resize the cloud desktop",
   "拖动调整左栏宽度": "Drag to resize the sidebar",
   "关注": "Following",
+  "详情页签": "Detail tabs",
   "{n} 项": { one: "{n} item", other: "{n} items" },
   "任务记录": "Job history",
   "关": "Off",

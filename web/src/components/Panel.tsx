@@ -1630,11 +1630,12 @@ function AssistantPickPage({ field }: { field: AssistantPick }) {
     const parsed = parseSprite(a.sprite);
     return (
       <>
-        <div className="group-card card-rows">
+        <div className="group-card card-rows" role="radiogroup" aria-label={t("代表色")}>
           {parsed
             ? COLOR_IDS.map((color) => (
                 <PickRow
                   key={color}
+                  role="radio"
                   label={t(COLORS[color].name)}
                   icon={<span className="look-swatch" style={{ background: COLORS[color].o }} />}
                   checked={color === look.color}
@@ -1660,11 +1661,12 @@ function AssistantPickPage({ field }: { field: AssistantPick }) {
     };
     return (
       <>
-        <div className="group-card card-rows">
-          <PickRow label={t("全部")} checked={!allowed.length} onClick={() => void save([])} />
+        <div className="group-card card-rows" role="group" aria-label={t("可分派的模型")}>
+          <PickRow role="checkbox" label={t("全部")} checked={!allowed.length} onClick={() => void save([])} />
           {roster.map((entry) => (
             <PickRow
               key={entry.ref}
+              role="checkbox"
               label={nameOf(entry.ref)}
               icon={brandOf(entry.ref)}
               checked={current.includes(entry.ref)}
@@ -1695,10 +1697,11 @@ function AssistantPickPage({ field }: { field: AssistantPick }) {
   };
   return (
     <>
-      <div className="group-card card-rows">
+      <div className="group-card card-rows" role="radiogroup" aria-label={field === "conversationModel" ? t("对话模型") : t("默认任务模型")}>
         {options.map((option) => (
           <PickRow
             key={option.ref || "global"}
+            role="radio"
             label={option.label}
             icon={option.icon}
             checked={(models[key]?.ref ?? "") === option.ref}

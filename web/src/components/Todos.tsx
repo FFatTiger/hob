@@ -38,9 +38,10 @@ export function TodoList({ items, className = "" }: { items: TodoItem[]; classNa
         const state = TODO_STATE[item.status];
         return (
           <li className={`todo-item ${item.status}`} key={`${index}-${item.text}`}>
-            <button className="todo-icon" key={item.status} title={t(state.label)} aria-label={t(state.label)}>
+            <span className="todo-icon" key={item.status} title={t(state.label)} aria-hidden="true">
               <Icon name={state.icon} size={13} />
-            </button>
+            </span>
+            <span className="sr-only">{t(state.label)}</span>
             <span className="todo-text">{item.text}</span>
           </li>
         );

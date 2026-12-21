@@ -92,7 +92,7 @@ export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[],
     const run = latestRun(runs, series.id, face);
     out.push({
       face,
-      users: users.map((assistant) => assistant.name).join("、"),
+      users: users.map((assistant) => assistant.name).join(t("、")),
       assistants: users.map((assistant) => ({ id: assistant.id, name: assistant.name, sprite: assistant.sprite })),
       sprite: users[0]!.sprite,
       drawn: drawn.has(face),
@@ -255,13 +255,17 @@ export function SeriesFaceSheet({ entry, series, choices, busy, canGenerate, onR
                 </div>
               ) : null}
               <div className="series-choices" role="group" aria-label={t("换一个头像")}>
-                {choices.map((face) => (
-                  <button key={face} type="button" className={`series-cell${face === entry.face ? " on" : ""}`} aria-pressed={face === entry.face} title={faceNameOf(face)} disabled={busy} onClick={() => onPick(target.id, face)}>
-                    <span className="series-cell-face">
-                      <Avatar series={series} sprite={faceSprite(face, parseSprite(target.sprite)?.color ?? "slate")} size={64} />
-                    </span>
-                  </button>
-                ))}
+                {choices.map((face) => {
+                  const pic = characterForFace(series, face);
+                  const choiceName = pic ? avatarName(pic) : faceNameOf(face);
+                  return (
+                    <button key={face} type="button" className={`series-cell${face === entry.face ? " on" : ""}`} aria-pressed={face === entry.face} aria-label={choiceName} title={choiceName} disabled={busy} onClick={() => onPick(target.id, face)}>
+                      <span className="series-cell-face">
+                        <Avatar series={series} sprite={faceSprite(face, parseSprite(target.sprite)?.color ?? "slate")} size={64} />
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : null}
@@ -375,8 +379,16 @@ export function SeriesDetail({ id }: { id: string }) {
       <div className="series-family" role="group" aria-label={t("全家福")}>
         {faces.map((entry) => {
           const picture = characterForFace(series, entry.face);
+          const faceMeta = faceById(entry.face);
+          const baseName = picture ? avatarName(picture) : (faceMeta?.name ?? faceMeta?.emblem ?? entry.face);
+          const parts = [baseName];
+          if (entry.users) parts.push(t("使用中：{users}", { users: entry.users }));
+          if (!entry.drawn) parts.push(t("缺图"));
+          if (entry.running) parts.push(t("正在生成"));
+          else if (entry.failed) parts.push(t("生成失败"));
+          const cellLabel = parts.join(t("，"));
           return (
-            <button key={entry.face} type="button" className={`series-cell${entry.running ? " running" : ""}`} onClick={() => setOpen(entry.face)}>
+            <button key={entry.face} type="button" className={`series-cell${entry.running ? " running" : ""}`} aria-label={cellLabel} onClick={() => setOpen(entry.face)}>
               <span className="series-cell-face">
                 {picture ? <Avatar series={series} character={picture.id} sprite={entry.sprite} size={88} /> : <FlamePlaceholder face={entry.face} sprite={entry.sprite} size={88} />}
                 {entry.failed ? <span className="series-dot" aria-hidden="true" /> : null}

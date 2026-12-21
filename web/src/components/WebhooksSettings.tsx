@@ -1,7 +1,7 @@
 // 设置 → Webhook：按助手筛选与分组折叠展示入站 Webhook，支持单条与助手级总并发上限双保险配置、
 // 新建、改、停用、换密钥、删、试跑，以及最近的投递记录。
 // 密钥以 AES-256-GCM 密文保存在本机 webhooks.json 中，界面只在新建、换密钥或切换鉴权方式时展示一次。
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
 import {
@@ -138,6 +138,7 @@ function TriggerForm({
   const [maxPending, setMaxPending] = useState(String(editing?.maxPendingRuns ?? DEFAULT_MAX_PENDING_RUNS));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const fieldIds = useId();
   const parsedMaxPending = parsePendingRunsLimit(maxPending);
 
   const parseFilter = (): Record<string, string> | null => {
@@ -198,9 +199,9 @@ function TriggerForm({
     <div className={inline ? "formcard wh-form wh-form-inline" : "formcard wh-form"}>
       <div className="wh-form-title">{editing ? t("改这条 Webhook") : t("新建一条 Webhook")}</div>
 
-      <div className="lbl">{t("名字")}</div>
+      <label className="lbl" htmlFor={`${fieldIds}-name`}>{t("名字")}</label>
       <div className="field">
-        <input value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder={t("如「手机脚本结束」")} />
+        <input id={`${fieldIds}-name`} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder={t("如「手机脚本结束」")} />
       </div>
 
       <div className="lbl">{t("交给哪个助手")}</div>
@@ -213,36 +214,40 @@ function TriggerForm({
         aria-label={t("交给哪个助手")}
       />
 
-      <div className="lbl">{t("收到以后做什么")}</div>
+      <div className="lbl" id={`${fieldIds}-delivery`}>{t("收到以后做什么")}</div>
       <Seg
         items={[
           { key: "job" as const, label: t("起一个后台任务") },
           { key: "message" as const, label: t("往助手的对话里投一条") },
         ]}
         value={delivery}
+        ariaLabelledBy={`${fieldIds}-delivery`}
         disabled={busy}
         onChange={setDelivery}
       />
 
-      <div className="lbl">{t("说明（给助手看的要做的事）")}</div>
+      <label className="lbl" htmlFor={`${fieldIds}-instruction`}>{t("说明（给助手看的要做的事）")}</label>
       <div className="field">
         <textarea
+          id={`${fieldIds}-instruction`}
           rows={4}
           value={instruction}
           disabled={busy}
+          aria-describedby={`${fieldIds}-instruction-note`}
           onChange={(e) => setInstruction(e.target.value)}
           placeholder={t("留空就让助手自己看内容判断；写清要做什么，比如「读日志判结果，然后推 Bark」")}
         />
       </div>
-      <div className="note">{t("收到的内容会交给这个助手处理，它能用自己的全部能力，包括执行命令。别人也能写进内容的来源（比如公开仓库的 issue），在说明里写清只做什么。")}</div>
+      <div className="note" id={`${fieldIds}-instruction-note`}>{t("收到的内容会交给这个助手处理，它能用自己的全部能力，包括执行命令。别人也能写进内容的来源（比如公开仓库的 issue），在说明里写清只做什么。")}</div>
 
-      <div className="lbl">{t("发送方怎么证明身份")}</div>
+      <div className="lbl" id={`${fieldIds}-auth`}>{t("发送方怎么证明身份")}</div>
       <Seg
         items={[
           { key: "bearer" as const, label: t("密钥放 Authorization: Bearer") },
           { key: "hmac" as const, label: t("对正文签名（HMAC-SHA256）") },
         ]}
         value={auth}
+        ariaLabelledBy={`${fieldIds}-auth`}
         disabled={busy}
         onChange={setAuth}
       />
@@ -250,19 +255,20 @@ function TriggerForm({
         <div className="note">{t("切换鉴权方式后会自动生成新密钥，保存后请更新发送方配置。")}</div>
       ) : null}
 
-      <div className="lbl">{t("只收这些事件类型（逗号分隔，留空全收）")}</div>
+      <label className="lbl" htmlFor={`${fieldIds}-event-types`}>{t("只收这些事件类型（逗号分隔，留空全收）")}</label>
       <div className="field">
-        <input value={eventTypes} disabled={busy} onChange={(e) => setEventTypes(e.target.value)} placeholder="script.done, push" />
+        <input id={`${fieldIds}-event-types`} value={eventTypes} disabled={busy} onChange={(e) => setEventTypes(e.target.value)} placeholder="script.done, push" />
       </div>
 
-      <div className="lbl">{t("正文过滤（每行 字段=值，点号写路径，留空不过滤）")}</div>
+      <label className="lbl" htmlFor={`${fieldIds}-filter`}>{t("正文过滤（每行 字段=值，点号写路径，留空不过滤）")}</label>
       <div className="field">
-        <textarea rows={2} value={filterText} disabled={busy} onChange={(e) => setFilterText(e.target.value)} placeholder={"status=done\nmeta.env=prod"} />
+        <textarea id={`${fieldIds}-filter`} rows={2} value={filterText} disabled={busy} onChange={(e) => setFilterText(e.target.value)} placeholder={"status=done\nmeta.env=prod"} />
       </div>
 
-      <div className="lbl">{t("同时没做完的任务最多几个")}</div>
+      <label className="lbl" htmlFor={`${fieldIds}-max-pending`}>{t("同时没做完的任务最多几个")}</label>
       <div className="field wh-num-field">
         <input
+          id={`${fieldIds}-max-pending`}
           type="number"
           min={1}
           max={MAX_PENDING_RUNS_LIMIT}
@@ -270,6 +276,7 @@ function TriggerForm({
           value={maxPending}
           disabled={busy}
           aria-invalid={parsedMaxPending === null}
+          aria-describedby={parsedMaxPending === null ? `${fieldIds}-max-pending-err` : undefined}
           onChange={(e) => {
             setMaxPending(e.target.value);
             setError(null);
@@ -277,7 +284,7 @@ function TriggerForm({
         />
       </div>
       {parsedMaxPending === null ? (
-        <div className="badline wh-field-err" role="alert">
+        <div className="badline wh-field-err" id={`${fieldIds}-max-pending-err`} role="alert">
           {t("请填写 1–{max} 的整数", { max: MAX_PENDING_RUNS_LIMIT })}
         </div>
       ) : null}
@@ -473,10 +480,12 @@ function TriggerRow({
 /** 助手分组头部里的「Webhook 总并发上限」行内编辑控件。 */
 function AssistantLimitControl({
   group,
+  assistantName,
   onChanged,
   onAlertChange,
 }: {
   group: AssistantWebhookGroup;
+  assistantName: string;
   onChanged: () => void;
   onAlertChange: (alert: string | null) => void;
 }) {
@@ -532,7 +541,7 @@ function AssistantLimitControl({
         step={1}
         value={draft}
         disabled={busy}
-        aria-label={t("总并发上限")}
+        aria-label={t("{name}的总并发上限", { name: assistantName })}
         aria-invalid={!valid || Boolean(error)}
         onChange={(e) => {
           setDraft(e.target.value);
@@ -632,7 +641,7 @@ function AssistantWebhookGroupCard({
             </span>
           </button>
           {!group.deleted ? (
-            <AssistantLimitControl group={group} onChanged={onChange} onAlertChange={setLimitAlert} />
+            <AssistantLimitControl group={group} assistantName={title} onChanged={onChange} onAlertChange={setLimitAlert} />
           ) : null}
         </div>
 

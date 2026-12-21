@@ -36,7 +36,7 @@ describe("服务商详情", () => {
     await image.click();
     await expect.poll(() => image.getAttribute("aria-pressed")).toBe("false");
     await gpt.locator(".think-levels > .disclosure-row").click();
-    const level = gpt.locator('input[title="留空则按服务商协议的默认值发送"]').first();
+    const level = gpt.getByLabel("关闭");
     await level.fill("off-value");
     await level.blur();
     await expect.poll(() => gpt.getByText("已保存思考档").isVisible()).toBe(true);

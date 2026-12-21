@@ -1012,9 +1012,13 @@ export const Chat = memo(function Chat({ covered = false }: { covered?: boolean 
 function FollowUpStrip({ items, group, prefix, onPick }: { items?: string[]; group?: boolean; prefix?: string; onPick: (text: string) => void }) {
   if (!items?.length) return null;
   return (
-    <div className={`followup-strip${group ? " in-group" : ""}`} role="list" aria-label={t("推荐提问")}>
-      {items.map((item) => <button className="hob-chip" key={item} role="listitem" onClick={() => onPick(`${prefix ?? ""}${item}`)}>{item}</button>)}
-    </div>
+    <ul className={`followup-strip${group ? " in-group" : ""}`} aria-label={t("推荐提问")}>
+      {items.map((item) => (
+        <li key={item}>
+          <button type="button" className="hob-chip" onClick={() => onPick(`${prefix ?? ""}${item}`)}>{item}</button>
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -35,14 +35,18 @@ export function Seg<K extends string>({
   value,
   onChange,
   disabled,
+  ariaLabel,
+  ariaLabelledBy,
 }: {
   items: { key: K; label: string }[];
   value: K;
   onChange: (key: K) => void;
   disabled?: boolean;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
 }) {
   return (
-    <div className="seg" role="radiogroup" style={{ "--seg-count": items.length, "--seg-index": Math.max(0, items.findIndex((item) => item.key === value)) } as CSSProperties}>
+    <div className="seg" role="radiogroup" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy} style={{ "--seg-count": items.length, "--seg-index": Math.max(0, items.findIndex((item) => item.key === value)) } as CSSProperties}>
       {items.map((item) => (
         <button
           key={item.key}
@@ -69,15 +73,19 @@ export function PalettePicker({
   dark,
   onChange,
   disabled,
+  ariaLabel,
+  ariaLabelledBy,
 }: {
   items: { key: Palette; label: string }[];
   value: Palette;
   dark: boolean;
   onChange: (key: Palette) => void;
   disabled?: boolean;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
 }) {
   return (
-    <div className="palettes" role="radiogroup">
+    <div className="palettes" role="radiogroup" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy}>
       {items.map((item) => {
         const swatch = PALETTE_SWATCHES.find((entry) => entry.id === item.key);
         const on = item.key === value;

@@ -113,18 +113,24 @@ const TabBar = memo(function TabBar({ tab }: { tab: MobileTab }) {
     [s.approvals, s.query],
   );
   const fresh = s.feedUnreadCount ?? s.feed.filter((post) => post.unread).length;
-  const updates = Boolean(availableVersion(s.update)) || (s.pluginUpdates ?? []).length > 0;
-  const tabs: { id: MobileTab; icon: IconName; label: string; badge?: ReactNode }[] = [
+  const updateVersion = availableVersion(s.update);
+  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+  const updates = Boolean(updateVersion) || pluginUpdateCount > 0;
+  const meUpdateLabel = [
+    updateVersion ? t("有新版本 {version}", { version: updateVersion }) : null,
+    pluginUpdateCount ? t("{n} 个插件有新版本", { n: pluginUpdateCount }) : null,
+  ].filter(Boolean).join(t("，")) || undefined;
+  const tabs: { id: MobileTab; icon: IconName; label: string; ariaLabel?: string; badge?: ReactNode }[] = [
     { id: "home", icon: "home", label: t("首页"), badge: waiting ? <span className="tab-count needs">{waiting > 99 ? "99+" : waiting}</span> : null },
     { id: "chats", icon: "chat", label: t("对话") },
     { id: "feed", icon: "spark", label: t("动态"), badge: fresh ? <span className="tab-count">{fresh > 99 ? "99+" : fresh}</span> : null },
     { id: "apps", icon: "apps", label: t("应用") },
-    { id: "me", icon: "user", label: t("我"), badge: updates ? <span className="tab-dot" /> : null },
+    { id: "me", icon: "user", label: t("我"), ariaLabel: meUpdateLabel ? `${t("我")}${t("，")}${meUpdateLabel}` : undefined, badge: updates ? <span className="tab-dot" aria-hidden="true" /> : null },
   ];
   return (
     <nav className="mtabs" aria-label={t("标签栏")}>
       {tabs.map((item) => (
-        <button key={item.id} type="button" className={`mtab${tab === item.id ? " on" : ""}`} aria-current={tab === item.id ? "page" : undefined} onClick={() => setMobileTab(item.id)}>
+        <button key={item.id} type="button" className={`mtab${tab === item.id ? " on" : ""}`} aria-current={tab === item.id ? "page" : undefined} aria-label={item.ariaLabel} onClick={() => setMobileTab(item.id)}>
           <span className="mtab-ic"><Icon name={item.icon} size={24} />{item.badge}</span>
           <span className="mtab-label">{item.label}</span>
         </button>

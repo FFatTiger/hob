@@ -478,7 +478,7 @@ describe("界面语言", () => {
       hob.runtime.store.saveJob({ id: "t-en", assistantId: "hob", title: "整理", instruction: "", status: "done", createdAt: "", cwd: "/work", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
       const { timezone, aboutYou } = hob.runtime.settings.settings.general;
       const prompt = buildWorkerPrompt(hob.runtime.store, "t-en", { timezone, aboutYou, locale: "en", memory: "off" });
-      expect(prompt).toContain("交给你的消息是「Hob」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。\n用户读英文：result 里的结论，以及要给用户看的文件、页面和技能的标题与正文，都用英文写。\n\n完成后调用 report");
+      expect(prompt).toContain("交给你的消息是「Hob」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。\n用户读英文：result 里的结论，以及要给用户看的文件和技能的标题与正文，都用英文写。\n\n完成后调用 report");
     } finally {
       hob.close();
     }

@@ -1059,7 +1059,18 @@ export const AppCard = memo(function AppCard({ appId, fresh, itemId }: { appId: 
   const open = () => openApp(app.id, true);
   return (
     <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>
-      <div className="b appcard" role="button" tabIndex={0} onClick={open} onKeyDown={(event) => { if (event.key === "Enter") open(); }}>
+      <div
+        className="b appcard"
+        role="button"
+        tabIndex={0}
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (!event.repeat) open();
+          }
+        }}
+      >
         <AppShot app={app} className="appcard-shot" />
         <div className="appcard-main">
           <AppIcon app={app} size={34} />

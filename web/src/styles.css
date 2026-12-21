@@ -1502,7 +1502,7 @@ svg.i {
 .reorderable .grip { touch-action: none; pointer-events: auto; padding: var(--sp-5); box-sizing: content-box; margin: -10px; }
 .home-row.reorderable > .grip { opacity: 1; left: auto; right: 14px; color: var(--text2); }
 .home-order-bar { display: inline-flex; align-items: center; gap: var(--sp-6); }
-.gt .home-edit.on { color: var(--accent-text); }
+.gt .home-edit.on { color: var(--bg); }
 .home-order { display: inline-flex; align-items: center; gap: var(--sp-1); }
 
 /* 置顶和各组一起滚，底部的「设置」留在原地 */
@@ -3036,7 +3036,46 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
   right: 100%;
   padding: 0 var(--sp-2) 0 0;
 }
+.hov.msg:has(> .msg-more-btn) > .tools {
+  left: calc(100% + 30px);
+  padding-left: var(--sp-1);
+}
+.hov.right.msg:has(> .msg-more-btn) > .tools {
+  left: auto;
+  right: calc(100% + 30px);
+  padding: 0 var(--sp-1) 0 0;
+}
+.msg-more-btn {
+  position: absolute;
+  left: 100%;
+  bottom: 0;
+  margin-left: var(--sp-2);
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--text3);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-fast) var(--ease-in) 250ms, pointer-events 0s 250ms;
+  transition-behavior: allow-discrete;
+}
+.hov.right .msg-more-btn {
+  left: auto;
+  right: 100%;
+  margin-left: 0;
+  margin-right: var(--sp-2);
+}
+.msg-more-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
 .hov.msg:focus-within .tools:not(.menu),
+.hov.msg:focus-within .msg-more-btn,
 .tools.menu {
   opacity: 1;
   pointer-events: auto;
@@ -3089,8 +3128,10 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
   }
 }
 @media (hover: hover) {
-  .hov.msg:hover .tools { opacity: 1; pointer-events: auto; transition-delay: 0s; }
-  .tools button:hover {
+  .hov.msg:hover .tools,
+  .hov.msg:hover .msg-more-btn { opacity: 1; pointer-events: auto; transition-delay: 0s; }
+  .tools button:hover,
+  .msg-more-btn:hover {
     background: var(--field);
     color: var(--text2);
   }
@@ -5140,8 +5181,32 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   }
   /* 过了阈值：图标弹一下，底色反过来；减弱动效下没有弹，颜色就是「就绪」的提示 */
   .swipe-reply.ready .swipe-reply-inner { background: var(--text); color: var(--bg); animation: swipe-pop 240ms var(--ease-out); }
-  /* 触屏只用长按菜单，气泡下面不留工具行的空位：气泡、卡片统一 8px 间距，换人说话时另有 .g 隔开 */
+  /* 触屏只用长按菜单或克制的「消息操作」入口按钮，气泡下面不留工具行的空位 */
   .hov.msg > .tools:not(.menu) { display: none; }
+  .hov.msg > .msg-more-btn {
+    width: 28px;
+    height: 28px;
+    margin-left: var(--sp-2);
+    opacity: 0.72;
+    pointer-events: auto;
+    transition: none;
+  }
+  .hov.right.msg > .msg-more-btn {
+    margin-left: 0;
+    margin-right: var(--sp-2);
+  }
+  .hov.msg > .msg-more-btn::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+  .hov.msg > .msg-more-btn:focus-visible,
+  .hov.msg > .msg-more-btn:active {
+    opacity: 1;
+    background: var(--field);
+    color: var(--text2);
+  }
+  .hov.msg > .message-star { bottom: 30px; }
   .message-card-gesture { display: contents; }
   .message-card-gesture :is(.jobcard, .q, .igen, .filecard, .imgcard, .media-audio, .media-video) { transition: transform 300ms var(--ease-in); }
   :is(.col, .vrow) > .message-card-gesture > :is(.filecard, .media-audio, .media-video) { width: var(--card-w); max-width: 100%; margin: var(--sp-4) 0 0; }
@@ -5153,26 +5218,28 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   :is(.col, .vrow) > .message-card-gesture > .filecard .n { font-size: var(--fs-base); line-height: 1.45; overflow-wrap: anywhere; }
   :is(.col, .vrow) > .message-card-gesture > .filecard :is(.n, .m) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   :is(.col, .vrow) > .message-card-gesture > .filecard .m { margin-top: var(--sp-1); line-height: 1.45; }
-  .message-lifted:popover-open { inset: auto; box-sizing: border-box; border: 0; transform: scale(1); filter: drop-shadow(0 8px 18px var(--jump-shadow)); animation: message-lift 240ms var(--ease-out); }
-  .message-lifted::backdrop { background: var(--jump-shadow); backdrop-filter: blur(8px); animation: enter-fade 200ms ease; }
-  .message-lifted.message-closing:popover-open { animation: message-lift-out 180ms ease forwards; }
-  .message-lifted.message-closing::backdrop { animation: message-fade-out 180ms ease forwards; }
-  .message-lifted.message-scrollable { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-  /* 浮起来、手指松开以后可以长按选文字（系统的选择手柄），菜单留着；按着没松时不能选，免得唤起菜单的那次长按直接变成选字 */
-  .hov.msg > .message-lifted.message-selectable, .message-lifted.message-selectable, .message-lifted.message-selectable * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
-  .message-popup-menu:popover-open {
-    position: fixed; inset: auto; margin: 0; width: min(240px, calc(100vw - 16px)); padding: 0; overflow: hidden;
-    border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); color: var(--text);
-    box-shadow: 0 8px 24px var(--jump-shadow);
-    transform-origin: top left; animation: message-menu-in 180ms var(--ease-out);
-  }
-  .message-popup-menu.right { transform-origin: top right; }
-  .message-popup-menu.above { transform-origin: bottom left; }
-  .message-popup-menu.above.right { transform-origin: bottom right; }
-  .message-popup-menu.closing:popover-open { animation: message-menu-out 180ms ease forwards; pointer-events: none; }
-  .message-popup-menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 48px; padding: 0 var(--sp-8); color: var(--text); text-align: left; }
-  .message-popup-menu button + button { border-top: 1px solid var(--line); }
 }
+
+.message-lifted:popover-open { inset: auto; box-sizing: border-box; border: 0; transform: scale(1); filter: drop-shadow(0 8px 18px var(--jump-shadow)); animation: message-lift 240ms var(--ease-out); }
+.message-lifted::backdrop { background: var(--jump-shadow); backdrop-filter: blur(8px); animation: enter-fade 200ms ease; }
+.message-lifted.message-closing:popover-open { animation: message-lift-out 180ms ease forwards; }
+.message-lifted.message-closing::backdrop { animation: message-fade-out 180ms ease forwards; }
+.message-lifted.message-scrollable { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+/* 浮起来、手指松开以后可以长按选文字（系统的选择手柄），菜单留着；按着没松时不能选，免得唤起菜单的那次长按直接变成选字 */
+.hov.msg > .message-lifted.message-selectable, .message-lifted.message-selectable, .message-lifted.message-selectable * { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+.message-popup-menu:popover-open {
+  position: fixed; inset: auto; margin: 0; width: min(240px, calc(100vw - 16px)); padding: 0; overflow: hidden;
+  border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); color: var(--text);
+  box-shadow: 0 8px 24px var(--jump-shadow);
+  transform-origin: top left; animation: message-menu-in 180ms var(--ease-out);
+}
+.message-popup-menu.right { transform-origin: top right; }
+.message-popup-menu.above { transform-origin: bottom left; }
+.message-popup-menu.above.right { transform-origin: bottom right; }
+.message-popup-menu.closing:popover-open { animation: message-menu-out 180ms ease forwards; pointer-events: none; }
+.message-popup-menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 48px; padding: 0 var(--sp-8); color: var(--text); text-align: left; }
+.message-popup-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--field); }
+.message-popup-menu button + button { border-top: 1px solid var(--line); }
 
 .message-press { transform: scale(.97) !important; transition: transform 400ms linear !important; }
 @keyframes message-lift { from { transform: scale(.97); } }
@@ -5927,6 +5994,11 @@ button:not(:disabled):active {
 .amenu button.sel {
   background: var(--field);
 }
+.tzlist button.active {
+  background: color-mix(in srgb, var(--text) var(--tint-2), transparent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 @media (hover: hover) {
   .tzlist button:hover,
   .amenu button:hover {
@@ -6520,7 +6592,7 @@ html[data-kbd-focus="1"] .cmdk-head:has(input:focus-visible) {
 .provider-model-remove { display: block; margin-top: var(--sp-3); padding: var(--sp-4) 0; background: transparent; color: var(--accent-text); font-size: var(--fs-md); text-align: left; }
 .provider-model-remove:disabled { opacity: .4; cursor: default; }
 @media (max-width: 767px) { .provider-model-content { padding-left: var(--sp-6); } .provider-heading { flex-wrap: wrap; } }
-.providers-list > button:not(:disabled):active { transform: none; background: color-mix(in srgb, var(--text) var(--tint-1), transparent); border-radius: var(--r-md); }
+.providers-list > button:not(:disabled):active { transform: none; background: color-mix(in srgb, var(--text) var(--tint-2), transparent); border-radius: var(--r-md); }
 @media (hover: hover) { .providers-list > button:hover { background: color-mix(in srgb, var(--text) var(--tint-1), transparent); border-radius: var(--r-md); } }
 /* 服务商列表：整行可点，行尾箭头；底部是「添加服务商」「从本机导入」两行 */
 /* 列表行里点进详情的那块（技能、搜索服务商）；描述最多两行；行尾开关、上下移按钮居中 */
@@ -8196,13 +8268,15 @@ button.screen,
     animation: enter-fade var(--t-fast) linear !important;
   }
   /* 工具条收起延迟是防斜移鼠标时误消失，不是装饰动效：保留延迟，淡入淡出照旧用 linear */
-  .tools {
+  .tools,
+  .msg-more-btn {
     transition-property: opacity, pointer-events !important;
     transition-duration: var(--t-fast), 0s !important;
     transition-delay: 250ms !important;
     transition-behavior: allow-discrete !important;
   }
   .hov.msg:focus-within .tools:not(.menu),
+  .hov.msg:focus-within .msg-more-btn,
   .tools.menu {
     transition-delay: 0s !important;
   }
@@ -8211,6 +8285,7 @@ button.screen,
 }
 @media (prefers-reduced-motion: reduce) and (hover: hover) {
   .hov.msg:hover .tools,
+  .hov.msg:hover .msg-more-btn,
   .hov.msg:hover .message-star {
     transition-delay: 0s !important;
   }
@@ -10510,12 +10585,39 @@ main.home { align-items: flex-start; }
 }
 
 /* 编辑首页：模块描一圈虚线、左上角一颗收起按钮，按住拖动换位置；模块里的东西这时不响应点击；底下列着收起的模块 */
-.hboard.editing .hm-slot { position: relative; cursor: grab; padding: var(--sp-9) var(--sp-5) var(--sp-5); border-radius: 26px; outline: 1.5px dashed color-mix(in srgb, var(--text) var(--tint-3), transparent); outline-offset: 0; }
+.hboard.editing .hm-slot { position: relative; cursor: grab; padding: 36px var(--sp-5) var(--sp-5); border-radius: 26px; outline: 1.5px dashed color-mix(in srgb, var(--text) var(--tint-3), transparent); outline-offset: 0; }
 /* 数字方块或摘要点进来滚到某个模块时，别贴着滚动区的上沿 */
 .hm-slot { scroll-margin-top: 20px; }
 .hboard.editing .hm-slot .hs-sec * { pointer-events: none; }
 .hboard.editing .hm-slot.dragging { opacity: .35; }
-.hm-remove { position: absolute; top: 2px; left: 2px; z-index: var(--z-base); display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--text); color: var(--bg); box-shadow: 0 0 0 3px var(--bg); }
+.hm-remove { position: absolute; top: 6px; left: 6px; z-index: var(--z-base); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--text); color: var(--bg); box-shadow: 0 0 0 3px var(--bg); }
+.hm-move-bar { position: absolute; top: 5px; right: 6px; z-index: var(--z-base); display: inline-flex; align-items: center; gap: var(--sp-1); }
+.hm-move-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 var(--sp-2); border-radius: var(--r-pill); background: var(--field); color: var(--text2); font-size: var(--fs-xs); box-shadow: 0 0 0 2px var(--bg); }
+.hm-move-btn.hm-move-col { padding: 0 var(--sp-4); }
+.hm-move-btn:disabled { opacity: 0.35; cursor: default; }
+.hm-move-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: hover) {
+  .hm-move-btn:not(:disabled):hover { background: var(--sel); color: var(--text); }
+}
+.rot-up { transform: rotate(180deg); }
+.pin-move-bar { display: flex; justify-content: center; gap: var(--sp-2); padding: 0 var(--sp-2) var(--sp-3); }
+.pin-move-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--r-pill); background: var(--field); color: var(--text2); }
+.pin-move-btn:disabled { opacity: 0.32; cursor: default; }
+.pin-move-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: hover) {
+  .pin-move-btn:not(:disabled):hover { background: var(--sel); color: var(--text); }
+}
+.home-row-reorder-wrap,
+.home-row.group-row.has-move-bar { display: flex; align-items: center; gap: var(--sp-1); }
+.home-row-reorder-wrap > .home-row,
+.home-row.group-row.has-move-bar > .gline { flex: 1; min-width: 0; }
+.home-row-move-bar { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; padding-right: var(--sp-2); }
+.home-row-move-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--r-pill); background: var(--field); color: var(--text2); }
+.home-row-move-btn:disabled { opacity: 0.32; cursor: default; }
+.home-row-move-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: hover) {
+  .home-row-move-btn:not(:disabled):hover { background: var(--sel); color: var(--text); }
+}
 .hcol-drop { display: grid; place-items: center; min-height: 64px; border-radius: var(--r-xl); color: var(--text3); font-size: var(--fs-sm); outline: 1.5px dashed color-mix(in srgb, var(--text) var(--tint-3), transparent); outline-offset: -1.5px; }
 .hadd { grid-column: 1 / -1; margin-top: var(--sp-8); }
 .hadd-title { margin-bottom: var(--sp-6); color: var(--text2); font-size: var(--fs-md); font-weight: 500; }

@@ -9,7 +9,7 @@ import { triggerCommandPalette } from "./CommandPalette.tsx";
 import { PhoneHome } from "./PhoneHome.tsx";
 import { FeedPage } from "./HomeBoard.tsx";
 import { Apps } from "./Apps.tsx";
-import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
+import { HomeSections, PinMoveButtons, pinLayout, Pin, usePinMoveControls, usePinReorderEditing } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
 import { PlusButton } from "./GroupCreate.tsx";
 import { Panel } from "./Panel.tsx";
@@ -23,6 +23,7 @@ const pickList = (s: State) => ({
   groups: s.groups,
   groupPrefs: s.groupPrefs,
   approvals: s.approvals,
+  homeOrder: s.homeOrder,
 });
 
 export const MobileList = memo(function MobileList() {
@@ -32,6 +33,8 @@ export const MobileList = memo(function MobileList() {
     [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics],
   );
   const drag = usePinDrag(pins, false);
+  const reorderEditing = usePinReorderEditing() && s.homeOrder === "custom";
+  const pinMoves = usePinMoveControls(drag.order, reorderEditing);
   const layout = pinLayout(pins.length);
 
   return (
@@ -44,16 +47,26 @@ export const MobileList = memo(function MobileList() {
         </button>
         <PlusButton size={21} />
       </div>
-      <div className={`mpins${layout.cls}${drag.locked ? " locked" : ""}`} ref={drag.grid}>
-        {drag.order.map((row) => (
-          <div className={["pinslot", drag.className(row.id)].filter(Boolean).join(" ")} key={row.id} data-pin={row.id}>
-            {row.kind === "assistant" ? (
-              <Pin a={row.a} size={layout.size} drag={drag.target(row.id)} />
-            ) : (
-              <GroupPin g={row.g} size={layout.size} drag={drag.target(row.id)} />
-            )}
-          </div>
-        ))}
+      {reorderEditing ? <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{pinMoves.announcement}</div> : null}
+      <div
+        className={`mpins${layout.cls}${drag.locked ? " locked" : ""}${reorderEditing ? " editing" : ""}`}
+        ref={(el) => { drag.grid.current = el; pinMoves.containerRef.current = el; }}
+      >
+        {drag.order.map((row, idx) => {
+          const name = row.kind === "assistant" ? row.a.name : row.g.name;
+          return (
+            <div className={["pinslot", drag.className(row.id)].filter(Boolean).join(" ")} key={row.id} data-pin={row.id}>
+              {row.kind === "assistant" ? (
+                <Pin a={row.a} size={layout.size} drag={drag.target(row.id)} />
+              ) : (
+                <GroupPin g={row.g} size={layout.size} drag={drag.target(row.id)} />
+              )}
+              {reorderEditing ? (
+                <PinMoveButtons id={row.id} name={name} index={idx} total={drag.order.length} onMove={pinMoves.move} />
+              ) : null}
+            </div>
+          );
+        })}
       </div>
       <div className="mlist">
         <HomeSections size={36} />

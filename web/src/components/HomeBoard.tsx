@@ -729,12 +729,24 @@ export function HomeBoard({
   const storeSource = useAppSelect(feed ? pickNoopBoard : pickBoardSource, shallow);
   const [localLayout, setLocalLayout] = useState(loadHomeLayout);
   const [dragging, setDragging] = useState<HomeModuleId | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const boardRef = useRef<HTMLDivElement>(null);
+  const pendingFocus = useRef<{ id: HomeModuleId; action: "up" | "down" | "swap" } | null>(null);
   // 只有用户动过才存：没排过的人以后跟着默认排布走
   const touched = useRef(false);
   useEffect(() => {
     if (!layoutProp && touched.current) saveHomeLayout(localLayout);
   }, [layoutProp, localLayout]);
   const layout = layoutProp ?? localLayout;
+  useEffect(() => {
+    const req = pendingFocus.current;
+    if (!req || !boardRef.current) return;
+    pendingFocus.current = null;
+    const find = (action: "up" | "down" | "swap") =>
+      boardRef.current?.querySelector<HTMLButtonElement>(`button[data-hm-action="${req.id}:${action}"]:not(:disabled)`);
+    const fallback = req.action === "up" ? "down" : req.action === "down" ? "up" : "up";
+    (find(req.action) ?? find(fallback) ?? find("swap"))?.focus({ preventScroll: false });
+  }, [layout]);
   const change = (next: (current: HomeLayout) => HomeLayout) => {
     if (onChangeLayout) {
       onChangeLayout(next);
@@ -742,6 +754,29 @@ export function HomeBoard({
     }
     touched.current = true;
     setLocalLayout(next);
+  };
+  const moveByButton = (id: HomeModuleId, column: HomeColumn, action: "up" | "down" | "swap") => {
+    const name = NAMES[id]();
+    const list = layout[column];
+    const index = list.indexOf(id);
+    if (index < 0) return;
+    if (action === "up" && index > 0) {
+      const before = list[index - 1]!;
+      pendingFocus.current = { id, action };
+      change((current) => moveModule(current, id, column, before));
+      setAnnouncement(t("「{name}」已移到{column}第 {pos} 位，共 {total} 个", { name, column: column === "main" ? t("左栏") : t("右栏"), pos: index, total: list.length }));
+    } else if (action === "down" && index < list.length - 1) {
+      const before = list[index + 2] ?? null;
+      pendingFocus.current = { id, action };
+      change((current) => moveModule(current, id, column, before));
+      setAnnouncement(t("「{name}」已移到{column}第 {pos} 位，共 {total} 个", { name, column: column === "main" ? t("左栏") : t("右栏"), pos: index + 2, total: list.length }));
+    } else if (action === "swap") {
+      const targetCol: HomeColumn = column === "main" ? "side" : "main";
+      const targetLen = layout[targetCol].length + 1;
+      pendingFocus.current = { id, action };
+      change((current) => moveModule(current, id, targetCol, null));
+      setAnnouncement(t("「{name}」已移到{column}第 {pos} 位，共 {total} 个", { name, column: targetCol === "main" ? t("左栏") : t("右栏"), pos: targetLen, total: targetLen }));
+    }
   };
   const now = nowProp ?? Date.now();
   const data = feed ?? homeFeed(storeSource, now);
@@ -796,10 +831,11 @@ export function HomeBoard({
   if (!shown.length) return null;
   const hidden = hiddenModules(layout);
   return (
-    <div className={`hboard${animateIn ? " hboard-in" : ""}${editing ? " editing" : ""}${shown.length === 1 ? " single" : ""}`}>
+    <div ref={boardRef} className={`hboard${animateIn ? " hboard-in" : ""}${editing ? " editing" : ""}${shown.length === 1 ? " single" : ""}`}>
+      {editing ? <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div> : null}
       {shown.map(({ column, slots }) => (
         <div key={column} className={`hcol hcol-${column}`}>
-          {slots.map((slot) => {
+          {slots.map((slot, slotIndex) => {
             if (slot.kind === "idle") {
               const content = slot.idleKind === "resume"
                 ? <ResumeSection items={resume!} assistants={assistants} now={now} />
@@ -813,6 +849,9 @@ export function HomeBoard({
               );
             }
             const id = slot.id;
+            const colList = layout[column];
+            const modIndex = colList.indexOf(id);
+            const otherColLabel = column === "main" ? t("右栏") : t("左栏");
             return editing ? (
               <div
                 key={id}
@@ -832,9 +871,40 @@ export function HomeBoard({
                 <button className="hm-remove" aria-label={t("从首页收起「{name}」", { name: NAMES[id]() })} onClick={() => change((current) => removeModule(current, id))}>
                   <Icon name="minus" size={14} />
                 </button>
+                <div className="hm-move-bar" role="group" aria-label={t("调整「{name}」位置", { name: NAMES[id]() })}>
+                  <button
+                    type="button"
+                    className="hm-move-btn"
+                    data-hm-action={`${id}:up`}
+                    aria-label={t("前移「{name}」", { name: NAMES[id]() })}
+                    disabled={modIndex <= 0}
+                    onClick={() => moveByButton(id, column, "up")}
+                  >
+                    <Icon name="down" size={13} className="rot-up" />
+                  </button>
+                  <button
+                    type="button"
+                    className="hm-move-btn"
+                    data-hm-action={`${id}:down`}
+                    aria-label={t("后移「{name}」", { name: NAMES[id]() })}
+                    disabled={modIndex >= colList.length - 1}
+                    onClick={() => moveByButton(id, column, "down")}
+                  >
+                    <Icon name="down" size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="hm-move-btn hm-move-col"
+                    data-hm-action={`${id}:swap`}
+                    aria-label={t("将「{name}」移到{column}", { name: NAMES[id](), column: otherColLabel })}
+                    onClick={() => moveByButton(id, column, "swap")}
+                  >
+                    {otherColLabel}
+                  </button>
+                </div>
               </div>
             ) : (
-              <div key={id} className="hm-slot" data-module={id}>{body(id)}</div>
+              <div key={id} className="hm-slot" data-module={id} data-index={slotIndex}>{body(id)}</div>
             );
           })}
           {editing ? <div className="hcol-drop" onDragOver={over(column, null)} onDrop={(event) => event.preventDefault()}>{t("拖到这里")}</div> : null}

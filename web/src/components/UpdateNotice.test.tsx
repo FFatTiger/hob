@@ -56,7 +56,7 @@ vi.mock("../store.ts", () => ({
   loadAbout: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("./CommandPalette.tsx", () => ({ cmdkShortcut: () => "⌘K", triggerCommandPalette: vi.fn() }));
-vi.mock("./HomeSections.tsx", () => ({ HomeSections: () => null, pinLayout: () => ({ cls: "", size: 42 }), Pin: () => null }));
+vi.mock("./HomeSections.tsx", () => ({ HomeSections: () => null, PinMoveButtons: () => null, pinLayout: () => ({ cls: "", size: 42 }), Pin: () => null, usePinMoveControls: () => ({ containerRef: { current: null }, announcement: "", move: vi.fn() }), usePinReorderEditing: () => false }));
 vi.mock("./Groups.tsx", () => ({ GroupPin: () => null }));
 vi.mock("./GroupCreate.tsx", () => ({ PlusButton: () => null }));
 vi.mock("./PinDrag.ts", () => ({ usePinDrag: () => ({ order: [], locked: false, grid: { current: null }, className: () => "", target: () => ({}) }) }));

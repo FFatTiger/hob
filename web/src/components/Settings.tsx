@@ -7,7 +7,7 @@ import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
-import { Fragment, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
 import { appUrl } from "../base-url.ts";
@@ -1104,25 +1104,43 @@ function GeneralSection() {
 
 function TimezoneField({ value, onSave, onEdit }: { value: string; onSave: (zone: string) => Promise<boolean>; onEdit?: () => void }) {
   const all = timezones();
+  const listId = useId();
   const [query, setQuery] = useState(value);
   const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [error, setError] = useState<string | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
 
   useEffect(() => setQuery(value), [value]);
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {
-      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+      if (!wrap.current?.contains(event.target as Node)) {
+        setOpen(false);
+        setActiveIndex(-1);
+      }
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
 
   const matches = all.filter((zone) => zone.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 40);
+  const visible = open && matches.length > 0;
+
+  useEffect(() => {
+    if (!visible || activeIndex < 0) return;
+    listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [visible, activeIndex]);
+
+  const closeList = () => {
+    setOpen(false);
+    setActiveIndex(-1);
+  };
 
   const commit = (zone: string) => {
-    setOpen(false);
+    closeList();
     setError(null);
     setQuery(zone);
     if (zone !== value) void onSave(zone).then((ok) => { if (!ok) setQuery(value); });
@@ -1132,17 +1150,80 @@ function TimezoneField({ value, onSave, onEdit }: { value: string; onSave: (zone
     <div className="tz" ref={wrap}>
       <label className="field">
         <input
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={visible}
+          aria-controls={visible ? listId : undefined}
+          aria-activedescendant={visible && activeIndex >= 0 && matches[activeIndex] ? `${listId}-opt-${activeIndex}` : undefined}
           value={query}
           placeholder={t("搜索时区，如 Berlin")}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
           onFocus={() => setOpen(true)}
-          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+          onKeyDown={(e) => {
+            if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === "ArrowDown") {
+              if (!matches.length) return;
+              e.preventDefault();
+              if (!open) {
+                setOpen(true);
+                setActiveIndex(0);
+              } else {
+                setActiveIndex((cur) => (cur + 1) % matches.length);
+              }
+              return;
+            }
+            if (e.key === "ArrowUp") {
+              if (!matches.length) return;
+              e.preventDefault();
+              if (!open) {
+                setOpen(true);
+                setActiveIndex(matches.length - 1);
+              } else {
+                setActiveIndex((cur) => (cur <= 0 ? matches.length - 1 : cur - 1));
+              }
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              closeList();
+              setQuery(value);
+              setError(null);
+              return;
+            }
+            if (e.key === "Tab") {
+              if (open) closeList();
+              return;
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const trimmed = query.trim();
+              const trimmedLower = trimmed.toLowerCase();
+              const picked =
+                visible && activeIndex >= 0 && matches[activeIndex]
+                  ? matches[activeIndex]!
+                  : matches.find((zone) => zone.toLowerCase() === trimmedLower)
+                    ?? (visible && matches.length === 1 ? matches[0]! : null)
+                    ?? (all.includes(trimmed) ? trimmed : null);
+              if (picked) {
+                commit(picked);
+              } else {
+                closeList();
+                setQuery(value);
+                setError(t("时区无效，请从列表中选择。"));
+              }
+            }
+          }}
           onChange={(e) => {
             setQuery(e.target.value);
+            setActiveIndex(-1);
             setError(null);
             onEdit?.();
             setOpen(true);
           }}
           onBlur={() => {
+            closeList();
             if (query.trim() !== value) {
               if (all.includes(query.trim())) commit(query.trim());
               else { setQuery(value); setError(t("时区无效，请从列表中选择。")); }
@@ -1151,10 +1232,20 @@ function TimezoneField({ value, onSave, onEdit }: { value: string; onSave: (zone
         />
       </label>
       {error ? <div className="badline" role="status">{error}</div> : null}
-      {open && matches.length ? (
-        <div className="tzlist">
-          {matches.map((zone) => (
-            <button key={zone} className={zone === value ? "sel" : ""} onMouseDown={() => commit(zone)}>
+      {visible ? (
+        <div id={listId} ref={listRef} className="tzlist" role="listbox" aria-label={t("时区")}>
+          {matches.map((zone, index) => (
+            <button
+              key={zone}
+              id={`${listId}-opt-${index}`}
+              type="button"
+              role="option"
+              tabIndex={-1}
+              aria-selected={zone === value}
+              className={`${zone === value ? "sel" : ""}${index === activeIndex ? " active" : ""}`.trim()}
+              onMouseEnter={() => setActiveIndex(index)}
+              onMouseDown={(e) => { e.preventDefault(); commit(zone); }}
+            >
               {zone}
             </button>
           ))}

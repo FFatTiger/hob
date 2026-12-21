@@ -47,17 +47,23 @@
 .plugin-icon { width: 46px; height: 46px; border-radius: var(--r-lg); background: var(--field); display: grid; place-items: center; color: var(--text3); flex: none; }
 .plugin-icon img { width: 28px; height: 28px; object-fit: contain; }
 .plugin-list { display: flex; flex-direction: column; margin-top: var(--sp-6); border-radius: var(--r-lg); background: var(--field); overflow: hidden; }
-.plugin-list-row { gap: var(--sp-5); min-width: 0; padding: var(--sp-4) var(--sp-6); text-align: left; transition: background-color var(--t-fast) var(--ease-in); }
+.plugin-list-row { position: relative; gap: var(--sp-5); min-width: 0; padding: var(--sp-4) var(--sp-6); text-align: left; transition: background-color var(--t-fast) var(--ease-in); }
 .plugin-list-row.clickable { cursor: pointer; }
-.plugin-list-row.clickable:active:not(:has(button:active)),
+.plugin-list-row.clickable:active:not(:has(button.plugin-install:active)),
 button.plugin-list-row:not(:disabled):active { transform: none; background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); }
+.plugin-row-open, .plugin-row-open-static { display: flex; align-items: center; gap: var(--sp-4); flex: 1; min-width: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+.plugin-row-open { cursor: pointer; }
+.plugin-row-open::after { content: ""; position: absolute; inset: 0; z-index: 0; border-radius: inherit; }
+.plugin-row-open:focus-visible { outline: none; }
+.plugin-list-row:has(.plugin-row-open:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.plugin-row-open:not(:disabled):active { transform: none; }
 .plugin-list-row .info { flex: 1; min-width: 0; }
 .plugin-list-row .name { font-size: var(--fs-base); font-weight: 500; }
 .plugin-list-row .desc { margin-top: var(--sp-1); overflow: hidden; color: var(--text2); font-size: var(--fs-sm); line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
 /* 列表行里的安装按钮用页面底色，不然和灰底卡片融在一起 */
 .plugin-list .hob-btn:not(.hob-btn-primary) { background: var(--bg); }
 .plugin-list-row .publisher { margin-left: var(--sp-4); color: var(--text3); font-size: var(--fs-sm); font-weight: 400; }
-.plugin-row-end { display: inline-flex; align-items: center; gap: var(--sp-5); flex: none; }
+.plugin-row-end { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: var(--sp-5); flex: none; }
 .plugin-row-chevron { color: var(--text3); }
 .plugin-install { min-width: 52px; justify-content: center; }
 .plugin-note { margin-top: var(--sp-5); color: var(--text3); font-size: var(--fs-sm); }
@@ -186,13 +192,19 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
 .hob-chips.plugin-category-filter { padding: var(--sp-4) 0 0; }
 .plugin-grid-wrap { margin-top: var(--sp-7); overflow-x: clip; }
 .plugin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--sp-5); margin-top: 0; }
-.plugin-card { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; min-height: 148px; height: auto; box-sizing: border-box; padding: var(--sp-7) var(--sp-8); border-radius: var(--r-lg); background: var(--field); text-align: left; overflow: hidden; }
+.plugin-card { position: relative; display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; min-height: 148px; height: auto; box-sizing: border-box; padding: var(--sp-7) var(--sp-8); border-radius: var(--r-lg); background: var(--field); text-align: left; overflow: hidden; }
 .plugin-card.clickable { cursor: pointer; transition: transform var(--t-mid) var(--ease-in), background-color var(--t-fast) var(--ease-in); }
-.plugin-card.clickable:active:not(:has(button:active)) { transform: scale(0.98); transition-duration: var(--t-fast); transition-timing-function: var(--ease-in); }
+.plugin-card.clickable:active:not(:has(button.plugin-install:active)) { transform: scale(0.98); transition-duration: var(--t-fast); transition-timing-function: var(--ease-in); }
 @media (prefers-reduced-motion: reduce) {
-  .plugin-card.clickable:active:not(:has(button:active)) { transform: none; opacity: 0.78; }
+  .plugin-card.clickable:active:not(:has(button.plugin-install:active)) { transform: none; opacity: 0.78; }
 }
-.plugin-card.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.plugin-card.clickable:focus-visible,
+.plugin-card:has(.plugin-card-open:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.plugin-card-open, .plugin-card-open-static { display: flex; align-items: center; gap: var(--sp-6); flex: 1; min-width: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+.plugin-card-open { cursor: pointer; }
+.plugin-card-open::after { content: ""; position: absolute; inset: 0; z-index: 0; border-radius: inherit; }
+.plugin-card-open:focus-visible { outline: none; }
+.plugin-card-open:not(:disabled):active { transform: none; }
 .plugin-card-head { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
 .plugin-card .plugin-icon { width: 40px; height: 40px; border-radius: var(--r-md); background: var(--bg); }
 .plugin-card .plugin-icon img { width: 24px; height: 24px; }
@@ -201,7 +213,8 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
 .plugin-card-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: var(--sp-1); color: var(--text3); font-size: var(--fs-sm); }
 .plugin-card-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; height: 2.9em; flex: none; color: var(--text2); font-size: var(--fs-md); line-height: 1.45; }
 .plugin-card-cats { margin-top: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text3); font-size: var(--fs-sm); }
-.plugin-card .plugin-install { background: var(--bg); }
+.plugin-card .plugin-install { position: relative; z-index: 1; background: var(--bg); }
+.plugin-card .plugin-state { position: relative; z-index: 1; }
 .plugin-card .badline { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-card:has(.badline) { opacity: .6; }
 .plugin-pager { display: flex; align-items: center; justify-content: center; gap: var(--sp-4); margin-top: var(--sp-8); }

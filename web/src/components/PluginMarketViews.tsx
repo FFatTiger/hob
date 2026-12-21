@@ -372,27 +372,32 @@ export function AppMarketCard({
   const meta = [kindLabel, sourceLabel].filter(Boolean).join(" · ");
   const installedCount = item.installedAssistants.length;
   const requiredCount = Object.values(item.manifest?.config ?? {}).filter((field) => field.required).length;
+  const head = (
+    <>
+      <AppMarketIcon item={item} />
+      <div className="plugin-card-title">
+        <div className="name">{name}</div>
+        <div className="plugin-card-meta">{meta}</div>
+      </div>
+    </>
+  );
   return (
-    <div
-      className={`plugin-card${onOpen ? " clickable" : ""}`}
-      role={onOpen ? "button" : undefined}
-      tabIndex={onOpen ? 0 : undefined}
-      onClick={onOpen}
-      onKeyDown={onOpen ? (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } } : undefined}
-    >
+    <div className={`plugin-card${onOpen ? " clickable" : ""}`}>
       <div className="plugin-card-head">
-        <AppMarketIcon item={item} />
-        <div className="plugin-card-title">
-          <div className="name">{name}</div>
-          <div className="plugin-card-meta">{meta}</div>
-        </div>
+        {onOpen ? (
+          <button type="button" className="plugin-card-open" onClick={onOpen}>
+            {head}
+          </button>
+        ) : (
+          <div className="plugin-card-open-static">{head}</div>
+        )}
         {item.error ? null : installedCount > 0 ? (
           <span className="plugin-state">{t("已安装")}</span>
         ) : (
           <button
             type="button"
             className="hob-btn plugin-install"
-            onClick={(event) => { event.stopPropagation(); onOpen?.(); }}
+            onClick={() => onOpen?.()}
           >
             {t("安装")}
           </button>

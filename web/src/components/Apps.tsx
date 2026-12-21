@@ -319,7 +319,7 @@ function AppData({ app, stats }: { app: AppSummary; stats: AppStats | null }) {
         ) : null}
         <div className="app-stats-note">{note.map((part, index) => <span key={index}>{index ? " · " : null}<span className="app-stats-part">{part}</span></span>)}</div>
         {web ? (recent ? (
-          <div className="app-stats-chart" role="region" aria-label={chartSummary}>
+          <div className="app-stats-chart" role="region" aria-label={t("最近 14 天访问统计")}>
             <div className="app-stats-chart-t">{t("最近 14 天")}</div>
             <div className="app-stats-bars" role="img" aria-label={chartSummary}>
               {stats.days.map((day) => (

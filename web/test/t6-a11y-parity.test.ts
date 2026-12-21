@@ -311,11 +311,61 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
       try {
         const tablist = page.locator('.sidebar-tabs [role="tablist"]');
         await tablist.waitFor();
-        expect(await tablist.locator('[role="tab"][aria-selected="true"]').count()).toBe(1);
+        const checkTabLinks = async () => {
+          return await tablist.locator('[role="tab"]').evaluateAll((els) =>
+            els.map((el) => {
+              const ctrl = el.getAttribute("aria-controls");
+              return {
+                text: el.textContent?.trim() ?? "",
+                selected: el.getAttribute("aria-selected"),
+                tabIndex: (el as HTMLElement).tabIndex,
+                controls: ctrl,
+                targetExists: ctrl ? Boolean(document.getElementById(ctrl)) : null,
+                focused: el === document.activeElement,
+              };
+            }),
+          );
+        };
+
+        const initialTabs = await checkTabLinks();
+        expect(initialTabs.filter((t) => t.selected === "true").length).toBe(1);
+        expect(initialTabs.filter((t) => t.tabIndex === 0).length).toBe(1);
+        expect(initialTabs.filter((t) => t.controls !== null).length).toBe(1);
+        for (const tab of initialTabs) {
+          if (tab.controls) expect(tab.targetExists).toBe(true);
+          else expect(tab.selected).toBe("false");
+        }
+
         const filesTab = tablist.getByRole("tab", { name: "文件" });
         await filesTab.click();
         expect(await filesTab.getAttribute("aria-selected")).toBe("true");
         expect(await page.locator('[role="tabpanel"]').count()).toBe(1);
+        const afterClick = await checkTabLinks();
+        for (const tab of afterClick) {
+          if (tab.controls) expect(tab.targetExists).toBe(true);
+        }
+
+        // APG 方向键与 Home/End 切换并同步焦点
+        await filesTab.focus();
+        await page.keyboard.press("ArrowLeft");
+        const afterLeft = await checkTabLinks();
+        expect(afterLeft[0]?.selected).toBe("true");
+        expect(afterLeft[0]?.focused).toBe(true);
+        expect(afterLeft[0]?.tabIndex).toBe(0);
+        expect(afterLeft[0]?.targetExists).toBe(true);
+        expect(afterLeft.slice(1).every((t) => t.controls === null && t.tabIndex === -1)).toBe(true);
+
+        await page.keyboard.press("End");
+        const afterEnd = await checkTabLinks();
+        const last = afterEnd[afterEnd.length - 1]!;
+        expect(last.selected).toBe("true");
+        expect(last.focused).toBe(true);
+        expect(last.targetExists).toBe(true);
+
+        await page.keyboard.press("Home");
+        const afterHome = await checkTabLinks();
+        expect(afterHome[0]?.selected).toBe("true");
+        expect(afterHome[0]?.focused).toBe(true);
       } finally {
         await context.close();
       }
@@ -394,6 +444,7 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
       try {
         const chart = page.locator(".app-stats-chart");
         await chart.waitFor();
+        expect(await chart.getAttribute("aria-label")).toBe("最近 14 天访问统计");
         const label = await chart.locator(".app-stats-bars").getAttribute("aria-label");
         expect(label).toBe("最近 14 天共访问 9 次，单日最多 2 次");
         const dayItems = await chart.locator("ul.sr-only li").allTextContents();
@@ -410,6 +461,7 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
       try {
         const chart = page.locator(".app-stats-chart");
         await chart.waitFor();
+        expect(await chart.getAttribute("aria-label")).toBe("Last 14 days visit stats");
         expect(await chart.locator(".app-stats-bars").getAttribute("aria-label")).toBe(
           "9 visits over the last 14 days, up to 2 in a single day",
         );
@@ -442,6 +494,10 @@ describe("505 T6 让读屏结果与画面一致 (C18–C23)", () => {
       expect(tabStops).toBe(1);
 
       const readout = page.locator(".u-readout-val");
+      const liveText = await page.locator(".u-readout [aria-live=\"polite\"]").textContent();
+      expect(liveText?.trim()).toBe((await readout.textContent())?.trim());
+      expect(liveText ?? "").not.toContain("点按或用方向键切换日期");
+      expect(await page.locator(".u-readout").getAttribute("aria-live")).toBeNull();
       const initial = (await readout.textContent())?.trim() ?? "";
       expect(initial).toMatch(/次请求.*token/);
 

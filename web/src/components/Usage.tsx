@@ -548,8 +548,8 @@ function UsagePage({
                 </div>
               </div>
             </div>
-            <div className="u-readout" id={readoutId} aria-live="polite" aria-atomic="true">
-              <span className="u-readout-val">{displayText}</span>
+            <div className="u-readout">
+              <span className="u-readout-val" id={readoutId} aria-live="polite" aria-atomic="true">{displayText}</span>
               <span className="u-readout-hint">{t("点按或用方向键切换日期")}</span>
             </div>
             <div className="u-foot">

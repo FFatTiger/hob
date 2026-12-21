@@ -52,6 +52,7 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "这次运行了 {time}": "Up for {time}",
   "7 天里重启过 {n} 次": { one: "Restarted {n} time in the last 7 days", other: "Restarted {n} times in the last 7 days" },
   "最近 14 天": "Last 14 days",
+  "最近 14 天访问统计": "Last 14 days visit stats",
   "最近 14 天共访问 {total} 次，单日最多 {peak} 次": { one: "{total} visit over the last 14 days, up to {peak} in a single day", other: "{total} visits over the last 14 days, up to {peak} in a single day" },
   "最近 14 天每日访问": "Daily visits over the last 14 days",
   "{day}：{n} 次访问": { one: "{day}: {n} visit", other: "{day}: {n} visits" },

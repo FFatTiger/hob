@@ -625,6 +625,9 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
   --field: #efefec;
   --user: #18181a;
   --utext: #ffffff;
+  /* 主操作按钮（卡片底条、表单提交）；用户气泡仍用 --user */
+  --cta: var(--user);
+  --cta-text: var(--utext);
   --accent: #ff6a2b;
   --ok: #22a065;
   --danger: #d92d20;
@@ -650,6 +653,8 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 }
 .dark {
   --bg: #151516;
+  --cta: color-mix(in srgb, var(--user) 94%, var(--panel));
+  --cta-text: var(--utext);
   --ft-doc: #7b8aff;
   --ft-table: #3fbf86;
   --ft-code: #f0b429;
@@ -3535,13 +3540,13 @@ textarea.field { resize: vertical; min-height: 44px; }
 }
 .hob-btn-sm { height: 30px; padding: 0 var(--sp-5); }
 .hob-btn-lg { height: 38px; padding: 0 var(--sp-7); }
-.hob-btn.hob-btn-primary { background: var(--user); color: var(--utext); }
+.hob-btn.hob-btn-primary { background: var(--cta); color: var(--cta-text); }
 .hob-btn.hob-btn-danger { background: var(--danger); color: #fff; }
 .hob-btn.hob-btn-danger-quiet { background: transparent; color: var(--danger); }
 .hob-btn.hob-btn-ghost { background: transparent; color: var(--text2); }
 @media (hover: hover) {
   .hob-btn:not(:disabled):hover, .hob-icon-btn:not(:disabled):hover { background: var(--sel); }
-  .hob-btn.hob-btn-primary:not(:disabled):hover { opacity: .85; background: var(--user); }
+  .hob-btn.hob-btn-primary:not(:disabled):hover { opacity: .85; background: var(--cta); }
   .formcard .hob-btn:not(.hob-btn-primary):not(:disabled):hover { background: var(--sel); }
   .desktop-msg .hob-btn:not(.hob-btn-primary):not(:disabled):hover { background: #ffffff30; }
   .desktop-msg .hob-btn.hob-btn-primary:not(:disabled):hover { background: var(--accent); opacity: .88; }
@@ -11476,6 +11481,8 @@ main.home { align-items: flex-start; }
   --siu-ease-in: var(--ease-in);
   --siu-ease-out: var(--ease-out);
 }
+/* 卡片包的主按钮跟 Hob 的主操作色走；只改按钮，步骤、滑杆仍用 --siu-user */
+.hc .hob-btn.hob-btn-primary { --_siu-user: var(--cta); --_siu-utext: var(--cta-text); }
 /* 登录/审批旧卡禁用态（由 Hob 的 qfill/opt 使用，不在卡片包里） */
 .b.q.hc-disabled .qfill-input:disabled,
 .b.q.hc-disabled .qfill-select:disabled {

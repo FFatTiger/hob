@@ -830,12 +830,7 @@ export class GroupManager {
     const recipients = allReply ? group.members : targets;
     for (const id of recipients) this.runtime.router.cancelPendingResume(id, { groupId: gid });
     // 被用户重新叫到的成员可以按新消息继续处理；其他成员仍在等自己问题卡的答复。
-    for (const approval of this.store.pendingApprovals()) {
-      if (approval.groupId !== gid || approval.source !== "router" || approval.status !== "pending" || !recipients.includes(approval.assistantId)) continue;
-      const expired = { ...approval, status: "expired" as const };
-      this.store.saveApproval(expired);
-      this.bus.emit({ type: "approval", approval: expired });
-    }
+    for (const id of recipients) this.runtime.router.expirePendingApprovals(id, { groupId: gid });
     this.runtime.router.clearSuggestions(group.ownerId, { groupId: gid });
     const item = this.append(gid, {
       kind: "user",
@@ -885,6 +880,13 @@ export class GroupManager {
       if (speaker && speaker !== "user" && speaker !== SYSTEM && group.members.includes(speaker) && !out.includes(speaker)) out.push(speaker);
     }
     return out;
+  }
+
+  /** 一条用户消息直接发给哪些成员：@ 了或引用了谁就是谁；都没有时按回应方式取全员或群主。 */
+  private recipientsOf(group: Group, text: string, quote?: { itemId: string; text: string }): string[] {
+    const explicit = this.explicitTargetsOf(group, text, quote);
+    if (explicit.length) return explicit;
+    return resolveReplyMode(groupNodeOf(group), this.store).value === "all" ? group.members : [group.ownerId];
   }
 
   /** 用户的消息轮到谁：@ 了谁、引用谁的消息就是谁；都没有就轮到群主。 */
@@ -1250,6 +1252,15 @@ export class GroupManager {
     const handoverPendingAtStart = this.isHandoverPending(group);
     // 排队期间用户若亲自发了消息（非助手转发的交接说明），本轮即带上了用户发言，视为用户主动触发
     const hasDirectUserMessage = Boolean(input?.items.some((item) => item.kind === "user" && !item.forwardedFrom));
+    const triggerItem = triggerId ? this.store.groupItems(gid).find((item) => item.id === triggerId) : undefined;
+    // 只有这一轮确实是用户直接找该成员（以用户消息为触发、或窗口里合并了直接发给它的用户消息）才清理旧审批，
+    // 避免 A @ B 误伤 B 正在等用户的卡，也避免异步 answerEvent 误伤排队期间新创建的卡
+    const isDirectUserTurn =
+      event === undefined
+      && (
+        Boolean(triggerItem && triggerItem.kind === "user" && !triggerItem.forwardedFrom)
+        || Boolean(input?.items.some((item) => item.kind === "user" && !item.forwardedFrom && this.recipientsOf(group, item.text, item.quote).includes(assistantId)))
+      );
     if (hasDirectUserMessage) {
       wave.userInitiated = true;
       wave.bypassBusy = true;
@@ -1277,6 +1288,7 @@ export class GroupManager {
           userInitiated: wave.userInitiated,
           ...(wave.externalDriven ? { externalDriven: true } : {}),
           bypassBusy: wave.bypassBusy,
+          ...(isDirectUserTurn ? { expirePendingApprovals: true } : {}),
           ...(recallQuery ? { memoryRecallQuery: recallQuery } : {}),
           ...(delivery?.id ? { deliveryId: delivery.id } : {}),
           ...(delivery?.onDelivered ? { onDelivered: delivery.onDelivered } : {}),

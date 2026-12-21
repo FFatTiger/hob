@@ -1011,20 +1011,23 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
         expect(loginAppr.login?.screenId).toBe(sessionEp.id);
         expect(desktopScreenUsers(hob.runtime)).toEqual({ [sessionEp.id]: [{ assistantId: "hob", place: {} }] });
 
-        await addPasskeyTool.execute("c2", { site: "forum.example.net" });
-        const pkAppr = hob.runtime.store.approvals().find((a) => a.login?.fillLogin?.passkey?.register)!;
-        expect(pkAppr.login?.screenId).toBe(sessionEp.id);
-
-        await newPwTool.execute("c3", { username: "lin@example.com" });
-        const npAppr = hob.runtime.store.approvals().find((a) => a.login?.fillNewPassword)!;
-        expect(npAppr.login?.screenId).toBe(sessionEp.id);
-
-        // 审批完成后会话临时屏仍存活，不擅自销毁
+        // 审批完成后会话临时屏仍存活，不擅自销毁（先答复再发后续审批，避免同会话新审批覆盖旧审批）
         const answered = await answerApproval(hob.runtime, loginAppr.id, { key: "B" });
         expect(answered.status).toBe(200);
         expect(hob.runtime.desktopScreens.resolve(sessionEp.id)).toBeDefined();
         expect(filledSecretsFor(hob.runtime, sessionEp.id)).toContain("RouterSecret#427");
         expect(filledSecretsFor(hob.runtime, "hob")).toEqual([]);
+
+        await addPasskeyTool.execute("c2", { site: "forum.example.net" });
+        const pkAppr = hob.runtime.store.approvals().find((a) => a.login?.fillLogin?.passkey?.register)!;
+        expect(pkAppr.login?.screenId).toBe(sessionEp.id);
+        expect(pkAppr.status).toBe("pending");
+
+        await newPwTool.execute("c3", { username: "lin@example.com" });
+        const npAppr = hob.runtime.store.approvals().find((a) => a.login?.fillNewPassword)!;
+        expect(npAppr.login?.screenId).toBe(sessionEp.id);
+        expect(hob.runtime.store.approval(pkAppr.id)?.status).toBe("expired");
+        expect(npAppr.status).toBe("pending");
 
         // Worker 工具动态读取活跃 DesktopToolSession.screenId（含 switchScreen 后），并传入 ownerJobId
         const workerEp = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "ephemeral", name: "任务屏1" });

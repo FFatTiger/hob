@@ -268,6 +268,9 @@ export function buildRouterTools(
     if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
     try {
       signal?.throwIfAborted();
+      if (approval.source === "router" && approval.status === "pending") {
+        router.expirePendingApprovals(assistantId, place, { excludeId: approval.id });
+      }
       await router.addItem(assistantId, { kind: "question", approvalId: approval.id }, place);
       signal?.throwIfAborted();
       bus.emit({ type: "approval", approval });

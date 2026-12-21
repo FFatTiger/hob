@@ -4179,8 +4179,17 @@ button.pickrow:not(:disabled):active {
   color: var(--text3);
   margin-top: var(--sp-1);
 }
+.login .login-form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
 .login .field {
   margin: var(--sp-8) 0 var(--sp-6);
+}
+.login .login-form .err {
+  margin: calc(var(--sp-3) * -1) 0 var(--sp-5);
 }
 .login .hob-btn {
   width: 100%;
@@ -5634,15 +5643,42 @@ button:not(:disabled):active {
   flex-direction: column;
 }
 .formcard > .lbl,
-.formcard > .lblrow { margin: var(--sp-7) 0 var(--sp-3); }
+.formcard > .lblrow,
+.pw-form > .lbl,
+.proxy-card > .lbl { margin: var(--sp-7) 0 var(--sp-3); }
 .formcard > .lblrow .lbl { margin: 0; }
 .formcard > .lbl:first-child,
-.formcard > .lblrow:first-child { margin-top: 0; }
+.formcard > .lblrow:first-child,
+.pw-form > .lbl:first-child,
+.proxy-card > .lbl:first-child { margin-top: 0; }
 .formcard > .ctl,
-.formcard > .sfoot { margin-top: var(--sp-7); flex-wrap: wrap; }
+.formcard > .sfoot,
+.pw-form > .sfoot,
+.proxy-card > .sfoot { margin-top: var(--sp-7); flex-wrap: wrap; }
 .formcard > .ctl:first-child,
 .formcard > .lbl + .ctl { margin-top: 0; }
-.formcard > .note { margin-top: var(--sp-3); }
+.formcard > .note,
+.proxy-card > .note { margin-top: var(--sp-3); }
+.pw-form,
+.proxy-card { display: flex; flex-direction: column; }
+.proxy-cred-grid { margin-top: var(--sp-5); }
+.proxy-pass-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.proxy-pass-head > .lbl { margin: 0; }
+.proxy-clear-creds { flex: none; }
+.proxy-pass-field { display: flex; align-items: center; gap: var(--sp-2); padding-right: var(--sp-2); }
+.proxy-pass-field:has(.qfill-toggle) { padding-block: var(--sp-1); }
+.proxy-pass-field > input { flex: 1; min-width: 0; }
+.proxy-card > .lbl:not(:first-child),
+.pw-form > .lbl.sub { margin-top: var(--sp-5); }
+.pw-form > .sb-field-err { margin-top: var(--sp-2); }
+@media (max-width: 620px) {
+  .proxy-cred-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 767px) {
+  .proxy-pass-field:has(.qfill-toggle) { padding-block: 0; }
+  .proxy-clear-creds { min-height: 44px; padding-inline: var(--sp-2); }
+  .aac-clear-btn.proxy-clear-creds::after { content: none; }
+}
 .formcard > .testrow { margin-top: var(--sp-7); }
 .formcard > .sfoot + .ctl,
 .formcard > .ctl + .sfoot { margin-top: var(--sp-5); }
@@ -12711,6 +12747,13 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
 }
 .b.q.hob-card.hc.app-action-card.aac-done {
   padding: var(--sp-5) var(--sp-7);
+}
+.app-action-card .hc-field {
+  scroll-margin-top: calc(var(--head-h, 96px) + var(--sp-6));
+  scroll-margin-bottom: var(--sp-10);
+}
+.app-action-card .hc-field.has-error .hc-input-wrap > .hc-input {
+  box-shadow: none;
 }
 .aac-ver {
   margin-left: var(--sp-2);

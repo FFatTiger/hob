@@ -84,7 +84,6 @@ export const EN: Record<string, TranslationEntry> = {
   "旧密码": "Current password",
   "新密码": "New password",
   "再次输入新密码": "Enter the new password again",
-  "请填写旧密码和新密码。": "Enter your current and new passwords.",
   "两次输入的新密码不一致。": "The new passwords don't match.",
   "密码已修改。": "Password changed.",
   "保存": "Save",

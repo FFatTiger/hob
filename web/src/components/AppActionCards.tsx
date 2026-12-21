@@ -1,6 +1,6 @@
 // 对话流中的系统安全卡：市场应用安装确认卡（AppInstallCard）与应用敏感环境变量安全填写卡（AppEnvCard）。
 // 沿用 simple-intelligent-ui 的 .hob-card.hc 外壳、表单字段（.hc-field / .hc-input-wrap）、折叠区（.hc-collapse）与 50/50 底栏（.hc-actions）。
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t, tIn } from "../../../shared/i18n.ts";
 import type {
   AppConfigFieldView,
@@ -52,6 +52,37 @@ function wrapCard(
   );
 }
 
+function focusFirstInvalidField(
+  container: HTMLElement | null,
+  keys: string[],
+  errors: Record<string, string>,
+) {
+  if (!container) return;
+  const firstKey = keys.find((key) => Boolean(errors[key]));
+  if (!firstKey) return;
+  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(firstKey) : firstKey.replace(/"/g, '\\"');
+  const fieldEl = container.querySelector<HTMLElement>(`[data-env-key="${escaped}"]`);
+  if (!fieldEl) return;
+  const target = fieldEl.querySelector<HTMLElement>(
+    'input:not([type="hidden"]):not(:disabled), .hc-select-button:not(:disabled), .hc-options button:not(:disabled), .plugin-file button:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(.aac-clear-btn):not(:disabled)',
+  );
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  const scroller = fieldEl.closest<HTMLElement>(".msgs, .mmsgs");
+  if (scroller) {
+    const chead = scroller.parentElement?.querySelector<HTMLElement>(".chead");
+    const scrollerRect = scroller.getBoundingClientRect();
+    const headerBottom = chead ? chead.getBoundingClientRect().bottom : scrollerRect.top;
+    const topSafe = Math.max(scrollerRect.top, headerBottom) + 16;
+    const bottomSafe = scrollerRect.bottom - 24;
+    const fieldRect = fieldEl.getBoundingClientRect();
+    if (fieldRect.top < topSafe) scroller.scrollTop -= topSafe - fieldRect.top;
+    else if (fieldRect.bottom > bottomSafe) scroller.scrollTop += fieldRect.bottom - bottomSafe;
+  } else {
+    fieldEl.scrollIntoView?.({ block: "nearest" });
+  }
+}
+
 interface CardConfigFieldProps {
   idPrefix: string;
   envKey: string;
@@ -89,6 +120,8 @@ function CardConfigField({
   const title = field.title?.trim() || envKey;
   const showKey = showKeyInHint && title !== envKey;
   const inputId = `${idPrefix}-${envKey}`;
+  const errorId = `${inputId}-error`;
+  const hintId = `${inputId}-hint`;
   const clearText = clearActionLabel?.clear ?? t("清空");
   const undoText = clearActionLabel?.undo ?? t("取消清空");
   const pendingText = clearActionLabel?.pending ?? t("保存后清空");
@@ -114,7 +147,7 @@ function CardConfigField({
   if (extraNote) hintParts.push(<span key="e">{extraNote}</span>);
 
   const hintEl = hintParts.length ? (
-    <div className="hc-hint aac-hint">
+    <div id={hintId} className="hc-hint aac-hint">
       {hintParts.map((part, idx) => (
         <span key={idx}>
           {idx > 0 ? " · " : null}
@@ -125,25 +158,34 @@ function CardConfigField({
   ) : null;
 
   const errorEl = error ? (
-    <div className="hc-error" role="alert">
+    <div id={errorId} className="hc-error" role="alert">
       <Icon name="alert" size={14} />
       <span>{error}</span>
     </div>
   ) : null;
 
+  const describedBy = [error ? errorId : "", hintParts.length ? hintId : ""].filter(Boolean).join(" ") || undefined;
+  const isRequired = Boolean(field.required) || undefined;
+  const isInvalid = error ? true : undefined;
+
   if (field.type === "boolean" && !field.multiple) {
     const checked = typeof value === "boolean" ? value : Boolean(field.default);
     return (
       <div className={`hc-field${error ? " has-error" : ""}`} data-env-key={envKey}>
-        <label className="hc-checker">
+        <label className="hc-checker" htmlFor={inputId}>
           <span>
             {title}
             {field.required ? <b aria-hidden="true">*</b> : null}
           </span>
           <input
+            id={inputId}
             type="checkbox"
             checked={checked}
             disabled={disabled}
+            required={isRequired}
+            aria-required={isRequired}
+            aria-invalid={isInvalid}
+            aria-describedby={describedBy}
             onChange={(e) => onChange(e.target.checked)}
           />
         </label>
@@ -177,7 +219,14 @@ function CardConfigField({
             {field.required ? <b aria-hidden="true">*</b> : null}
           </span>
         </div>
-        <div className="hc-options" role="group" aria-label={title}>
+        <div
+          className="hc-options"
+          role="group"
+          aria-label={title}
+          aria-required={isRequired}
+          aria-invalid={isInvalid}
+          aria-describedby={describedBy}
+        >
           {field.options.map((opt) => {
             const on = selected.includes(opt);
             return (
@@ -206,14 +255,18 @@ function CardConfigField({
     return (
       <div className={`hc-field${error ? " has-error" : ""}`} data-env-key={envKey}>
         <div className="hc-label">
-          <span>
+          <label htmlFor={inputId}>
             {title}
             {field.required ? <b aria-hidden="true">*</b> : null}
-          </span>
+          </label>
         </div>
         <Select
+          id={inputId}
           className="hc-select-button"
           aria-label={title}
+          aria-required={isRequired}
+          aria-invalid={isInvalid}
+          aria-describedby={describedBy}
           value={strVal}
           displayLabel={strVal || t("请选择")}
           disabled={disabled}
@@ -233,13 +286,21 @@ function CardConfigField({
     return (
       <div className={`hc-field aac-file-field${error ? " has-error" : ""}`} data-env-key={envKey}>
         <div className="hc-label">
-          <span>
+          <label htmlFor={inputId}>
             {title}
             {field.required ? <b aria-hidden="true">*</b> : null}
-          </span>
+          </label>
           {trailingAction}
         </div>
-        <FileField configured={Boolean(configured && !clearing)} disabled={disabled} onChange={(text) => onChange(text)} />
+        <FileField
+          id={inputId}
+          configured={Boolean(configured && !clearing)}
+          disabled={disabled}
+          aria-required={isRequired}
+          aria-invalid={isInvalid}
+          aria-describedby={describedBy}
+          onChange={(text) => onChange(text)}
+        />
         {errorEl}
         {hintEl}
       </div>
@@ -256,6 +317,10 @@ function CardConfigField({
           className="hc-input"
           type="text"
           disabled={disabled}
+          required={isRequired}
+          aria-required={isRequired}
+          aria-invalid={isInvalid}
+          aria-describedby={describedBy}
           value={textVal}
           placeholder={t("多项用逗号分隔")}
           onChange={(e) => onChange(e.target.value)}
@@ -286,6 +351,10 @@ function CardConfigField({
             type="password"
             autoComplete="new-password"
             disabled={disabled}
+            required={isRequired && !(mode === "edit" && configured && !clearing)}
+            aria-required={isRequired && !(mode === "edit" && configured && !clearing) ? true : undefined}
+            aria-invalid={isInvalid}
+            aria-describedby={describedBy}
             value={displayVal}
             placeholder={secretPlaceholder}
             onChange={(e) => onChange(e.target.value)}
@@ -316,6 +385,10 @@ function CardConfigField({
         type={inputType}
         autoComplete="off"
         disabled={disabled}
+        required={isRequired}
+        aria-required={isRequired}
+        aria-invalid={isInvalid}
+        aria-describedby={describedBy}
         min={field.type === "number" && typeof field.min === "number" ? field.min : undefined}
         max={field.type === "number" && typeof field.max === "number" ? field.max : undefined}
         step={field.type === "number" ? "any" : undefined}
@@ -367,8 +440,10 @@ export function AppInstallCard({
   const [startAfter, setStartAfter] = useState<boolean>(spec.defaultStart);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
+  const [focusErrorTick, setFocusErrorTick] = useState(0);
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<"install" | "cancel" | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
 
   // 切卡或新卡片 id 时重置本地草稿
   useEffect(() => {
@@ -425,6 +500,7 @@ export function AppInstallCard({
     setShowValidation(true);
     if (Object.keys(localFieldErrors).length > 0) {
       setLocalError(t("请先补齐或修正标红的配置项"));
+      setFocusErrorTick((n) => n + 1);
       return;
     }
     const config: Record<string, unknown> = {};
@@ -457,6 +533,18 @@ export function AppInstallCard({
     bare && fresh ? "enter" : "",
     className,
   ].filter(Boolean).join(" ");
+
+  useEffect(() => {
+    if (!focusErrorTick || isDone) return;
+    const raf = requestAnimationFrame(() => {
+      focusFirstInvalidField(
+        cardRef.current,
+        spec.fields.map((f) => f.key),
+        localFieldErrors,
+      );
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [focusErrorTick]);
 
   const cardBody = isDone ? (
     <div className={mergedClassName} data-app-card="install" data-card-status={record.status} data-card-outcome={spec.outcome ?? ""}>
@@ -512,7 +600,7 @@ export function AppInstallCard({
       )}
     </div>
   ) : (
-    <div className={mergedClassName} data-app-card="install" data-card-status={record.status} data-card-outcome={spec.outcome ?? ""}>
+    <div ref={cardRef} className={mergedClassName} data-app-card="install" data-card-status={record.status} data-card-outcome={spec.outcome ?? ""}>
       <div className="hc-head">
         <div className="qt">
           {spec.appName}
@@ -680,8 +768,10 @@ export function AppEnvCard({
   const [cleared, setCleared] = useState<Set<string>>(() => new Set());
   const [startAfterSave, setStartAfterSave] = useState<boolean>(spec.defaultStartAfterSave);
   const [showValidation, setShowValidation] = useState(false);
+  const [focusErrorTick, setFocusErrorTick] = useState(0);
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<"save" | "cancel" | null>(null);
+  const envCardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const init: Record<string, unknown> = {};
@@ -754,6 +844,7 @@ export function AppEnvCard({
     setShowValidation(true);
     if (Object.keys(localFieldErrors).length > 0) {
       setLocalError(t("请先补齐或修正标红的配置项"));
+      setFocusErrorTick((n) => n + 1);
       return;
     }
     const submitValues: Record<string, unknown> = {};
@@ -832,6 +923,18 @@ export function AppEnvCard({
     className,
   ].filter(Boolean).join(" ");
 
+  useEffect(() => {
+    if (!focusErrorTick || isDone) return;
+    const raf = requestAnimationFrame(() => {
+      focusFirstInvalidField(
+        envCardRef.current,
+        spec.fields.map((f) => f.key),
+        localFieldErrors,
+      );
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [focusErrorTick]);
+
   const cardBody = isDone ? (
     <div className={mergedClassName} data-app-card="env" data-card-status={record.status} data-card-outcome={spec.outcome ?? ""}>
       {spec.outcome === "saved" ? (
@@ -871,7 +974,7 @@ export function AppEnvCard({
       )}
     </div>
   ) : (
-    <div className={mergedClassName} data-app-card="env" data-card-status={record.status} data-card-outcome={spec.outcome ?? ""}>
+    <div ref={envCardRef} className={mergedClassName} data-app-card="env" data-card-status={record.status} data-card-outcome={spec.outcome ?? ""}>
       <div className="hc-head">
         <div className="qt">{t("{name} · 环境变量", { name: spec.appName })}</div>
         <span className={`app-status aac-head-status ${liveStatus}`}>

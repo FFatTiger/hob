@@ -4,8 +4,8 @@ import { Icon } from "../icons.tsx";
 
 type Option = { value: string; label: string; meta?: string; disabled?: boolean; icon?: ReactNode };
 
-export function Select({ value, onChange, options, disabled, className, title, displayLabel, displayIcon, align = "left", minPopupWidth = 0, "aria-label": label }: {
-  value: string; onChange: (value: string) => void; options: Option[]; disabled?: boolean; className?: string; title?: string; displayLabel?: string; displayIcon?: ReactNode; align?: "left" | "right"; minPopupWidth?: number; "aria-label"?: string;
+export function Select({ value, onChange, options, disabled, className, title, displayLabel, displayIcon, align = "left", minPopupWidth = 0, id, "aria-label": label, "aria-required": ariaRequired, "aria-invalid": ariaInvalid, "aria-describedby": ariaDescribedBy }: {
+  value: string; onChange: (value: string) => void; options: Option[]; disabled?: boolean; className?: string; title?: string; displayLabel?: string; displayIcon?: ReactNode; align?: "left" | "right"; minPopupWidth?: number; id?: string; "aria-label"?: string; "aria-required"?: boolean; "aria-invalid"?: boolean; "aria-describedby"?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -51,7 +51,7 @@ export function Select({ value, onChange, options, disabled, className, title, d
   const choose = (index: number) => { const option = options[index]; if (option && !option.disabled) { onChange(option.value); close(); } };
   const selected = options.find((option) => option.value === value);
   return <>
-    <button ref={trigger} type="button" className={`pick select-trigger${className ? ` ${className}` : ""}`} disabled={disabled} title={title} aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => open ? close() : show()} onKeyDown={(event) => {
+    <button ref={trigger} id={id} type="button" className={`pick select-trigger${className ? ` ${className}` : ""}`} disabled={disabled} title={title} aria-label={label} aria-required={ariaRequired} aria-invalid={ariaInvalid} aria-describedby={ariaDescribedBy} aria-haspopup="listbox" aria-expanded={open} onClick={() => open ? close() : show()} onKeyDown={(event) => {
       if (!open && ["Enter", " ", "ArrowDown"].includes(event.key)) { event.preventDefault(); show(); return; }
       if (!open) return;
       if (event.key === "Escape") { event.preventDefault(); close(); }

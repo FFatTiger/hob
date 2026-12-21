@@ -46,11 +46,18 @@ export function membersOfGroup(group: Group): { members: string[]; ownerId: stri
   return { members: [...group.members], ownerId: group.ownerId };
 }
 
+/** 提交前的字段检查：分别返回群名和成员错误。 */
+export function groupFieldErrors(name: string, members: string[]): { name: string | null; members: string | null } {
+  return {
+    name: !name.trim() ? t("请为群命名。") : null,
+    members: !members.length ? t("至少选一个助手。") : null,
+  };
+}
+
 /** 提交前的检查：返回要显示的错误，没有错误返回 null。 */
 export function draftError(name: string, members: string[]): string | null {
-  if (!name.trim()) return t("请为群命名。");
-  if (!members.length) return t("至少选一个助手。");
-  return null;
+  const errs = groupFieldErrors(name, members);
+  return errs.name ?? errs.members;
 }
 
 /** 建群时交给服务端的字段。 */
@@ -65,12 +72,15 @@ export function createBody(name: string, purpose: string, members: string[], own
   };
 }
 
-export function MemberList({ assistants, members, ownerId, onToggle, onOwner }: {
+export function MemberList({ assistants, members, ownerId, onToggle, onOwner, labelledBy, describedBy, invalid }: {
   assistants: AssistantSummary[];
   members: string[];
   ownerId: string;
   onToggle: (id: string) => void;
   onOwner: (id: string) => void;
+  labelledBy?: string;
+  describedBy?: string;
+  invalid?: boolean;
 }) {
   const { open, hidden } = memberSections(assistants);
   const rows = (list: AssistantSummary[]) => list.map((a) => {
@@ -92,7 +102,13 @@ export function MemberList({ assistants, members, ownerId, onToggle, onOwner }: 
     );
   });
   return (
-    <div className="gcreate-members">
+    <div
+      className="gcreate-members"
+      role="group"
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      aria-invalid={invalid || undefined}
+    >
       {rows(open)}
       {hidden.length ? <div className="gc-sect">{t("收起的助手")}</div> : null}
       {hidden.length ? rows(hidden) : null}
@@ -104,12 +120,14 @@ export function MemberList({ assistants, members, ownerId, onToggle, onOwner }: 
 export function NewGroupDialog({ onClose }: { onClose: () => void }) {
   const s = useApp();
   const draft = useGroupCreateState();
-  const { name, purpose, cwd, members, ownerId, from, error, confirmDiscard } = draft;
+  const { name, purpose, cwd, members, ownerId, from, error, submitted, confirmDiscard } = draft;
   const [busy, setBusy] = useState(false);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const membersWrapRef = useRef<HTMLDivElement>(null);
   const returnToNameRef = useRef(false);
   const dirty = isGroupCreateDirty(draft);
+  const fieldErrors = submitted ? groupFieldErrors(name, members) : { name: null, members: null };
 
   useEffect(() => {
     if (confirmDiscard) {
@@ -160,9 +178,17 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
   };
 
   const submit = async () => {
-    const problem = draftError(name, members);
-    if (problem) {
-      updateGroupCreate({ error: problem });
+    const problems = groupFieldErrors(name, members);
+    updateGroupCreate({ submitted: true, error: null });
+    if (problems.name) {
+      nameInputRef.current?.focus();
+      nameInputRef.current?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    if (problems.members) {
+      const firstBtn = membersWrapRef.current?.querySelector<HTMLButtonElement>(".gc-pick");
+      firstBtn?.focus();
+      membersWrapRef.current?.scrollIntoView?.({ block: "nearest" });
       return;
     }
     setBusy(true);
@@ -178,7 +204,7 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
   // 照着建的下拉只列群：话题不是能照着建的东西
   const clones = s.groups.filter((g) => !g.parentId);
 
-  return <DialogShell label={t("新建群")} title={t("新建群")} onClose={requestClose} onSubmit={(event) => { event.preventDefault(); void submit(); }} actions={confirmDiscard ? (
+  return <DialogShell label={t("新建群")} title={t("新建群")} noValidate onClose={requestClose} onSubmit={(event) => { event.preventDefault(); void submit(); }} actions={confirmDiscard ? (
         <div className="gcreate-discard" role="alertdialog" aria-label={t("放弃未保存的内容？")}>
           <span>{t("放弃未保存的内容？")}</span>
           <div className="gcreate-discard-acts">
@@ -197,7 +223,19 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
         ) : null}
         <label className="gcreate-field">
           <span>{t("群名")}</span>
-          <input ref={nameInputRef} autoFocus value={name} placeholder={t("按用途命名，例如「家庭服务器」")} onChange={(event) => updateGroupCreate({ name: event.target.value, confirmDiscard: false })} />
+          <input
+            ref={nameInputRef}
+            id="gcreate-name"
+            autoFocus
+            required
+            aria-required="true"
+            aria-invalid={fieldErrors.name ? true : undefined}
+            aria-describedby={fieldErrors.name ? "gcreate-name-error" : undefined}
+            value={name}
+            placeholder={t("按用途命名，例如「家庭服务器」")}
+            onChange={(event) => updateGroupCreate({ name: event.target.value, confirmDiscard: false })}
+          />
+          {fieldErrors.name ? <div id="gcreate-name-error" className="gcreate-error" role="alert">{fieldErrors.name}</div> : null}
         </label>
         <label className="gcreate-field">
           <span>{t("职责")}</span>
@@ -207,9 +245,21 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
           <span>{t("工作目录（可选）")}</span>
           <input value={cwd} placeholder={t("如 /workspace/app，创建后不可修改")} onChange={(event) => updateGroupCreate({ cwd: event.target.value, confirmDiscard: false })} />
         </label>
-        <div className="gcreate-label">{t("成员")}</div>
-        <MemberList assistants={s.assistants} members={members} ownerId={ownerId} onToggle={toggle} onOwner={(id) => updateGroupCreate({ ownerId: id })} />
+        <div ref={membersWrapRef}>
+          <div className="gcreate-label" id="gcreate-members-label">{t("成员")}</div>
+          {fieldErrors.members ? <div id="gcreate-members-error" className="gcreate-error" role="alert">{fieldErrors.members}</div> : null}
+          <MemberList
+            assistants={s.assistants}
+            members={members}
+            ownerId={ownerId}
+            onToggle={toggle}
+            onOwner={(id) => updateGroupCreate({ ownerId: id })}
+            labelledBy="gcreate-members-label"
+            describedBy={fieldErrors.members ? "gcreate-members-error" : undefined}
+            invalid={Boolean(fieldErrors.members)}
+          />
+        </div>
         <div className="gcreate-note">{t("收起的助手也可以选择。同一个助手在多个群中共用记忆、技能和规则，各群的对话相互独立。")}</div>
-        {error ? <div className="gcreate-error">{error}</div> : null}
+        {error ? <div className="gcreate-error" role="alert">{error}</div> : null}
       </DialogShell>;
 }

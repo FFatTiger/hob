@@ -9,6 +9,7 @@ export function DialogShell({
   title,
   className = "",
   showClose = true,
+  noValidate = false,
   onClose,
   onSubmit,
   children,
@@ -18,6 +19,7 @@ export function DialogShell({
   title: string;
   className?: string;
   showClose?: boolean;
+  noValidate?: boolean;
   onClose: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   children: ReactNode;
@@ -33,7 +35,7 @@ export function DialogShell({
   };
   return createPortal(
     <div ref={maskRef} className="gcreate" role="dialog" aria-modal="true" aria-label={label} onPointerDown={backdrop}>
-      <form className={`gcreate-card${className ? ` ${className}` : ""}`} onSubmit={onSubmit}>
+      <form className={`gcreate-card${className ? ` ${className}` : ""}`} noValidate={noValidate} onSubmit={onSubmit}>
         <div className="gcreate-head">
           <div className="gcreate-title">{title}</div>
           {showClose ? (

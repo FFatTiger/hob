@@ -625,9 +625,6 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
   --field: #efefec;
   --user: #18181a;
   --utext: #ffffff;
-  /* 主操作按钮（卡片底条、表单提交）；用户气泡仍用 --user */
-  --cta: var(--user);
-  --cta-text: var(--utext);
   --accent: #ff6a2b;
   --ok: #22a065;
   --danger: #d92d20;
@@ -653,8 +650,6 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 }
 .dark {
   --bg: #151516;
-  --cta: color-mix(in srgb, var(--user) 94%, var(--panel));
-  --cta-text: var(--utext);
   --ft-doc: #7b8aff;
   --ft-table: #3fbf86;
   --ft-code: #f0b429;
@@ -996,12 +991,16 @@ html.dark[data-palette="rose"] {
   --u-strong: #ff9fb3;
 }
 
-/* 用户消息气泡独立配色：浅色沿用 --user/--utext，深色单独覆盖，避免影响发送按钮、筛选块和 --cta */
+/* 派生色：主操作按钮（卡片底条、表单提交）与用户消息气泡，放在不含 --bg 的独立块里以自动适配全部配色主题 */
 :root {
+  --cta: var(--user);
+  --cta-text: var(--utext);
   --ubub: var(--user);
   --ubub-text: var(--utext);
 }
 .dark {
+  --cta: color-mix(in srgb, var(--user) 94%, var(--panel));
+  --cta-text: var(--utext);
   --ubub: color-mix(in srgb, var(--text) 15%, var(--panel));
   --ubub-text: var(--text);
 }

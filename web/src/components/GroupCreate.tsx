@@ -8,12 +8,12 @@ import { useMenu } from "./use-menu.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
 import { createGroup, newAssistant, useApp } from "../store.ts";
+import { closeGroupCreate, openGroupCreate, updateGroupCreate, useGroupCreateState } from "../ui-state.ts";
 import { t } from "../../../shared/i18n.ts";
 
 /** 左上角的「+」：新建助手或建群。 */
 export function PlusButton({ size = 18 }: { size?: number }) {
   const menu = useMenu();
-  const [creating, setCreating] = useState(false);
   return (
     <>
       <button
@@ -28,11 +28,10 @@ export function PlusButton({ size = 18 }: { size?: number }) {
       {menu.menu ? createPortal(
         <div className="amenu" ref={menu.box} role="menu">
           <button role="menuitem" onClick={() => { menu.close(); newAssistant(); }}>{t("新建助手")}</button>
-          <button role="menuitem" onClick={() => { menu.close(); setCreating(true); }}>{t("建群")}</button>
+          <button role="menuitem" onClick={() => { menu.close(); openGroupCreate(); }}>{t("建群")}</button>
         </div>,
         document.body,
       ) : null}
-      {creating ? <NewGroupDialog onClose={() => setCreating(false)} /> : null}
     </>
   );
 }
@@ -104,39 +103,40 @@ export function MemberList({ assistants, members, ownerId, onToggle, onOwner }: 
 /** 建群：选成员（至少一个助手）、选群主、填群名和负责什么；也可以照着一个已有的群勾。 */
 export function NewGroupDialog({ onClose }: { onClose: () => void }) {
   const s = useApp();
-  const [name, setName] = useState("");
-  const [purpose, setPurpose] = useState("");
-  const [cwd, setCwd] = useState("");
-  const [members, setMembers] = useState<string[]>([]);
-  const [ownerId, setOwnerId] = useState("");
-  const [from, setFrom] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const draft = useGroupCreateState();
+  const { name, purpose, cwd, members, ownerId, from, error } = draft;
   const [busy, setBusy] = useState(false);
 
   const toggle = (id: string) => {
     const next = members.includes(id) ? members.filter((x) => x !== id) : [...members, id];
-    setMembers(next);
-    if (!next.includes(ownerId)) setOwnerId(next[0] ?? "");
+    const nextOwner = next.includes(ownerId) ? ownerId : (next[0] ?? "");
+    updateGroupCreate({ members: next, ownerId: nextOwner });
   };
 
   const clone = (gid: string) => {
-    setFrom(gid);
     const group = s.groups.find((g) => g.id === gid);
-    if (!group) return;
+    if (!group) {
+      updateGroupCreate({ from: gid });
+      return;
+    }
     const picked = membersOfGroup(group);
-    setMembers(picked.members);
-    setOwnerId(picked.ownerId);
-    setError(null);
+    updateGroupCreate({ from: gid, members: picked.members, ownerId: picked.ownerId, error: null });
   };
 
   const submit = async () => {
     const problem = draftError(name, members);
-    if (problem) return setError(problem);
+    if (problem) {
+      updateGroupCreate({ error: problem });
+      return;
+    }
     setBusy(true);
     const failure = await createGroup(createBody(name, purpose, members, ownerId, cwd));
     setBusy(false);
-    if (failure) setError(t("建群失败：{error}", { error: failure }));
-    else onClose();
+    if (failure) updateGroupCreate({ error: t("建群失败：{error}", { error: failure }) });
+    else {
+      closeGroupCreate(true);
+      onClose();
+    }
   };
 
   // 照着建的下拉只列群：话题不是能照着建的东西
@@ -151,18 +151,18 @@ export function NewGroupDialog({ onClose }: { onClose: () => void }) {
         ) : null}
         <label className="gcreate-field">
           <span>{t("群名")}</span>
-          <input autoFocus value={name} placeholder={t("按用途命名，例如「家庭服务器」")} onChange={(event) => setName(event.target.value)} />
+          <input autoFocus value={name} placeholder={t("按用途命名，例如「家庭服务器」")} onChange={(event) => updateGroupCreate({ name: event.target.value })} />
         </label>
         <label className="gcreate-field">
           <span>{t("职责")}</span>
-          <input value={purpose} placeholder={t("一句话，如「NAS 和服务器上的存储和备份」")} onChange={(event) => setPurpose(event.target.value)} />
+          <input value={purpose} placeholder={t("一句话，如「NAS 和服务器上的存储和备份」")} onChange={(event) => updateGroupCreate({ purpose: event.target.value })} />
         </label>
         <label className="gcreate-field">
           <span>{t("工作目录（可选）")}</span>
-          <input value={cwd} placeholder={t("如 /workspace/app，创建后不可修改")} onChange={(event) => setCwd(event.target.value)} />
+          <input value={cwd} placeholder={t("如 /workspace/app，创建后不可修改")} onChange={(event) => updateGroupCreate({ cwd: event.target.value })} />
         </label>
         <div className="gcreate-label">{t("成员")}</div>
-        <MemberList assistants={s.assistants} members={members} ownerId={ownerId} onToggle={toggle} onOwner={setOwnerId} />
+        <MemberList assistants={s.assistants} members={members} ownerId={ownerId} onToggle={toggle} onOwner={(id) => updateGroupCreate({ ownerId: id })} />
         <div className="gcreate-note">{t("收起的助手也可以选择。同一个助手在多个群中共用记忆、技能和规则，各群的对话相互独立。")}</div>
         {error ? <div className="gcreate-error">{error}</div> : null}
       </DialogShell>;

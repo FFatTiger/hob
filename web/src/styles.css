@@ -4,14 +4,13 @@
    档位是从界面现有的值里归并出来的（盘点见 .scratch/v2/ui-audit/css-inventory.md），不新造值；
    能套档位的地方就套，特殊尺寸（头像、图表、动画位移、页面级大标题）才写字面值。 */
 :root {
-  /* 字号 6 档。17px 以上的页面标题（17 / 18 / 19 / 24 / 26 / 28 / 30 / 34）是按各页的设计稿单独定的，
-     并进任何一档都会让标题换行或变样，留在原处 */
-  --fs-xs: 11px;    /* 角标、标签、极小的说明 */
-  --fs-sm: 12px;    /* 说明文字、时间、次要信息 */
-  --fs-md: 13px;    /* 按钮、胶囊、列表里的次要文字 */
-  --fs-base: 14px;  /* 正文、列表主文字、表单 */
-  --fs-lg: 15px;    /* 消息正文、区段标题、页面小标题 */
-  --fs-xl: 20px;    /* 大数字、要突出的名字 */
+  /* 字号 6 档：用 rem 表达，跟随浏览器默认字号缩放；17px 以上的页面标题（17 / 18 / 19 / 24 / 26 / 28 / 30 / 34）留在原处 */
+  --fs-xs: 0.6875rem;  /* 11px 角标、标签、极小的说明 */
+  --fs-sm: 0.75rem;    /* 12px 说明文字、时间、次要信息 */
+  --fs-md: 0.8125rem;  /* 13px 按钮、胶囊、列表里的次要文字 */
+  --fs-base: 0.875rem; /* 14px 正文、列表主文字、表单 */
+  --fs-lg: 0.9375rem;  /* 15px 消息正文、区段标题、页面小标题 */
+  --fs-xl: 1.25rem;    /* 20px 大数字、要突出的名字 */
 
   /* 间距按 2px 一档排下来：2 / 4 / 6 / 8 / 10 / 12 / 14 / 16 / 20 / 24（--sp-1 ~ --sp-10）。
      主尺是 4 / 8 / 12 / 16 / 24，中间的 6 / 10 / 14 / 20 是现在界面大量在用的值，
@@ -51,6 +50,8 @@
 
   /* 侧栏的内边距；36 处引用沿用一个名字，值对齐到间距档 */
   --sidebar-inset: var(--sp-7);
+  /* 竖栏宽度含左侧安全区（宽屏横屏下也避开刘海/指示条） */
+  --rail-w: calc(72px + env(safe-area-inset-left, 0px));
   /* 桌面整页内容区一栏的最大宽度：设置、知识库、应用、收藏、插件都用它，居中 */
   --content-max: 920px;
 }
@@ -244,7 +245,7 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .knowledge-filters, .knowledge-list { width: 100%; max-width: var(--content-max); margin-inline: auto; }
 .knowledge-filters { display: flex; flex-wrap: wrap; gap: var(--sp-5); padding: var(--sp-9) var(--sp-10) var(--sp-7); }
 .knowledge-search { flex: 1; min-width: 150px; display: flex; align-items: center; gap: var(--sp-4); padding: 0 var(--sp-5); border-radius: var(--r-md); background: var(--field); color: var(--text2); }
-.knowledge-search input { width: 100%; height: 38px; border: 0; outline: 0; background: transparent; color: inherit; }
+.knowledge-search input { width: 100%; min-height: 38px; height: auto; padding-block: var(--sp-2); border: 0; outline: 0; background: transparent; color: inherit; }
 .knowledge-filters .select-trigger { height: 38px; min-width: 110px; padding: 0 var(--sp-5); border: 0; border-radius: var(--r-md); background: var(--field); color: var(--text); }
 .knowledge-view-seg { flex: none; height: 38px; }
 .knowledge-view-seg > button { display: inline-flex; align-items: center; justify-content: center; width: 34px; padding: 0; }
@@ -1109,6 +1110,8 @@ svg.i {
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 .side {
   width: min(var(--side-width, 296px), max(248px, calc(100vw - 72px - 420px)));
@@ -2488,20 +2491,27 @@ svg.i {
 .tt {
   display: flex;
   align-items: center;
-  gap: var(--sp-5);
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-5);
   font-weight: 500;
   /* 对话列变窄时跟着缩，不要顶出列外 */
   min-width: min(404px, 100%);
+}
+.stline {
+  margin-left: auto;
+  max-width: 100%;
+  min-width: 0;
 }
 .st {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
   font-size: var(--fs-md);
   font-weight: 400;
   color: var(--text2);
-  white-space: nowrap;
+  max-width: 100%;
 }
 .st .i {
   color: var(--live);
@@ -2521,8 +2531,16 @@ svg.i {
 }
 .acts {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-4);
   margin: var(--sp-5) 0 var(--sp-1);
+}
+.jobcard { container-type: inline-size; }
+@container (max-width: 240px) {
+  .jobcard .tt { min-width: 0; }
+  .jobcard .stline { margin-left: 0; width: 100%; }
+  .jobcard .acts { flex-direction: column; align-items: stretch; }
+  .jobcard .acts .hob-btn { width: 100%; max-width: 100%; justify-content: center; white-space: normal; height: auto; min-height: 36px; padding-block: var(--sp-2); }
 }
 .jobcard .job-reply { background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
 .jobcard .job-reply.selected { background: color-mix(in srgb, var(--text) var(--tint-3), transparent); }
@@ -3098,7 +3116,7 @@ svg.i {
   font-size: var(--fs-lg);
   line-height: 1.5;
   padding: var(--sp-3) 0;
-  max-height: 180px;
+  max-height: 11.25rem;
   resize: none;
   overflow-y: auto;
 }
@@ -3529,8 +3547,9 @@ textarea.field { resize: vertical; min-height: 44px; }
    按钮：default（灰底）/ primary（主按钮，黑底；深色模式反过来是白底）/ ghost（透明）/
    danger（危险，红底）；两档尺寸：默认 32，sm 30（行内、紧凑操作），lg 38（登录、上传）。 */
 .hob-btn {
-  height: 32px;
-  padding: 0 var(--sp-6);
+  min-height: 32px;
+  height: auto;
+  padding: var(--sp-2) var(--sp-6);
   border-radius: var(--r-md);
   background: var(--field);
   color: var(--text);
@@ -3543,8 +3562,8 @@ textarea.field { resize: vertical; min-height: 44px; }
   flex: none;
   text-decoration: none;
 }
-.hob-btn-sm { height: 30px; padding: 0 var(--sp-5); }
-.hob-btn-lg { height: 38px; padding: 0 var(--sp-7); }
+.hob-btn-sm { min-height: 30px; height: auto; padding: var(--sp-1) var(--sp-5); }
+.hob-btn-lg { min-height: 38px; height: auto; padding: var(--sp-2) var(--sp-7); }
 .hob-btn.hob-btn-primary { background: var(--cta); color: var(--cta-text); }
 .hob-btn.hob-btn-danger { background: var(--danger); color: #fff; }
 .hob-btn.hob-btn-danger-quiet { background: transparent; color: var(--danger); }
@@ -4221,7 +4240,7 @@ button.pickrow:not(:disabled):active {
   font-size: var(--fs-base);
   line-height: 1.5;
   padding: var(--sp-3) 0;
-  max-height: 120px;
+  max-height: 7.5rem;
   resize: none;
 }
 .mcomp .ta::placeholder {
@@ -5259,7 +5278,9 @@ button:not(:disabled):active {
   to { opacity: 0; }
 }
 .setpage:not(.narrow) {
-  left: 72px;
+  left: var(--rail-w);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   animation: enter-fade var(--t-mid) var(--ease-in);
 }
 .setpage.leaving:not(.narrow) {
@@ -8923,8 +8944,9 @@ button.screen,
   color: var(--text2);
 }
 .gcreate-field input {
-  height: 38px;
-  padding: 0 var(--sp-6);
+  min-height: 38px;
+  height: auto;
+  padding: var(--sp-2) var(--sp-6);
   border-radius: var(--r-md);
   background: var(--field);
   color: var(--text);
@@ -9720,7 +9742,7 @@ main.home { align-items: flex-start; }
 /* 头部：左边问候、日期和一句简明摘要；右边是「编辑首页」和窗边像素小景 */
 .home-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--sp-8); width: 100%; margin-bottom: var(--sp-7); }
 .home-hi { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); flex: 1; min-width: 0; padding-bottom: 2px; }
-.home-in h1 { font-size: 28px; font-weight: 700; line-height: 1.22; letter-spacing: -.018em; white-space: nowrap; } /* 首页大标题：页面级字号，不进六档 */
+.home-in h1 { font-size: 1.75rem; font-weight: 700; line-height: 1.22; letter-spacing: -.018em; white-space: nowrap; } /* 首页大标题：页面级字号，不进六档 */
 .home-date { color: var(--text3); font-size: var(--fs-md); line-height: 1.4; }
 .home-art { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-2); }
 .home-edit { display: inline-flex; align-items: center; gap: var(--sp-2); flex: none; height: 26px; padding: 0 var(--sp-5); border-radius: var(--r-pill); color: var(--text3); font-size: var(--fs-sm); transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
@@ -10178,18 +10200,26 @@ main.home { align-items: flex-start; }
    首页、动态、应用、收藏、知识库、插件，最底下设置。底色和左栏一样，靠选中的浅块区分。 */
 .rail {
   flex: none;
-  width: 72px;
+  width: var(--rail-w);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--sp-3);
-  padding: var(--sp-7) 0 var(--sp-7);
+  padding: max(var(--sp-7), env(safe-area-inset-top, 0px)) 0 max(var(--sp-7), env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
   background: var(--side);
+}
+.rail::-webkit-scrollbar {
+  display: none;
 }
 .rail .sp {
   flex: 1;
+  min-height: var(--sp-2);
 }
 .rail-i {
+  flex: none;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -10199,6 +10229,16 @@ main.home { align-items: flex-start; }
   border-radius: var(--r-lg);
   color: var(--text2);
   transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+@media (max-height: 520px) {
+  .rail {
+    gap: 2px;
+    padding-top: max(var(--sp-4), env(safe-area-inset-top, 0px));
+    padding-bottom: max(var(--sp-4), env(safe-area-inset-bottom, 0px));
+  }
+  .rail-i {
+    padding: 5px 0;
+  }
 }
 .rail-i.on {
   background: var(--sel);
@@ -10257,7 +10297,7 @@ main.home { align-items: flex-start; }
   z-index: var(--z-float);
 }
 .rail.fixed ~ .setpage {
-  left: 72px;
+  left: var(--rail-w);
 }
 /* 竖栏和左栏挨着：左栏左边不再留自己的边 */
 .rail + .sidestack .side {
@@ -10486,10 +10526,10 @@ main.home { align-items: flex-start; }
 }
 /* 三页的大标题：照 iOS 大标题，左对齐、粗一点；首页用问候语当标题，不另加 */
 .mtitle {
-  font-size: 26px;
+  font-size: 1.625rem;
   font-weight: 700;
   letter-spacing: -.01em;
-  line-height: 40px; /* 三页的标题行一样高：对话页右边有按钮、「我」没有，标题不跟着上下跳 */
+  line-height: 2.5rem; /* 三页的标题行一样高：对话页右边有按钮、「我」没有，标题不跟着上下跳 */
 }
 .mtabs {
   position: absolute;
@@ -11263,10 +11303,10 @@ main.home { align-items: flex-start; }
 }
 /* 标题和「对话」「我」两页的大标题一样高、左边对齐 */
 .ph-head h1 {
-  font-size: 26px;
+  font-size: 1.625rem;
   font-weight: 700;
   letter-spacing: -.01em;
-  line-height: 36px;
+  line-height: 2.25rem;
 }
 .ph-head p {
   margin-top: var(--sp-1);
@@ -11898,13 +11938,14 @@ main.home { align-items: flex-start; }
     border-left: 0;
     box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-xs);
   }
+/* 桌面圆角画布下宽页浮层也避开竖栏安全区 */
   html:not([data-layout="flat"]) .panelwrap:not(.full) > .panel-layer.wide.overlay:not(.leaving) {
     top: 8px;
     bottom: 8px;
     right: 8px;
     left: auto;
     height: calc(100% - 16px);
-    width: calc(100vw - 72px - 8px);
+    width: calc(100vw - var(--rail-w) - 8px);
     border-radius: var(--r-xl);
     border-left: 0;
     box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-sm), -18px 0 48px rgba(0, 0, 0, 0.1);
@@ -12752,7 +12793,7 @@ main.home { align-items: flex-start; }
   .desktop-file-acts .desktop-file-confirm::after { inset: -8px -1px; }
   .star-actions .hob-icon-btn::after { inset: -5px 0; } /* 无间距 → 34×44 */
 }
-.app-config pre { margin: 0; padding: 4px 14px 12px; overflow-x: auto; color: var(--text2); font-size: 12px; line-height: 1.6; }
+.app-config pre { margin: 0; padding: 4px 14px 12px; overflow-x: auto; color: var(--text2); font-size: var(--fs-sm); line-height: 1.6; }
 
 /* 共享设备码登录卡与动作行（插件登录与 Kioku 浏览器授权共用） */
 .plugin-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
@@ -12760,25 +12801,34 @@ main.home { align-items: flex-start; }
 .plugin-actions button:disabled { cursor: not-allowed; opacity: .45; }
 .hob-btn.plugin-btn-white { background: var(--bg); }
 .plugin-login-card { margin-top: 12px; padding: 18px; border-radius: 14px; background: var(--field); }
-.plugin-login-title { font-size: 15px; font-weight: 500; color: var(--text); }
-.plugin-login-desc { font-size: 13px; color: var(--text2); line-height: 1.6; margin-top: 6px; }
+.plugin-login-title { font-size: var(--fs-lg); font-weight: 500; color: var(--text); }
+.plugin-login-desc { font-size: var(--fs-md); color: var(--text2); line-height: 1.6; margin-top: 6px; }
 .plugin-login-desc-sp { margin-top: 16px; }
-.plugin-code-group { margin-top: 14px; padding: 6px; border-radius: 12px; background: var(--bg); display: flex; flex-direction: column; gap: 4px; }
-.plugin-code-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 8px; }
-.plugin-code-main { min-width: 0; flex: 1; }
-.plugin-code-k { font-size: 12px; color: var(--text2); }
-.plugin-code-val { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 20px; font-weight: 600; letter-spacing: 0.08em; color: var(--text); margin-top: 2px; user-select: all; }
-.plugin-url-val { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; color: var(--text); margin-top: 2px; word-break: break-all; user-select: all; }
-.plugin-wait { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--text2); }
+.plugin-code-group { margin-top: 14px; padding: 6px; border-radius: 12px; background: var(--bg); display: flex; flex-direction: column; gap: 4px; container-type: inline-size; }
+.plugin-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 10px 12px; border-radius: 8px; }
+.plugin-code-main { min-width: 0; }
+.plugin-code-k { font-size: var(--fs-sm); color: var(--text2); }
+.plugin-code-val { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-xl); font-weight: 600; letter-spacing: 0.08em; color: var(--text); margin-top: 2px; user-select: all; overflow-wrap: anywhere; }
+.plugin-url-val { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-md); color: var(--text); margin-top: 2px; word-break: break-all; user-select: all; }
+.plugin-wait { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: var(--fs-md); color: var(--text2); }
 .plugin-wait .i { flex: none; color: var(--text3); }
 .plugin-wait.bad { color: var(--danger); }
 .plugin-wait.bad .i { color: var(--danger); }
 .plugin-login-card .lbl,
-.plugin-section .plugin-login-card .lbl { margin-top: 14px; font-size: 12.5px; color: var(--text2); }
+.plugin-section .plugin-login-card .lbl { margin-top: 14px; font-size: var(--fs-md); color: var(--text2); }
 .plugin-login-card .field { background: var(--bg); margin-top: 6px; }
 .plugin-login-card a.hob-btn { text-decoration: none; }
 @media (max-width: 767px) {
-  .plugin-code-val { font-size: 18px; }
+  .plugin-code-val { font-size: 1.125rem; }
+}
+@container (max-width: 260px) {
+  .plugin-code-row { padding: 8px 10px; gap: 4px 8px; }
+  .plugin-code-main { display: contents; }
+  .plugin-code-k { grid-column: 1; grid-row: 1; min-width: 0; }
+  .plugin-code-row > button { grid-column: 2; grid-row: 1; justify-self: end; }
+  .plugin-code-val,
+  .plugin-url-val { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+  .plugin-code-val { font-size: clamp(0.875rem, 8cqi, 1.125rem); letter-spacing: 0.04em; overflow-wrap: anywhere; }
 }
 
 /* 设置 → 记忆：Kioku 手动填写折叠区与本机多配置选择 */

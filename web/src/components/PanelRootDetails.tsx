@@ -15,6 +15,7 @@ import { appsInPlace, AssistantApps } from "./Apps.tsx";
 import { groupSidebarFiles, routineSummary, sidebarInfoValues } from "../sidebar-data.ts";
 import { assistantSessionKey, ensureFeedWatch, focusComposer, loadAssistantSkills, loadAssistantTopicConfig, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openFilePreview, openJob, openKnowledge, openPlugins, openSidebarPage, useApp } from "../store.ts";
 import { exportConversationMarkdown } from "../download.ts";
+import { getSidebarTab, setSidebarTab, type SidebarTab } from "../ui-state.ts";
 import { fmtBytes, fmtDuration, fmtElapsed, fmtWhen } from "../util.ts";
 
 function LoadingRow() { return <div className="sidebar-loading" role="status"><DelayedText text={t("正在读取…")} /></div>; }
@@ -33,8 +34,13 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const a = profile?.assistant ?? s.assistants.find((item) => item.id === aid);
   const routines = s.routines.filter((item) => groupId ? (isTopic ? item.groupId === groupId : item.groupId === groupId || s.groups.some((g) => g.id === item.groupId && g.parentId === groupId)) : item.assistantId === aid && !item.groupId && (!topicId || item.topicId === topicId));
   const skills = s.assistantSkills[skillsId];
-  // 页签的键不跟语言走，显示的标签渲染时再翻
-  const [tab, setTab] = useState<"jobs" | "files" | "apps">("jobs");
+  // 页签的键不跟语言走，显示的标签渲染时再翻；跨 768 断点重挂载时保留当前会话选中的页签
+  const [tab, setTabState] = useState<SidebarTab>(() => getSidebarTab(cacheKey));
+  const setTab = (next: SidebarTab) => {
+    setSidebarTab(cacheKey, next);
+    setTabState(next);
+  };
+  const prevCacheKey = useRef(cacheKey);
   const [exporting, setExporting] = useState(false);
   const [collectionsError, setCollectionsError] = useState("");
   const [collectionsLoading, setCollectionsLoading] = useState(!s.knowledge.collectionsLoaded);
@@ -48,14 +54,17 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   const freshJobs = jobsPage?.loaded ? new Set(jobs.filter((job) => !seenJobs.current!.ids.has(job.id)).map((job) => job.id)) : new Set<string>();
   useEffect(() => { if (!jobsPage?.loaded) { jobsReady.current = false; return; } jobs.forEach((job) => seenJobs.current?.ids.add(job.id)); jobsReady.current = true; });
   useEffect(() => {
-    setTab("jobs");
+    if (prevCacheKey.current !== cacheKey) {
+      prevCacheKey.current = cacheKey;
+      setTabState(getSidebarTab(cacheKey));
+    }
     if (part !== "tabs") {
       void loadAssistantSkills(skillsId);
       if (groupId) void loadGroupProfile(groupId);
       else if (topicId) void loadAssistantTopicConfig(aid, topicId);
     }
     if (part !== "info") void loadSidebarJobs(aid, false, topicId);
-  }, [aid, skillsId, groupId, topicId, part]);
+  }, [aid, skillsId, groupId, topicId, part, cacheKey]);
   useEffect(() => { if (!groupId && !topicId && !s.knowledge.collectionsLoaded) { setCollectionsLoading(true); setCollectionsError(""); void loadSidebarCollections().catch((e: unknown) => setCollectionsError(e instanceof Error ? e.message : String(e))).finally(() => setCollectionsLoading(false)); } }, [groupId, topicId, s.knowledge.collectionsLoaded]);
   useEffect(() => { if (tab === "files") void loadSidebarFiles(aid, false, topicId); }, [aid, topicId, tab]);
   const page = tab === "jobs" ? jobsPage : tab === "files" ? filesPage : undefined;

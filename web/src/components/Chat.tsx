@@ -1097,13 +1097,53 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
     });
   };
 
-  useLayoutEffect(() => {
+  const placeholder = g ? (
+    g.replyMode === "all"
+      ? (g.parentId ? t("在此话题中发言，未点名时全员依次回应") : t("在综合中发言，未点名时全员依次回应"))
+      : (g.parentId ? t("在此话题中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }) : t("在综合中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }))
+  ) : t("给{assistant}发消息", { assistant: sendName(a?.name ?? "") });
+
+  const syncHeight = () => {
     const el = ta.current;
     if (!el) return;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const max = (variant === "mobile" ? 7.5 : 11.25) * rem;
     el.style.height = "auto";
-    const max = variant === "mobile" ? 120 : 180;
-    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
-  }, [draft.text, nonce, variant]);
+    let h = el.scrollHeight;
+    if (!draft.text && placeholder) {
+      const cs = getComputedStyle(el);
+      const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.5;
+      const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const prev = el.value;
+      el.value = placeholder;
+      h = Math.max(h, Math.min(el.scrollHeight, Math.ceil(lh * 2 + pad)));
+      el.value = prev;
+    }
+    el.style.height = `${Math.min(h, max)}px`;
+  };
+
+  useLayoutEffect(() => {
+    syncHeight();
+  }, [draft.text, placeholder, nonce, variant]);
+
+  useEffect(() => {
+    const el = ta.current;
+    if (!el) return;
+    let lastW = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      if (w === lastW) return;
+      lastW = w;
+      syncHeight();
+    });
+    ro.observe(el);
+    let alive = true;
+    void document.fonts?.ready?.then(() => { if (alive) syncHeight(); });
+    return () => {
+      alive = false;
+      ro.disconnect();
+    };
+  }, [draft.text, placeholder, variant]);
 
   // 显式调用 focusComposer()（如新建助手、从设置页引导对话）时，即使输入框刚挂载也要聚焦并把光标放到末尾；
   // 普通切进对话（手机点进列表）不触发聚焦，避免无故弹出输入法。
@@ -1215,11 +1255,7 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
           className="ta"
           rows={1}
           value={draft.text}
-          placeholder={g ? (
-            g.replyMode === "all"
-              ? (g.parentId ? t("在此话题中发言，未点名时全员依次回应") : t("在综合中发言，未点名时全员依次回应"))
-              : (g.parentId ? t("在此话题中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }) : t("在综合中发言，未点名时由{owner}接手", { owner: sendName(owner?.name ?? "") }))
-          ) : t("给{assistant}发消息", { assistant: sendName(a?.name ?? "") })}
+          placeholder={placeholder}
           onChange={(e) => {
             setText(e.target.value);
             setCaret(e.target.selectionStart ?? e.target.value.length);

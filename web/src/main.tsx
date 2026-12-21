@@ -15,9 +15,6 @@ createRoot(document.getElementById("root")!).render(<Crashed><App /><MessageText
 // 手机上侧滑 / 返回键退回上一层页面
 startHistory();
 
-// iOS Safari 不认 user-scalable=no：双指缩放在这里拦掉，页面像 App 一样固定
-document.addEventListener("gesturestart", (event) => event.preventDefault());
-
 // iOS Safari 需要页面上有 touchstart 监听才会触发元素的 :active 按下反馈
 document.addEventListener("touchstart", () => {}, { passive: true });
 

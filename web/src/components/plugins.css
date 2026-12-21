@@ -186,7 +186,7 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
 .hob-chips.plugin-category-filter { padding: var(--sp-4) 0 0; }
 .plugin-grid-wrap { margin-top: var(--sp-7); overflow-x: clip; }
 .plugin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--sp-5); margin-top: 0; }
-.plugin-card { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; height: 148px; box-sizing: border-box; padding: var(--sp-7) var(--sp-8); border-radius: var(--r-lg); background: var(--field); text-align: left; overflow: hidden; }
+.plugin-card { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; min-height: 148px; height: auto; box-sizing: border-box; padding: var(--sp-7) var(--sp-8); border-radius: var(--r-lg); background: var(--field); text-align: left; overflow: hidden; }
 .plugin-card.clickable { cursor: pointer; transition: transform var(--t-mid) var(--ease-in), background-color var(--t-fast) var(--ease-in); }
 .plugin-card.clickable:active:not(:has(button:active)) { transform: scale(0.98); transition-duration: var(--t-fast); transition-timing-function: var(--ease-in); }
 @media (prefers-reduced-motion: reduce) {
@@ -225,7 +225,7 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
   .plugin-market-bar-end { gap: var(--sp-2); margin-left: 0; }
   .plugin-grid-wrap { margin-top: var(--sp-6); }
   .plugin-grid { grid-template-columns: 1fr; gap: var(--sp-4); }
-  .plugin-card { gap: var(--sp-3); height: 134px; padding: var(--sp-6) var(--sp-7); }
+  .plugin-card { gap: var(--sp-3); min-height: 134px; height: auto; padding: var(--sp-6) var(--sp-7); }
   .plugin-card-desc { height: 2.9em; }
 }
 @media (pointer: coarse), (max-width: 767px) {

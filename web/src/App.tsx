@@ -6,6 +6,7 @@ import { Chat, ChatPage } from "./components/Chat.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DropFiles } from "./components/DropFiles.tsx";
 import { FilePreviewOverlay } from "./components/FilePreview.tsx";
+import { NewGroupDialog } from "./components/GroupCreate.tsx";
 import { JobOverlay } from "./components/JobDetail.tsx";
 import { TurnOverlay } from "./components/TurnDetail.tsx";
 import { Login } from "./components/Login.tsx";
@@ -30,6 +31,7 @@ import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { pageOverlayNeeded, sideCrowded, sideHiddenOf, type PanelMode } from "./side-fit.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
 import { isNarrow, updateStatusColor } from "./theme.ts";
+import { closeDesktopFullscreen, closeGroupCreate, useDesktopFullscreen, useGroupCreateState } from "./ui-state.ts";
 import { useDesktopScreens } from "./desktop-screens.ts";
 import { Avatar, AvatarSeriesProvider } from "./sprites.tsx";
 
@@ -197,6 +199,8 @@ export function App() {
 function AppShell() {
   const s = useAppSelect(pickAppShell, shallow);
   const desktop = useDesktopScreens();
+  const groupCreate = useGroupCreateState();
+  const desktopFullscreen = useDesktopFullscreen();
   const [narrow, setNarrow] = useState(isNarrow);
   const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   const chat = useLeave(s.mobile === "chat" && Boolean(s.sel ?? s.gsel), 240);
@@ -266,6 +270,23 @@ function AppShell() {
       />
     </Suspense>
   ) : null;
+  // 跨 768 断点共享的建群对话框与全屏云桌面：放进两种布局共用的节点，缩放/转屏不卸载
+  const sharedModals = (
+    <>
+      {groupCreate.open ? <NewGroupDialog onClose={() => closeGroupCreate(false)} /> : null}
+      {desktopFullscreen ? (
+        <Suspense fallback={null}>
+          <LoginDesktop
+            key={`fs:${desktopFullscreen.screenId}:${desktopFullscreen.mode}`}
+            initialScreen={desktopFullscreen.screenId}
+            takeOver={desktopFullscreen.mode === "take"}
+            usedBy={desktopFullscreen.usedBy}
+            onClose={closeDesktopFullscreen}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
 
 
   useEffect(() => {
@@ -537,6 +558,7 @@ function AppShell() {
         {showDrop ? drop : null}
         {toast}
         {loginOverlay}
+        {sharedModals}
         {commandPalette}
       </>
     );
@@ -628,6 +650,7 @@ function AppShell() {
       {showDrop ? drop : null}
       {toast}
       {loginOverlay}
+      {sharedModals}
       {commandPalette}
     </div>
   );

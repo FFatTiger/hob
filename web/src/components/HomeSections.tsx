@@ -1,19 +1,18 @@
 // 首页各组：等你处理、助手、任务、定时任务。
 // 手机首页（Mobile）和桌面左栏（Sidebar）共用这一份，筛选规则在 ../home.ts，
 // 两边的头部（我的 / 搜索框 / 新建）各自保留。
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
 import { isFollowUpRoutine } from "../../../shared/proactive.ts";
 import { assistantEndedMark, homeGroups, placeText, type AssistantRowData, type ConversationEntry } from "../home.ts";
-import { moveItem } from "../pin-drag.ts";
 import { assistantStatus } from "../sidebar-data.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar, type AvatarMark } from "../sprites.tsx";
 import { useRows } from "../motion.ts";
-import { assistantSessionKey, closePanelPages, getState, openAssistant, openAssistantTopic, openJob, openJobs, openRoutine, saveListOrder, savePinOrder, select, selectGroup, setHomeFilter, setHomeOrder, shallow, useAppSelect, type State } from "../store.ts";
+import { assistantSessionKey, closePanelPages, getState, openAssistant, openAssistantTopic, openJob, openJobs, openRoutine, select, selectGroup, setHomeFilter, setHomeOrder, shallow, useAppSelect, type State } from "../store.ts";
 import { cronText, fmtElapsed, fmtList } from "../util.ts";
 import { useAssistantMenu } from "./AssistantMenu.tsx";
 import { useRowToPin, type PinDragTarget } from "./PinDrag.ts";
@@ -21,88 +20,6 @@ import { JOB_STATUS, StatusTag, jobStatusMeta } from "./status-meta.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { activityParts } from "./Panel.tsx";
 import { GroupRow } from "./Groups.tsx";
-
-/** 固定顺序下的编辑态在侧栏置顶区与列表行之间共享（不改平时正常浏览外观）。 */
-let pinReorderEditing = false;
-const pinReorderListeners = new Set<() => void>();
-function setPinReorderEditing(next: boolean) {
-  if (pinReorderEditing === next) return;
-  pinReorderEditing = next;
-  for (const listener of pinReorderListeners) listener();
-}
-function subscribePinReorderEditing(listener: () => void) {
-  pinReorderListeners.add(listener);
-  return () => { pinReorderListeners.delete(listener); };
-}
-export function usePinReorderEditing(): boolean {
-  return useSyncExternalStore(subscribePinReorderEditing, () => pinReorderEditing, () => false);
-}
-
-export interface RowReorderControls {
-  id: string;
-  name: string;
-  canUp: boolean;
-  canDown: boolean;
-  onMove: (id: string, dir: "up" | "down") => void;
-}
-
-export function usePinMoveControls(pins: ConversationEntry[], enabled: boolean) {
-  const [announcement, setAnnouncement] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-  const pendingFocus = useRef<{ id: string; dir: "prev" | "next" } | null>(null);
-  const idsKey = pins.map((pin) => pin.id).join("\0");
-  useEffect(() => {
-    if (!enabled) {
-      pendingFocus.current = null;
-      return;
-    }
-    const req = pendingFocus.current;
-    if (!req || !containerRef.current) return;
-    pendingFocus.current = null;
-    const find = (dir: "prev" | "next") =>
-      containerRef.current?.querySelector<HTMLButtonElement>(`button[data-pin-move="${req.id}:${dir}"]:not(:disabled)`);
-    (find(req.dir) ?? find(req.dir === "prev" ? "next" : "prev"))?.focus({ preventScroll: false });
-  }, [enabled, idsKey]);
-  const move = (id: string, dir: "prev" | "next") => {
-    const ids = pins.map((pin) => pin.id);
-    const index = ids.indexOf(id);
-    const targetIndex = dir === "prev" ? index - 1 : index + 1;
-    if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return;
-    const item = pins[index]!;
-    const name = item.kind === "assistant" ? item.a.name : item.g.name;
-    pendingFocus.current = { id, dir };
-    setAnnouncement(t("「{name}」已移到第 {pos} 位，共 {total} 位", { name, pos: targetIndex + 1, total: ids.length }));
-    void savePinOrder(moveItem(ids, index, targetIndex));
-  };
-  return { containerRef, announcement, move };
-}
-
-export function PinMoveButtons({ id, name, index, total, onMove }: { id: string; name: string; index: number; total: number; onMove: (id: string, dir: "prev" | "next") => void }) {
-  return (
-    <div className="pin-move-bar" role="group" aria-label={t("调整「{name}」顺序", { name })}>
-      <button
-        type="button"
-        className="pin-move-btn"
-        data-pin-move={`${id}:prev`}
-        aria-label={t("前移「{name}」", { name })}
-        disabled={index <= 0}
-        onClick={() => onMove(id, "prev")}
-      >
-        <Icon name="left" size={12} />
-      </button>
-      <button
-        type="button"
-        className="pin-move-btn"
-        data-pin-move={`${id}:next`}
-        aria-label={t("后移「{name}」", { name })}
-        disabled={index >= total - 1}
-        onClick={() => onMove(id, "next")}
-      >
-        <Icon name="chev" size={12} />
-      </button>
-    </div>
-  );
-}
 
 /** 行里的状态只看这几份数据：切页、打开别的对话都不牵动首页这些行。 */
 type StatusSource = Pick<State, "assistants" | "jobs" | "approvals" | "delegations"> & Partial<Pick<State, "assistantTopics">>;
@@ -222,7 +139,6 @@ export function AssistantRow({
   onClick,
   reorder = false,
   allowPin = true,
-  reorderControls,
 }: {
   a: AssistantRowData;
   sel?: boolean;
@@ -230,7 +146,6 @@ export function AssistantRow({
   onClick?: () => void;
   reorder?: boolean;
   allowPin?: boolean;
-  reorderControls?: RowReorderControls;
 }) {
   const menu = useAssistantMenu(a);
   const { busy, slot } = useHomeBusy(a);
@@ -238,7 +153,7 @@ export function AssistantRow({
   // 没置顶的才能往上拖进置顶区（收起的助手也算日常这一组）
   const toPin = useRowToPin(a, reorder);
   const where = "lastTopic" in a && a.lastTopic ? t("「{topic}」", { topic: a.lastTopic }) : "";
-  const rowBtn = (
+  return (
     <button
       className={`list-row home-row${sel ? " sel" : ""}${allowPin && !a.pinned ? " can-pin" : ""}${reorder && allowPin && !a.pinned ? " reorderable" : ""}`}
       data-row={allowPin && !a.pinned ? a.id : undefined}
@@ -261,7 +176,7 @@ export function AssistantRow({
         </div>
         <div className="pv">{a.last ? `${where}${plainText(a.last.text)}` : a.duty}</div>
       </div>
-      {allowPin && !a.pinned && !reorderControls ? <Icon name="grip" size={14} className="grip" /> : null}
+      {allowPin && !a.pinned ? <Icon name="grip" size={14} className="grip" /> : null}
       {toPin.ghost ? createPortal(
         <div className={`pin-ghost${toPin.ghost.over ? " over" : ""}`} style={{ left: toPin.ghost.x, top: toPin.ghost.y }}>
           <Avatar assistantId={a.id} sprite={a.sprite} size={40} />
@@ -270,34 +185,6 @@ export function AssistantRow({
         document.body,
       ) : null}
     </button>
-  );
-  if (!reorderControls) return rowBtn;
-  return (
-    <div className="home-row-reorder-wrap">
-      {rowBtn}
-      <div className="home-row-move-bar" role="group" aria-label={t("调整「{name}」顺序", { name: reorderControls.name })}>
-        <button
-          type="button"
-          className="home-row-move-btn"
-          data-row-move={`${reorderControls.id}:up`}
-          aria-label={t("上移「{name}」", { name: reorderControls.name })}
-          disabled={!reorderControls.canUp}
-          onClick={() => reorderControls.onMove(reorderControls.id, "up")}
-        >
-          <Icon name="down" size={12} className="rot-up" />
-        </button>
-        <button
-          type="button"
-          className="home-row-move-btn"
-          data-row-move={`${reorderControls.id}:down`}
-          aria-label={t("下移「{name}」", { name: reorderControls.name })}
-          disabled={!reorderControls.canDown}
-          onClick={() => reorderControls.onMove(reorderControls.id, "down")}
-        >
-          <Icon name="down" size={12} />
-        </button>
-      </div>
-    </div>
   );
 }
 
@@ -381,26 +268,13 @@ function HomeFilters({ filter }: { filter: State["homeFilter"] }) {
   );
 }
 
-function ConversationRows({ rows, size, assistantId, groupId, reorder, allowPin, onMove }: { rows: ConversationEntry[]; size: number; assistantId?: string; groupId?: string; reorder: boolean; allowPin: boolean; onMove?: (id: string, dir: "up" | "down") => void }) {
+function ConversationRows({ rows, size, assistantId, groupId, reorder, allowPin }: { rows: ConversationEntry[]; size: number; assistantId?: string; groupId?: string; reorder: boolean; allowPin: boolean }) {
   const animated = useRows(rows, (row) => row.id);
-  const indexById = new Map(rows.map((row, index) => [row.id, index]));
-  return <>{animated.map(({ item: row, key, state }) => {
-    const idx = indexById.get(row.id) ?? -1;
-    const controls: RowReorderControls | undefined = reorder && allowPin && onMove && idx >= 0
-      ? {
-          id: row.id,
-          name: row.kind === "assistant" ? row.a.name : row.g.name,
-          canUp: idx > 0,
-          canDown: idx < rows.length - 1,
-          onMove,
-        }
-      : undefined;
-    return <div key={key} className={`home-row-wrap ${state}`}>
-      {row.kind === "assistant"
-        ? <AssistantRow a={row.a} size={size} sel={row.id === assistantId} reorder={reorder} allowPin={allowPin} reorderControls={controls} />
-        : <GroupRow g={row.g} size={size} sel={row.id === groupId} reorder={reorder} allowPin={allowPin} reorderControls={controls} />}
-    </div>;
-  })}</>;
+  return <>{animated.map(({ item: row, key, state }) => <div key={key} className={`home-row-wrap ${state}`}>
+    {row.kind === "assistant"
+      ? <AssistantRow a={row.a} size={size} sel={row.id === assistantId} reorder={reorder} allowPin={allowPin} />
+      : <GroupRow g={row.g} size={size} sel={row.id === groupId} reorder={reorder} allowPin={allowPin} />}
+  </div>)}</>;
 }
 
 function Section({ title, more, children }: { title: string; more?: ReactNode; children: ReactNode }) {
@@ -438,53 +312,20 @@ function Slot({ title, text, icon }: { title: string; text: string; icon: "user"
 export const HomeSections = memo(function HomeSections({ size = 42, markSel = false }: { size?: number; markSel?: boolean }) {
   const s = useAppSelect(markSel ? pickHomeMarked : pickHome, shallow);
   const [folded, setFolded] = useState(true);
-  // 固定顺序下点「编辑」才出拖动把手和键盘前移/后移按钮：平时手指在列表上是滚动
+  // 固定顺序下点「编辑」才出拖动把手：平时手指在列表上是滚动
   const [editing, setEditing] = useState(false);
-  const [announcement, setAnnouncement] = useState("");
-  const listWrapRef = useRef<HTMLDivElement>(null);
-  const pendingRowFocus = useRef<{ id: string; dir: "up" | "down" } | null>(null);
   const g = useMemo(
     () => homeGroups(s),
     [s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.jobs, s.approvals, s.delegations, s.routines, s.query, s.tick, s.homeFilter, s.homeOrder],
   );
   const filter = g.searching ? "all" : s.homeFilter ?? "all";
   const order = s.homeOrder ?? "recent";
-  const reorderActive = order === "custom" && editing && !g.searching;
-  useEffect(() => {
-    setPinReorderEditing(reorderActive);
-    return () => setPinReorderEditing(false);
-  }, [reorderActive]);
-  const rowsIdsKey = g.rows.map((row) => row.id).join("\0");
-  useEffect(() => {
-    if (!reorderActive) {
-      pendingRowFocus.current = null;
-      return;
-    }
-    const req = pendingRowFocus.current;
-    if (!req || !listWrapRef.current) return;
-    pendingRowFocus.current = null;
-    const find = (dir: "up" | "down") =>
-      listWrapRef.current?.querySelector<HTMLButtonElement>(`button[data-row-move="${req.id}:${dir}"]:not(:disabled)`);
-    (find(req.dir) ?? find(req.dir === "up" ? "down" : "up"))?.focus({ preventScroll: false });
-  }, [reorderActive, rowsIdsKey]);
-  const moveRow = (id: string, dir: "up" | "down") => {
-    const ids = g.rows.map((row) => row.id);
-    const index = ids.indexOf(id);
-    const targetIndex = dir === "up" ? index - 1 : index + 1;
-    if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return;
-    const item = g.rows[index]!;
-    const name = item.kind === "assistant" ? item.a.name : item.g.name;
-    pendingRowFocus.current = { id, dir };
-    setAnnouncement(t("「{name}」已移到第 {pos} 位，共 {total} 位", { name, pos: targetIndex + 1, total: ids.length }));
-    void saveListOrder(moveItem(ids, index, targetIndex));
-  };
   const owner = (id: string) => s.assistants.find((a) => a.id === id);
   const showHidden = !folded || g.searching;
 
   return (
     <>
       {!g.searching ? <HomeFilters filter={filter} /> : null}
-      {reorderActive ? <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div> : null}
 
       {(filter === "all" || filter === "assistants") && g.attention.length ? (
         <Section title={t("等你处理")}>
@@ -497,16 +338,14 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
           title={t("助手")}
           more={<span className="home-order-bar">
             {order === "custom" ? (
-              <button className={`more home-edit${editing ? " on" : ""}`} aria-pressed={editing} onClick={() => setEditing((v) => !v)}>{editing ? t("完成") : t("编辑")}</button>
+              <button className={`more home-edit${editing ? " on" : ""}`} onClick={() => setEditing((v) => !v)}>{editing ? t("完成") : t("编辑")}</button>
             ) : null}
             <button className="more home-order" onClick={() => { setEditing(false); setHomeOrder(order === "recent" ? "custom" : "recent"); }}>
               <Icon name="updown" size={12} />{order === "recent" ? t("最近活跃") : t("固定顺序")}
             </button>
           </span>}
         >
-          <div ref={listWrapRef} className="home-rows-list">
-            <ConversationRows rows={g.rows} size={size} assistantId={markSel ? s.sel ?? undefined : undefined} groupId={markSel ? s.gsel ?? undefined : undefined} reorder={reorderActive} allowPin onMove={moveRow} />
-          </div>
+          <ConversationRows rows={g.rows} size={size} assistantId={markSel ? s.sel ?? undefined : undefined} groupId={markSel ? s.gsel ?? undefined : undefined} reorder={order === "custom" && editing} allowPin />
           {g.hidden.length && !g.searching ? (
             <button className="fold" onClick={() => setFolded((v) => !v)}>
               <span>{t("收起的助手")}</span>

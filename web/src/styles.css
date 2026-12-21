@@ -1502,7 +1502,7 @@ svg.i {
 .reorderable .grip { touch-action: none; pointer-events: auto; padding: var(--sp-5); box-sizing: content-box; margin: -10px; }
 .home-row.reorderable > .grip { opacity: 1; left: auto; right: 14px; color: var(--text2); }
 .home-order-bar { display: inline-flex; align-items: center; gap: var(--sp-6); }
-.gt .home-edit.on { color: var(--bg); }
+.gt .home-edit.on { color: var(--accent-text); }
 .home-order { display: inline-flex; align-items: center; gap: var(--sp-1); }
 
 /* 置顶和各组一起滚，底部的「设置」留在原地 */
@@ -10585,39 +10585,12 @@ main.home { align-items: flex-start; }
 }
 
 /* 编辑首页：模块描一圈虚线、左上角一颗收起按钮，按住拖动换位置；模块里的东西这时不响应点击；底下列着收起的模块 */
-.hboard.editing .hm-slot { position: relative; cursor: grab; padding: 36px var(--sp-5) var(--sp-5); border-radius: 26px; outline: 1.5px dashed color-mix(in srgb, var(--text) var(--tint-3), transparent); outline-offset: 0; }
+.hboard.editing .hm-slot { position: relative; cursor: grab; padding: var(--sp-9) var(--sp-5) var(--sp-5); border-radius: 26px; outline: 1.5px dashed color-mix(in srgb, var(--text) var(--tint-3), transparent); outline-offset: 0; }
 /* 数字方块或摘要点进来滚到某个模块时，别贴着滚动区的上沿 */
 .hm-slot { scroll-margin-top: 20px; }
 .hboard.editing .hm-slot .hs-sec * { pointer-events: none; }
 .hboard.editing .hm-slot.dragging { opacity: .35; }
-.hm-remove { position: absolute; top: 6px; left: 6px; z-index: var(--z-base); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--text); color: var(--bg); box-shadow: 0 0 0 3px var(--bg); }
-.hm-move-bar { position: absolute; top: 5px; right: 6px; z-index: var(--z-base); display: inline-flex; align-items: center; gap: var(--sp-1); }
-.hm-move-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 var(--sp-2); border-radius: var(--r-pill); background: var(--field); color: var(--text2); font-size: var(--fs-xs); box-shadow: 0 0 0 2px var(--bg); }
-.hm-move-btn.hm-move-col { padding: 0 var(--sp-4); }
-.hm-move-btn:disabled { opacity: 0.35; cursor: default; }
-.hm-move-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (hover: hover) {
-  .hm-move-btn:not(:disabled):hover { background: var(--sel); color: var(--text); }
-}
-.rot-up { transform: rotate(180deg); }
-.pin-move-bar { display: flex; justify-content: center; gap: var(--sp-2); padding: 0 var(--sp-2) var(--sp-3); }
-.pin-move-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--r-pill); background: var(--field); color: var(--text2); }
-.pin-move-btn:disabled { opacity: 0.32; cursor: default; }
-.pin-move-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (hover: hover) {
-  .pin-move-btn:not(:disabled):hover { background: var(--sel); color: var(--text); }
-}
-.home-row-reorder-wrap,
-.home-row.group-row.has-move-bar { display: flex; align-items: center; gap: var(--sp-1); }
-.home-row-reorder-wrap > .home-row,
-.home-row.group-row.has-move-bar > .gline { flex: 1; min-width: 0; }
-.home-row-move-bar { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; padding-right: var(--sp-2); }
-.home-row-move-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--r-pill); background: var(--field); color: var(--text2); }
-.home-row-move-btn:disabled { opacity: 0.32; cursor: default; }
-.home-row-move-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (hover: hover) {
-  .home-row-move-btn:not(:disabled):hover { background: var(--sel); color: var(--text); }
-}
+.hm-remove { position: absolute; top: 2px; left: 2px; z-index: var(--z-base); display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--text); color: var(--bg); box-shadow: 0 0 0 3px var(--bg); }
 .hcol-drop { display: grid; place-items: center; min-height: 64px; border-radius: var(--r-xl); color: var(--text3); font-size: var(--fs-sm); outline: 1.5px dashed color-mix(in srgb, var(--text) var(--tint-3), transparent); outline-offset: -1.5px; }
 .hadd { grid-column: 1 / -1; margin-top: var(--sp-8); }
 .hadd-title { margin-bottom: var(--sp-6); color: var(--text2); font-size: var(--fs-md); font-weight: 500; }

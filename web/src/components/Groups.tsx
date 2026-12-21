@@ -84,13 +84,13 @@ export function GroupPin({ g, sel, size = 52, drag }: { g: GroupRowData; sel?: b
 /**
  * 左栏的群行：整行点开群聊；能像助手一样拖进置顶区和换先后。
  */
-export function GroupRow({ g, size = 42, sel, reorder = false, allowPin = true, reorderControls }: { g: GroupRowData; size?: number; sel?: boolean; reorder?: boolean; allowPin?: boolean; reorderControls?: { id: string; name: string; canUp: boolean; canDown: boolean; onMove: (id: string, dir: "up" | "down") => void } }) {
+export function GroupRow({ g, size = 42, sel, reorder = false, allowPin = true }: { g: GroupRowData; size?: number; sel?: boolean; reorder?: boolean; allowPin?: boolean }) {
   const s = useAppSelect(pickGroupRow, shallow);
   const prefs = s.groupPrefs[g.id];
   const toPin = useRowToPin({ id: g.id, pinned: Boolean(prefs?.pinned), hidden: false }, reorder);
   return (
     <>
-      <div className={`list-row home-row group-row${sel ? " sel" : ""}${reorderControls ? " has-move-bar" : ""}`} data-row={allowPin && !prefs?.pinned ? g.id : undefined}>
+      <div className={`list-row home-row group-row${sel ? " sel" : ""}`} data-row={allowPin && !prefs?.pinned ? g.id : undefined}>
         <button
           className={`gline${reorder && allowPin && !prefs?.pinned ? " reorderable" : ""}`}
           onPointerDown={(e) => {
@@ -113,32 +113,8 @@ export function GroupRow({ g, size = 42, sel, reorder = false, allowPin = true, 
             <div className="pv">{groupPreview(g, s.assistants)}</div>
           </div>
           {!g.waiting && g.unread > 0 ? <span className="topic-unread">{g.unread > 99 ? "99+" : g.unread}</span> : null}
-          {reorder && !prefs?.pinned && !reorderControls ? <Icon name="grip" size={14} className="grip list-grip" /> : null}
+          {reorder && !prefs?.pinned ? <Icon name="grip" size={14} className="grip list-grip" /> : null}
         </button>
-        {reorderControls ? (
-          <div className="home-row-move-bar" role="group" aria-label={t("调整「{name}」顺序", { name: reorderControls.name })}>
-            <button
-              type="button"
-              className="home-row-move-btn"
-              data-row-move={`${reorderControls.id}:up`}
-              aria-label={t("上移「{name}」", { name: reorderControls.name })}
-              disabled={!reorderControls.canUp}
-              onClick={() => reorderControls.onMove(reorderControls.id, "up")}
-            >
-              <Icon name="down" size={12} className="rot-up" />
-            </button>
-            <button
-              type="button"
-              className="home-row-move-btn"
-              data-row-move={`${reorderControls.id}:down`}
-              aria-label={t("下移「{name}」", { name: reorderControls.name })}
-              disabled={!reorderControls.canDown}
-              onClick={() => reorderControls.onMove(reorderControls.id, "down")}
-            >
-              <Icon name="down" size={12} />
-            </button>
-          </div>
-        ) : null}
         {toPin.ghost ? createPortal(
           <div className={`pin-ghost${toPin.ghost.over ? " over" : ""}`} style={{ left: toPin.ghost.x, top: toPin.ghost.y }}>
             <GroupCluster g={g} assistants={s.assistants} size={36} />

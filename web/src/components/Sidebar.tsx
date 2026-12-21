@@ -8,7 +8,7 @@ import { Icon, type IconName } from "../icons.tsx";
 import { useRows } from "../motion.ts";
 import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, shallow, toggleSideCollapsed, useAppSelect, type State } from "../store.ts";
 import { cmdkShortcut, triggerCommandPalette } from "./CommandPalette.tsx";
-import { HomeSections, PinMoveButtons, pinLayout, Pin, usePinMoveControls, usePinReorderEditing } from "./HomeSections.tsx";
+import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
 import { PlusButton } from "./GroupCreate.tsx";
 import { usePinDrag } from "./PinDrag.ts";
@@ -20,7 +20,6 @@ const pickSidebar = (s: State) => ({
   groups: s.groups,
   groupPrefs: s.groupPrefs,
   approvals: s.approvals,
-  homeOrder: s.homeOrder,
   sel: s.sel,
   gsel: s.gsel,
 });
@@ -43,11 +42,8 @@ export const Sidebar = memo(function Sidebar() {
     [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics],
   );
   const drag = usePinDrag(pins, false);
-  const reorderEditing = usePinReorderEditing() && s.homeOrder === "custom";
-  const pinMoves = usePinMoveControls(drag.order, reorderEditing);
   const pinRows = useRows(drag.order, (row) => row.id);
   const layout = pinLayout(pins.length);
-  const indexById = new Map(drag.order.map((item, idx) => [item.id, idx]));
 
   return (
     <aside className="side">
@@ -67,33 +63,22 @@ export const Sidebar = memo(function Sidebar() {
         <PlusButton />
       </div>
       <div className="side-scroll">
-        {reorderEditing ? <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{pinMoves.announcement}</div> : null}
-        <div
-          className={`pins${layout.cls}${drag.locked ? " locked" : ""}${reorderEditing ? " editing" : ""}`}
-          ref={(el) => { drag.grid.current = el; pinMoves.containerRef.current = el; }}
-        >
-          {pinRows.map((row) => {
-            const idx = indexById.get(row.item.id) ?? 0;
-            const name = row.item.kind === "assistant" ? row.item.a.name : row.item.g.name;
-            return (
-              <div
-                className={["srow", row.state === "still" ? "" : row.state, drag.className(row.item.id)].filter(Boolean).join(" ")}
-                key={row.key}
-                data-pin={row.key}
-              >
-                <div className="srowclip">
-                  {row.item.kind === "assistant" ? (
-                    <Pin a={row.item.a} sel={row.item.id === s.sel} size={layout.size} drag={drag.target(row.item.id)} />
-                  ) : (
-                    <GroupPin g={row.item.g} sel={row.item.id === s.gsel} size={layout.size} drag={drag.target(row.item.id)} />
-                  )}
-                  {reorderEditing ? (
-                    <PinMoveButtons id={row.item.id} name={name} index={idx} total={drag.order.length} onMove={pinMoves.move} />
-                  ) : null}
-                </div>
+        <div className={`pins${layout.cls}${drag.locked ? " locked" : ""}`} ref={drag.grid}>
+          {pinRows.map((row) => (
+            <div
+              className={["srow", row.state === "still" ? "" : row.state, drag.className(row.item.id)].filter(Boolean).join(" ")}
+              key={row.key}
+              data-pin={row.key}
+            >
+              <div className="srowclip">
+                {row.item.kind === "assistant" ? (
+                  <Pin a={row.item.a} sel={row.item.id === s.sel} size={layout.size} drag={drag.target(row.item.id)} />
+                ) : (
+                  <GroupPin g={row.item.g} sel={row.item.id === s.gsel} size={layout.size} drag={drag.target(row.item.id)} />
+                )}
               </div>
-            );
-          })}
+            </div>
+          ))}
         </div>
         <HomeSections size={42} markSel />
       </div>

@@ -7,7 +7,8 @@ metadata:
   # 2026-12-16 核过：补齐保留环境变量清单、$notify/$handoff 脱敏、网页安装/更新快照钉住、scriptToolList 白名单与安装失败清理密钥
   # 2026-12-16 核过：844c24c5 仅在 app-market.ts 缓存市场目录快照摘要，不影响写应用规范。
   # 2026-12-18 核过：应用 zip 导出、上传预览、确认安装与清单脱敏
-  checked: 2026-12-18
+  # 2026-12-21 核过：应用访问审批会使同会话的旧路由审批过期，应用操作说明不变。
+  checked: 2026-12-21
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-zip.ts server/src/app-publish.ts server/src/app-manifest.ts server/src/secret-scan.ts server/src/zip.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 

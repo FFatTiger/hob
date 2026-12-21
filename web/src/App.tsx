@@ -25,7 +25,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLayerMotion, useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { setSideCrowded, backPanel, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type NoticeItem, type PanelPage, type State } from "./store.ts";
+import { setSideCrowded, backPanel, closeLoginDesktop, ensureVisibleChatLoaded, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type NoticeItem, type PanelPage, type State } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { pageOverlayNeeded, sideCrowded, sideHiddenOf, type PanelMode } from "./side-fit.ts";
@@ -301,6 +301,10 @@ function AppShell() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  useEffect(() => {
+    if (!narrow && s.phase === "ready") ensureVisibleChatLoaded();
+  }, [narrow, s.phase, s.gsel, s.sel, s.tsel, s.hasNewTopic]);
 
   // “进行中 · N 分钟”要自己走
   useEffect(() => {

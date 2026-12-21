@@ -5346,6 +5346,12 @@ button:not(:disabled):active {
 .mpane.list.back {
   transform: translateX(-30%);
 }
+/* 退到背景滑动期间关掉底栏实时毛玻璃，避免手机合成器逐帧重算 blur(22px) 掉帧 */
+.mpane.list.back .mtabs {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--bg);
+}
 .mpane.chat {
   animation: page-in var(--t-slow) var(--ease-in);
 }
@@ -9785,11 +9791,12 @@ html[data-kbd-focus="1"] .wh-limit-input:focus-visible {
   width: 420px;
 }
 
-/* 手机的话题列表：列表页和对话页中间的一层 */
+/* 手机的话题列表：列表页和对话页中间的一层；不透明平移避免每帧全屏半透明混合，contain 隔离重排 */
 .mpane.topics {
   will-change: transform;
-  animation: page-in var(--t-slow) var(--ease-in);
-  transition: transform var(--t-mid) var(--ease-out), opacity var(--t-mid) var(--ease-out);
+  contain: layout paint;
+  animation: side-in var(--t-slow) var(--ease-in);
+  transition: transform var(--t-mid) var(--ease-out);
 }
 .mpane.topics.back {
   transform: translateX(-30%);
@@ -9912,7 +9919,6 @@ html[data-kbd-focus="1"] .wh-limit-input:focus-visible {
 }
 /* 手机：话题列表返回首页时滑出 */
 .mpane.topics.out {
-  opacity: 0;
   transform: translateX(100%);
 }
 

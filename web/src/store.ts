@@ -2692,7 +2692,7 @@ export async function selectGroup(id: string, nav = true, keepStack = false, for
     set((s) => ({ groups: s.groups.map((x) => (x.id === id ? { ...x, unread: 0 } : x)) }));
     void api.markGroupRead(id).catch(() => {});
   }
-  if (!skipLoad) await loadGroupItems(id);
+  if (!skipLoad && !opensTopics) await loadGroupItems(id);
 }
 
 /** 手机上从话题列表进综合：还是这个群，手机切到对话页。 */
@@ -2865,7 +2865,26 @@ export async function select(id: string, nav = true, keepStack = false, forceCha
   if (a && !opensTopics && (a.unread > 0 || hasUnseenSessionEnd(id, undefined, a.readAt))) {
     markAssistantRead(id);
   }
-  await Promise.all([skipLoad ? Promise.resolve() : loadItems(id), loadProfile(id)]);
+  if (!opensTopics) {
+    await Promise.all([skipLoad ? Promise.resolve() : loadItems(id), loadProfile(id)]);
+  }
+}
+
+/** 窄屏停在话题列表时跳过了对话消息预拉；切回宽屏直接露出对话区时补拉一次，避免空消息区。 */
+export function ensureVisibleChatLoaded() {
+  if (state.gsel) {
+    if (state.groupItems[state.gsel] === undefined && !state.groupPages[state.gsel]?.initLoading) {
+      void loadGroupItems(state.gsel);
+    }
+    return;
+  }
+  if (state.sel && !state.newTopic) {
+    const key = assistantSessionKey(state.sel, state.tsel);
+    if (state.items[key] === undefined && !state.itemPages[key]?.initLoading) {
+      void loadItems(state.sel, state.tsel ?? undefined);
+    }
+    if (!state.profiles[state.sel]) void loadProfile(state.sel);
+  }
 }
 
 /** 手机上从多话题助手二级页进主对话：同 openGroupHome。 */
@@ -5896,6 +5915,7 @@ export function openGroupSheet(id: string) {
 
 export function openAssistantSheet(id: string) {
   set({ sel: id, tsel: null, sheet: true, panelStack: [] });
+  if (!state.profiles[id]) void loadProfile(id);
 }
 
 export function closeSheet() {

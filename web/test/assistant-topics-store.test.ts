@@ -108,8 +108,8 @@ describe("助手多话题 store 状态机", () => {
     const store = await import("../src/store.ts");
     const { primary, multi, single, topic } = setupAssistants();
 
-    vi.spyOn(realApi, "items").mockResolvedValue({ items: [], approvals: [], jobs: [], drafts: [], hasMore: false });
-    vi.spyOn(realApi, "profile").mockResolvedValue({ assistant: multi, rules: [], routines: [], worklog: [] });
+    const loadItems = vi.spyOn(realApi, "items").mockResolvedValue({ items: [], approvals: [], jobs: [], drafts: [], hasMore: false });
+    const loadProfile = vi.spyOn(realApi, "profile").mockResolvedValue({ assistant: multi, rules: [], routines: [], worklog: [] });
     const markRead = vi.spyOn(realApi, "markRead").mockResolvedValue(undefined);
 
     Object.assign(store.getState(), { assistants: [primary, multi, single], assistantTopics: [topic] });
@@ -117,11 +117,15 @@ describe("助手多话题 store 状态机", () => {
     await store.select("planner");
     expect(store.getState().mobile).toBe("topics");
     expect(markRead).not.toHaveBeenCalled();
+    expect(loadItems).not.toHaveBeenCalled();
+    expect(loadProfile).not.toHaveBeenCalled();
 
     await store.openAssistantMain("planner");
     expect(store.getState().mobile).toBe("chat");
     expect(store.getState().tsel).toBeNull();
     expect(markRead).toHaveBeenCalledWith("planner");
+    expect(loadItems).toHaveBeenCalledWith("planner", undefined);
+    expect(loadProfile).toHaveBeenCalledWith("planner");
 
     store.leaveChat();
     expect(store.getState().mobile).toBe("topics");

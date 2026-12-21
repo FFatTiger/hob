@@ -1349,7 +1349,7 @@ function RoutineEditor({ id }: { id: string }) {
   return (
     <>
       <div className="group-card sidebar-card-group"><div className="ctl">
-        <span style={{ fontSize: 14 }}>{t("启用")}</span>
+        <span style={{ fontSize: "var(--fs-base)" }}>{t("启用")}</span>
         <span className="sp" />
         <button
           className={`tog${r.active ? "" : " off"}`}

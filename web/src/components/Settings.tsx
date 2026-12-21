@@ -3784,7 +3784,7 @@ function PushSection() {
         <div className="lbl">{t("本机推送")}</div>
         {supported ? (
           <div className="ctl">
-            <span style={{ fontSize: 14 }}>{t("需要我回答或做完时通知我")}</span>
+            <span style={{ fontSize: "var(--fs-base)" }}>{t("需要我回答或做完时通知我")}</span>
             <span className="sp" />
             <button
               className={`tog${on ? "" : " off"}`}
@@ -4719,7 +4719,7 @@ function OpenAISearchDetail({
       <PageHead title="OpenAI" desc={searchDesc("openai")} />
       <Group>
         <div className="ctl">
-          <span style={{ fontSize: 14 }}>{t("启用")}</span>
+          <span style={{ fontSize: "var(--fs-base)" }}>{t("启用")}</span>
           <span className="sp" />
           <button
             className={`tog${provider.enabled ? "" : " off"}`}
@@ -4842,7 +4842,7 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
       <PageHead title={info.label} desc={searchDesc(provider.name)} />
       <Group>
         <div className="ctl">
-          <span style={{ fontSize: 14 }}>{t("启用")}</span>
+          <span style={{ fontSize: "var(--fs-base)" }}>{t("启用")}</span>
           <span className="sp" />
           <button className={`tog${provider.enabled ? "" : " off"}`} aria-label={t("{name}启用", { name: info.label })} aria-pressed={provider.enabled}
             disabled={busy || (!provider.enabled && !ready)} onClick={() => void apply({ ...provider, enabled: !provider.enabled })} />

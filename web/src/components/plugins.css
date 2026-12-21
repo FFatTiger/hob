@@ -243,10 +243,12 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
   .plugin-pager { gap: var(--sp-4); }
   .plugin-page-nums { gap: var(--sp-4); }
   .plugin-page-btn { position: relative; }
-  .hob-btn.plugin-page-num { min-width: 44px; height: 44px; }
-  .hob-btn.plugin-page-num::after { content: none; }
-  .hob-btn.plugin-page-nav { min-height: 44px; }
-  .hob-btn.plugin-page-nav::after { content: none; }
+  .hob-btn.plugin-page-num,
+  .setmain .hob-btn.plugin-page-num { min-width: 44px; min-height: 44px; height: 44px; }
+  .hob-btn.plugin-page-num::after { content: none; inset: auto; }
+  .hob-btn.plugin-page-nav,
+  .setmain .hob-btn.plugin-page-nav { min-height: 44px; height: 44px; }
+  .hob-btn.plugin-page-nav::after { content: none; inset: auto; }
 }
 .plugin-logins { position: relative; }
 .plugin-login-status { display: flex; align-items: center; gap: var(--sp-6); min-height: 22px; padding: var(--sp-6) var(--sp-8); border-radius: var(--r-lg); background: var(--field); color: var(--text2); font-size: var(--fs-md); }

@@ -855,8 +855,8 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
             <div className={`qfoot qacts${allowAlways ? " qfill-acts-multi" : !fill.passkey?.register ? " qfill-acts-three" : ""}`}>
               {/* 添加通行密钥的卡没有「我自己登录」这回事（用户要自己加就在网站上加） */}
               {fill.passkey?.register ? null : <SelfLoginButton approvalId={approval.id} />}
-              <button className="hob-btn qfill-deny" onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{t("不允许")}</button>
-              <button className={`hob-btn qfill-allow-once${!allowAlways ? " hob-btn-primary" : ""}`} disabled={!selected} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
+              <button className="hob-btn" onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{t("不允许")}</button>
+              <button className={`hob-btn${!allowAlways ? " hob-btn-primary" : ""}`} disabled={!selected} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
               {/* 添加通行密钥与独立登录屏不支持「以后都允许」 */}
               {allowAlways ? <button className="hob-btn hob-btn-primary" disabled={!selected} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{t("这个网站以后都允许")}</button> : null}
             </div>

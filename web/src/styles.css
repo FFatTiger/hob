@@ -2538,77 +2538,39 @@ html[data-kbd-focus="1"] .mcomp:has(.ta:focus-visible) {
   .hob-btn.hob-btn-ghost:not(:disabled):hover { background: transparent; color: var(--text); }
 }
 .qacts .qfill-self { margin-right: auto; }
-/* Q4（H01）：登录授权范围按钮等宽且真实 ≥44px 高，撤掉相向扩区；桌面授权范围并排等宽，手机各占一行 */
-.qfill .qacts .hob-btn { min-height: 44px; padding: var(--sp-2) var(--sp-5); }
-.qfill .qacts.qfill-acts-multi,
-.qfill .qacts.qfill-acts-three {
+/* 手机上登录批准按钮改整齐排：四颗排 1+2+1（主操作置顶），独立屏三颗排 2+1，「我自己登录」安静置底；按钮微调至 36px 高，无负 ::after 扩区避免间隙误触 */
+.mmsgs .qfill .qacts.qfill-acts-multi,
+.mmsgs .qfill .qacts.qfill-acts-three {
   display: grid;
-  gap: var(--sp-3);
-}
-.qfill .qacts.qfill-acts-multi {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.qfill .qacts.qfill-acts-three {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
 }
-.qfill .qacts.qfill-acts-multi .hob-btn,
-.qfill .qacts.qfill-acts-three .hob-btn {
+.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn,
+.mmsgs .qfill .qacts.qfill-acts-three .hob-btn {
   width: 100%;
   min-width: 0;
+  min-height: 36px;
 }
-.qfill .qacts.qfill-acts-multi .qfill-self,
-.qfill .qacts.qfill-acts-three .qfill-self {
+.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn-primary {
   grid-column: 1 / -1;
-  grid-row: 2;
-  justify-self: start;
-  width: auto;
+  grid-row: 1;
+}
+.mmsgs .qfill .qacts.qfill-acts-multi .qfill-self,
+.mmsgs .qfill .qacts.qfill-acts-three .qfill-self {
+  grid-column: 1 / -1;
+  grid-row: 3;
   margin-right: 0;
   background: transparent;
 }
-.mmsgs .qfill .qacts.qfill-acts-multi,
-.mmsgs .qfill .qacts.qfill-acts-three {
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--sp-4);
-}
-.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn-primary,
-.mmsgs .qfill .qacts.qfill-acts-three .hob-btn-primary {
-  grid-column: 1;
-  grid-row: 1;
-}
-.mmsgs .qfill .qacts.qfill-acts-multi .qfill-allow-once {
-  grid-column: 1;
-  grid-row: 2;
-}
-.mmsgs .qfill .qacts.qfill-acts-multi .qfill-deny {
-  grid-column: 1;
-  grid-row: 3;
-}
-.mmsgs .qfill .qacts.qfill-acts-three .qfill-deny {
-  grid-column: 1;
-  grid-row: 2;
-}
-.mmsgs .qfill .qacts.qfill-acts-multi .qfill-self {
-  grid-column: 1;
-  grid-row: 4;
-  justify-self: stretch;
-  width: 100%;
-}
 .mmsgs .qfill .qacts.qfill-acts-three .qfill-self {
-  grid-column: 1;
-  grid-row: 3;
-  justify-self: stretch;
-  width: 100%;
+  grid-row: 2;
 }
 .mmsgs .qfill-label { width: 64px; }
 /* 窄屏登录卡给悬浮导航让出空间，保留原有按钮和账号行的触控面积。 */
 @media (max-width: 360px) {
-  .mmsgs .qfill:has(.qfill-options) { padding: var(--sp-5) var(--sp-6); }
   .mmsgs .qfill:has(.qfill-options) .qfill-group { margin-top: var(--sp-3); gap: 0; }
   .mmsgs .qfill:has(.qfill-options) .qfill-row { padding: var(--sp-1) var(--sp-2); gap: var(--sp-3); }
   .mmsgs .qfill:has(.qfill-options) .qfill-label { width: 4em; }
-  .mmsgs .qfill:has(.qfill-options) .qfoot { margin-top: var(--sp-4); }
-  .mmsgs .qfill .qacts.qfill-acts-multi,
-  .mmsgs .qfill .qacts.qfill-acts-three { gap: var(--sp-3); }
 }
 /* 录入卡的用户名、密码、存到：照行组里的行，输入框不另加边框 */
 .qfill-form { display: flex; flex-direction: column; gap: var(--sp-4); }
@@ -13089,7 +13051,7 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   .hob-btn::after { inset: -6px 0; } /* 高 32 → 44 */
   .hob-btn-sm::after { inset: -7px 0; } /* 高 30 → 44 */
   .hob-btn-lg::after { inset: -3px 0; } /* 高 38 → 44 */
-  /* 登录授权按钮已有真实 ≥44px 高度，撤掉相向扩区避免间隙命中相反操作（H01/Q4） */
+  /* 撤掉登录授权按钮相向负 ::after 扩区，保留清晰净间距防止间隙命中相反操作（H01） */
   .qfill .qacts .hob-btn::after { content: none; }
   :is(button, a, [role="button"]).hob-chip::after { inset: -7px 0; } /* 高 30 → 44，横向不外扩以免撑大 scrollWidth 并贴紧隔 4px 的相邻胶囊 */
   /* 推荐提问保留纤细胶囊外观（~30px），加足行距与底部净空并用纵向 ::after 扩至 ≥44px 触高，两行及与底部待办条间不互侵（M01） */
@@ -13136,7 +13098,6 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   .gc-owner { min-width: 44px; min-height: 44px; padding: 0 var(--sp-5); }
   .gm-dots { min-width: 44px; min-height: 44px; padding: 0; }
   .gm-add-head button { min-width: 44px; min-height: 44px; justify-content: flex-end; padding: 0 var(--sp-3); }
-  /* C15：触屏步骤柱点击格宽 44px 在 .run-bar-slot 定义处按源顺序覆盖 */
   /* M01：手机首页摘要与版本更新提示保持纤细胶囊外观，纵向透明 ::after 扩至 ≥44px 触高；知识库视图切换 44×44 */
   .ph .hs-tiles { margin-top: calc(var(--sp-5) + 4px); margin-bottom: 2px; gap: 14px 0; }
   .ph .hs-tile { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 30px; }
@@ -14627,10 +14588,7 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
 .run-bars.more-left { cursor: grab; mask-image: linear-gradient(to right, transparent, #000 40px); }
 .run-bars.more-right { cursor: grab; mask-image: linear-gradient(to left, transparent, #000 40px); }
 .run-bars.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
-.run-bar-slot { flex: none; display: inline-flex; align-items: flex-end; justify-content: center; width: 28px; height: 100%; min-height: 44px; padding: 0; border: 0; background: transparent; border-radius: var(--r-sm); cursor: pointer; }
-@media (pointer: coarse), (max-width: 767px) {
-  .run-bar-slot { width: 44px; }
-}
+.run-bar-slot { flex: none; display: inline-flex; align-items: flex-end; justify-content: center; width: 22px; height: 100%; min-height: 44px; padding: 0; border: 0; background: transparent; border-radius: var(--r-sm); cursor: pointer; }
 .run-bar-slot:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (hover: hover) {
   .run-bar-slot:hover { background: color-mix(in srgb, var(--text) var(--tint-1), transparent); }
@@ -14638,7 +14596,6 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
 .run-bar-slot:not(:disabled):active { transform: none; background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
 .run-bar { flex: none; width: 22px; height: 5px; padding: 0; border: 0; border-radius: 3px 3px 1px 1px; background: var(--text3); transform-origin: 50% 100%; transition: height 1s cubic-bezier(0.2, 0.8, 0.2, 1); animation: run-grow 0.6s cubic-bezier(0.25, 0.7, 0.3, 1) both; }
 @keyframes run-grow { from { transform: scaleY(0); } }
-button.run-bar { cursor: pointer; }
 .run-bar.k-run { background: var(--text); }
 .run-bar.k-read { background: var(--text3); }
 .run-bar.k-edit { background: var(--text2); }

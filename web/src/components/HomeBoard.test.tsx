@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AssistantSummary } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
 
-const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn(), unwatchFeed: vi.fn(), openFeed: vi.fn(), clearFeedFocus: vi.fn(), openApps: vi.fn(), openApp: vi.fn() }));
+const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn(), unwatchFeed: vi.fn(), openFeed: vi.fn(), clearFeedFocus: vi.fn(), openApps: vi.fn(), openApp: vi.fn(), getKnowledgeEntry: vi.fn(), openEmbeddedImage: vi.fn(), openFilePreview: vi.fn(), setNotice: vi.fn() }));
 const feed = vi.hoisted(() => ({ posts: [] as FeedPost[] }));
 
 vi.mock("../store.ts", () => ({
@@ -60,6 +60,16 @@ describe("动态一整页", () => {
     const html = renderFeed();
     expect(html).toContain("已收藏");
     expect(html).toContain("没看过");
+  });
+
+  it("动态正文按 Markdown 渲染分段、换行与行内格式", () => {
+    feed.posts = [{ id: "f-md", assistantId: "hob", at, text: "第一段 **重点**。\n第二行补充。\n\n- 列表一\n- 列表二" }];
+    const html = renderToStaticMarkup(<FeedPage />);
+    expect(html).toContain("hf-text md");
+    expect(html).toContain("<strong>重点</strong>");
+    expect(html).toContain("<br>");
+    expect(html).toContain("<ul>");
+    expect(html).toContain("<li>列表一</li>");
   });
 
   it("没有动态时说实话，不用空卡片占位，不显示副标题说明句", () => {

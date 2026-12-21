@@ -17,7 +17,8 @@ import { clock, fmtWhen } from "../util.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
-import { AskCard, HomeFeedSection, HomeSec, LiveRow, ResumeSection, StarterSection } from "./HomeBits.tsx";
+import { HomeFeedSection, HomeSec, LiveRow, ResumeSection, StarterSection, AskCard } from "./HomeBits.tsx";
+import { Markdown } from "./Markdown.tsx";
 import { Masonry } from "./Masonry.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 
@@ -173,7 +174,7 @@ function FeedRow({ post, page, active = true }: { post: FeedPost; page?: boolean
           {fresh || post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
           {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
-        <p className="hf-text">{post.text}</p>
+        <Markdown className="hf-text md" text={post.text} />
         {post.jobId ? <a className="hf-link" href={`#/chat/${encodeURIComponent(post.assistantId)}/job/${encodeURIComponent(post.jobId)}`} onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();

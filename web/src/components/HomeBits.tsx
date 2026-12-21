@@ -3,6 +3,7 @@
 // 两个页面只在排列和间距上分开，看起来是一家人。
 import { useEffect, useState, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
+import { plainText } from "../../../shared/plain-text.ts";
 import type { ActivityLine, Approval, AssistantSummary, Job } from "../../../shared/types.ts";
 import { appUrl } from "../base-url.ts";
 import { answerHere, whereOf, type HomeFeedPreviewItem, type HomeResumeItem, type HomeStarter } from "../home.ts";
@@ -315,7 +316,7 @@ export function FeedPreviewCard({ item, now }: { item: HomeFeedPreviewItem; now:
       </span>
       <span className="hs-feed-body">
         <span className="hs-feed-copy">
-          <span className={`hs-feed-text${linkLabel ? " clamped-2" : ""}`}>{post.text}</span>
+          <span className={`hs-feed-text${linkLabel ? " clamped-2" : ""}`}>{plainText(post.text)}</span>
           {linkLabel ? (
             <span className="hs-feed-src">
               <Icon name="globe" size={12} />

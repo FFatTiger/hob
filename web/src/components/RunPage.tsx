@@ -330,7 +330,7 @@ function ProcRows({ rows, elapsedMs, cwd, process }: { rows: ProcRow[]; elapsedM
 function ProcLine({ row, elapsedMs, open, onToggle, cwd }: { row: Exclude<ProcRow, { type: "event" }>; elapsedMs: number; open: boolean; onToggle: () => void; cwd?: string }) {
   const bad = row.type === "tool" && Boolean(row.step.isError);
   const ms = rowMs(row, elapsedMs);
-  const body = row.type === "tool" ? <ToolBody step={row.step} cwd={cwd} /> : row.type === "think" ? <div className="run-think">{row.text}</div> : <Markdown className="run-say" text={row.text} />;
+  const body = row.type === "tool" ? <ToolBody step={row.step} cwd={cwd} /> : row.type === "think" ? <div className="run-think">{row.text}</div> : <Markdown className="run-say md" text={row.text} />;
   const canOpen = row.type !== "tool" || hasBody(row.step);
   const obj = row.label.obj;
   return (

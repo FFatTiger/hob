@@ -8,7 +8,7 @@ import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
 import { DetailRow } from "./DetailRow.tsx";
-import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
 import { skillUsage } from "../skill-usage.ts";
@@ -511,6 +511,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     setSelectedScreenState(next);
   };
   const prevSession = useRef(sessionKey);
+  const takeWarnId = useId();
   const takeSession = useRef<string | null>(null);
   if (s.deskTake && takeSession.current === null) takeSession.current = sessionKey;
   if (!s.deskTake) takeSession.current = null;
@@ -648,7 +649,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   // 电脑上原地接管：右栏展开成这块屏幕，左边对话还在；手机上全屏
   const take = () => {
     if (!screenId) return;
-    if (mobile) openDesktopFullscreen({ mode: "take", screenId, sessionKey, usedBy: usedWhere });
+    if (mobile) openDesktopFullscreen({ mode: "take", screenId, sessionKey, usedBy: takeUsedWhere });
     else takeDesktopInPanel(screenId);
   };
 
@@ -707,19 +708,30 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
       ? t("云桌面 · {name}", { name: deskOf.meta.name || t("临时") })
       : t("云桌面 · {name}", { name: t("主屏") });
 
+  const activeScreenUsers = screenId ? (desktop.users[screenId] ?? []) : [];
+  const takeUsedWhere = activeScreenUsers.length > 0
+    ? ((activeScreenUsers[0]!.jobId && s.jobs[activeScreenUsers[0]!.jobId]?.title) || desktopUserWhere(activeScreenUsers[0]!, s.groups, s.assistants, s.gsel, s.assistantTopics))
+    : usedWhere;
+  const openViewFullscreen = () => {
+    if (screenId) openDesktopFullscreen({ mode: "view", screenId, sessionKey, usedBy: takeUsedWhere });
+  };
+  const openPreview = mobile ? openViewFullscreen : toggleNowWide;
+  const openPreviewLabel = mobile ? t("全屏查看云桌面") : t("在侧栏展开");
+  const takeWarnText = takeUsedWhere ? t("正在被「{where}」使用，接管会打断那边", { where: takeUsedWhere }) : null;
+
   const deskBlock = <>
       {desk || multiScreen ? (
         <div className="now-desk">
           {screenTabs}
           {desk ? (
             <div className="now-screen">
-              <button className="now-hit" title={t("在侧栏展开")} aria-label={t("在侧栏展开")} onClick={toggleNowWide} />
+              <button className="now-hit" title={openPreviewLabel} aria-label={openPreviewLabel} onClick={openPreview} />
               <Suspense fallback={null}><DesktopMini key={screenId} screen={screenId!} preview /></Suspense>
               <span className="now-live" title={deskLabel}><span className="now-live-text">{deskLabel}</span></span>
               <div className="now-acts">
                 {!mobile ? <button className="now-btn" title={t("在侧栏展开")} aria-label={t("在侧栏展开")} onClick={toggleNowWide}><Icon name="panel" size={15} /></button> : null}
-                <button className="now-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={() => screenId && openDesktopFullscreen({ mode: "view", screenId, sessionKey, usedBy: usedWhere })}><Icon name="expand" size={15} /></button>
-                <button className="now-btn txt" title={t("接管云桌面")} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button>
+                <button className="now-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={openViewFullscreen}><Icon name="expand" size={15} /></button>
+                <button className="now-btn txt" title={t("接管云桌面")} aria-describedby={takeWarnText ? takeWarnId : undefined} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button>
               </div>
             </div>
           ) : (
@@ -730,7 +742,8 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
               <b>›</b>
             </button>
           )}
-          {desk && job ? log("strip", t("在侧栏展开"), toggleNowWide) : null}
+          {desk && takeWarnText ? <div id={takeWarnId} className="now-take-warn">{takeWarnText}</div> : null}
+          {desk && job ? log("strip", openPreviewLabel, openPreview) : null}
         </div>
       ) : null}
       {desktop.error ? <div className="badline">{t("云桌面状态读取失败：{error}", { error: desktop.error })}</div> : null}
@@ -759,16 +772,17 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   }
 
   if (focus && s.deskTake && (s.deskTake === screenId || deskOf.watch.includes(s.deskTake) || takeSession.current === sessionKey)) return <div className="focus-desktop focus-login">
-    <Suspense fallback={null}><DesktopScreen key={s.deskTake} embedded initialScreen={s.deskTake} takeOver usedBy={s.deskTake === screenId ? usedWhere : undefined} onClose={closeDesktopTake} /></Suspense>
+    <Suspense fallback={null}><DesktopScreen key={s.deskTake} embedded initialScreen={s.deskTake} takeOver usedBy={s.deskTake === screenId ? takeUsedWhere : undefined} onClose={closeDesktopTake} /></Suspense>
   </div>;
 
   if (focus && (desk || multiScreen)) return <div className="focus-desktop">
     <div className="focus-head"><strong>{assistant?.name}</strong>{desk ? <span className="focus-live">{deskLabel}</span> : <span className="focus-asleep">{asleepMeta}</span>}<span className="sp" />
       <button className="hob-icon-btn" title={t("缩小右栏")} aria-label={t("缩小右栏")} onClick={toggleNowWide}><Icon name="shrink" size={17} /></button>
-      <button className="hob-icon-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={() => screenId && openDesktopFullscreen({ mode: "view", screenId, sessionKey, usedBy: usedWhere })}><Icon name="expand" size={17} /></button>
-      {desk ? <button className="hob-icon-btn focus-take" title={t("接管云桌面")} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button> : null}
+      <button className="hob-icon-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={() => screenId && openDesktopFullscreen({ mode: "view", screenId, sessionKey, usedBy: takeUsedWhere })}><Icon name="expand" size={17} /></button>
+      {desk ? <button className="hob-icon-btn focus-take" title={t("接管云桌面")} aria-describedby={takeWarnText ? takeWarnId : undefined} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button> : null}
       <CollapsePanelButton />
     </div>
+    {desk && takeWarnText ? <div id={takeWarnId} className="now-take-warn">{takeWarnText}</div> : null}
     {screenTabs}
     {desk ? (
       <div className="now-screen"><Suspense fallback={null}><DesktopMini key={screenId} screen={screenId!} /></Suspense></div>

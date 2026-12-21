@@ -16,7 +16,7 @@ import {
   CLEANUP_JOB_MAX_GB_MAX,
   cleanupSettings,
 } from "../../../shared/cleanup.ts";
-import { t } from "../../../shared/i18n.ts";
+import { currentLocale, t } from "../../../shared/i18n.ts";
 import type {
   BackupArchiveInfo,
   BackupCategory,
@@ -52,6 +52,7 @@ import {
   useApp,
 } from "../store.ts";
 import { fmtBytes, fmtWhen } from "../util.ts";
+import { DialogShell } from "./DialogShell.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
 import { Group, PageHead, SaveRow, Seg } from "./SettingsParts.tsx";
 
@@ -299,6 +300,7 @@ export function StorageBackupSettingsSection() {
   const cleanup = cleanupSettings(s.settings.settings);
   const [cleanupSaveMessage, setCleanupSaveMessage] = useSaveMessage();
   const cleanupRequest = useRef(0);
+  const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
 
   const [view, setView] = useState<BackupView | null>(null);
   const [draft, setDraft] = useState<BackupSettings>(DEFAULT_BACKUP_SETTINGS);
@@ -1796,7 +1798,7 @@ export function StorageBackupSettingsSection() {
               type="button"
               className="hob-btn"
               disabled={cleaning}
-              onClick={() => void runStorageCleanup()}
+              onClick={() => setConfirmCleanupOpen(true)}
             >
               {cleaning ? t("正在清理…") : t("立即清理")}
             </button>
@@ -1820,6 +1822,49 @@ export function StorageBackupSettingsSection() {
           </div>
         ) : null}
       </Group>
+      {confirmCleanupOpen ? (
+        <DialogShell
+          label={t("确认立即清理")}
+          title={t("确认立即清理")}
+          className="sb-cleanup-dialog"
+          onClose={() => setConfirmCleanupOpen(false)}
+          onSubmit={(event) => {
+            event.preventDefault();
+            setConfirmCleanupOpen(false);
+            void runStorageCleanup();
+          }}
+          actions={(
+            <>
+              <button type="button" className="hob-btn" onClick={() => setConfirmCleanupOpen(false)}>
+                {t("取消")}
+              </button>
+              <button type="submit" className="hob-btn hob-btn-danger">
+                {t("确认清理")}
+              </button>
+            </>
+          )}
+        >
+          <div className="sb-cleanup-confirm-body">
+            <p>
+              {(() => {
+                const targets: string[] = [];
+                if (cleanup.jobWork) targets.push(t("任务工作目录中的到期或超额中间产物"));
+                if (cleanup.cache) targets.push(t("超过 30 天未使用的缓存或超额缓存"));
+                if (cleanup.migrationBackups) targets.push(t("迁移完成超过 30 天的旧备份"));
+                return targets.length
+                  ? t("将按当前规则立即清理：{targets}。", { targets: targets.join(currentLocale() === "en" ? ", " : "、") })
+                  : t("当前未勾选任何自动清理类别，本次不会删除文件。");
+              })()}
+            </p>
+            <p className="note">
+              {t("将保留：任务记录与报告、已登记的交付文件、设为保留工作目录的任务、进行中的任务、应用目录、助手工作目录、对话记录、知识库，以及近期或无标记的迁移备份。")}
+            </p>
+            <p className="note">
+              {t("删除后无法撤销，实际释放空间以清理完成结果为准。")}
+            </p>
+          </div>
+        </DialogShell>
+      ) : null}
     </>
   );
 }

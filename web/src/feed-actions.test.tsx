@@ -106,32 +106,44 @@ describe("首页动态的三个动作", () => {
     expect(store.getState().sel).toBe(null);
   });
 
-  it("取消关注立刻从清单消失并提供撤销提示条，点撤销放回原位且状态不丢", async () => {
+  it("取消关注后就地持久保留恢复入口，连续取消两项可单独恢复第二项且位置与巡查信息不丢", async () => {
     const first = { id: "w-1", kind: "github" as const, target: "acme/a", why: "原因一", createdAt: "2026-12-01T00:00:00Z", foundAt: "2026-12-03T01:00:00Z" };
     const second = { id: "w-2", kind: "rss" as const, target: "https://example.test/b.xml", why: "原因二", createdAt: "2026-12-01T00:00:00Z", checkedAt: "2026-12-03T02:00:00Z" };
+    const third = { id: "w-3", kind: "page" as const, target: "https://example.test/c", why: "原因三", createdAt: "2026-12-01T00:00:00Z" };
     store.getState().feedWatch = {
-      groups: [{ assistantId: "hob", assistantName: "Hob", items: [first, second] }],
+      groups: [{ assistantId: "hob", assistantName: "Hob", items: [first, second, third] }],
     };
+    store.getState().unwatchedFeedItems = [];
+    store.getState().feedWatchOrder = {};
     store.dismissNotice();
-    api.unwatchFeed.mockResolvedValue({
-      groups: [{ assistantId: "hob", assistantName: "Hob", items: [second] }],
-    });
+    api.unwatchFeed
+      .mockResolvedValueOnce({ groups: [{ assistantId: "hob", assistantName: "Hob", items: [second, third] }] })
+      .mockResolvedValueOnce({ groups: [{ assistantId: "hob", assistantName: "Hob", items: [third] }] });
     api.restoreWatchFeed.mockResolvedValue({
-      groups: [{ assistantId: "hob", assistantName: "Hob", items: [first, second] }],
+      groups: [{ assistantId: "hob", assistantName: "Hob", items: [second, third] }],
     });
 
-    const ok = await store.unwatchFeed("hob", "w-1");
-    expect(ok).toBe(true);
-    expect(api.unwatchFeed).toHaveBeenCalledWith("hob", "w-1");
-    expect(store.getState().feedWatch?.groups[0]!.items.map((item) => item.id)).toEqual(["w-2"]);
-    const notice = store.getState().notices.at(-1);
-    expect(notice?.text).toBe("已取消关注");
-    expect(notice?.action?.label).toBe("撤销");
+    expect(await store.unwatchFeed("hob", "w-1")).toBe(true);
+    expect(await store.unwatchFeed("hob", "w-2")).toBe(true);
+    expect(api.unwatchFeed).toHaveBeenNthCalledWith(1, "hob", "w-1");
+    expect(api.unwatchFeed).toHaveBeenNthCalledWith(2, "hob", "w-2");
+    expect(store.getState().feedWatch?.groups[0]!.items.map((item) => item.id)).toEqual(["w-3"]);
+    expect(store.getState().notices).toEqual([]);
+    expect(store.getState().unwatchedFeedItems.map((entry) => entry.item.target)).toEqual([
+      "acme/a",
+      "https://example.test/b.xml",
+    ]);
 
-    notice?.action?.onClick();
-    // 立刻放回原位，随后请求恢复接口
-    expect(store.getState().feedWatch?.groups[0]!.items.map((item) => item.id)).toEqual(["w-1", "w-2"]);
-    expect(store.getState().feedWatch?.groups[0]!.items[0]!.foundAt).toBe("2026-12-03T01:00:00Z");
-    await vi.waitFor(() => expect(api.restoreWatchFeed).toHaveBeenCalledWith("hob", "w-1"));
+    // 只恢复第二项，第一项恢复入口保留不动
+    expect(await store.restoreUnwatchedFeedEntry("hob", "w-2")).toBe(true);
+    expect(store.getState().feedWatch?.groups[0]!.items.map((item) => item.id)).toEqual(["w-2", "w-3"]);
+    expect(store.getState().feedWatch?.groups[0]!.items[0]!.checkedAt).toBe("2026-12-03T02:00:00Z");
+    expect(store.getState().unwatchedFeedItems.map((entry) => entry.item.id)).toEqual(["w-1"]);
+    await vi.waitFor(() => expect(api.restoreWatchFeed).toHaveBeenCalledWith("hob", "w-2"));
+
+    // 显式收起第一项恢复入口
+    store.dismissUnwatchedFeed("hob", "w-1");
+    expect(store.getState().unwatchedFeedItems).toEqual([]);
+    expect(store.getState().feedWatchOrder).toEqual({});
   });
 });

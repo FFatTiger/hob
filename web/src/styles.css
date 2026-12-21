@@ -113,7 +113,9 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .watch-why { color: var(--text2); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
 .watch-status { color: var(--text3); font-size: var(--fs-xs); }
 .watch-status-error { color: var(--danger-text); }
-.watch-unwatch { display: flex; gap: var(--sp-2); justify-self: end; align-self: center; color: var(--text2); }
+.watch-unwatch { display: flex; flex-wrap: wrap; gap: var(--sp-2); justify-content: flex-end; justify-self: end; align-self: center; color: var(--text2); }
+.watch-item-removed .watch-target { color: var(--text2); }
+.watch-item-removed .watch-status { color: var(--text2); }
 .sidebar-card-group .watch-item { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .sidebar-card-group .watch-kind { grid-row: 1; grid-column: 1; justify-self: start; margin-top: 0; }
 .sidebar-card-group .watch-unwatch { grid-row: 1; grid-column: 2; }
@@ -486,7 +488,8 @@ html[data-kbd-focus="1"] .knowledge-search:has(input:focus-visible) { outline: 2
   .desktop-bar .sp { display: none; }
   .desktop-bar-acts { flex: 1 0 100%; width: 100%; gap: var(--sp-2); }
   .desktop-bar .desktop-open { flex: 1 1 0; min-width: 0; max-width: none; }
-  .desktop-note:not([role="alert"]) { display: none; }
+  .desktop-note:not([role="alert"]):not(.desktop-note-interrupt) { display: none; }
+  .desktop-note.desktop-note-interrupt { flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
   .desktop-stage { padding: 0; }
   .desktop-frame { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
   .desktop-files-drawer { width: 100%; border-left: 0; box-shadow: none; }
@@ -496,6 +499,7 @@ html[data-kbd-focus="1"] .knowledge-search:has(input:focus-visible) { outline: 2
 
 /* 右栏「正在做」：云桌面能用时顶部是桌面小屏（只看），下面一条命令行；点小屏在侧栏展开成宽栏 */
 .now-desk { flex: none; display: flex; flex-direction: column; gap: var(--sp-3); }
+.now-take-warn { font-size: var(--fs-xs); color: var(--text2); line-height: 1.45; white-space: normal; overflow-wrap: anywhere; padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: color-mix(in srgb, var(--text) var(--tint-1), transparent); }
 .now-screen-tabs { display: flex; align-items: center; gap: var(--sp-2); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; padding-bottom: 1px; }
 .now-screen-tabs::-webkit-scrollbar { display: none; }
 .now-screen-tab { flex: none; display: inline-flex; align-items: center; gap: var(--sp-2); height: 26px; max-width: 180px; padding: 0 var(--sp-4); border-radius: var(--r-pill); background: var(--bg); color: var(--text2); font-size: var(--fs-xs); line-height: 1; white-space: nowrap; scroll-snap-align: start; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
@@ -2639,14 +2643,17 @@ html[data-kbd-focus="1"] .qfill-inputwrap:has(input:focus-visible) {
 }
 .jobcard .job-reply { background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
 .jobcard .job-reply.selected { background: color-mix(in srgb, var(--text) var(--tint-3), transparent); }
+.jobcard .job-stop-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); max-width: 100%; }
 .jobcard .job-stop { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .jobcard .job-stop.confirming { color: #fff; background: var(--danger); }
 .dark .jobcard .job-stop.confirming { color: #fff; background: color-mix(in srgb, var(--danger) 76%, #000); }
+.jobcard .job-stop-cancel { background: color-mix(in srgb, var(--text) var(--tint-2), transparent); color: var(--text); }
 @media (hover: hover) {
   .jobcard .job-reply:not(:disabled):hover { background: color-mix(in srgb, var(--text) var(--tint-3), transparent); }
   .jobcard .job-stop:not(:disabled):hover { background: color-mix(in srgb, var(--danger) 18%, transparent); }
   .jobcard .job-stop.confirming:not(:disabled):hover { background: color-mix(in srgb, var(--danger) 88%, #000); }
   .dark .jobcard .job-stop.confirming:not(:disabled):hover { background: color-mix(in srgb, var(--danger) 66%, #000); }
+  .jobcard .job-stop-cancel:not(:disabled):hover { background: color-mix(in srgb, var(--text) var(--tint-3), transparent); }
 }
 .att {
   display: flex;
@@ -7130,6 +7137,13 @@ html[data-kbd-focus="1"] .mfind:has(input:focus-visible) {
     flex-direction: column;
     align-items: stretch;
   }
+  .b.jobcard .acts .job-stop-group {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    gap: var(--sp-4);
+  }
   .b.jobcard .acts .hob-btn {
     width: 100%;
     max-width: 100%;
@@ -7488,6 +7502,12 @@ button.screen,
   color: var(--utext);
   cursor: pointer;
 }
+.jd-comp .jd-stop-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+}
 .jd-comp .sendbtn.stop.confirming {
   width: auto;
   padding: 0 var(--sp-6);
@@ -7501,6 +7521,38 @@ button.screen,
   font-size: var(--fs-sm);
   font-weight: 500;
   white-space: nowrap;
+}
+.jd-comp .jd-stop-cancel {
+  flex: none;
+  height: 34px;
+  padding: 0 var(--sp-5);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--sel);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .jd-comp .jd-stop-cancel:not(:disabled):hover {
+    background: color-mix(in srgb, var(--text) var(--tint-3), var(--sel));
+  }
+}
+@media (max-width: 600px) {
+  .jd-comp:has(.jd-stop-group.confirming) {
+    flex-wrap: wrap;
+    border-radius: var(--r-lg);
+    padding: var(--sp-3) var(--sp-4);
+  }
+  .jd-comp:has(.jd-stop-group.confirming) input {
+    flex: 1 0 100%;
+  }
+  .jd-comp .jd-stop-group.confirming {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 .jd-comp .sendbtn:disabled {
   background: var(--sel);
@@ -7719,9 +7771,33 @@ button.screen,
   height: 44px;
   border-radius: 50%;
 }
+.iv-wait.iv-wait-error {
+  pointer-events: auto;
+}
+.iv-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-5);
+  max-width: min(360px, calc(100% - 32px));
+  padding: var(--sp-7) var(--sp-8);
+  border-radius: var(--r-lg);
+  background: rgba(24, 24, 26, 0.88);
+  text-align: center;
+}
 .iv-error {
-  color: rgba(255, 255, 255, 0.8);
+  color: rgba(255, 255, 255, 0.92);
   font-size: var(--fs-base);
+  line-height: 1.5;
+}
+.iv-retry {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+@media (hover: hover) {
+  .iv-retry:not(:disabled):hover {
+    background: rgba(255, 255, 255, 0.24);
+  }
 }
 .iv-top a,
 .iv-top button,
@@ -13096,6 +13172,11 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   .hob-btn-lg::after { inset: -3px 0; } /* 高 38 → 44 */
   /* 撤掉登录授权按钮相向负 ::after 扩区，保留清晰净间距防止间隙命中相反操作（H01） */
   .qfill .qacts .hob-btn::after { content: none; }
+  /* 停止确认与取消按钮保持真实触区高度，不靠重叠伪元素互相吞点击（C28） */
+  .jobcard .job-stop-group.confirming .hob-btn-sm { min-height: 36px; }
+  .jobcard .job-stop-group.confirming .hob-btn-sm::after { inset: -4px 0; }
+  .jd-comp .sendbtn.stop.confirming,
+  .jd-comp .jd-stop-cancel { min-height: 44px; }
   :is(button, a, [role="button"]).hob-chip::after { inset: -7px 0; } /* 高 30 → 44，横向不外扩以免撑大 scrollWidth 并贴紧隔 4px 的相邻胶囊 */
   /* 推荐提问保留纤细胶囊外观（~30px），加足行距与底部净空并用纵向 ::after 扩至 ≥44px 触高，两行及与底部待办条间不互侵（M01） */
   .followup-strip { gap: var(--sp-7) var(--sp-3); padding-bottom: var(--sp-4); }
@@ -13347,6 +13428,16 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   flex-wrap: wrap;
 }
 .sb-cleanup-foot .note { margin: 0; }
+.sb-cleanup-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  color: var(--text);
+}
+.sb-cleanup-confirm-body p { margin: 0; }
+.sb-cleanup-confirm-body .note { margin: 0; line-height: 1.5; }
 .sb-inline-link {
   color: var(--accent-text);
   font-weight: 500;

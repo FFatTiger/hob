@@ -257,6 +257,7 @@ export function ImageViewerHost() {
 
 function ImageBody({ path, name, svg }: { path: string; name: string; svg: boolean }) {
   const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const src = fileUrl(path, svg ? { inline: true } : undefined);
   // 先铺对话里已经加载过的缩略图，原图到了再盖上去：点开不用对着空白等
   // svg 没有缩略图，直接显示原图
@@ -267,12 +268,24 @@ function ImageBody({ path, name, svg }: { path: string; name: string; svg: boole
   return (
     <>
       <div className="fp-img">
-        <button onClick={() => setOpen(true)} title={t("放大")} className={loading ? "fp-img-loading" : undefined}>
-          {loading ? <img className="fp-img-thumb" src={thumb} alt="" aria-hidden="true" /> : null}
-          <img src={src} alt={name} onLoad={() => setStatus("loaded")} onError={() => setStatus("error")} style={loading ? { position: "absolute", opacity: 0 } : undefined} />
-          {loading ? <span className="fp-img-spin" aria-label={t("图片加载中")}><Icon name="spin" size={18} w={2.2} className="spin" /></span> : null}
-          {status === "error" ? <span>{t("图片加载失败")}</span> : null}
-        </button>
+        {status === "error" ? (
+          <div className="fp-center">
+            <ErrorState
+              size="compact"
+              title={t("图片未能加载，请稍后重试")}
+              onRetry={() => {
+                setStatus(svg ? "loaded" : "loading");
+                setAttempt((n) => n + 1);
+              }}
+            />
+          </div>
+        ) : (
+          <button onClick={() => setOpen(true)} title={t("放大")} className={loading ? "fp-img-loading" : undefined}>
+            {loading ? <img className="fp-img-thumb" src={thumb} alt="" aria-hidden="true" /> : null}
+            <img key={attempt} src={src} alt={name} onLoad={() => setStatus("loaded")} onError={() => setStatus("error")} style={loading ? { position: "absolute", opacity: 0 } : undefined} />
+            {loading ? <span className="fp-img-spin" aria-label={t("图片加载中")}><Icon name="spin" size={18} w={2.2} className="spin" /></span> : null}
+          </button>
+        )}
       </div>
       {open ? <ImageViewer images={[{ src, thumb: svg ? undefined : thumb, name }]} onClose={() => setOpen(false)} /> : null}
     </>
@@ -283,6 +296,7 @@ function ImageBody({ path, name, svg }: { path: string; name: string; svg: boole
 function TextBody({ meta, find }: { meta: FileMeta; find?: string }) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   const [mathVersion, setMathVersion] = useState(0);
   const mathRendered = useCallback(() => setMathVersion((version) => version + 1), []);
 
@@ -293,18 +307,35 @@ function TextBody({ meta, find }: { meta: FileMeta; find?: string }) {
     void (async () => {
       try {
         const res = await fetch(fileUrl(meta.path, { truncate: true }));
-        if (!res.ok) throw new Error(t("读取失败（{status}）", { status: res.status }));
+        if (!res.ok) {
+          throw new Error(
+            res.status === 502 || res.status === 503 || res.status === 504
+              ? t("暂时无法读取文件（{status}），请稍后重试", { status: res.status })
+              : t("读取失败（{status}），请稍后重试", { status: res.status }),
+          );
+        }
         if (live) setText(await res.text());
       } catch (e) {
-        if (live) setError(e instanceof Error ? e.message : String(e));
+        if (live) setError(e instanceof Error ? e.message : t("暂时无法读取文件，请稍后重试"));
       }
     })();
     return () => {
       live = false;
     };
-  }, [meta.path]);
+  }, [meta.path, retryKey]);
 
-  if (error) return <div className="fp-center fp-nofile">{error}</div>;
+  if (error) {
+    return (
+      <div className="fp-center">
+        <ErrorState
+          size="compact"
+          title={t("文件正文读取失败")}
+          error={error}
+          onRetry={() => setRetryKey((k) => k + 1)}
+        />
+      </div>
+    );
+  }
   if (text === null) return <div className="fp-center dim"><DelayedText text={t("正在读取内容…")} /></div>;
 
   const notice =

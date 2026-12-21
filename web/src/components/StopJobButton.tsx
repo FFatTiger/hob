@@ -3,7 +3,7 @@ import { t } from "../../../shared/i18n.ts";
 import { Icon } from "../icons.tsx";
 import { stopJob } from "../store.ts";
 
-/** 任务停止按钮：首次点击进入 3 秒内的「确认停止」状态，再次点击才停止，超时或点别处恢复原样。 */
+/** 任务停止按钮：首次点击进入「确认停止」状态（不自动超时），提供显式「取消」；再次点击确认停止，Esc 只取消确认并还焦。 */
 export function StopJobButton({
   jobId,
   iconSize = 14,
@@ -15,6 +15,7 @@ export function StopJobButton({
 }) {
   const [confirming, setConfirming] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const wrapRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     setConfirming(false);
@@ -22,21 +23,24 @@ export function StopJobButton({
 
   useEffect(() => {
     if (!confirming) return;
-    const timer = window.setTimeout(() => setConfirming(false), 3000);
     const onPointerDown = (event: PointerEvent) => {
-      if (buttonRef.current && !buttonRef.current.contains(event.target as Node)) {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
         setConfirming(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setConfirming(false);
+      if (event.key !== "Escape" || event.isComposing) return;
+      if (wrapRef.current?.closest("[inert]")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setConfirming(false);
+      buttonRef.current?.focus({ preventScroll: true });
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.clearTimeout(timer);
       document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [confirming]);
 
@@ -50,31 +54,61 @@ export function StopJobButton({
     void stopJob(jobId);
   };
 
+  const handleCancel = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    setConfirming(false);
+    buttonRef.current?.focus({ preventScroll: true });
+  };
+
   if (variant === "composer") {
     return (
-      <button
-        ref={buttonRef}
-        type="button"
-        className={`sendbtn stop${confirming ? " confirming" : ""}`}
-        title={confirming ? t("确认停止") : t("停止")}
-        aria-label={confirming ? t("确认停止") : t("停止")}
-        onClick={handleClick}
-      >
-        <Icon name="stop" size={confirming ? 14 : iconSize} />
-        {confirming ? <span>{t("确认停止")}</span> : null}
-      </button>
+      <span ref={wrapRef} className={`jd-stop-group${confirming ? " confirming" : ""}`}>
+        <button
+          ref={buttonRef}
+          type="button"
+          className={`sendbtn stop${confirming ? " confirming" : ""}`}
+          title={confirming ? t("确认停止") : t("停止")}
+          aria-label={confirming ? t("确认停止") : t("停止")}
+          onClick={handleClick}
+        >
+          <Icon name="stop" size={confirming ? 14 : iconSize} />
+          {confirming ? <span>{t("确认停止")}</span> : null}
+        </button>
+        {confirming ? (
+          <button
+            type="button"
+            className="jd-stop-cancel"
+            aria-label={t("取消停止")}
+            onClick={handleCancel}
+          >
+            {t("取消")}
+          </button>
+        ) : null}
+      </span>
     );
   }
 
   return (
-    <button
-      ref={buttonRef}
-      type="button"
-      className={`hob-btn hob-btn-sm ${confirming ? "hob-btn-danger confirming" : "hob-btn-danger-quiet"} job-stop`}
-      onClick={handleClick}
-    >
-      <Icon name="stop" size={iconSize} />
-      {confirming ? t("确认停止") : t("停止")}
-    </button>
+    <span ref={wrapRef} className={`job-stop-group${confirming ? " confirming" : ""}`}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className={`hob-btn hob-btn-sm ${confirming ? "hob-btn-danger confirming" : "hob-btn-danger-quiet"} job-stop`}
+        onClick={handleClick}
+      >
+        <Icon name="stop" size={iconSize} />
+        {confirming ? t("确认停止") : t("停止")}
+      </button>
+      {confirming ? (
+        <button
+          type="button"
+          className="hob-btn hob-btn-sm job-stop-cancel"
+          aria-label={t("取消停止")}
+          onClick={handleCancel}
+        >
+          {t("取消")}
+        </button>
+      ) : null}
+    </span>
   );
 }

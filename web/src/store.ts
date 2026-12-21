@@ -213,6 +213,16 @@ export interface NoticeItem {
   action?: NoticeAction;
 }
 
+export interface UnwatchedFeedEntry {
+  key: string;
+  assistantId: string;
+  assistantName: string;
+  groupIndex: number;
+  itemIndex: number;
+  beforeIds: string[];
+  item: FeedWatchItem;
+}
+
 export interface State {
   stars: StarredMessage[];
   starsLoaded: boolean;
@@ -232,6 +242,10 @@ export interface State {
   feedWatch: FeedWatchView | null;
   feedWatchLoading: boolean;
   feedWatchError: string | null;
+  /** 本地持久保留的已取消关注项，供用户在列表原位按目标恢复或显式收起（不自动超时消失）。 */
+  unwatchedFeedItems: UnwatchedFeedEntry[];
+  /** 每个助手在出现取消关注暂留项时记录的完整顺序，保证恢复与原位显示顺序稳定。 */
+  feedWatchOrder: Record<string, string[]>;
   feedWatchOpen: boolean; // 动态页下面打开了完整关注清单
   feedFromTab: boolean; // 手机从底部「动态」标签打开关注清单，返回回到标签页
   /** 从首页点某条动态预览跳到动态页时定位到这一条；滚到后清掉 */
@@ -542,6 +556,8 @@ function initial(): State {
     feedWatch: null,
     feedWatchLoading: false,
     feedWatchError: null,
+    unwatchedFeedItems: [],
+    feedWatchOrder: {},
     feedWatchOpen: false,
     feedFromTab: false,
     feedFocusId: null,
@@ -5159,25 +5175,80 @@ export async function loadFeedWatch(): Promise<{ ok: true; view: FeedWatchView }
   }
 }
 
-async function restoreUnwatchedFeed(
-  assistantId: string,
-  assistantName: string,
-  groupIndex: number,
-  itemIndex: number,
-  item: FeedWatchItem,
-): Promise<void> {
-  const seq = ++feedWatchSeq;
-  if (state.feedWatch) {
-    set({ feedWatch: insertWatchItemAt(state.feedWatch, assistantId, assistantName, groupIndex, itemIndex, item), feedWatchError: null });
+function mergeWatchOrder(existing: string[] | undefined, activeIds: string[]): string[] {
+  const order = existing ? [...existing] : [];
+  for (const id of activeIds) {
+    if (!order.includes(id)) order.push(id);
   }
+  return order;
+}
+
+function activeInsertIndex(activeIds: string[], order: string[], targetId: string, fallbackIndex: number): number {
+  const targetPos = order.indexOf(targetId);
+  if (targetPos < 0) return fallbackIndex;
+  const before = new Set(order.slice(0, targetPos));
+  let idx = 0;
+  for (const id of activeIds) {
+    if (before.has(id)) idx += 1;
+  }
+  return idx;
+}
+
+function pruneWatchOrder(
+  orderMap: Record<string, string[]>,
+  unwatched: UnwatchedFeedEntry[],
+  assistantId: string,
+): Record<string, string[]> {
+  if (unwatched.some((entry) => entry.assistantId === assistantId)) return orderMap;
+  if (!(assistantId in orderMap)) return orderMap;
+  const next = { ...orderMap };
+  delete next[assistantId];
+  return next;
+}
+
+export function dismissUnwatchedFeed(assistantId: string, itemId: string): void {
+  const key = `${assistantId}:${itemId}`;
+  set((s) => {
+    const unwatchedFeedItems = s.unwatchedFeedItems.filter((entry) => entry.key !== key);
+    return {
+      unwatchedFeedItems,
+      feedWatchOrder: pruneWatchOrder(s.feedWatchOrder, unwatchedFeedItems, assistantId),
+    };
+  });
+}
+
+export async function restoreUnwatchedFeedEntry(assistantId: string, itemId: string): Promise<boolean> {
+  const key = `${assistantId}:${itemId}`;
+  const entry = state.unwatchedFeedItems.find((x) => x.key === key);
+  if (!entry) return false;
+  const seq = ++feedWatchSeq;
+  const order = state.feedWatchOrder[assistantId] ?? [...entry.beforeIds, entry.item.id];
+  const currentGroup = state.feedWatch?.groups.find((g) => g.assistantId === assistantId);
+  const insertIdx = currentGroup
+    ? activeInsertIndex(currentGroup.items.map((x) => x.id), order, entry.item.id, entry.itemIndex)
+    : entry.itemIndex;
+  set((s) => {
+    const unwatchedFeedItems = s.unwatchedFeedItems.filter((x) => x.key !== key);
+    return {
+      unwatchedFeedItems,
+      feedWatchOrder: pruneWatchOrder(s.feedWatchOrder, unwatchedFeedItems, assistantId),
+      ...(s.feedWatch
+        ? { feedWatch: insertWatchItemAt(s.feedWatch, assistantId, entry.assistantName, entry.groupIndex, insertIdx, entry.item), feedWatchError: null }
+        : {}),
+    };
+  });
   try {
-    const view = await queueFeedWatchWrite(() => api.restoreWatchFeed(assistantId, item.id));
+    const view = await queueFeedWatchWrite(() => api.restoreWatchFeed(assistantId, entry.item.id));
     if (seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
+    return true;
   } catch (error) {
-    if (state.feedWatch) {
-      set({ feedWatch: removeWatchItemFromView(state.feedWatch, assistantId, item.id) });
-    }
+    set((s) => ({
+      unwatchedFeedItems: s.unwatchedFeedItems.some((x) => x.key === key) ? s.unwatchedFeedItems : [...s.unwatchedFeedItems, entry],
+      feedWatchOrder: { ...s.feedWatchOrder, [assistantId]: order },
+      ...(s.feedWatch ? { feedWatch: removeWatchItemFromView(s.feedWatch, assistantId, entry.item.id) } : {}),
+    }));
     setNotice(t("恢复失败：{error}", { error: errText(error) }));
+    return false;
   }
 }
 
@@ -5192,7 +5263,7 @@ export async function resumeWatchFeed(assistantId: string, itemId: string): Prom
   }
 }
 
-/** 立刻取消关注某一项，并在底部提示条提供 6 秒撤销；点撤销放回原位置且不丢巡查状态。 */
+/** 立刻取消关注某一项，并在原位持久保留恢复入口（含目标名与原巡查状态，可显式收起），不自动超时消失。 */
 export async function unwatchFeed(assistantId: string, itemId: string): Promise<boolean> {
   const current = state.feedWatch;
   if (!current) return false;
@@ -5202,29 +5273,43 @@ export async function unwatchFeed(assistantId: string, itemId: string): Promise<
   const itemIndex = group.items.findIndex((item) => item.id === itemId);
   if (itemIndex < 0) return false;
   const removed = group.items[itemIndex]!;
+  const key = `${assistantId}:${itemId}`;
+  const order = mergeWatchOrder(state.feedWatchOrder[assistantId], group.items.map((x) => x.id));
+  const orderIndex = order.indexOf(itemId);
+  const entry: UnwatchedFeedEntry = {
+    key,
+    assistantId,
+    assistantName: group.assistantName,
+    groupIndex,
+    itemIndex: orderIndex >= 0 ? orderIndex : itemIndex,
+    beforeIds: orderIndex >= 0 ? order.slice(0, orderIndex) : group.items.slice(0, itemIndex).map((x) => x.id),
+    item: removed,
+  };
   const seq = ++feedWatchSeq;
-  set({ feedWatch: removeWatchItemFromView(current, assistantId, itemId), feedWatchError: null });
-  let undone = false;
-  const noticeId = setNotice(t("已取消关注"), {
-    label: t("撤销"),
-    onClick: () => {
-      undone = true;
-      dismissNotice(noticeId);
-      void restoreUnwatchedFeed(assistantId, group.assistantName, groupIndex, itemIndex, removed);
-    },
-  });
+  set((s) => ({
+    feedWatch: removeWatchItemFromView(current, assistantId, itemId),
+    feedWatchError: null,
+    unwatchedFeedItems: [...s.unwatchedFeedItems.filter((x) => x.key !== key), entry],
+    feedWatchOrder: { ...s.feedWatchOrder, [assistantId]: order },
+  }));
   try {
     const view = await queueFeedWatchWrite(() => api.unwatchFeed(assistantId, itemId));
-    if (!undone && seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
+    if (seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
     return true;
   } catch (error) {
-    if (!undone) {
-      dismissNotice(noticeId);
-      if (state.feedWatch) {
-        set({ feedWatch: insertWatchItemAt(state.feedWatch, assistantId, group.assistantName, groupIndex, itemIndex, removed) });
-      }
-      setNotice(t("取消关注失败：{error}", { error: errText(error) }));
-    }
+    set((s) => {
+      const stillPending = s.unwatchedFeedItems.some((x) => x.key === key);
+      if (!stillPending) return {};
+      const unwatchedFeedItems = s.unwatchedFeedItems.filter((x) => x.key !== key);
+      const grp = s.feedWatch?.groups.find((g) => g.assistantId === assistantId);
+      const idx = grp ? activeInsertIndex(grp.items.map((x) => x.id), order, itemId, itemIndex) : itemIndex;
+      return {
+        unwatchedFeedItems,
+        feedWatchOrder: pruneWatchOrder(s.feedWatchOrder, unwatchedFeedItems, assistantId),
+        ...(s.feedWatch ? { feedWatch: insertWatchItemAt(s.feedWatch, assistantId, group.assistantName, groupIndex, idx, removed) } : {}),
+      };
+    });
+    setNotice(t("取消关注失败：{error}", { error: errText(error) }));
     return false;
   }
 }

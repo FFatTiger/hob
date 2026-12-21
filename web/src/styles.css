@@ -12111,6 +12111,29 @@ html .hc .hc-error-summary { color: var(--danger-text); }
   margin-top: var(--sp-1);
 }
 
+@media (hover: none) {
+  /* 满宽/含卡片消息：触屏下不能用 left: 100% 把「消息操作」推到视口外，改放在内容下方靠右并留出底距 */
+  .mmsgs .hov.msg:has(> :is(.hc, .inline-card)),
+  .gblock-main > .hov.msg:has(> :is(.hc, .inline-card)),
+  .hov.msg:has(> :is(.hc, .inline-card)) {
+    margin-bottom: 36px;
+  }
+  .hov.msg:has(> :is(.hc, .inline-card)) > .msg-more-btn {
+    left: auto;
+    right: 0;
+    top: calc(100% + 4px);
+    bottom: auto;
+    margin-left: 0;
+  }
+  .hov.msg:has(> :is(.hc, .inline-card)) > .message-star {
+    left: auto;
+    right: 32px;
+    top: calc(100% + 9px);
+    bottom: auto;
+    padding: 0;
+  }
+}
+
 /* 委派卡内嵌的确认卡保持在灰底之上 */
 .delegation-card .b.q.hc {
   --siu-surface: var(--bubble);

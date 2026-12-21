@@ -63,7 +63,8 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
 /* 列表行里的安装按钮用页面底色，不然和灰底卡片融在一起 */
 .plugin-list .hob-btn:not(.hob-btn-primary) { background: var(--bg); }
 .plugin-list-row .publisher { margin-left: var(--sp-4); color: var(--text3); font-size: var(--fs-sm); font-weight: 400; }
-.plugin-row-end { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: var(--sp-5); flex: none; }
+.plugin-row-end { display: inline-flex; align-items: center; gap: var(--sp-5); flex: none; }
+.plugin-row-end :is(button, a) { position: relative; z-index: 1; }
 .plugin-row-chevron { color: var(--text3); }
 .plugin-install { min-width: 52px; justify-content: center; }
 .plugin-note { margin-top: var(--sp-5); color: var(--text3); font-size: var(--fs-sm); }
@@ -214,7 +215,6 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
 .plugin-card-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; height: 2.9em; flex: none; color: var(--text2); font-size: var(--fs-md); line-height: 1.45; }
 .plugin-card-cats { margin-top: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text3); font-size: var(--fs-sm); }
 .plugin-card .plugin-install { position: relative; z-index: 1; background: var(--bg); }
-.plugin-card .plugin-state { position: relative; z-index: 1; }
 .plugin-card .badline { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-card:has(.badline) { opacity: .6; }
 .plugin-pager { display: flex; align-items: center; justify-content: center; gap: var(--sp-4); margin-top: var(--sp-8); }

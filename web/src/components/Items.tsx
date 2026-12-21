@@ -308,6 +308,9 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
         event.stopPropagation();
         close(true);
       } else if (event.key === "Tab") {
+        if (popup.fromPointer === false && popup.returnFocus && popup.returnFocus.isConnected) {
+          popup.returnFocus.focus({ preventScroll: true });
+        }
         close(false);
       }
     };
@@ -1791,11 +1794,13 @@ function useItemGestures(mentions?: string[]) {
   const selectText = () => {
     if (!popup) return;
     const target = popup.item;
+    const returnFocus = popup.returnFocus;
     window.clearTimeout(closeTimer.current);
     suppressClick.current = false;
     setClosing(false);
     setPopup(null);
     if (target.kind === "user" || target.kind === "assistant") {
+      if (returnFocus && returnFocus.isConnected) returnFocus.focus({ preventScroll: true });
       openTextReader({
         kind: target.kind,
         text: itemCopyText(target),

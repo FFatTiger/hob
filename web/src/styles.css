@@ -13030,7 +13030,7 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   .hs-opt { overflow: visible; }
   /* 横向滚动条（overflow-x: auto）会同时裁掉垂直溢出：下边留足扩出的空间，再用负边距抵消，位置丝毫不挪 */
   .hob-chips { padding-bottom: 7px; margin-bottom: -5px; }
-  .hob-chips.plugin-categories { padding-bottom: 0; margin-bottom: 0; }
+  .hob-chips.plugin-categories { padding-bottom: 7px; margin-bottom: 0; }
   .ph-sug { padding-top: 5px; padding-bottom: 5px; margin-top: calc(var(--sp-5) - 5px); margin-bottom: -5px; }
   .knowledge-categories { padding-bottom: 7px; margin-bottom: -5px; }
   .me::after,
@@ -13092,13 +13092,10 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   /* 登录授权按钮已有真实 ≥44px 高度，撤掉相向扩区避免间隙命中相反操作（H01/Q4） */
   .qfill .qacts .hob-btn::after { content: none; }
   :is(button, a, [role="button"]).hob-chip::after { inset: -7px 0; } /* 高 30 → 44，横向不外扩以免撑大 scrollWidth 并贴紧隔 4px 的相邻胶囊 */
-  :is(button, a, [role="button"]).hob-chip.plugin-installed-toggle::after,
-  .hob-chips.plugin-categories .hob-chip::after,
-  .hob-chips.plugin-category-filter .hob-chip::after { content: none; inset: auto; }
-  /* 推荐提问改真实 ≥44px 行高，不靠负 inset 侵入邻行（M01） */
-  .followup-strip { gap: var(--sp-4); }
-  .followup-strip .hob-chip { min-height: 44px; padding-block: var(--sp-2); }
-  .followup-strip .hob-chip::after { content: none; }
+  /* 推荐提问保留纤细胶囊外观（~30px），加足行距与底部净空并用纵向 ::after 扩至 ≥44px 触高，两行及与底部待办条间不互侵（M01） */
+  .followup-strip { gap: var(--sp-7) var(--sp-3); padding-bottom: var(--sp-4); }
+  .followup-strip .hob-chip { min-height: 30px; }
+  .followup-strip .hob-chip::after { inset: -7px 0; }
   /* 取消引用改真实 44×44 占位（M01）；发送键上扩收回到间隙中线，避免压住取消引用 */
   .comp-quote-close { width: 44px; height: 44px; }
   .comp-quote-close::after { content: none; inset: auto; }
@@ -13129,8 +13126,9 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   .audio-name { min-height: 44px; }
   .audio-track { height: 44px; }
   .audio-rate { min-width: 44px; min-height: 44px; }
-  .now-screen-tabs { gap: var(--sp-3); }
-  .now-screen-tab { height: 44px; min-width: 44px; padding: 0 var(--sp-5); }
+  .now-screen-tabs { gap: var(--sp-3); padding-block: 7px; margin-top: -5px; margin-bottom: -6px; }
+  .now-screen-tab { position: relative; height: 30px; min-width: 44px; padding: 0 var(--sp-4); }
+  .now-screen-tab::after { content: ""; position: absolute; inset: -7px 0; }
   .now-acts { gap: var(--sp-3); }
   .now-btn { min-width: 44px; min-height: 44px; }
   .now-btn.txt { padding: 0 var(--sp-5); }
@@ -13139,11 +13137,14 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   .gm-dots { min-width: 44px; min-height: 44px; padding: 0; }
   .gm-add-head button { min-width: 44px; min-height: 44px; justify-content: flex-end; padding: 0 var(--sp-3); }
   /* C15：触屏步骤柱点击格宽 44px 在 .run-bar-slot 定义处按源顺序覆盖 */
-  /* M01：手机首页摘要、知识库视图切换、版本更新提示 */
-  .ph .hs-tile { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+  /* M01：手机首页摘要与版本更新提示保持纤细胶囊外观，纵向透明 ::after 扩至 ≥44px 触高；知识库视图切换 44×44 */
+  .ph .hs-tiles { margin-top: calc(var(--sp-5) + 4px); margin-bottom: 2px; gap: 14px 0; }
+  .ph .hs-tile { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 30px; }
+  .ph .hs-tile::after { content: ""; position: absolute; inset: -7px 0; }
   .knowledge-view-seg { height: 44px; }
   .knowledge-view-seg > button { width: 44px; height: 44px; }
-  .upd { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
+  .upd { display: inline-flex; align-items: center; justify-content: center; height: 32px; min-height: 32px; padding: 0 var(--sp-7); }
+  .upd::after { content: ""; position: absolute; inset: -6px 0; }
   .more::after { inset: -13.5px -10px; } /* 「全部」24×17 → 44×44 */
   .home-order-bar .more::after { inset: -13.5px -6px; } /* 「编辑」与「最近活跃」隔 12px，横向扩到中线 */
   .sg::after { inset: -7px -2.5px; } /* 高 30 → 44 */
@@ -13174,8 +13175,7 @@ html[data-kbd-focus="1"] .setnav-search:has(input:focus-visible) {
   .ha-dot-btn { min-width: 44px; min-height: 44px; }
   .knowledge-filters .select-trigger::after { inset: -3px 0; } /* 38 → 44 */
   .seg > button::after { inset: -5px 0; } /* 高 34 → 44 */
-  .seg.knowledge-view-seg > button::after,
-  .seg.plugin-type-seg > button::after { content: none; inset: auto; }
+  .seg.knowledge-view-seg > button::after { content: none; inset: auto; }
   .draft-mode-seg > button::after { inset: -9px 0; } /* 高 26 → 44 */
   .iv-bar button::after { inset: -4px 0; } /* 高 36 → 44 */
   .comp-thumb button::after { inset: -12px; } /* 20 → 44 */

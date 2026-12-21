@@ -216,12 +216,12 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
 @media (max-width: 767px) {
   .plugin-local-install { margin-top: 0; margin-bottom: var(--sp-6); }
   .plugin-search { margin-top: 0; }
-  .plugin-market-bar { margin-top: var(--sp-4); gap: var(--sp-3); overflow-x: auto; scrollbar-width: none; padding: 0; margin-bottom: 0; }
+  .plugin-market-bar { margin-top: calc(var(--sp-4) - 7px); gap: var(--sp-3); overflow-x: auto; scrollbar-width: none; padding: 7px 0; margin-bottom: 0; }
   .plugin-market-bar::-webkit-scrollbar { display: none; }
   .setmain .plugin-market-bar .seg.plugin-type-seg { display: inline-grid; width: auto; max-width: none; flex: none; }
-  .setmain .plugin-market-bar .seg.plugin-type-seg > button { height: 44px; min-height: 44px; padding: 0 var(--sp-4); font-size: var(--fs-sm); white-space: nowrap; }
-  .hob-chip.plugin-installed-toggle { height: 44px; min-height: 44px; padding: 0 var(--sp-4); white-space: nowrap; }
-  .setmain .pick.plugin-source-select { height: 44px; min-height: 44px; padding: 0 var(--sp-4); font-size: var(--fs-sm); white-space: nowrap; }
+  .setmain .plugin-market-bar .seg.plugin-type-seg > button { height: 30px; min-height: 30px; padding: 0 var(--sp-3); font-size: var(--fs-sm); white-space: nowrap; }
+  .hob-chip.plugin-installed-toggle { height: 34px; min-height: 34px; padding: 0 var(--sp-3); white-space: nowrap; }
+  .setmain .pick.plugin-source-select { height: 34px; min-height: 34px; padding: 0 var(--sp-3) 0 var(--sp-4); font-size: var(--fs-sm); white-space: nowrap; }
   .plugin-market-bar-end { gap: var(--sp-2); margin-left: 0; }
   .plugin-grid-wrap { margin-top: var(--sp-6); }
   .plugin-grid { grid-template-columns: 1fr; gap: var(--sp-4); }
@@ -229,18 +229,17 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
   .plugin-card-desc { height: 2.9em; }
 }
 @media (pointer: coarse), (max-width: 767px) {
-  .hob-chips.plugin-category-filter { padding: var(--sp-3) 0 var(--sp-2); margin-bottom: 0; gap: var(--sp-3); }
-  .hob-chips.plugin-categories { padding-bottom: 0; margin-bottom: 0; gap: var(--sp-3); }
+  .hob-chips.plugin-category-filter { padding: 7px 0; margin-bottom: -5px; }
+  .hob-chips.plugin-categories { padding-top: var(--sp-5); padding-bottom: 7px; margin-bottom: 0; }
   .hob-chips.plugin-category-filter .hob-chip,
-  .hob-chips.plugin-categories .hob-chip { min-height: 44px; height: auto; padding-block: var(--sp-2); }
-  .hob-chips.plugin-category-filter .hob-chip::after,
-  .hob-chips.plugin-categories .hob-chip::after,
-  .plugin-type-seg > button::after,
-  .plugin-installed-toggle::after,
-  .plugin-source-select::after { content: none; }
-  .setmain .plugin-market-bar .seg.plugin-type-seg > button,
-  .hob-chip.plugin-installed-toggle,
-  .setmain .pick.plugin-source-select { min-height: 44px; height: 44px; }
+  .hob-chips.plugin-categories .hob-chip { min-width: 44px; min-height: 30px; height: auto; }
+  .setmain .plugin-market-bar .seg.plugin-type-seg > button { position: relative; height: 30px; min-height: 30px; min-width: 44px; }
+  .setmain .plugin-market-bar .seg.plugin-type-seg > button::after { content: ""; position: absolute; inset: -7px 0; }
+  .hob-chip.plugin-installed-toggle { height: 34px; min-height: 34px; }
+  :is(button, a, [role="button"]).hob-chip.plugin-installed-toggle::after { content: ""; position: absolute; inset: -5px 0; }
+  .plugin-source-select { position: relative; }
+  .setmain .pick.plugin-source-select { height: 34px; min-height: 34px; }
+  .plugin-source-select::after { content: ""; position: absolute; inset: -5px 0; }
   .plugin-pager { gap: var(--sp-4); }
   .plugin-page-nums { gap: var(--sp-4); }
   .plugin-page-btn { position: relative; }

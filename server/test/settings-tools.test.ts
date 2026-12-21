@@ -290,7 +290,6 @@ describe("主助手设置工具（show_settings / update_settings / request_secr
           timezone: "America/New_York",
           proxy: "http://127.0.0.1:8080",
           noProxy: "127.0.0.1,localhost",
-          showPage: false,
           aboutYou: { notes: "喜欢喝咖啡" },
         },
       });
@@ -305,7 +304,6 @@ describe("主助手设置工具（show_settings / update_settings / request_secr
         changes: {
           timezone: "UTC",
           noProxy: "localhost",
-          showPage: true,
           aboutYou: { notes: "coffee" },
         },
       });
@@ -315,15 +313,35 @@ describe("主助手设置工具（show_settings / update_settings / request_secr
       expect(notes.map((n) => n.text)).toEqual([
         "设置已修改 · 主题",
         "设置已修改 · 主题、头像彩色圆底",
-        "设置已修改 · 时区、网络代理 等 5 项",
+        "设置已修改 · 时区、网络代理、不走代理的地址、个人信息",
         "Updated settings · theme, interface language",
-        "Updated settings · timezone, proxy bypass rules (4 items)",
+        "Updated settings · timezone, proxy bypass rules (3 items)",
       ]);
       expect(notes.every((n) => n.kind === "note" && n.icon === "info")).toBe(true);
       stopListen();
     } finally {
       setLocale("zh-CN");
       hob.close();
+    }
+  });
+
+  it("旧 settings.json 带 general.showPage 时静默忽略不报错，且工具清单不含 show_page", async () => {
+    for (const legacyValue of [false, true]) {
+      const hob = makeHob({}, { settings: { general: { showPage: legacyValue } as never } });
+      try {
+        expect("showPage" in hob.runtime.settings.settings.general).toBe(false);
+        const tools = buildRouterTools(hob.runtime, "hob");
+        expect(tools.some((tool) => tool.name === "show_page")).toBe(false);
+        const show = tools.find((tool) => tool.name === "show_settings")!;
+        const res = await show.execute("s1", { area: "general" });
+        expect(res.isError).toBeUndefined();
+        expect(outText(res)).not.toContain("showPage");
+        const update = tools.find((tool) => tool.name === "update_settings")!;
+        const rejected = await update.execute("u1", { area: "general", changes: { showPage: legacyValue } });
+        expect(rejected.isError).toBe(true);
+      } finally {
+        hob.close();
+      }
     }
   });
 });

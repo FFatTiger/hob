@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({ cards: {} as Record<string, CardRecord> }));
 
 vi.mock("../store.ts", () => {
   const get = () => ({
-    assistants: [], approvals: {}, drafts: {}, delegations: {}, livePages: {}, stars: [], sel: "hob", gsel: null, tsel: null, tick: 0,
+    assistants: [], approvals: {}, drafts: {}, delegations: {}, stars: [], sel: "hob", gsel: null, tsel: null, tick: 0,
     settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } },
     jobs: {}, cards: state.cards,
   });

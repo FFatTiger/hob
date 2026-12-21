@@ -118,7 +118,7 @@ describe("主动做的来源、工具边界和交付", () => {
     vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValue({ userInitiated: false, externalDriven: false, bypassBusy: false, proactive: true });
     vi.spyOn(hob.runtime.proactive, "canSpeak").mockReturnValue(false);
     const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "shown" }], details: undefined }));
-    for (const name of ["ask_user", "show_page", "send_file", "request_secret"]) {
+    for (const name of ["ask_user", "send_file", "request_secret"]) {
       const tool = guardProactiveTools(hob.runtime, "hob", undefined, undefined, [{ name, label: name, description: name, parameters: Type.Object({}), execute }])[0]!;
       await tool.execute("contact", {});
     }

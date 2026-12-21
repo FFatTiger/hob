@@ -66,7 +66,7 @@ function panelHash(page: PanelPage): string {
     return `/turn/${encodeURIComponent(page.itemId ?? "current")}`;
   }
   if (page.kind === "assistantField" || page.kind === "assistantPick") return `/${page.kind}/${page.field}`;
-  if (page.kind === "file") return page.liveId || !page.path ? "" : `/file/${encodeURIComponent(page.path)}`;
+  if (page.kind === "file") return !page.path ? "" : `/file/${encodeURIComponent(page.path)}`;
   return `/${page.kind}`;
 }
 

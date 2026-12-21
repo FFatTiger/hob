@@ -1192,7 +1192,7 @@ export interface GroupSummary extends Group {
  */
 export type GroupItem = Item & { speaker: string | "user"; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string } };
 
-export interface GroupItemsPage extends Omit<ItemsPage, "items" | "drafts" | "delegations" | "pageLive"> {
+export interface GroupItemsPage extends Omit<ItemsPage, "items" | "drafts" | "delegations"> {
   items: GroupItem[]; // 旧 → 新
 }
 
@@ -1941,18 +1941,6 @@ export type Item = (
   lead?: true;
 };
 
-export interface PageLive {
-  assistantId: string;
-  topicId?: string;
-  callId: string;
-  title?: string;
-  summary?: string;
-  html: string;
-  state: "writing" | "done" | "failed";
-  path?: string;
-  error?: string;
-}
-
 export type ConversationRef = { kind: "assistant" | "group" | "topic" | "feed"; id: string };
 
 /** 动态里一条的链接块：网页自己声明的网站名、标题和分享图，由 Hob 取，不让模型填。 */
@@ -2203,7 +2191,6 @@ export interface ExportedMarkdown {
 }
 
 export interface ItemsPage {
-  pageLive?: PageLive[];
   items: Item[]; // 旧 → 新
   approvals: Approval[];
   jobs: Job[];
@@ -2386,8 +2373,6 @@ export interface BackgroundSettings {
 
 /** 设置 → 通用。 */
 export interface GeneralSettings {
-  /** 是否允许助手生成展示页面；旧设置缺省为开启。 */
-  showPage?: boolean;
   /** 头像带不带彩色圆底；旧设置缺省为带。 */
   avatarBackground?: boolean;
   /** 当前启用的头像系列 id；缺省为 "flame"（火苗系列）。 */
@@ -2988,7 +2973,6 @@ export type HobEvent =
       version?: string;
       needsUpdate?: boolean;
     }
-  | ({ type: "page-live" } & PageLive)
   | { type: "assistant"; assistant: AssistantSummary } // 新建或变化
   | { type: "assistant_removed"; id: string }
   | { type: "assistant-look"; assistantId: string; writing: boolean } // 正在用模型写这个助手的形象定义（新建助手后的后台写、设置页上的「让模型写」）；写完写失败都再发一条 writing: false，结果在 assistant 事件里

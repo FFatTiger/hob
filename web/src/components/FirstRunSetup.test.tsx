@@ -48,7 +48,6 @@ vi.mock("../store.ts", () => {
     feedLoaded: false,
     feedError: null,
     feedFocusId: null,
-    livePages: {},
     items: state.items,
     itemGen: {},
     itemPages: {},

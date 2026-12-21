@@ -1081,14 +1081,8 @@ function GeneralSection() {
         </form>
         <label className="lbl sub" htmlFor={`${fieldIds}-no-proxy`}>{t("不走代理的地址")}</label>
         <AutoField id={`${fieldIds}-no-proxy`} value={noProxyValue} placeholder={t("如 localhost,127.0.0.1,::1")} onEdit={feedback.clear} onSave={(noProxy) => feedback.save({ general: { noProxy } })} />
-        <div className="note">{t("填了以后，Hob 连接模型、插件、网页搜索，以及助手运行的命令，都通过这个代理。")}</div>
-      </Group>
-
-      <Group>
-        <div className="lbl">{t("展示页面")}</div>
-        <button className={`tog${s.settings.settings.general.showPage === false ? " off" : ""}`} aria-label={t("展示页面")} aria-pressed={s.settings.settings.general.showPage !== false} onClick={() => void feedback.save({ general: { showPage: s.settings.settings.general.showPage === false } })} />
         <SaveFeedback message={feedback.message} />
-        <div className="note">{t("允许助手把适合可视化的内容展示为页面。")}</div>
+        <div className="note">{t("填了以后，Hob 连接模型、插件、网页搜索，以及助手运行的命令，都通过这个代理。")}</div>
       </Group>
 
       <Group>

@@ -6,7 +6,6 @@ import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, Fil
 import { attachmentName, isImagePath } from "../../../shared/media.ts";
 import { plainText as plain } from "../../../shared/plain-text.ts";
 import { isRoutineDueNote } from "../../../shared/routine-note.ts";
-import { visibleLiveCards } from "../page-live.ts";
 import { Markdown } from "./Markdown.tsx";
 import { splitTables } from "../markdown.ts";
 import { AppCard } from "./Apps.tsx";
@@ -44,7 +43,6 @@ import {
   openAddProvider,
   openFilePreview,
   openLoginDesktop,
-  openLivePreview,
   openNoteGroup,
   openJob,
   openTextReader,
@@ -1906,7 +1904,6 @@ export const ItemList = memo(function ItemList({
     return ids.join("\0");
   });
   const inlineDraftSet = useMemo(() => new Set(inlineDraftKeys ? inlineDraftKeys.split("\0") : []), [inlineDraftKeys]);
-  const livePages = useAppSelect((s) => visibleLiveCards(Object.values(s.livePages), s.sel, s.tsel), sameArrayRef);
   const { touch, swipe, onTouchStartItem, openMenu, menuItemId, popup } = useItemGestures();
   const rows: VirtualRow[] = [];
   const hasFirstDiv = Boolean(items.length && !isToday(items[0].at) && items[0].kind !== "note");
@@ -1965,12 +1962,6 @@ export const ItemList = memo(function ItemList({
         scrollTarget={scrollTarget}
         hasMoreAfter={hasMoreAfter}
       />
-      {livePages.map((page) => (
-        <button key={page.callId} className={`att filecard${page.state === "failed" ? " bad" : ""}`} onClick={() => openLivePreview(page.callId)}>
-          <span className="ico"><Icon name={page.state === "writing" ? "spin" : "close"} className={page.state === "writing" ? "spin" : ""} size={18} /></span>
-          <span><span className="n" style={{ display: "block" }}>{page.title || t("正在生成页面…")}</span><span className="m">{page.state === "failed" ? t("生成失败：{error}", { error: page.error ?? "" }) : t("生成中")}</span></span>
-        </button>
-      ))}
       {popup}
     </>
   );

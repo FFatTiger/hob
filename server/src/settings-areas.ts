@@ -370,7 +370,7 @@ export async function applySettingsPatch(
     applyNetworkProxy(next.settings.general.proxy, next.settings.general.noProxy);
     await Promise.all(runtime.plugins.store.list().map((plugin) => runtime.plugins.reload(plugin.id)));
   }
-  if (!isDeepStrictEqual(previous.models, next.settings.models) || previous.general.showPage !== next.settings.general.showPage) ctx.releaseSessions();
+  if (!isDeepStrictEqual(previous.models, next.settings.models)) ctx.releaseSessions();
   if (previous.work.maxJobs !== next.settings.work.maxJobs) runtime.jobs.pump();
   // routines.reload 读回全部定时；首页推荐的 reload 同步扫描会话材料。
   // 只在调度依赖改变时执行，模型等配置由下一轮刷新读取。
@@ -981,7 +981,6 @@ const FIELD_LABELS: Record<string, string> = {
   timezone: "时区",
   proxy: "网络代理",
   noProxy: "不走代理的地址",
-  showPage: "展示页面",
   aboutYou: "个人信息",
   theme: "主题",
   locale: "界面语言",
@@ -1033,7 +1032,7 @@ function checkAllowedKeys(area: SettingsArea, changes: Record<string, unknown>):
 const GENERAL_AREA: SettingsArea = {
   id: "general",
   name: "通用设置",
-  summary: "时区、网络代理、展示页面与个人信息。",
+  summary: "时区、网络代理与个人信息。",
   where: "设置 → 通用设置",
   editable: true,
   settingsKeys: ["general"],
@@ -1041,7 +1040,6 @@ const GENERAL_AREA: SettingsArea = {
     { name: "timezone", label: "时区", type: "string", description: "IANA 时区名，如 Asia/Shanghai、America/New_York" },
     { name: "proxy", label: "网络代理", type: "string", description: "出站 HTTP/HTTPS 代理地址（http:// 或 https://），空字符串表示关闭" },
     { name: "noProxy", label: "不走代理的地址", type: "string", description: "逗号分隔的直连主机列表，如 localhost,127.0.0.1,::1" },
-    { name: "showPage", label: "展示页面", type: "boolean", description: "是否允许助手生成并展示可视化页面" },
     { name: "aboutYou", label: "个人信息", type: "object", description: "对象 { name?, language?, notes? }，只写要改的项" },
   ],
   read: async (ctx) => {
@@ -1051,7 +1049,6 @@ const GENERAL_AREA: SettingsArea = {
         timezone: g.timezone,
         proxy: g.proxy,
         noProxy: g.noProxy,
-        showPage: g.showPage !== false,
         aboutYou: g.aboutYou,
       },
     };
@@ -1074,10 +1071,6 @@ const GENERAL_AREA: SettingsArea = {
     if ("noProxy" in changes) {
       if (typeof changes.noProxy !== "string") throw new SettingsActionError("不走代理的地址必须填字符串。", 400);
       patch.noProxy = changes.noProxy;
-    }
-    if ("showPage" in changes) {
-      if (typeof changes.showPage !== "boolean") throw new SettingsActionError("展示页面开关必须填 true 或 false。", 400);
-      patch.showPage = changes.showPage;
     }
     if ("aboutYou" in changes) {
       const raw = assertObject(changes.aboutYou, "个人信息");
@@ -1112,10 +1105,6 @@ const GENERAL_AREA: SettingsArea = {
     if ("noProxy" in patch && after.noProxy !== current.noProxy) {
       changed.push(labelOf("noProxy"));
       details.push(`不走代理的地址：${after.noProxy}`);
-    }
-    if ("showPage" in patch && (after.showPage !== false) !== (current.showPage !== false)) {
-      changed.push(labelOf("showPage"));
-      details.push(`展示页面：${current.showPage !== false ? "开启" : "关闭"} → ${after.showPage !== false ? "开启" : "关闭"}`);
     }
     if (patch.aboutYou) {
       const keys = Object.keys(patch.aboutYou).filter((k) => (after.aboutYou as Record<string, string>)[k] !== (current.aboutYou as Record<string, string>)[k]);

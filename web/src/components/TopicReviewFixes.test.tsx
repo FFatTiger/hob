@@ -15,7 +15,6 @@ const mockState = vi.hoisted(() => ({
   approvals: {},
   drafts: {},
   delegations: {},
-  livePages: {},
   jobs: {},
   toggleStar: vi.fn(async () => undefined),
 }));

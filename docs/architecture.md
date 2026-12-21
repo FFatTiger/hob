@@ -128,7 +128,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
       work/                  默认工作目录（screenshots/ 在它下面）
     work/                  助手自己的工作目录，跨轮保留
     files/
-      uploads/  images/  pages/             输入框上传、对话生图、展示页面
+      uploads/  images/  pages/             输入框上传、对话生图、历史展示页面（只读兼容）
   assistants/hob/drafts.json     Draft[]（新助手草稿，只有主助手会提议）
   assistants/hob/delegations.json Delegation[]（所有助手发起的委派记录，兼容旧数据）
   groups/<gid>/
@@ -172,7 +172,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ## 核心对象（契约在 `shared/types.ts`，前后端共用，改它要两边一起改）
 
-- **`Place`（会话地址，`server/src/place.ts`）**：`{ groupId?: string; topicId?: string }`，统一表达一件事属于哪个会话——都不填是助手的主对话（单会话助手即单聊），`groupId` 是群的综合或群话题，`topicId` 是助手自己的话题；两者不同时存在。`Job`、`Approval`、`CardRecord`、`Routine`、`PageLive`、`DesktopScreenUser` 和相关实时事件都据此定位会话和回流；`Delegation` 另记 `fromTopicId` / `toTopicId`，`TopicHandover` 记 `fromTopicId`。
+- **`Place`（会话地址，`server/src/place.ts`）**：`{ groupId?: string; topicId?: string }`，统一表达一件事属于哪个会话——都不填是助手的主对话（单会话助手即单聊），`groupId` 是群的综合或群话题，`topicId` 是助手自己的话题；两者不同时存在。`Job`、`Approval`、`CardRecord`、`Routine`、`DesktopScreenUser` 和相关实时事件都据此定位会话和回流；`Delegation` 另记 `fromTopicId` / `toTopicId`，`TopicHandover` 记 `fromTopicId`。
 - **归属树（`server/src/ownership.ts`）**：统一表达「全局 → 助手 / 群 → 话题」的归属关系与配置继承。
   - **节点**：树根 `"global"`，以及四种可序列化对话节点 `OwnerNode`（带稳定字符串键）：助手（`assistant`，`a:<aid>`，单会话助手单聊或多话题助手主对话）、助手话题（`assistantTopic`，`at:<aid>:<tid>`，父节点为助手）、群（`group`，`g:<gid>`，群的综合）、群话题（`groupTopic`，`gt:<tid>`，父节点为群）。
   - **属性分类与生效规则**：
@@ -316,7 +316,6 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 | `report_back(text, files?)` | 仅群话题会话里的群主和非主助手的单聊/助手话题（综合、群普通成员、主助手单聊无此工具）：把进展、结果或要上一层定的事交回代码确定的上一层（主助手交来的群话题回 `handover.by` 原会话，其他群话题回综合并叫醒群主，助手话题回主对话，非主助手单聊回最近一次已结束或被接手的转交方），在上一层时间线落可见条目并叫醒上一层（已关闭的上游话题自动重开），不关当前话题也不结束本轮 |
 | `send_file(path)` | 把文件作为文件卡片发到对话；相对路径以当前工作目录为准。页面只读得到 Hob 自己的目录和任务工作目录，范围外的文件先复制到 `assistants/<id>/files/sent/` 再发；密钥类文件照样拒绝 |
 | `generate_image(prompt, size?, refs?)` | 配置图像生成且助手能力开启时可直接生图，结果自动显示在对话 |
-| `show_page(title, summary, html)` | 助手写正文 HTML 片段，Hob 套上自带样式（亮暗跟随）和离线 CSP 存为单页，发页面卡后结束本轮；对话生成时通过实时事件展示草稿（助手话题带 `topicId`）；群会话不注册；通用设置可关闭 |
 | `start_app(name, summary, dir, command?, web?, access?, autostart?, app?)` / `stop_app(app)` / `show_app(app?, card?)` / `delete_app(app)` | 应用：一直替用户跑着的程序（见下文「应用」）。助手和任务开着执行命令时都有；归属记助手和 `Place`，任务里启动的归任务所在的会话。`app` 填已有应用的 id 就是按新参数重启；第一次启动由代码在对话里落一张 `app` 卡片，重启不再发（要在当前对话出卡片用 `show_app` 带 `card`）；`access` 换成 `key` 或 `public` 只发确认卡（`Approval.app`），用户选了才改；`autostart` 是 Hob 重启后要不要自动拉起来（默认要），返回里写明现在随不随 Hob 启动 |
 | `search_history(query, ...)` | 检索单聊/主对话、群/群话题和助手话题（`ConversationRef` 为 `topic`）的历史消息 |
 | `web_search(query, depth?, max?)` / `web_fetch(url, raw?)` | 已启用联网搜索时可直接搜索或读取网页，搜索服务商按设置的优先级使用 |
@@ -363,7 +362,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - **手上没活就收起**：清单只在这一轮还有活的时候存在。查的时机是两个——每一轮结束时（`agent_settled`，用户那一轮、事件那一轮都算）和服务启动时（`main.ts` 里任务和转交都按中断处理过以后）；清空后用和 `update_todos` 清掉时同一条路告诉界面。这个会话里还有下面任意一样就留着：跑着、排着或等着的任务（`busyHere`，状态取 running / queued / waiting）；从这个会话发出、还没结束的转交（running 或 waiting）；交给群、话题还没关的（`message_group` 开出来的话题，关话题才有结论回来）；还在等用户回答的提问卡；群会话里别的成员还在这个会话里跑着一轮（`busyMembers`）。一轮因为调用模型失败结束时不清，留到下一轮；下一轮正常结束再按同样的规则查。逻辑在 `todos.ts` 的 `todosBusy` / `releaseIdleTodos` / `releaseIdleTodosAtStartup`。模型没把最后几项标成 done 也算手上没活：这一轮说完清单就收，下一件事重新列。不另起定时器，也没有按时间的兜底。
   - **界面只显示进度**：会话输入框上方一条（正在做的那项、`k/n`、细进度条，点开只读清单），左栏话题行一个 `k/n` 小标签。老数据里时间线那些 `kind: "todos"` 条目不再显示。以前的 `projects/` 老文件不读也不删，时间线里老的 `kind: "project"` 条目不显示。
 - **话题的接口**：`GET /api/groups` 返回群和话题（话题带 `parentId`、`overrides`、`pinnedAt` 和 `todos`）；`GET /api/groups/:id/profile` 返回合成规则、`hiddenRules`、`replyMode` 来源、群/话题默认模型与各成员生效模型；`POST /api/groups/:gid/topics {title, cwd?}` 开话题；`POST /api/groups/:tid/close {note?}` 关闭；`POST /api/groups/:tid/reopen` 重新打开；关闭后 `POST /api/groups/:tid/messages` 回 400。`POST /api/groups` 和 `PATCH /api/groups/:id` 忽略传入的旧 `workflow` 字段并保留文件原值；群话题支持改名、`pinned`、`replyMode`、`models` 和 `{ rule }`（写话题覆盖层），成员/群主/职责随父群不可单独改。
-- **每个成员一份群会话**：会话键是 `<assistantId>@<gid>`（话题是 `@<tid>`），单聊还是 `assistantId`。文件分别落在 `groups/<gid>/members/<aid>.jsonl` 和 `assistants/<aid>/router.jsonl`，上下文互不搅扰。群会话的工具包括做事和沟通用的工具，以及管理本群规则、定时和技能的工具；主助手在群里还可管理助手、群和话题，改其他助手的规则、定时和技能在单聊里做。展示页面按助手存，进群要另做，先不给（`show_page`）。系统提示词把「一对一」那段换成群里的规矩，群主在综合里能开话题、多一段开话题的说明。话题会话在群那段后面接一句「这里是群「…」的话题「…」」，群名写所属的群。云桌面一个助手只有一个屏幕，单聊和它的群会话共用一个。
+- **每个成员一份群会话**：会话键是 `<assistantId>@<gid>`（话题是 `@<tid>`），单聊还是 `assistantId`。文件分别落在 `groups/<gid>/members/<aid>.jsonl` 和 `assistants/<aid>/router.jsonl`，上下文互不搅扰。群会话的工具包括做事和沟通用的工具，以及管理本群规则、定时和技能的工具；主助手在群里还可管理助手、群和话题，改其他助手的规则、定时和技能在单聊里做。系统提示词把「一对一」那段换成群里的规矩，群主在综合里能开话题、多一段开话题的说明。话题会话在群那段后面接一句「这里是群「…」的话题「…」」，群名写所属的群。云桌面一个助手只有一个屏幕，单聊和它的群会话共用一个。
 - **卡片和结果都留在群里**：`start_job`、`ask_user`、`send_file`、`generate_image` 以及回复正文里写出的交互卡片进群的时间线（发言人是这个成员），任务卡、提问卡和助手卡带 `groupId`（历史 `send_card` 记录照旧兼容）；插件卡也记录调起它的成员。任务结果、任务提问、超时提醒、沉淀结果作为事件送进派它的成员在这个群里的会话，由它在群里说，回复里 @ 了别人照常接力。审批答案和助手卡答案也回到群会话。群归档了、或者成员已经被移出，卡片和事件落回单聊，不报错。群里派的任务带的是这一轮的来由（见下面「交接」）。
 - **谁说话由代码定**：用户的消息 @ 了谁、引用谁的消息，就轮到谁；都没有就轮到群主（`replyMode === "all"` 时其余成员随后按顺序回应）。用户发新消息时，只把本次收件人（点名/引用的成员、默认群主，或全员模式无点名时的全部成员）在这个群里挂着的待答 Router 问题卡标为 `expired`，其他成员仍在等用户答复的问题卡不受影响。成员的回复里 @ 了别的成员，接着轮到他们（被 @ 的本人不算）。没轮到的成员不调模型。同一成员同时被叫两次就排队；排到时它上次之后已经没有新条目（前面那一轮已经带上了要给的），这一轮就不跑、不调模型。一条用户消息引出的助手回合超过 20 个就停，时间线里留一行「群里接力太多次，先停在这里」，并给群主发一个事件。事件送进群会话时也算新的一串回合。
 - **用户中途说话插进正在跑的那一轮**：轮到的成员在这个群里正说着（它的群会话在流式），新条目用 `steer` 插进那一轮，不另排一轮；会话刚好跑完（不在流式）就照原来的路子排队。事件那一轮的输入先列它还没见过的群条目、再写 `[hob-event]`，排队期间用户说的话这一轮就看得到。
@@ -395,7 +394,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 
 - 每个 local Job 一个独立 pi 会话，cwd 默认 `HOB_HOME/assistants/<助手id>/jobs/<jobId>/work`（启动时建好；`start_job` 显式给了 cwd 才用给的）。产出文件约定放在这个目录，读可以读任何地方；工作目录是约定，不是强制边界，v1 不拦截命令和文件写入。要给用户看的文件用 `report` 的 files 交回（落盘后 `/api/files` 能读）。
-- 工具：任务没有展示页面工具，结果写成 report 的 Markdown，必要的产物文件放进 files，怎么展示给用户由助手决定；启用联网搜索时有 `web_search`、`web_fetch`；pi 内置 `read, bash, edit, write, grep, find, ls`（内置工具自带截断并把完整输出写进临时文件 = Spill），加 Hob 的 `report(outcome, result, files?)`、`ask_user(title, detail?, options[])`（阻塞等助手回复，助手自行回答或询问用户后用 `reply_job` 回复）；云桌面开启时提供 `desktop_files`、`desktop_screen`（回顾态除外）与登录交接工具，开启执行能力（`abilities.exec`）时另提供 `desktop_window`、`desktop_screenshot`、`desktop_action`、`desktop_exec`、`desktop_app`；主助手的任务（定时就是它）另有只读的 `overview(sinceHours = 24)`，用来写早报/汇总；配了图像生成且该助手开着图像生成时再加 `generate_image(prompt, size?, refs?)`（见下文“图像生成”）。
+- 工具：任务结果写成 report 的 Markdown，必要的产物文件放进 files，怎么展示给用户由助手决定；启用联网搜索时有 `web_search`、`web_fetch`；pi 内置 `read, bash, edit, write, grep, find, ls`（内置工具自带截断并把完整输出写进临时文件 = Spill），加 Hob 的 `report(outcome, result, files?)`、`ask_user(title, detail?, options[])`（阻塞等助手回复，助手自行回答或询问用户后用 `reply_job` 回复）；云桌面开启时提供 `desktop_files`、`desktop_screen`（回顾态除外）与登录交接工具，开启执行能力（`abilities.exec`）时另提供 `desktop_window`、`desktop_screenshot`、`desktop_action`、`desktop_exec`、`desktop_app`；主助手的任务（定时就是它）另有只读的 `overview(sinceHours = 24)`，用来写早报/汇总；配了图像生成且该助手开着图像生成时再加 `generate_image(prompt, size?, refs?)`（见下文“图像生成”）。
 - 系统提示词：任务身份和目录、交付与如实报告、用户信息、当前会话生效的规则（全局规则 + 所属群/群话题或助手/助手话题合成后的规则）、记忆；确认事项通过 `ask_user` 询问，结果通过 `report` 提交。
 - 模型：按任务所属 `Place` 经 `assistantForPlace` 解析生效的模型（群话题走六层统一解析、助手话题走三层任务模型，没选则退到默认模型，还没有就用模型列表里第一个可用的，思考 `high`）。群里的 `start_job` 能指派成员，各成员不填时用的模型不同，所以模型参数说明逐个列出每位成员在这里生效的模型和思考档（单聊只有自己，照旧在可选模型里标「（默认）」）；派给成员后的工具结果写明实际用的模型，以及它是指定的还是该成员的模型。
 - 并发：同时最多 `settings.work.maxJobs`（默认 2）个任务，多的排队（状态 `queued`），改设置立即生效。
@@ -860,7 +859,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
   - `GET /api/knowledge?origin&collection&kind&assistantId&groupId&topicId&exact&q&before&limit` → 知识库列表；支持与 `/api/jobs` 同口径的 `groupId` / `topicId` / `exact` 筛选
   - `GET /api/jobs/:id/transcript` → 任务过程（步骤列表，从 `worker.jsonl` 推导；单步输出超 20KB 时截断并给出全文路径）
   - `POST /api/uploads?assistantId=`（multipart，存进这个助手的 `files/uploads/`，没传或助手不存在就 400/404）；`POST /api/uploads?groupId=` 存进 `groups/<gid>/files/uploads/`；`GET /api/files?path=`（数据目录里除 `system/` 和 `backup-*` 以外的文件，以及任务工作目录和绑定工作目录里的文件；符号链接解不开的不给，`.bak`、密钥类文件不给）
-- 实时：`GET /api/events/ws`（WebSocket，同样要登录 cookie，带 Origin 时必须同源；服务端每 25 秒 ping，收不到 pong 就断开）和 `GET /api/events`（SSE）推同一份事件。服务端在 `main.ts` 的 `attachWebSockets` 里统一分发 `/api/events/ws` 和 `/api/desktop/vnc` 的升级请求，未匹配路径一律回 404 并销毁 socket（同时接住错误事件避免客户端 RST 引发未处理异常）。每个页面只开一条实时连接（`web/src/api.ts` 的 `events`），其他模块经 `store.ts` 的 `subscribeEvents` / `subscribeConnection` 订阅，不自己建连接：HTTP/1.1 下同一源最多 6 条并发连接，长连接多了会把普通请求堵住。前端先连 WebSocket（不占 HTTP 连接池），断线按 1–15 秒退避重连、`online` 时立刻重连；这一页一次都没连上（反向代理没配升级）就退回 SSE。连接真正打开后才通知 `open`（还在握手时拉的快照会漏掉推送）；一个订阅者出错只记日志，不拦住其他订阅者和重连补拉。`assistant_topic` 推送助手话题新建或摘要变化；`item`、`delta`、`router-activity`、`page-live` 均带可选 `topicId` 以区分主对话与助手话题；`desktop-screens` 同时携带各屏幕的 `users`（`DesktopScreenUser[]`）和 `connected`（Hob 当刻有没有连着 desktopd）。`page-live` 推送对话页面的完整草稿及完成或失败状态；进行中的草稿在内存中，可从对话条目接口恢复。`router-activity` 推送助手对话的思考 / 工具状态和中文标签（思考中的标签是模型当前思考的最后一段，压成一行，节流约 200ms；不进对话记录），文字开始输出、停止或结束时清空；当前状态只存内存，并随助手概要和助手话题概要返回供刷新和重连恢复。Worker 的 `activity` 仍是独立的任务活动流。事件类型见 `HobEvent`。前端断线重连后重新拉 bootstrap 和当前对话。连接上带 `clientId`，断开时服务端把这台客户端的可见性一起清掉，所以连接打开和重连后页面都会强制再报一次可见性和当前查看的会话（`reportVisibility({ force: true })`）。
+- 实时：`GET /api/events/ws`（WebSocket，同样要登录 cookie，带 Origin 时必须同源；服务端每 25 秒 ping，收不到 pong 就断开）和 `GET /api/events`（SSE）推同一份事件。服务端在 `main.ts` 的 `attachWebSockets` 里统一分发 `/api/events/ws` 和 `/api/desktop/vnc` 的升级请求，未匹配路径一律回 404 并销毁 socket（同时接住错误事件避免客户端 RST 引发未处理异常）。每个页面只开一条实时连接（`web/src/api.ts` 的 `events`），其他模块经 `store.ts` 的 `subscribeEvents` / `subscribeConnection` 订阅，不自己建连接：HTTP/1.1 下同一源最多 6 条并发连接，长连接多了会把普通请求堵住。前端先连 WebSocket（不占 HTTP 连接池），断线按 1–15 秒退避重连、`online` 时立刻重连；这一页一次都没连上（反向代理没配升级）就退回 SSE。连接真正打开后才通知 `open`（还在握手时拉的快照会漏掉推送）；一个订阅者出错只记日志，不拦住其他订阅者和重连补拉。`assistant_topic` 推送助手话题新建或摘要变化；`item`、`delta`、`router-activity` 均带可选 `topicId` 以区分主对话与助手话题；`desktop-screens` 同时携带各屏幕的 `users`（`DesktopScreenUser[]`）和 `connected`（Hob 当刻有没有连着 desktopd）。`router-activity` 推送助手对话的思考 / 工具状态和中文标签（思考中的标签是模型当前思考的最后一段，压成一行，节流约 200ms；不进对话记录），文字开始输出、停止或结束时清空；当前状态只存内存，并随助手概要和助手话题概要返回供刷新和重连恢复。Worker 的 `activity` 仍是独立的任务活动流。事件类型见 `HobEvent`。前端断线重连后重新拉 bootstrap 和当前对话。连接上带 `clientId`，断开时服务端把这台客户端的可见性一起清掉，所以连接打开和重连后页面都会强制再报一次可见性和当前查看的会话（`reportVisibility({ force: true })`）。
 
 ## 国际化
 

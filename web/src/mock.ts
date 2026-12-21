@@ -4664,10 +4664,10 @@ cp now.txt "$seen"`,
         };
         timeline.push({ kind: "question", id: `sc-${modelKey}-${entry.id}-q`, at: replyAt, approvalId: apId });
       }
-      if (entry.showPage) {
-        const noteText = entry.showPage.summary
-          ? `调用了 show_page：「${entry.showPage.title}」（${entry.showPage.summary}）`
-          : `调用了 show_page：「${entry.showPage.title}」`;
+      if (entry.legacyPage) {
+        const noteText = entry.legacyPage.summary
+          ? `历史页面：「${entry.legacyPage.title}」（${entry.legacyPage.summary}）`
+          : `历史页面：「${entry.legacyPage.title}」`;
         timeline.push({ kind: "note", id: `sc-${modelKey}-${entry.id}-p`, at: replyAt, icon: "info", text: noteText });
       }
     });

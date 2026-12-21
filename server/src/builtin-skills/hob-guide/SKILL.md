@@ -3,17 +3,17 @@ name: hob-guide
 description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。
 metadata:
   title: Hob 使用手册
-  checked: 2026-12-20
+  checked: 2026-12-21
   sources: server/src/router.ts server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/feed-watch.ts server/src/jobs.ts shared/proactive.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/desktop-tools.ts server/src/desktop-agent-glow.ts server/src/desktop-browser-activity.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts desktop/
 ---
 
-应用、卡片、页面、技能、脚本另读专门技能。
+应用、卡片、技能、脚本另读专门技能。
 
 - 首页与导航：布局、搜索、收藏 `references/home-and-nav.md`
 - 服务商与模型：服务商、导入、思考档 `references/models-and-providers.md`
 - 助手：新建、职责、能力、归档 `references/assistants.md`
 - 群与话题：建群、成员、发言、群技能 `references/groups-and-topics.md`
-- 任务与交付：任务、待办、卡片、页面 `references/jobs-and-interactions.md`
+- 任务与交付：任务、待办、卡片、文件 `references/jobs-and-interactions.md`
 - 定时任务：cron、提醒、检查脚本 `references/routines.md`
 - Webhook：外部触发、投递记录 `references/webhooks.md`
 - 规则：作用域规则、执行确认 `references/rules.md`

@@ -357,18 +357,12 @@ describe("票 D 回流：提问卡、卡片、文件、图片、页面与知识�
       expect(hob.runtime.router.items(aid, {}, { topicId: topicA.id }).items.some((item) => item.kind === "assistant" && item.text.includes("收到你在卡片上的同意操作"))).toBe(true);
       expect(hob.runtime.router.items(aid).items).toEqual([]);
 
-      // 3. send_file / show_page / updateImage / 对话附件上传进话题 A，知识库收集记助手名下且 source.topicId === topicA.id
+      // 3. send_file / updateImage / 对话附件上传进话题 A，知识库收集记助手名下且 source.topicId === topicA.id
       const sentDir = join(hob.home, "assistants", aid, "files", "sent");
       mkdirSync(sentDir, { recursive: true });
       const reportFile = join(sentDir, "summary.md");
       writeFileSync(reportFile, "# 周报汇总\n内容A");
       await toolIn(hob, aid, "send_file", topicA.id).execute("f1", { path: reportFile });
-
-      await toolIn(hob, aid, "show_page", topicA.id).execute("p1", {
-        title: "展示页",
-        summary: "测试摘要",
-        html: "<h2>章节</h2><p>正文</p>",
-      });
 
       const imgDir = join(hob.home, "assistants", aid, "files", "images");
       mkdirSync(imgDir, { recursive: true });
@@ -392,7 +386,6 @@ describe("票 D 回流：提问卡、卡片、文件、图片、页面与知识�
       await hob.runtime.knowledge.whenIdle();
       const kb = await hob.runtime.knowledge.list({ assistantId: aid });
       expect(kb.entries.some((e) => e.name === "summary.md" && e.source?.assistantId === aid && e.source.topicId === topicA.id)).toBe(true);
-      expect(kb.entries.some((e) => e.name === "展示页" && e.source?.assistantId === aid && e.source.topicId === topicA.id)).toBe(true);
       expect(kb.entries.some((e) => e.name === "pic.png" && e.source?.assistantId === aid && e.source.topicId === topicA.id)).toBe(true);
       expect(kb.entries.some((e) => e.name === "notes.txt" && e.source?.assistantId === aid && e.source.topicId === topicA.id)).toBe(true);
       expect(hob.runtime.router.items(aid).items).toEqual([]);

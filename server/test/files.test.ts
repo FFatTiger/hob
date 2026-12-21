@@ -78,6 +78,26 @@ describe("GET /api/files 的安全规则", () => {
     }
   });
 
+  it("历史 files/pages/*.html 仍可只读预览并标记 page: true，带隔离 CSP", async () => {
+    const hob = makeHob();
+    try {
+      const { app, cookie } = await appWithCookie(hob.runtime, hob.home);
+      const legacyPage = join(hob.home, "assistants", "hob", "files", "pages", "22222222-2222-2222-2222-222222222222.html");
+      mkdirSync(dirname(legacyPage), { recursive: true });
+      writeFileSync(legacyPage, "<!doctype html><html><body><h1>历史页面</h1></body></html>");
+      const meta = await app.request(`/api/files/meta?path=${encodeURIComponent(legacyPage)}`, { headers: { cookie } });
+      expect(meta.status).toBe(200);
+      expect((await meta.json()) as { kind?: string; page?: boolean }).toMatchObject({ kind: "html", page: true });
+      const response = await app.request(`/api/files?path=${encodeURIComponent(legacyPage)}&inline=1`, { headers: { cookie } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-security-policy")).toBe("sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox");
+      expect(response.headers.get("content-disposition")).toMatch(/^inline;/);
+      expect(await response.text()).toContain("<h1>历史页面</h1>");
+    } finally {
+      hob.close();
+    }
+  });
+
   it("moves.json 记下的老路径能打开新位置", async () => {
     const hob = makeHob();
     try {

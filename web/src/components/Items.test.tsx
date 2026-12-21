@@ -23,7 +23,7 @@ const state = vi.hoisted(() => ({
 vi.mock("../desktop-screens.ts", () => ({ useDesktopScreens: () => state.desktop }));
 
 vi.mock("../store.ts", () => {
-  const get = () => ({ assistants: [], approvals: state.approvals, drafts: state.drafts, delegations: {}, livePages: {}, stars: [], sel: "hob", gsel: null, tsel: null, tick: 0, settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } }, jobs: { "t-1": { id: "t-1", title: "测试任务", status: state.status, statusReason: state.statusReason, sediment: state.sediment, assistantId: "hob", createdAt: "2026-01-01T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 } } } });
+  const get = () => ({ assistants: [], approvals: state.approvals, drafts: state.drafts, delegations: {}, stars: [], sel: "hob", gsel: null, tsel: null, tick: 0, settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } }, jobs: { "t-1": { id: "t-1", title: "测试任务", status: state.status, statusReason: state.statusReason, sediment: state.sediment, assistantId: "hob", createdAt: "2026-01-01T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 } } } });
   return {
     useApp: get,
     useAppSelect: <T,>(fn: (s: ReturnType<typeof get>) => T) => fn(get()),

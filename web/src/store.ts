@@ -77,7 +77,6 @@ import type {
   MemoryConfig,
   MemoryProvider,
   ModelPick,
-  PageLive,
   PluginInstallProgress,
   PluginSignInSessionView,
   PluginUpdate,
@@ -109,7 +108,6 @@ import { defaultSearch, type SearchProviderName, type SearchSettings } from "../
 import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type FeedWatchView, type HobApi } from "./api.ts";
 import type { AssistantWebhookLimitResult, WebhookCredential, WebhookInput, WebhookPatch, WebhookReceipt, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
 import { applyDelta, ITEM_LIMIT, mergeItems } from "./merge.ts";
-import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
 import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage } from "./outbox.ts";
 import { isImagePath } from "../../shared/media.ts";
@@ -123,7 +121,7 @@ import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type P
 import { applyLayout, readStoredLayout, storeLayout, type Layout } from "./layout.ts";
 import { sideHiddenOf } from "./side-fit.ts";
 import { isNarrow, resolveTheme, updateManifest, updateStatusColor } from "./theme.ts";
-import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type AssistantField, type AssistantPick, type PanelPage } from "./panel-stack.ts";
+import { popPage, pushPage, replacePage, selectPanelStack, type AssistantField, type AssistantPick, type PanelPage } from "./panel-stack.ts";
 export type { AssistantField, AssistantPick, FilePreviewState, PanelPage } from "./panel-stack.ts";
 
 export type Theme = "system" | "light" | "dark";
@@ -339,7 +337,6 @@ export interface State {
   panelStack: PanelPage[];
   viewer: ImageGroup | null; // 全屏看图
   textReader: TextReaderState | null; // 手机长按「选择文字」全屏阅读页
-  livePages: Record<string, PageLive>;
   steps: Record<string, JobStep[]>; // 打开了详情的任务才有过程
   jobContext: Record<string, { percent?: number; compacting?: boolean }>; // 任务会话的上下文比例和压缩态（在跑时服务端推）
   turns: Record<string, TurnTranscript>; // 打开了过程面板的回复轮次
@@ -619,7 +616,6 @@ function initial(): State {
     panelStack: [],
     viewer: null,
     textReader: null,
-    livePages: {},
     steps: {},
     jobContext: {},
     turns: {},
@@ -1909,7 +1905,6 @@ async function loadBootstrap(reconnect = false) {
   }
 }
 
-const closedLivePages = new Set<string>();
 export function applyEvent(ev: HobEvent) {
   applyEventState(ev);
   notify(eventListeners, ev);
@@ -1958,15 +1953,6 @@ function applyEventState(ev: HobEvent) {
     case "rules":
       if (state.page === "settings" && state.section === "rules") void loadRules();
       break;
-    case "page-live": {
-      const first = !state.livePages[ev.callId];
-      set((s) => ({
-        livePages: { ...s.livePages, [ev.callId]: ev },
-        ...(shouldOpenLive(ev, { seen: !first, closed: closedLivePages.has(ev.callId), assistantId: s.sel, topicId: s.gsel || s.newTopic ? null : s.tsel, inChat: s.page === "main" && !s.gsel && !s.newTopic && (s.mobile === "chat" || !isNarrow()) })
-          ? { panelStack: pushPage(s.panelStack, { kind: "file", path: "", full: false, liveId: ev.callId }) } : {}),
-      }));
-      break;
-    }
     case "assistant": {
       const current = state.assistants.find((a) => a.id === ev.assistant.id);
       const read = ev.assistant.unread > 0 && viewing(ev.assistant.id);
@@ -2031,7 +2017,6 @@ function applyEventState(ev: HobEvent) {
         const items = Object.fromEntries(Object.entries(s.items).filter(([key]) => keepKey(key)));
         const itemPages = Object.fromEntries(Object.entries(s.itemPages).filter(([key]) => keepKey(key)));
         const itemGen = Object.fromEntries(Object.entries(s.itemGen).filter(([key]) => keepKey(key)));
-        const livePages = Object.fromEntries(Object.entries(s.livePages).filter(([, page]) => page.assistantId !== ev.id));
         const removingCurrent = s.sel === ev.id;
         return {
           assistants: s.assistants.filter((a) => a.id !== ev.id),
@@ -2041,7 +2026,6 @@ function applyEventState(ev: HobEvent) {
           items,
           itemPages,
           itemGen,
-          livePages,
           composerDrafts: drafts,
           sel: removingCurrent ? (s.assistants.find((a) => a.primary)?.id ?? null) : s.sel,
           ...(removingCurrent ? { tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true } : {}),
@@ -2737,7 +2721,6 @@ export async function openNoteGroup(id: string) {
 
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
-  for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
   set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, textReader: null, mobile: "list", scrollTarget: null, settingsAnchor: null, focusComposerNonce: 0, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
 }
 
@@ -2754,8 +2737,6 @@ function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | 
 export function applyRoute(hash: string) {
   const route = parseRoute(hash);
   scrollNonce += 1;
-  const keepLiveId = route.panel?.kind === "file" ? route.panel.liveId : undefined;
-  for (const page of state.panelStack) if (page.kind === "file" && page.liveId && page.liveId !== keepLiveId) closedLivePages.add(page.liveId);
   if (route.plugins) {
     set({
       page: "plugins",
@@ -3041,7 +3022,6 @@ async function loadItems(id: string, topicId?: string | null, around?: string) {
       },
     },
   }));
-  const knownLive = new Set(Object.keys(state.livePages));
   try {
     const query = around ? { around, limit: 60 } : undefined;
     const page = topicId ? await api.assistantTopicItems(id, topicId, query) : await api.items(id, query);
@@ -3049,14 +3029,6 @@ async function loadItems(id: string, topicId?: string | null, around?: string) {
     const events = itemEvents.get(key) ?? [];
     itemEvents.delete(key);
     clearFresh(); // 这一批是历史，不播入场
-    if (!around) {
-      const active = new Set((page.pageLive ?? []).map((live) => live.callId));
-      set((s) => {
-        const livePages = Object.fromEntries(Object.entries(s.livePages).filter(([k, live]) => live.assistantId !== id || (live.topicId ?? null) !== (topicId ?? null) || live.state === "done" || !knownLive.has(k) || active.has(k)));
-        return { livePages, panelStack: removeMissingLivePages(s.panelStack, livePages) };
-      });
-      for (const live of page.pageLive ?? []) applyEvent({ type: "page-live", ...live });
-    }
     const hasMoreAfter = Boolean(around && page.hasMoreAfter);
     const starKey = conversationStarKey({ kind: topicId ? "topic" : "assistant", id: topicId ?? id });
     set((s) => ({
@@ -4679,13 +4651,10 @@ export function openJobs(assistantId: string | null = null) {
 }
 
 export function backPanel() {
-  const top = state.panelStack.at(-1);
-  if (top?.kind === "file" && top.liveId) closedLivePages.add(top.liveId);
   set((s) => ({ panelStack: popPage(s.panelStack) }));
 }
 
 export function closePanelPages() {
-  for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
   set({ panelStack: [] });
 }
 
@@ -6101,10 +6070,6 @@ export function openTextReader(reader: TextReaderState) {
 
 export function closeTextReader() {
   set({ textReader: null });
-}
-
-export function openLivePreview(callId: string) {
-  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "file", path: "", full: false, liveId: callId }) }));
 }
 
 /** 桌面右栏和全宽之间切换（文件预览、任务详情）。 */

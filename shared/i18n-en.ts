@@ -74,8 +74,6 @@ export const EN: Record<string, TranslationEntry> = {
   "助手的「现在时间」和定时任务都按这个时区算。": "The assistant's current time and schedules use this time zone.",
   "界面语言": "Interface language",
   "中文": "中文",
-  "展示页面": "Pages",
-  "允许助手把适合可视化的内容展示为页面。": "Allow the assistant to present content that suits a visual page.",
   "个人信息": "About you",
   "称呼": "Name",
   "语言": "Language",

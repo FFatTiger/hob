@@ -790,52 +790,6 @@ describe("助手多话题：归档助手", () => {
       hob.close();
     }
   });
-
-  it("话题内 show_page 的 page-live 广播带 topicId，且 forget(aid) 会清理防抖定时器", async () => {
-    const hob = makeHob({}, { memory: "off", tokensPerSecond: 100 });
-    try {
-      const aid = "writer";
-      addAssistant(hob, aid, { topics: { enabledAt: "2026-11-26T00:00:00.000Z" } });
-      const { post, get } = await loggedIn(hob.runtime, hob.home);
-
-      const pageLiveEvents: Extract<HobEvent, { type: "page-live" }>[] = [];
-      const off = hob.runtime.bus.subscribe((ev) => {
-        if (ev.type === "page-live") pageLiveEvents.push(ev);
-      });
-
-      hob.faux.setResponses([call("show_page", { title: "周报图", summary: "测试摘要", html: "<h2>概览</h2><p>内容</p>" })]);
-      const createdRes = await post(`/api/assistants/${aid}/topics`, { title: "页面话题", text: "画一页" });
-      expect(createdRes.status).toBe(201);
-      const createdTopic = ((await createdRes.json()) as { topic: AssistantTopicSummary }).topic;
-      await hob.runtime.router.waitIdle(aid, 10_000, { topicId: createdTopic.id });
-
-      expect(pageLiveEvents.some((ev) => ev.state === "writing" && ev.topicId === createdTopic.id)).toBe(true);
-      expect(pageLiveEvents.some((ev) => ev.state === "done" && ev.topicId === createdTopic.id)).toBe(true);
-
-      // 页面文件卡片进话题，不进主对话
-      const topicItems = (await (await get(`/api/assistants/${aid}/topics/${createdTopic.id}/items`)).json()) as ItemsPage;
-      const mainItems = (await (await get(`/api/assistants/${aid}/items`)).json()) as ItemsPage;
-      expect(topicItems.items.some((item) => item.kind === "file" && item.name === "周报图")).toBe(true);
-      expect(mainItems.items.some((item) => item.kind === "file" && item.name === "周报图")).toBe(false);
-
-      // 归档/forget 时清理尚未触发的 page-live 防抖 timer，不再滞后广播
-      pageLiveEvents.length = 0;
-      const routerAny = hob.runtime.router as unknown as {
-        liveUpdate: (assistantId: string, callId: string, args: Record<string, unknown>, flush?: boolean, place?: { topicId?: string }) => void;
-      };
-      routerAny.liveUpdate(aid, "call-debounced", { title: "首次" }, true, { topicId: createdTopic.id });
-      routerAny.liveUpdate(aid, "call-debounced", { html: "<p>延迟增量</p>" }, false, { topicId: createdTopic.id });
-      pageLiveEvents.length = 0;
-
-      const archived = await archiveAssistant(hob.runtime, aid);
-      expect(archived.status).toBe(200);
-      await new Promise((resolve) => setTimeout(resolve, 260));
-      off();
-      expect(pageLiveEvents).toEqual([]);
-    } finally {
-      hob.close();
-    }
-  });
 });
 
 describe("助手多话题：异常回滚与路径别名校验", () => {

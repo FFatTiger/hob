@@ -71,7 +71,6 @@ const state = vi.hoisted(() => ({
   approvals: {},
   delegations: {},
   drafts: {},
-  livePages: {},
   assistantSkills: { hob: { loaded: true, skills: [] }, coin: { loaded: true, skills: [] }, travel: { loaded: true, skills: [] } } as Record<string, any>,
   sidebarJobs: {},
   sidebarFiles: {},

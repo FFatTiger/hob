@@ -1,8 +1,7 @@
 // 文件预览：桌面右侧抽屉（可切全宽），手机全屏页。按类型选展示方式，元数据来自 /api/files/meta。
 import { t } from "../../../shared/i18n.ts";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { FileMeta, PageLive } from "../../../shared/types.ts";
-import { livePageHtml } from "../../../shared/page-shell.ts";
+import type { FileMeta } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { fileIcon } from "../file-icons.ts";
 import { numericColumns } from "../csv-columns.ts";
@@ -26,8 +25,8 @@ type Load =
   | { state: "error"; outside: boolean; message: string }
   | { state: "ok"; meta: FileMeta };
 
-const pickFileOverlay = (s: State) => ({ top: s.panelStack.at(-1), livePages: s.livePages });
-const pickLivePagesOnly = (s: State) => ({ top: undefined as PanelPage | undefined, livePages: s.livePages });
+const pickFileOverlay = (s: State) => ({ top: s.panelStack.at(-1) });
+const pickNoOverlay = () => ({ top: undefined as PanelPage | undefined });
 
 export const FilePreviewOverlay = memo(function FilePreviewOverlay({
   embedded = false,
@@ -38,7 +37,7 @@ export const FilePreviewOverlay = memo(function FilePreviewOverlay({
   page?: PanelPage;
   leaving?: boolean;
 }) {
-  const s = useAppSelect(page ? pickLivePagesOnly : pickFileOverlay, shallow);
+  const s = useAppSelect(page ? pickNoOverlay : pickFileOverlay, shallow);
   const top = page ?? s.top;
   const preview = top?.kind === "file" ? top : null;
   const presence = useLeave(Boolean(preview), 180);
@@ -50,7 +49,7 @@ export const FilePreviewOverlay = memo(function FilePreviewOverlay({
   return (
     <div className={`${embedded ? "fp-embedded" : "fpwrap"}${presence.leaving ? " leaving" : ""}`} onClick={embedded ? undefined : closePanelPages}>
       <div className={`fp${shown.full ? " full" : ""}`} onClick={(event) => event.stopPropagation()}>
-        {shown.liveId && s.livePages[shown.liveId] ? <LivePreview page={s.livePages[shown.liveId]} /> : <FilePreview path={shown.path} title={shown.title} find={shown.find} page={shown.page} />}
+        <FilePreview path={shown.path} title={shown.title} find={shown.find} page={shown.page} />
       </div>
     </div>
   );
@@ -58,41 +57,6 @@ export const FilePreviewOverlay = memo(function FilePreviewOverlay({
   if (next.leaving) return true;
   return prev.embedded === next.embedded && prev.page === next.page && prev.leaving === next.leaving;
 });
-
-function LivePreview({ page }: { page: PageLive }) {
-  const frame = useRef<HTMLIFrameElement>(null);
-  const current = useRef(page);
-  current.current = page;
-  const [meta, setMeta] = useState<FileMeta | null>(null);
-  const shell = useMemo(() => livePageHtml(), []);
-  const send = () => frame.current?.contentWindow?.postMessage({ type: "hob-page-live", title: current.current.title, summary: current.current.summary, html: current.current.html, dark: document.documentElement.classList.contains("dark") }, "*");
-  useEffect(() => { send(); }, [page]);
-  useEffect(() => {
-    const observer = new MutationObserver(send);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    const onMessage = (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow || event.data?.type !== "hob-page-link" || !navigator.userActivation?.isActive) return;
-      try { const url = new URL(event.data.url); if (["http:", "https:"].includes(url.protocol)) window.open(url.href, "_blank", "noopener"); } catch { /* 无效链接 */ }
-    };
-    window.addEventListener("message", onMessage);
-    return () => { observer.disconnect(); window.removeEventListener("message", onMessage); };
-  }, []);
-  useEffect(() => {
-    let active = true;
-    if (page.path) void fetchFileMeta(page.path).then((value) => { if (active) setMeta(value); }).catch((error: unknown) => setNotice(t("无法加载文件信息：{error}", { error: error instanceof Error ? error.message : String(error) })));
-    return () => { active = false; };
-  }, [page.path]);
-  const writing = page.state !== "done";
-  return <>
-    <Head name={page.title || t("正在生成页面…")} meta={meta} path={page.path || "page.html"} liveStatus={page.state === "writing" ? t("正在生成…") : page.state === "failed" ? t("生成失败：{error}", { error: page.error ?? "" }) : undefined} disabled={writing} />
-    <div className="fp-body">
-      {page.state === "done" && /<\s*script\b/i.test(page.html) && meta ? <HtmlBody meta={meta} /> : <>
-        <div className="fp-note">{t("网页在隔离环境中显示，不能访问 Hob 的数据。")}</div>
-        <iframe ref={frame} className="fp-frame" sandbox="allow-scripts" srcDoc={shell} onLoad={send} title={page.title || t("正在生成页面")} />
-      </>}
-    </div>
-  </>;
-}
 
 /** 点开一个文件：先拉元数据，按 kind 选展示方式。 */
 function FilePreview({ path, title, find, page }: { path: string; title?: string; find?: string; page?: number }) {
@@ -149,7 +113,7 @@ function FilePreview({ path, title, find, page }: { path: string; title?: string
 }
 
 /** 顶部：文件名、大小、修改时间、下载、在新窗口打开、全宽切换。 */
-function Head({ name, meta, path, liveStatus, disabled }: { name: string; meta: FileMeta | null; path: string; liveStatus?: string; disabled?: boolean }) {
+function Head({ name, meta, path }: { name: string; meta: FileMeta | null; path: string }) {
   const top = useAppSelect((s) => s.panelStack.at(-1));
   const full = top?.kind === "file" && top.full;
   return (
@@ -159,19 +123,18 @@ function Head({ name, meta, path, liveStatus, disabled }: { name: string; meta: 
         <div className="n" title={name}>
           {name}
         </div>
-        {liveStatus ? <div className="m">{liveStatus}</div> : meta ? (
+        {meta ? (
           <div className="m">
             {fmtBytes(meta.size)} · {fmtWhen(meta.modifiedAt)}
           </div>
         ) : null}
       </div>
-      {disabled ? <button className="hob-icon-btn fp-act" title={t("下载")} disabled><Icon name="dl" size={17} /></button> : <a className="hob-icon-btn fp-act" title={t("下载")} href={fileUrl(path)} download={name}>
+      <a className="hob-icon-btn fp-act" title={t("下载")} href={fileUrl(path)} download={name}>
         <Icon name="dl" size={17} />
-      </a>}
+      </a>
       <button
         className="hob-icon-btn fp-act"
         title={t("在新窗口打开")}
-        disabled={disabled}
         onClick={() => window.open(fileUrl(path, { inline: true }), "_blank", "noopener")}
       >
         <Icon name="out" size={17} />

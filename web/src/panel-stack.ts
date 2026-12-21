@@ -5,7 +5,6 @@ export interface FilePreviewState {
   path: string;
   full: boolean;
   title?: string;
-  liveId?: string;
   find?: string;
   page?: number;
 }
@@ -44,7 +43,7 @@ function samePage(a: PanelPage, b: PanelPage): boolean {
   if (a.kind === "member" && b.kind === "member") return a.id === b.id;
   if (a.kind === "assistantField" && b.kind === "assistantField") return a.field === b.field;
   if (a.kind === "assistantPick" && b.kind === "assistantPick") return a.field === b.field;
-  if (a.kind === "file" && b.kind === "file") return a.liveId || b.liveId ? a.liveId === b.liveId : a.path === b.path;
+  if (a.kind === "file" && b.kind === "file") return a.path === b.path;
   return true;
 }
 
@@ -281,7 +280,7 @@ export function replacePage(stack: PanelPage[], page: PanelPage): PanelPage[] {
 
 export function pageKey(page: PanelPage): string {
   if (page.kind === "turn") return `turn:${page.assistantId}:${page.topicId ?? ""}:${page.itemId ?? "current"}`;
-  return `${page.kind}:${"id" in page ? page.id : "path" in page ? page.liveId ?? page.path : ""}`;
+  return `${page.kind}:${"id" in page ? page.id : "path" in page ? page.path : ""}`;
 }
 
 export type GonePage = { page: PanelPage; index: number; leaving: boolean };
@@ -298,8 +297,4 @@ export function layerList(stack: PanelPage[], gone: GonePage[]): { page: PanelPa
   const list = stack.map((page) => ({ page, leaving: false }));
   for (const g of gone) list.splice(Math.min(g.index, list.length), 0, { page: g.page, leaving: g.leaving });
   return list;
-}
-
-export function removeMissingLivePages(stack: PanelPage[], livePages: Record<string, unknown>): PanelPage[] {
-  return stack.filter((page) => page.kind !== "file" || !page.liveId || Boolean(livePages[page.liveId]));
 }

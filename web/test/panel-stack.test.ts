@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gonePages, layerList, popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, panelAssistant, type PanelPage } from "../src/panel-stack.ts";
+import { gonePages, layerList, popPage, pushPage, replacePage, selectPanelStack, panelAssistant, type PanelPage } from "../src/panel-stack.ts";
 import { parseRoute, routeHash } from "../src/route.ts";
 
 describe("右栏页面栈", () => {
@@ -32,11 +32,6 @@ describe("右栏页面栈", () => {
   it("创建定时后替换顶页", () => {
     expect(replacePage([{ kind: "assistant" }, { kind: "newRoutine" }], { kind: "routine", id: "r" }))
       .toEqual([{ kind: "assistant" }, { kind: "routine", id: "r" }]);
-  });
-
-  it("只移除消失的实时预览", () => {
-    const stack: PanelPage[] = [{ kind: "file", path: "", full: false, liveId: "gone" }, { kind: "file", path: "", full: false, liveId: "here" }];
-    expect(removeMissingLivePages(stack, { here: {} })).toEqual([stack[1]]);
   });
 
   it("助手设置推入的那一层按属性区分：换一个属性换页，同一个属性退回那一层", () => {

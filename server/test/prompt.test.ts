@@ -239,8 +239,7 @@ describe("可选能力和事件边界", () => {
         expect(prompt.includes("云桌面是一台独立的 Linux 桌面容器")).toBe(!!(mask & 8));
         expect(prompt.includes("网页上的事用 playwright-cli 命令操作当前屏幕的浏览器")).toBe(!!(mask & 8));
         expect(prompt).not.toContain("你和任务用的是同一个云桌面浏览器");
-        expect(prompt).not.toContain("做成页面（show_page）更好读");
-        expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, showPageEnabled: true })).toContain("做成页面（show_page）更好读");
+        expect(prompt).not.toContain("show_page");
         // 收起的助手（这里是默认带的那几位）照样能接转交，它们的回复也会送回来
         expect(prompt).toContain("其他助手的回复");
       }

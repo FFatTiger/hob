@@ -74,7 +74,7 @@ export function sectionIcon(id: SettingsSection): IconName {
 function sectionKeywords(id: SettingsSection): string {
   switch (id) {
     case "general":
-      return [t("时区"), t("网络代理"), t("不走代理的地址"), t("展示页面"), t("个人信息"), t("称呼"), t("语言"), t("其他"), t("登录密码"), "timezone proxy password"].join(" ");
+      return [t("时区"), t("网络代理"), t("不走代理的地址"), t("个人信息"), t("称呼"), t("语言"), t("其他"), t("登录密码"), "timezone proxy password"].join(" ");
     case "appearance":
       return [t("主题"), t("配色"), t("界面样式"), t("圆角"), t("平铺"), t("界面语言"), t("头像"), t("形象"), t("画风"), t("原画风"), "theme palette color layout rounded flat language avatar cast style"].join(" ");
     case "rules":

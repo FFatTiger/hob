@@ -4,7 +4,7 @@ import { isPrivateOrLocalHost } from "./deepseek-search.ts";
 
 /**
  * TinyFish：TinySearch 搜索（GET）与 TinyFetch 网页抓取（POST），共用一个 X-API-Key。
- * 搜索每次返回一页结果，接口没有数量参数，按 count 截取；不传 location/language 时默认美国英文。
+ * 搜索每次返回一页（约 10 条），接口没有数量参数，按 count 截取，不翻页；不传 location/language 时默认美国英文。
  * 文档：https://docs.tinyfish.ai/tinysearch/api/search 、https://docs.tinyfish.ai/tinyfetch/api/fetch
  */
 export const TINYFISH_SEARCH_URL = "https://api.search.tinyfish.ai";
@@ -13,7 +13,7 @@ const CLIENT_NAME = "hob";
 const MAX_QUERY_CHARS = 2000;
 // 低于 WebSearch.fetch 的 15 秒总超时，慢网页以单条错误返回而不是整体中断。
 const FETCH_PER_URL_TIMEOUT_MS = 12_000;
-// 不传 ttl 会接受任意时长的缓存，这里限定一小时内。
+// 不传 ttl 会接受任意时长的缓存；源站 max-age 可延长 ttl。
 const FETCH_CACHE_TTL_SECONDS = 3600;
 
 export interface TinyFishSearchResultItem {

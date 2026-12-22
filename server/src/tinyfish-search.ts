@@ -4,7 +4,7 @@ import { isPrivateOrLocalHost } from "./deepseek-search.ts";
 
 /**
  * TinyFish：TinySearch 搜索（GET）与 TinyFetch 网页抓取（POST），共用一个 X-API-Key。
- * 搜索每次返回一页（约 10 条），接口没有数量参数，按 count 截取，不翻页；不传 location/language 时默认美国英文。
+ * 搜索每次只返回一页，接口没有数量参数，按 count 截取，不翻页；不传 location/language 时默认美国英文。
  * 文档：https://docs.tinyfish.ai/tinysearch/api/search 、https://docs.tinyfish.ai/tinyfetch/api/fetch
  */
 export const TINYFISH_SEARCH_URL = "https://api.search.tinyfish.ai";

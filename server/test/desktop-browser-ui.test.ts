@@ -1,11 +1,18 @@
 import { EventEmitter } from "node:events";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import "../src/i18n/en/index.ts";
 import type { Approval, FillLoginCandidate } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
+import { DesktopToolSession } from "../src/desktop-tools.ts";
+import { makeHob } from "./helpers.ts";
+import { writeSecret } from "../src/secrets.ts";
 import {
   applyBrowserPermissions,
   applyFedCmDecision,
@@ -632,6 +639,151 @@ describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
     const fedcmSpec = buildFedCmApprovalSpec({ dialogId: "d1", dialogType: "ConfirmIdpLogin", title: "Sign in", accounts: [] }, "https://app.example.test", "Continue sign-in");
     expect(fedcmSpec.title).toBe("Confirm federated sign-in: https://app.example.test");
     expect(fedcmSpec.options[0].label).toBe("Continue to sign-in page");
+  });
+
+  it("closes ScreenBrowserMonitor on desktop-control takeover and surfaces permission loss", async () => {
+    const listeners = new Set<(event: any) => void>();
+    const fakeRuntime = {
+      bus: {
+        subscribe: (fn: (event: any) => void) => {
+          listeners.add(fn);
+          return () => { listeners.delete(fn); };
+        },
+      },
+      desktop: { view: () => ({ enabled: false }) },
+      plugins: { credentialProviders: () => [] },
+    } as any;
+
+    const grantedBrowser = new FakeBrowser(new FakeCdpSession(), new FakeContext());
+    const otherBrowser = new FakeBrowser(new FakeCdpSession(), new FakeContext());
+    setBrowserUiTestHooks({
+      connector: async (_rt, screenId) => (screenId === "hob" ? grantedBrowser : otherBrowser) as any,
+      permissionHoldMs: 60_000,
+    });
+
+    try {
+      const granted = await applyBrowserPermissions(fakeRuntime, "hob", "hob", "http://localhost:18432", ["notifications"], "granted");
+      expect(granted.ok).toBe(true);
+      await inspectBrowserNativeUi(fakeRuntime, "hob", "sc-other");
+      expect(listeners.size).toBe(2);
+
+      // 非接管事件和别的屏幕的接管不会关闭当前监控
+      for (const fn of [...listeners]) {
+        fn({ type: "desktop-control", screen: "hob", taken: false });
+        fn({ type: "desktop-control", screen: "sc-third", taken: true });
+      }
+      expect(grantedBrowser.closed).toBe(false);
+      expect(otherBrowser.closed).toBe(false);
+
+      // 当前屏幕被接管：立即关闭 CDP 连接、退订事件、并记录权限失效提示
+      for (const fn of [...listeners]) fn({ type: "desktop-control", screen: "hob", taken: true });
+      expect(grantedBrowser.closed).toBe(true);
+      expect(otherBrowser.closed).toBe(false);
+      expect(listeners.size).toBe(1);
+      const notice = readCachedScreenNativeUi(fakeRuntime, "hob").permissionNotice;
+      expect(notice).toContain("已断开");
+      expect(notice).toContain("http://localhost:18432");
+
+      // 无权限授予的屏幕接管：静默断开，不产生权限失效提示
+      for (const fn of [...listeners]) fn({ type: "desktop-control", screen: "sc-other", taken: true });
+      expect(otherBrowser.closed).toBe(true);
+      expect(listeners.size).toBe(0);
+      expect(readCachedScreenNativeUi(fakeRuntime, "sc-other").permissionNotice).toBeUndefined();
+    } finally {
+      stopBrowserUiMonitors(fakeRuntime);
+    }
+  });
+
+  it("releases idle monitor and disconnects BrowserRelay on handoff without dropping granted monitors", async () => {
+    const remote = createServer((req, res) => {
+      if (req.url === "/api/health") {
+        res.writeHead(200, { "content-type": "application/json" }).end("{}");
+        return;
+      }
+      if (req.url === "/api/screens/hob/browser/start") {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ cdp: "/cdp/hob" }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    const remoteWss = new WebSocketServer({ server: remote, path: "/cdp/hob" });
+    remoteWss.on("connection", (socket) => socket.on("message", (d, b) => socket.send(d, { binary: b })));
+    remote.listen(0, "127.0.0.1");
+    await once(remote, "listening");
+
+    const hob = makeHob();
+    const session = new DesktopToolSession(hob.runtime, "hob", false, "检查页面");
+    const idleBrowser = new FakeBrowser(new FakeCdpSession(), new FakeContext());
+    const grantedBrowser = new FakeBrowser(new FakeCdpSession(), new FakeContext());
+    setBrowserUiTestHooks({
+      connector: async (_rt, screenId) => (screenId === "hob" ? idleBrowser : grantedBrowser) as any,
+      permissionHoldMs: 60_000,
+    });
+
+    try {
+      const port = (remote.address() as AddressInfo).port;
+      hob.runtime.settings.setDesktop(hob.runtime.settings.get().revision, { url: `http://127.0.0.1:${port}`, enabled: true });
+      writeSecret(hob.home, "desktop:token", "cloud-token");
+      const env = await session.preparePlaywrightCli();
+      const ws = new WebSocket(env.PLAYWRIGHT_MCP_CDP_ENDPOINT, {
+        headers: { Authorization: env.PLAYWRIGHT_MCP_CDP_HEADERS.slice("Authorization: ".length) },
+      });
+      await once(ws, "open");
+      const wsClosed = once(ws, "close");
+
+      await inspectBrowserNativeUi(hob.runtime, "hob", "hob");
+      const granted = await applyBrowserPermissions(hob.runtime, "hob", "sc-granted", "http://localhost:18432", ["notifications"], "granted");
+      expect(granted.ok).toBe(true);
+
+      // 参数校验失败不释放监控也不截断连接
+      const bad = await prepareDesktopBrowserUi(hob.runtime, "hob", "hob", { action: "handoff", task: "验证", url: "javascript:alert(1)" });
+      expect(bad.kind).toBe("failed");
+      expect(idleBrowser.closed).toBe(false);
+
+      // 合法交接：释放空闲监控并断开 BrowserRelay（不伪造接管状态），保留有活动权限授予的监控
+      const handoff = await prepareDesktopBrowserUi(hob.runtime, "hob", "hob", { action: "handoff", task: "完成人机验证" });
+      expect(handoff.kind).toBe("approval");
+      expect(idleBrowser.closed).toBe(true);
+      expect(grantedBrowser.closed).toBe(false);
+      await wsClosed;
+      expect(hob.runtime.desktopControl.state("", "hob").taken).toBe(false);
+
+      // 目标屏幕本身持有活动权限授予时，handoff 不会关闭该监控
+      const sameScreenGranted = await prepareDesktopBrowserUi(hob.runtime, "hob", "sc-granted", { action: "handoff", task: "确认结果" });
+      expect(sameScreenGranted.kind).toBe("approval");
+      expect(grantedBrowser.closed).toBe(false);
+    } finally {
+      stopBrowserUiMonitors(hob.runtime);
+      await session.dispose();
+      hob.close();
+      remoteWss.close();
+      remote.close();
+    }
+  });
+
+  it("auto-closes idle ScreenBrowserMonitor when no permissions are granted, and keeps granted monitors alive", async () => {
+    const idleBrowser = new FakeBrowser(new FakeCdpSession(), new FakeContext());
+    const grantedBrowser = new FakeBrowser(new FakeCdpSession(), new FakeContext());
+    setBrowserUiTestHooks({
+      connector: async (_rt, screenId) => (screenId === "hob" ? idleBrowser : grantedBrowser) as any,
+      idleMonitorMs: 40,
+      permissionHoldMs: 5_000,
+    });
+    const fakeRuntime = {
+      desktop: { view: () => ({ enabled: false }) },
+      plugins: { credentialProviders: () => [] },
+    } as any;
+    try {
+      await inspectBrowserNativeUi(fakeRuntime, "hob", "hob");
+      await applyBrowserPermissions(fakeRuntime, "hob", "sc-granted", "http://localhost:18432", ["notifications"], "granted");
+      expect(idleBrowser.closed).toBe(false);
+      expect(grantedBrowser.closed).toBe(false);
+      await new Promise((r) => setTimeout(r, 90));
+      expect(idleBrowser.closed).toBe(true);
+      expect(grantedBrowser.closed).toBe(false);
+    } finally {
+      stopBrowserUiMonitors(fakeRuntime);
+    }
   });
 
   it("disables intrusive browser bubbles and prompts in desktop/chromium-policies.json", () => {

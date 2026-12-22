@@ -2927,6 +2927,18 @@ svg.i {
   max-width: 548px;
   min-width: 0;
 }
+/* 任务卡与委派卡带 container-type: inline-size，固有宽度为 0；任何容器、任何视口都由外层 .hov 给明确宽度，避免窄屏或新容器中塌缩成细竖条 */
+.hov:has(> .b.jobcard:not(.delegation-card)) {
+  width: var(--card-w, 100%);
+  max-width: 100%;
+}
+.hov:has(> .delegation-card) {
+  width: 100%;
+  max-width: 100%;
+}
+.delegation-card {
+  width: 100%;
+}
 .hov.right {
   align-self: flex-end;
 }
@@ -3060,6 +3072,7 @@ svg.i {
   .hov:has(> .b.wide),
   .hov:has(> .delegation-card) {
     width: min(80%, 46em);
+    max-width: 100%;
   }
   .delegation-card {
     width: 100%;

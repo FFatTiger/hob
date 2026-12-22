@@ -10,6 +10,7 @@ import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { createOpenAISearchProvider } from "./openai-search.ts";
 import { createDeepSeekSearchProvider } from "./deepseek-search.ts";
 import { createWebRouterSearchProvider } from "./webrouter-search.ts";
+import { createTinyFishSearchProvider } from "./tinyfish-search.ts";
 import { readSecrets } from "./secrets.ts";
 
 export type SearchClient = ReturnType<typeof createSearchProvider>;
@@ -38,6 +39,9 @@ export class WebSearch {
     }
     if (provider.name === "deepseek" && this.factory === createSearchProvider) {
       return createDeepSeekSearchProvider(keys["search:deepseek"]) as SearchClient;
+    }
+    if (provider.name === "tinyfish" && this.factory === createSearchProvider) {
+      return createTinyFishSearchProvider(keys["search:tinyfish"]) as unknown as SearchClient;
     }
     if (provider.name === "webrouter" && this.factory === createSearchProvider) {
       return createWebRouterSearchProvider(this.proxySettings()) as unknown as SearchClient;
@@ -91,7 +95,7 @@ export class WebSearch {
       const github = new GitHubInterceptor({ enabled: true, clonePath: join(this.home, "cache", "github") });
       let result = await github.intercept(url, { raw, signal });
       if (!result) {
-        const native = this.settings().find((p) => p.enabled && ["deepseek", "exa", "tavily", "jina", "firecrawl"].includes(p.name));
+        const native = this.settings().find((p) => p.enabled && ["deepseek", "exa", "tavily", "jina", "firecrawl", "tinyfish"].includes(p.name));
         const client = native ? this.client(native, keys) : undefined;
         result = client && "fetch" in client && typeof client.fetch === "function"
           ? await client.fetch(url, raw, signal)

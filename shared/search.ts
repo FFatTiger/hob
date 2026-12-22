@@ -1,4 +1,4 @@
-export const SEARCH_PROVIDERS = ["searxng", "exa", "tavily", "brave", "serper", "jina", "firecrawl", "perplexity", "youcom", "ollama", "openai", "deepseek", "webrouter"] as const;
+export const SEARCH_PROVIDERS = ["searxng", "exa", "tavily", "brave", "serper", "jina", "firecrawl", "perplexity", "youcom", "ollama", "openai", "deepseek", "webrouter", "tinyfish"] as const;
 export type SearchProviderName = typeof SEARCH_PROVIDERS[number];
 /** 不用 API Key 的服务商：不接受、不保存它们的 Key。 */
 export const KEYLESS_SEARCH_PROVIDERS: readonly SearchProviderName[] = ["webrouter"];

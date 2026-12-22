@@ -4890,6 +4890,7 @@ const SEARCH_INFO: Record<SearchProviderName, { label: string; url?: boolean; ke
   openai: { label: "OpenAI", url: true },
   deepseek: { label: "DeepSeek" },
   webrouter: { label: "WebRouter", keyless: true },
+  tinyfish: { label: "TinyFish" },
 };
 function searchDesc(name: SearchProviderName): string {
   switch (name) {
@@ -4906,6 +4907,7 @@ function searchDesc(name: SearchProviderName): string {
     case "openai": return t("使用 OpenAI Responses API 原生联网搜索，可复用已有 OpenAI 服务商");
     case "deepseek": return t("使用 DeepSeek 原生网页搜索与网页抓取（Markdown）");
     case "webrouter": return t("免 API Key 的网页搜索，需要本机装有 uv；查询先发给 Nimble，失败时换下一个免 Key 后端");
+    case "tinyfish": return t("TinySearch 网页搜索与 TinyFetch 网页抓取（Markdown），共用一个 Key");
   }
 }
 

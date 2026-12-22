@@ -15,12 +15,12 @@
 ## 怎么用
 
 1. **配置联网搜索（设置 → 联网搜索）**：
-   - 支持的服务商包括 **SearXNG**、**Exa**、**Tavily**、**Brave Search**、**Serper**、**Jina**、**Firecrawl**、**Perplexity**、**You.com**、**Ollama**、**OpenAI**、**DeepSeek**、**WebRouter**。
+   - 支持的服务商包括 **SearXNG**、**Exa**、**Tavily**、**Brave Search**、**Serper**、**Jina**、**Firecrawl**、**Perplexity**、**You.com**、**Ollama**、**OpenAI**、**DeepSeek**、**WebRouter**、**TinyFish**。
    - 点击列表中的服务商进详情：填入 API Key（SearXNG 的 Key 为可选）或服务地址（SearXNG、Ollama、OpenAI 需填服务地址；OpenAI 也可复用「服务商」里已配好的 OpenAI 服务商）。
    - 点「测试搜索」确认可用后保存，并打开详情顶部的「启用」开关（未填必填地址或 Key 时开关不可开启）。
    - **WebRouter 免 Key**：详情里没有 Key 输入框和「保存」按钮，点「启用」开关就直接保存。它靠本机的 uv 运行，查询先发给 Nimble，失败时换下一个免 Key 后端；Docker 部署的镜像里没有 uv，要先在 Hob 容器里执行一次 `python3 -m pip install --user uv`。
    - 列表中「已启用」排在上方，可用「上移 / 下移」按钮调整顺序：搜索时按此顺序调用，前一个失败时自动换下一个。
-   - **网页抓取**：其中 DeepSeek、Exa、Tavily、Jina、Firecrawl 兼作原生网页抓取，其余或抓原始网页时走通用 HTML 抓取。
+   - **网页抓取**：其中 DeepSeek、Exa、Tavily、Jina、Firecrawl、TinyFish（TinyFetch）兼作原生网页抓取，其余或抓原始网页时走通用 HTML 抓取。
 2. **配置图像生成（设置 → 图像生成）**：
    - 生成方式可选「关闭」或「OpenAI 兼容接口」。
    - 选择 OpenAI 兼容接口后，填写「服务地址」（如 `http://127.0.0.1:8080/v1`）、「模型名称」（如 `gpt-image-1`）、「默认尺寸」（可选，不指定则用接口默认值）与「API Key」。

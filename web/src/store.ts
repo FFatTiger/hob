@@ -3231,6 +3231,7 @@ async function loadGroupItems(id: string, around?: string) {
       jobs: mergePage(s.jobs, page.jobs),
       approvals: mergePage(s.approvals, page.approvals),
       cards: mergeCardList(s.cards, page.cards),
+      ...(page.delegations?.length ? { delegations: mergePage(s.delegations, page.delegations) } : {}),
       ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
     }));
     for (const event of events) applyEvent(event);
@@ -3280,6 +3281,7 @@ export function loadOlderGroupItems(id: string, retry = false): Promise<void> {
           jobs: { ...index(page.jobs), ...s.jobs },
           approvals: { ...index(page.approvals), ...s.approvals },
           cards: mergeCardList(s.cards, page.cards),
+          ...(page.delegations?.length ? { delegations: { ...index(page.delegations), ...s.delegations } } : {}),
           ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
       });
@@ -3323,6 +3325,7 @@ export function loadNewerGroupItems(id: string, retry = false): Promise<void> {
           jobs: mergePage(s.jobs, page.jobs),
           approvals: mergePage(s.approvals, page.approvals),
           cards: mergeCardList(s.cards, page.cards),
+          ...(page.delegations?.length ? { delegations: mergePage(s.delegations, page.delegations) } : {}),
           ...(appended.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
       });
@@ -3877,8 +3880,9 @@ async function jumpToConversationTarget(options: {
   notFound: string;
   errorPrefix: (message: string) => string;
   clearPanels?: boolean;
+  ignoreNotFound?: boolean;
 }) {
-  const { conversation, itemId, domId, notFound, errorPrefix, clearPanels = true } = options;
+  const { conversation, itemId, domId, notFound, errorPrefix, clearPanels = true, ignoreNotFound = false } = options;
   const key = conversation.kind === "group"
     ? `group:${conversation.groupId}`
     : assistantSessionKey(conversation.assistantId, conversation.topicId);
@@ -3945,7 +3949,7 @@ async function jumpToConversationTarget(options: {
     if (scrollNonce !== nonce) return;
     if (!found) {
       clearScrollTarget(nonce);
-      set({ notice: notFound });
+      if (!ignoreNotFound) set({ notice: notFound });
       return;
     }
     set({ scrollTarget: { key, ...(itemId ? { itemId } : {}), ...(domId ? { domId } : {}), ready: true, nonce } });
@@ -4019,8 +4023,25 @@ export async function jumpToHandback(assistantId: string, id: string, forwarded:
 }
 
 export async function jumpToDelegation(assistantId: string, id: string, forwarded: boolean) {
-  const fromTopicId = !forwarded ? state.delegations[id]?.fromTopicId : undefined;
-  await jumpToLink(assistantId, id, forwarded ? "forward" : "delegation", fromTopicId);
+  const record = state.delegations[id];
+  if (!forwarded && record?.fromGroupId) {
+    const matches = (item: Item) => item.kind === "delegation" && item.delegationId === id;
+    await jumpToConversationTarget({
+      conversation: { kind: "group", groupId: record.fromGroupId, matches },
+      domId: `delegation-${id}`,
+      notFound: t("未找到对应的转交消息"),
+      errorPrefix: (error) => t("无法定位转交消息：{error}", { error }),
+    });
+    return;
+  }
+  const targetTopicId = forwarded ? record?.toTopicId : record?.fromTopicId;
+  await jumpToLink(
+    assistantId,
+    id,
+    forwarded ? "forward" : "delegation",
+    targetTopicId,
+    Boolean(forwarded && targetTopicId),
+  );
 }
 
 async function findConversationItem(assistantId: string, matches: (item: Item) => boolean, topicId?: string | null): Promise<boolean> {
@@ -4034,13 +4055,20 @@ async function findConversationItem(assistantId: string, matches: (item: Item) =
   return (state.items[key] ?? []).some(matches);
 }
 
-async function jumpToLink(assistantId: string, id: string, kind: "forward" | "delegation" | "handback", topicId?: string) {
+async function jumpToLink(
+  assistantId: string,
+  id: string,
+  kind: "forward" | "delegation" | "handback",
+  topicId?: string,
+  ignoreNotFound = false,
+) {
   const matches = (item: Item) => kind === "forward" ? item.kind === "user" && item.from?.delegationId === id : kind === "handback" ? item.kind === "note" && item.handbackId === id : item.kind === "delegation" && item.delegationId === id;
   await jumpToConversationTarget({
     conversation: { kind: "assistant", assistantId, topicId, matches },
     domId: `${kind}-${id}`,
     notFound: t("未找到对应的转交消息"),
     errorPrefix: (error) => t("无法定位转交消息：{error}", { error }),
+    ignoreNotFound,
   });
 }
 

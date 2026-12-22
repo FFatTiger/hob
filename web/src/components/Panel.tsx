@@ -227,6 +227,13 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
   const ids = places.map((place) => place.id);
   const busy = new Set(places.flatMap((place) => place.busy));
   const jobs = Object.values(s.jobs);
+  const activeDelegations = Object.values(s.delegations).filter(
+    (delegation) => (delegation.status === "running" || delegation.status === "waiting") && delegation.fromGroupId && (topic ? delegation.fromGroupId === topic.id : ids.includes(delegation.fromGroupId)),
+  );
+  const groupTopicTag = (fromGroupId?: string) => {
+    if (topic || !fromGroupId || fromGroupId === g.id) return "";
+    return s.groups.find((item) => item.id === fromGroupId)?.name ?? "";
+  };
   const doing = (id: string) => jobs.filter((job) => job.groupId && ids.includes(job.groupId) && job.assistantId === id && (job.status === "running" || job.status === "queued" || job.status === "waiting")).length;
   const [adding, setAdding] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -293,6 +300,11 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
         ) : g.cwd ? (
           <div className="gpanel-origin"><small>{t("工作目录")}</small>{g.cwd}</div>
         ) : null}
+        {activeDelegations.map((delegation) => {
+          const delegateTarget = s.assistants.find((assistant) => assistant.id === delegation.to);
+          const fromTopic = groupTopicTag(delegation.fromGroupId);
+          return <button className="sidebar-delegation" key={delegation.id} onClick={() => void jumpToDelegation(delegation.from, delegation.id, false)}>{delegateTarget ? <Avatar assistantId={delegateTarget.id} sprite={delegateTarget.sprite} size={22} /> : null}<span>{fromTopic ? `${fromTopic} · ` : ""}{t("交给「{name}」", { name: delegateTarget?.name ?? delegation.to })}</span><small><StatusTag meta={DELEGATION_STATUS[delegation.status]} /></small> ›</button>;
+        })}
       </div>
 
       <PanelNow mobile={mobile} focus={false} deskOnly>
@@ -817,7 +829,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
         </>
       ) : <div className="sidebar-facts">{last ? <button onClick={() => openJob(last.id)}>{t("上次")} <span>{jobStatusIcon(last.status, 14)}<span>{last.title}{topicTag(last.topicId) ? ` · ${topicTag(last.topicId)}` : ""}</span></span><small>{fmtWhen(last.endedAt!)}</small></button> : null}{next ? <div>{t("下一次")} <span><span aria-hidden="true">⏱</span><span>{next.routine.name}{topicTag(next.routine.topicId) ? ` · ${topicTag(next.routine.topicId)}` : ""}</span></span><small>{formatNext(next.at, s.settings.settings.general.timezone)}</small></div> : null}</div>}
 
-      {Object.values(s.delegations).filter((delegation) => delegation.from === aid && (topic ? delegation.fromTopicId === topic.id : true) && (delegation.status === "running" || delegation.status === "waiting")).map((delegation) => {
+      {Object.values(s.delegations).filter((delegation) => !delegation.fromGroupId && delegation.from === aid && (topic ? delegation.fromTopicId === topic.id : true) && (delegation.status === "running" || delegation.status === "waiting")).map((delegation) => {
         const target = s.assistants.find((assistant) => assistant.id === delegation.to);
         const fromTopic = topicTag(delegation.fromTopicId);
         return <button className="sidebar-delegation" key={delegation.id} onClick={() => void jumpToDelegation(aid, delegation.id, false)}>{target ? <Avatar assistantId={target.id} sprite={target.sprite} size={22} /> : null}<span>{fromTopic ? `${fromTopic} · ` : ""}{t("交给「{name}」", { name: target?.name ?? delegation.to })}</span><small><StatusTag meta={DELEGATION_STATUS[delegation.status]} /></small> ›</button>;

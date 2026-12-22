@@ -3074,9 +3074,6 @@ svg.i {
     width: min(80%, 46em);
     max-width: 100%;
   }
-  .delegation-card {
-    width: 100%;
-  }
 }
 @media (hover: hover) {
   .hov.msg:hover .tools { opacity: 1; pointer-events: auto; transition-delay: 0s; }
@@ -8896,7 +8893,7 @@ button.screen,
   padding-left: 27px;
 }
 .mmsgs .gblock-main .hov.msg,
-.mmsgs .gblock-main .hov:has(> .b.jobcard:not(.delegation-card)) {
+.mmsgs .gblock-main .hov:has(> .b.jobcard) {
   max-width: 88%;
 }
 /* 消息里的 @名字：强调色，整段不许折行 */

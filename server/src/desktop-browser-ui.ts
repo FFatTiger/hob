@@ -479,6 +479,7 @@ class ScreenBrowserMonitor {
     return rest;
   }
   get hasActivePermissionGrants(): boolean { return this.activeGrants.length > 0; }
+  private get hasPendingNativeUi(): boolean { return Boolean(this.activeFedCm || this.lastHttpAuth); }
 
   private clearIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -488,7 +489,7 @@ class ScreenBrowserMonitor {
   touch(): void {
     this.clearIdleTimer();
     if (this.closed || this.hasActivePermissionGrants) return;
-    const ms = idleMonitorMs();
+    const ms = this.hasPendingNativeUi ? Math.max(idleMonitorMs(), permissionHoldMs()) : idleMonitorMs();
     this.idleTimer = setTimeout(() => {
       if (!this.closed && !this.hasActivePermissionGrants) this.close();
     }, ms);
@@ -573,7 +574,10 @@ class ScreenBrowserMonitor {
     });
     cdp.on("FedCm.dialogClosed", (raw: unknown) => {
       const id = (raw as { dialogId?: string })?.dialogId;
-      if (!id || this.activeFedCm?.dialog.dialogId === id) this.activeFedCm = undefined;
+      if (!id || this.activeFedCm?.dialog.dialogId === id) {
+        this.activeFedCm = undefined;
+        this.touch();
+      }
     });
     cdp.on("Network.responseReceived", (ev: any) => {
       const status = Number(ev?.response?.status);
@@ -589,13 +593,16 @@ class ScreenBrowserMonitor {
         this.touch();
       } else if (status >= 200 && status < 400 && this.lastHttpAuth?.page === page) {
         this.lastHttpAuth = undefined;
+        this.touch();
       }
     });
     page.once("close", () => {
       this.pageSessions.delete(page);
       this.fedcmDeferred.delete(page);
+      const cleared = this.activeFedCm?.page === page || this.lastHttpAuth?.page === page;
       if (this.activeFedCm?.page === page) this.activeFedCm = undefined;
       if (this.lastHttpAuth?.page === page) this.lastHttpAuth = undefined;
+      if (cleared) this.touch();
       void this.retryDeferredFedCm();
     });
 
@@ -624,7 +631,10 @@ class ScreenBrowserMonitor {
 
     if (decision.action === "dismiss") {
       await cdp.send("FedCm.dismissDialog", { dialogId: dialog.dialogId });
-      if (this.activeFedCm?.dialog.dialogId === dialog.dialogId) this.activeFedCm = undefined;
+      if (this.activeFedCm?.dialog.dialogId === dialog.dialogId) {
+        this.activeFedCm = undefined;
+        this.touch();
+      }
       return { ok: true, summary: `已关闭 FedCM 弹窗（${dialog.title || dialog.dialogType}）。` };
     }
     if (decision.action === "confirm_idp_login") {

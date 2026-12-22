@@ -2806,20 +2806,28 @@ function startAudioDaemon(name, cmd, env, { maxQuickCrashes = 5 } = {}) {
   const launch = () => {
     if (stopping || shuttingDown) return;
     startedAt = Date.now();
-    child = spawn(cmd, [], { env, stdio: ["ignore", "ignore", "pipe"] });
+    const proc = spawn(cmd, [], { env, stdio: ["ignore", "ignore", "pipe"] });
+    child = proc;
     let errTail = "";
-    child.stderr?.on("data", (d) => { errTail = (errTail + d).slice(-1024); });
-    child.on("error", (e) => {
-      child = null;
+    let settled = false;
+    const finish = (reason) => {
+      if (settled) return;
+      settled = true;
+      if (child === proc) child = null;
+      scheduleRestart(reason);
+    };
+    proc.stderr?.on("data", (d) => { errTail = (errTail + d).slice(-1024); });
+    proc.on("error", (e) => {
       if (e?.code === "ENOENT") {
+        settled = true;
+        if (child === proc) child = null;
         stopping = true;
         return;
       }
-      scheduleRestart(firstLine(e?.message || e));
+      finish(firstLine(e?.message || e));
     });
-    child.on("exit", (code, sig) => {
-      child = null;
-      scheduleRestart(`code=${code} signal=${sig} ${firstLine(errTail)}`.trim());
+    proc.on("exit", (code, sig) => {
+      finish(`code=${code} signal=${sig} ${firstLine(errTail)}`.trim());
     });
   };
   launch();

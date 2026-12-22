@@ -786,6 +786,66 @@ describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
     }
   });
 
+  it("keeps ScreenBrowserMonitor alive past short idle while FedCM or HTTP 401 is pending, then closes after cleared", async () => {
+    const fedcmCdp = new FakeCdpSession();
+    const fedcmCtx = new FakeContext();
+    const fedcmPage = new FakePage("https://app.example.com/login", fedcmCtx, fedcmCdp);
+    fedcmCtx.addPage(fedcmPage);
+    const fedcmBrowser = new FakeBrowser(new FakeCdpSession(), fedcmCtx);
+
+    const authCdp = new FakeCdpSession();
+    const authCtx = new FakeContext();
+    const authPage = new FakePage("https://protected.example.com/admin", authCtx, authCdp);
+    authCtx.addPage(authPage);
+    const authBrowser = new FakeBrowser(new FakeCdpSession(), authCtx);
+
+    setBrowserUiTestHooks({
+      connector: async (_rt, screenId) => (screenId === "sc-fedcm" ? fedcmBrowser : authBrowser) as any,
+      idleMonitorMs: 40,
+      permissionHoldMs: 5_000,
+    });
+    const fakeRuntime = {
+      desktop: { view: () => ({ enabled: false }) },
+      plugins: { credentialProviders: () => [] },
+    } as any;
+
+    try {
+      await inspectBrowserNativeUi(fakeRuntime, "hob", "sc-fedcm");
+      fedcmCdp.emit("FedCm.dialogShown", {
+        dialogId: "dlg-idle-1",
+        dialogType: "AccountChooser",
+        title: "Sign in",
+        accounts: [{ accountId: "acc-1", email: "user@example.com", name: "User" }],
+      });
+      await inspectBrowserNativeUi(fakeRuntime, "hob", "sc-auth");
+      authCdp.emit("Network.responseReceived", {
+        type: "Document",
+        response: {
+          status: 401,
+          url: "https://protected.example.com/admin",
+          headers: { "WWW-Authenticate": 'Basic realm="Admin"' },
+        },
+      });
+
+      // 超过短空闲（40ms）但仍有待处理的 FedCM / HTTP 401：保持存活
+      await new Promise((r) => setTimeout(r, 90));
+      expect(fedcmBrowser.closed).toBe(false);
+      expect(authBrowser.closed).toBe(false);
+
+      // 弹窗关闭与 200 响应清除状态后，切回短空闲并自动关闭
+      fedcmCdp.emit("FedCm.dialogClosed", { dialogId: "dlg-idle-1" });
+      authCdp.emit("Network.responseReceived", {
+        type: "Document",
+        response: { status: 200, url: "https://protected.example.com/admin", headers: {} },
+      });
+      await new Promise((r) => setTimeout(r, 90));
+      expect(fedcmBrowser.closed).toBe(true);
+      expect(authBrowser.closed).toBe(true);
+    } finally {
+      stopBrowserUiMonitors(fakeRuntime);
+    }
+  });
+
   it("disables intrusive browser bubbles and prompts in desktop/chromium-policies.json", () => {
     const policyPath = resolve(import.meta.dirname, "../../desktop/chromium-policies.json");
     const policy = JSON.parse(readFileSync(policyPath, "utf8")) as Record<string, unknown>;

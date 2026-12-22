@@ -945,19 +945,30 @@ export function alignChromiumPreferences(userDir, screenFiles, { proxyEnabled = 
       ...(isPlainObject(existing.selectfile) ? existing.selectfile : {}),
       last_directory: screenFiles.inboxDir,
     },
-    ...(proxyEnabled
-      ? {
-          dns_prefetching: {
-            ...(isPlainObject(existing.dns_prefetching) ? existing.dns_prefetching : {}),
-            enabled: false,
-          },
-          net: {
-            ...(isPlainObject(existing.net) ? existing.net : {}),
-            network_prediction_options: 2,
-          },
-        }
-      : {}),
   };
+  if (proxyEnabled) {
+    merged.dns_prefetching = {
+      ...(isPlainObject(existing.dns_prefetching) ? existing.dns_prefetching : {}),
+      enabled: false,
+    };
+    merged.net = {
+      ...(isPlainObject(existing.net) ? existing.net : {}),
+      network_prediction_options: 2,
+    };
+  } else {
+    if (isPlainObject(existing.dns_prefetching)) {
+      const nextDns = { ...existing.dns_prefetching };
+      delete nextDns.enabled;
+      if (Object.keys(nextDns).length > 0) merged.dns_prefetching = nextDns;
+      else delete merged.dns_prefetching;
+    }
+    if (isPlainObject(existing.net)) {
+      const nextNet = { ...existing.net };
+      delete nextNet.network_prediction_options;
+      if (Object.keys(nextNet).length > 0) merged.net = nextNet;
+      else delete merged.net;
+    }
+  }
 
   const tmp = `${prefsFile}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   fs.writeFileSync(tmp, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 });

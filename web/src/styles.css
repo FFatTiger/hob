@@ -484,8 +484,7 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
   .desktop-bar .sp { display: none; }
   .desktop-bar-acts { flex: 1 0 100%; width: 100%; gap: var(--sp-2); }
   .desktop-bar .desktop-open { flex: 1 1 0; min-width: 0; max-width: none; }
-  .desktop-note:not([role="alert"]):not(.desktop-note-interrupt) { display: none; }
-  .desktop-note.desktop-note-interrupt { flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+  .desktop-note:not([role="alert"]) { display: none; }
   .desktop-stage { padding: 0; }
   .desktop-frame { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
   .desktop-files-drawer { width: 100%; border-left: 0; box-shadow: none; }
@@ -495,7 +494,6 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 
 /* 右栏「正在做」：云桌面能用时顶部是桌面小屏（只看），下面一条命令行；点小屏在侧栏展开成宽栏 */
 .now-desk { flex: none; display: flex; flex-direction: column; gap: var(--sp-3); }
-.now-take-warn { font-size: var(--fs-xs); color: var(--text2); line-height: 1.45; white-space: normal; overflow-wrap: anywhere; padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: color-mix(in srgb, var(--text) var(--tint-1), transparent); }
 .now-screen-tabs { display: flex; align-items: center; gap: var(--sp-2); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; padding-bottom: 1px; }
 .now-screen-tabs::-webkit-scrollbar { display: none; }
 .now-screen-tab { flex: none; display: inline-flex; align-items: center; gap: var(--sp-2); height: 26px; max-width: 180px; padding: 0 var(--sp-4); border-radius: var(--r-pill); background: var(--bg); color: var(--text2); font-size: var(--fs-xs); line-height: 1; white-space: nowrap; scroll-snap-align: start; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }

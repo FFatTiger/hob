@@ -5354,16 +5354,27 @@ button:not(:disabled):active {
 .upd:not(:disabled):active { transform: translateX(-50%) scale(0.97); }
 
 /* 手机：列表 → 对话推入、返回滑出，列表轻微左移变暗；全屏页从下方上滑 */
-/* 两页提前各占一层，切换开始时不再临时建层（iOS 上会闪）；整页加 filter 也会闪，不用 */
+/* 三层显式分层（低于 --z-float: 20 的浮层），退到背景或退场中的层禁用命中，防止 iOS 侧滑合成错位点穿到下层首页 */
+.mpane[inert],
+.mpane.list.back,
+.mpane.topics.back,
+.mpane.topics.out,
+.mpane.chat.out {
+  pointer-events: none;
+}
 .mpane.list,
 .mpane.chat {
   will-change: transform;
 }
 .mpane.list {
-  transition: transform var(--t-slow) var(--ease-in);
+  z-index: 0;
+  visibility: visible;
+  transition: transform var(--t-slow) var(--ease-in), visibility 0s linear 0s;
 }
 .mpane.list.back {
   transform: translateX(-30%);
+  visibility: hidden;
+  transition: transform var(--t-slow) var(--ease-in), visibility 0s linear var(--t-slow);
 }
 /* 退到背景滑动期间关掉底栏实时毛玻璃，避免手机合成器逐帧重算 blur(22px) 掉帧 */
 .mpane.list.back .mtabs {
@@ -5372,6 +5383,7 @@ button:not(:disabled):active {
   background: var(--bg);
 }
 .mpane.chat {
+  z-index: 2;
   animation: page-in var(--t-slow) var(--ease-in);
 }
 .mpane.chat.out {
@@ -9927,15 +9939,18 @@ button.screen,
   width: 420px;
 }
 
-/* 手机的话题列表：列表页和对话页中间的一层；不透明平移避免每帧全屏半透明混合，contain 隔离重排 */
+/* 手机的话题列表：列表页和对话页中间的一层；不透明平移避免每帧全屏半透明混合，不用 contain: layout paint 避免 iOS WebKit 侧滑命中层错位 */
 .mpane.topics {
+  z-index: 1;
+  visibility: visible;
   will-change: transform;
-  contain: layout paint;
   animation: side-in var(--t-slow) var(--ease-in);
-  transition: transform var(--t-mid) var(--ease-out);
+  transition: transform var(--t-mid) var(--ease-out), visibility 0s linear 0s;
 }
 .mpane.topics.back {
   transform: translateX(-30%);
+  visibility: hidden;
+  transition: transform var(--t-mid) var(--ease-out), visibility 0s linear var(--t-mid);
 }
 .gtopics-head {
   gap: var(--sp-4);

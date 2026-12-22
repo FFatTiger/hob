@@ -22,7 +22,7 @@ describe("云桌面版本", () => {
 
   it("当前版本或更高版本不需要更新", () => {
     expect(needsDesktopUpdate("1.33.0")).toBe(false);
-    expect(needsDesktopUpdate("1.32.0")).toBe(false);
+    expect(needsDesktopUpdate("1.34.0")).toBe(false);
   });
 
   it("健康检查会记住版本和更新状态，断线后清空", () => {

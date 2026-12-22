@@ -800,7 +800,7 @@ describe("desktop-browser-ui CDP parsing, monitor, and approvals", () => {
     expect(policy.TranslateEnabled).toBe(false);
     expect(policy.DefaultBrowserSettingEnabled).toBe(false);
     expect(policy.CommandLineFlagSecurityWarningsEnabled).toBe(false);
-    expect(policy.DefaultNotificationsSetting).toBe(2);
+    expect(policy.DefaultNotificationsSetting).toBeUndefined();
     expect(policy.EnableMediaRouter).toBe(false);
     expect(policy.HighEfficiencyModeEnabled).toBe(false);
     expect(policy.ShoppingListEnabled).toBe(false);

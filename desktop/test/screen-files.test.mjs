@@ -770,6 +770,10 @@ test("Chrome Preferences 预写、CDP Browser.setDownloadBehavior 双保险、DE
   assert.ok(envEntries.some((e) => e.proc === "tint2" && e.screen === "sc-pref" && e.filesDir === expectedFilesDir));
   assert.ok(envEntries.some((e) => e.proc === "chromium" && e.screen === "sc-pref" && e.filesDir === expectedFilesDir));
 
+  // 非代理屏幕不应写入 dns_prefetching.enabled=false 或 net.network_prediction_options=2
+  assert.equal(prefs.dns_prefetching, undefined);
+  assert.equal(prefs.net, undefined);
+
   // 2. Preferences 损坏时跳过预写但不阻断启动，且仍发 CDP Browser.setDownloadBehavior 兜底
   assert.equal((await srv.req("POST", "/api/screens/sc-corrupt/browser/start")).status, 200);
   assert.equal(fs.readFileSync(path.join(dataDir, "profiles", "sc-corrupt", "Default", "Preferences"), "utf8"), "{corrupt json");

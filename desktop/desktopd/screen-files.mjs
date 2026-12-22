@@ -897,7 +897,7 @@ export function gcOrphanEphemeralFiles(dataDir, { orphanMs, now = Date.now(), sk
   return removed;
 }
 
-export function alignChromiumPreferences(userDir, screenFiles) {
+export function alignChromiumPreferences(userDir, screenFiles, { proxyEnabled = false } = {}) {
   const defaultDir = path.join(userDir, "Default");
   let dirStat = lstatOrNull(defaultDir);
   if (!dirStat) {
@@ -945,6 +945,18 @@ export function alignChromiumPreferences(userDir, screenFiles) {
       ...(isPlainObject(existing.selectfile) ? existing.selectfile : {}),
       last_directory: screenFiles.inboxDir,
     },
+    ...(proxyEnabled
+      ? {
+          dns_prefetching: {
+            ...(isPlainObject(existing.dns_prefetching) ? existing.dns_prefetching : {}),
+            enabled: false,
+          },
+          net: {
+            ...(isPlainObject(existing.net) ? existing.net : {}),
+            network_prediction_options: 2,
+          },
+        }
+      : {}),
   };
 
   const tmp = `${prefsFile}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;

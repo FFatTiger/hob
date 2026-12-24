@@ -330,8 +330,10 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
   const byRecent = (a: ConversationEntry, b: ConversationEntry) =>
     Number(running(b)) - Number(running(a)) || byLast(a, b) || (a.since ?? "").localeCompare(b.since ?? "") || a.id.localeCompare(b.id);
   const sortRows = (items: ConversationEntry[]) => [...items].sort(order === "custom" && !searching ? byListOrder : byRecent);
-  const rows = sortRows(remaining.filter((row) => !row.hidden));
-  const hidden = remaining.filter((row): row is Extract<ConversationEntry, { kind: "assistant" }> => row.kind === "assistant" && row.hidden).map((row) => row.a);
+  // 收起的助手有未读时不折叠：未读不该被收起来，不然标题上挂着数字却找不到是哪条。
+  // 读完（未读清零）后自动回到折叠区，不改它本身的收起标记。
+  const rows = sortRows(remaining.filter((row) => !row.hidden || (row.kind === "assistant" && row.a.unread > 0)));
+  const hidden = remaining.filter((row): row is Extract<ConversationEntry, { kind: "assistant" }> => row.kind === "assistant" && row.hidden && row.a.unread === 0).map((row) => row.a);
   const asks: Approval[] = searching
     ? []
     : Object.values(s.approvals)

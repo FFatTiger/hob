@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { getAvatarSeries } from "../../shared/avatar-series.ts";
 import { t } from "../../shared/i18n.ts";
+import { setFaviconBadge } from "./favicon-badge.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
 import { Chat, ChatPage } from "./components/Chat.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
@@ -318,7 +319,8 @@ function AppShell() {
       s.assistants.reduce((sum, a) => sum + a.unread, 0) +
       s.assistantTopics.reduce((sum, t) => sum + t.unread, 0) +
       s.groups.reduce((sum, g) => sum + g.unread, 0);
-    document.title = n > 0 ? `(${n}) Hob` : "Hob";
+    document.title = "Hob";
+    setFaviconBadge(n);
   }, [s.assistants, s.assistantTopics, s.groups]);
 
   // 桌面全局快捷键：⌘\ 切左栏、⌘. 切右栏、⇧⌘H 回首页、Alt+1~9 切置顶对话

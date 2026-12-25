@@ -14,6 +14,7 @@ import { examples, sendName } from "./Chat.tsx";
 import { greeting } from "./Home.tsx";
 import { SetupModelCard, AskCard, HomeFeedSection, HomeSec, HomeTiles, LiveRow, ResumeSection, StarterSection, type HomeTile } from "./HomeBits.tsx";
 import { HomeScene } from "./HomeScene.tsx";
+import { HomeIdeas } from "./Ideas.tsx";
 import { HomeNotice } from "../hosted.tsx";
 
 type Part = "asks" | "live" | "today" | "resume" | "feed";
@@ -30,6 +31,7 @@ const pickPhoneHome = (s: State) => ({
   feed: s.feed,
   query: s.query,
   homeSuggestions: s.homeSuggestions,
+  ideas: s.ideas,
   settings: s.settings,
   tick: s.tick,
 });
@@ -149,6 +151,8 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
           ) : null}
         </>
       ) : <SetupModelCard home />}
+
+      {ready ? <HomeIdeas part="ideas" ideas={s.ideas} assistants={s.assistants} /> : null}
 
       {data.asks.length ? (
         <HomeSec part="asks" title={t("等你处理")} count={data.asks.length}>

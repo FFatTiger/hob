@@ -75,4 +75,8 @@ export const homeEn: Record<string, TranslationEntry> = {
   "{time} · {n} 个事件": { one: "{time} · {n} event", other: "{time} · {n} events" },
   "{n} 个事件": { one: "{n} event", other: "{n} events" },
   "时间轴事件": "Timeline events",
+  "灵感": "Ideas",
+  "去对话": "Open chat",
+  "暂无灵感": "No ideas yet",
+  "不需要": "Dismiss",
 };

@@ -326,6 +326,9 @@ export interface HobApi {
   feedReaction(id: string, reaction: NonNullable<FeedPost["reaction"]> | null): Promise<{ post: FeedPost }>;
   /** 看过这条；点「聊聊」时 chat 填 true，下一轮知道它被拿去聊过 */
   feedSeen(id: string, chat?: boolean): Promise<{ post: FeedPost }>;
+  /** 点灵感的主按钮：服务端把那句话发进这个助手的对话 */
+  startIdea(id: string): Promise<{ assistantId: string }>;
+  dismissIdea(id: string): Promise<unknown>;
   /** 应用：助手替用户挂着的后台进程，带网页的从 AppSummary.url 打开。服务端接口见票 326 */
   apps(): Promise<{ apps: AppSummary[] }>;
   /** 应用从哪个地址提供（只读，改在启动配置 config.json 的 apps 段里改） */
@@ -732,6 +735,8 @@ export const realApi: HobApi = {
     req<FeedWatchView>(`api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}/resume`, { method: "POST" }),
   feedReaction: (id, reaction) => req<{ post: FeedPost }>(`api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
   feedSeen: (id, chat) => req<{ post: FeedPost }>(`api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
+  startIdea: (id) => req<{ assistantId: string }>(`api/ideas/${encodeURIComponent(id)}/start`, json({})),
+  dismissIdea: (id) => req(`api/ideas/${encodeURIComponent(id)}/dismiss`, json({})),
   apps: () => req<{ apps: AppSummary[] }>("api/apps"),
   appsSettings: () => req<AppsSettings>("api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`api/apps/${encodeURIComponent(id)}/log`),

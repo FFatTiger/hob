@@ -46,6 +46,7 @@ import type {
   GroupSummary,
   HobEvent,
   HomeSuggestion,
+  Idea,
   ImageKeyView,
   ImageSettings,
   ImageTestResult,
@@ -5816,6 +5817,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         { assistantId: "coin", text: L("超支的那两笔标出来", "Flag the two categories that went over") },
       ]
     : [];
+  // 灵感：几件要点头才开始的事，跨开不同的领域；第一条带来由
+  let ideas: Idea[] = scene === "s1" || scene === "s6"
+    ? [
+        { id: "idea-rehearse", assistantId: "hob", at: minsAgo(60), text: L("要不要我扮一位只有十分钟的采购负责人，挑挑你那份报价方案的毛病？", "Want me to play a buyer with only ten minutes and poke holes in your proposal?"), action: L("来吧", "Let's go"), say: L("来吧，你扮采购负责人，挑我方案的毛病。", "Let's go. Play the buyer and challenge my proposal."), why: L("你昨天说周四要去见客户，还没找人对练过。", "Yesterday you said you're meeting the client on Thursday and haven't rehearsed with anyone.") },
+        { id: "idea-hike", assistantId: "travel", at: minsAgo(70), text: L("周末山里是晴天，我可以排一条当天往返、不用早起的路线。", "It'll be sunny in the hills this weekend. I can plan a day trip that doesn't need an early start."), action: L("先排一条", "Plan one"), say: L("排一条周末当天往返、不用早起的徒步路线。", "Plan a weekend day hike that doesn't need an early start.") },
+        { id: "idea-calendar", assistantId: "house", at: minsAgo(80), text: L("相册里今年有两百多张家里人的照片，挑十二张排成一份年历？", "You have over two hundred family photos from this year. Pick twelve for a calendar?"), action: L("挑挑看", "Pick some"), say: L("从今年的照片里挑十二张，排一份年历给我看。", "Pick twelve photos from this year and lay out a calendar for me.") },
+        { id: "idea-chapter", assistantId: "book", at: minsAgo(90), text: L("那本书停在第三章两个月了，我用十分钟讲给你听，再决定要不要接着读。", "That book has sat at chapter three for two months. Let me talk you through it in ten minutes, then you decide whether to go on."), action: L("讲给我听", "Tell me"), say: L("把第三章讲给我听，十分钟那种。", "Talk me through chapter three in about ten minutes.") },
+      ]
+    : [];
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
   const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
@@ -5978,8 +5988,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       stats: { reads: 4, commands: 0, edits: 1 }, activity: [],
       summary: L("已按保暖、照明、记录三组整理装备清单。出发前核对云量和场地公告，按清单逐项准备即可。", "The checklist groups equipment into warmth, lighting, and notes. Check cloud cover and venue notices before departure, then pack each item."),
     };
-    feedPosts.unshift({ id: "feed-proactive-observation", kind: "done", jobId, assistantId: "hob", at: minsAgo(4), unread: true,
-      text: L("下周观测活动的准备清单整理好了，分为保暖、照明和记录三组。打开任务查看完整清单，出发前再核对云量和场地公告，就可以逐项准备。", "Your checklist for next week's observation outing is ready, grouped into warmth, lighting, and notes. Open the task for the full checklist, then check cloud cover and venue notices before departure.") });
+    // 助手在对话里告诉用户的那几句，同一段话就是动态里的短卡
+    const told = L("你说下周要去天文社的观测活动，我把准备清单整理好了：保暖最要紧，山上夜里会降到 5 度。出发前一天我再帮你看一次云量。", "You mentioned the astronomy club outing next week, so I put the checklist together. Warm layers matter most: it drops to 5°C up there at night. I'll check cloud cover again the day before.");
+    const list = { path: "/mock/observation-checklist.md", name: L("观测准备清单.md", "observation-checklist.md"), meta: L("三组，14 项", "Three groups, 14 items") };
+    const hobItems = (db.items.hob ??= []);
+    hobItems.push(
+      { kind: "assistant", id: "item-proactive-told", at: minsAgo(4), text: told, lead: true },
+      { kind: "file", id: "item-proactive-file", at: minsAgo(4), ...list },
+    );
+    feedPosts.unshift({ id: "feed-proactive-observation", kind: "done", jobId, itemId: "item-proactive-told", files: [list], assistantId: "hob", at: minsAgo(4), unread: true, text: told });
+    // 改版以前发的：正文只有标题，还是从任务里看产出
+    feedPosts.splice(1, 0, { id: "feed-proactive-old", kind: "done", jobId, assistantId: "hob", at: minsAgo(26 * 60), text: L("整理观测准备清单", "Prepare an observation checklist") });
   }
   if (scene === "home-empty" || scene === "home-feed-only") {
     // 337：刚装好、还没有活干过（或仅留动态无历史）：没有任务、问题、定时，也没有应用；对话和群都还没说过话
@@ -8036,6 +8055,22 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       return { post: clone(post) };
     },
+    startIdea: async (id) => {
+      const idea = ideas.find((entry) => entry.id === id);
+      if (!idea) throw new ApiError(404, "这条灵感已不在");
+      const at = new Date().toISOString();
+      pushItem(idea.assistantId, { kind: "user", id: uid("mock-u"), at, text: idea.say });
+      pushItem(idea.assistantId, { kind: "assistant", id: uid("mock-a"), at, text: L("好，这就开始。", "Sure, starting now.") });
+      touch(idea.assistantId, L("好，这就开始。", "Sure, starting now."));
+      ideas = ideas.filter((entry) => entry.id !== id);
+      emit({ type: "ideas", items: clone(ideas) });
+      return { assistantId: idea.assistantId };
+    },
+    dismissIdea: async (id) => {
+      ideas = ideas.filter((entry) => entry.id !== id);
+      emit({ type: "ideas", items: clone(ideas) });
+      return { ok: true };
+    },
     feedSeen: async (id) => {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");
@@ -8366,6 +8401,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       settings: clone(db.settings),
       desktop: clone(desktop),
       homeSuggestions: clone(homeSuggestions),
+      ideas: clone(ideas),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
       appUpdates: clone(mockAppUpdates),
@@ -11355,7 +11391,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return path;
     },
     fileUrl: (path, opts) =>
-      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? appUrl("mock/readme-page.html") : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? appUrl(path) : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
+      path === "/mock/observation-checklist.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent(L("# 观测准备清单\n\n- 保暖：羽绒服、毛线帽、手套、热饮\n- 照明：红光手电、备用电池\n- 记录：观测本、铅笔、星图", "# Observation checklist\n\n- Warmth: down jacket, beanie, gloves, a hot drink\n- Light: red flashlight, spare batteries\n- Notes: logbook, pencil, star chart"))}` : path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? appUrl("mock/readme-page.html") : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? appUrl(path) : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
     fileMeta: async (path) => {
       const name = path.split("/").pop() ?? path;
       const dot = name.lastIndexOf(".");

@@ -13,6 +13,7 @@ import { ensureHomeFeed, loadHomeLayout, openRoutine, saveHomeLayout, select, se
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
+import { HomeIdeas } from "./Ideas.tsx";
 import { SetupModelCard, HomeTiles, type HomeTile } from "./HomeBits.tsx";
 import { HomeScene } from "./HomeScene.tsx";
 import { Select } from "./Select.tsx";
@@ -30,6 +31,7 @@ const pickHomePage = (s: State) => ({
   feed: s.feed,
   query: s.query,
   homeSuggestions: s.homeSuggestions,
+  ideas: s.ideas,
   settings: s.settings,
   tick: s.tick,
 });
@@ -237,6 +239,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
             {showStarters ? null : <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />}
           </>
         ) : <SetupModelCard home />}
+        {ready ? <HomeIdeas ideas={s.ideas} assistants={s.assistants} /> : null}
         {boardReady ? (
           <HomeBoard
             editing={editing}

@@ -52,6 +52,19 @@ describe("设置控件保存期间", () => {
     } finally { await page.close(); }
   }, 90_000);
 
+  it("灵感开关只写自己这一项", async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    try {
+      await page.goto(`${server.url}/test/settings-save-fixture.html`);
+      const ideas = page.getByRole("button", { name: "灵感", exact: true });
+      await ideas.waitFor();
+      await ideas.click();
+      expect(await ideas.getAttribute("aria-pressed")).toBe("false");
+      expect(await page.evaluate(() => (window as any).settingsTest.calls.at(-1).patch)).toEqual({ general: { background: { ideas: false } } });
+      await release(page);
+    } finally { await page.close(); }
+  }, 90_000);
+
   it("外观保存不锁语言，清理一项不锁其他项", async () => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
     try {

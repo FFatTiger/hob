@@ -144,7 +144,7 @@ function sectionKeywords(id: SettingsSection): string {
     case "usage":
       return [t("消耗"), t("请求"), t("输入 token"), t("输出 token"), t("花费"), t("单价"), t("缓存命中"), "usage token cost"].join(" ");
     case "background":
-      return [t("后台功能"), t("动态"), t("主动联系"), t("推荐提问"), t("首页推荐"), t("沉淀技能"), t("话题自动起名"), t("头像标志物"), t("记忆"), "background features feed proactive follow-up"].join(" ");
+      return [t("后台功能"), t("动态"), t("主动联系"), t("推荐提问"), t("首页推荐"), t("灵感"), t("沉淀技能"), t("话题自动起名"), t("头像标志物"), t("记忆"), "background features feed proactive follow-up"].join(" ");
     case "support":
       return hostedPage?.search() ?? "";
     case "about":

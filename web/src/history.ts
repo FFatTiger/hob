@@ -27,7 +27,7 @@ import {
 import { routeHash } from "./route.ts";
 import { isNarrow } from "./theme.ts";
 
-type Layer = "plugins" | "pluginDetail" | "stars" | "apps" | "app" | "feed" | "feedWatch" | "chat" | "topics" | "sheet" | "knowledge" | "settings" | "section" | "sub" | "panelPage" | "textReader" | "viewer";
+type Layer = "plugins" | "pluginDetail" | "stars" | "apps" | "app" | "feed" | "feedWatch" | "ideas" | "chat" | "topics" | "sheet" | "knowledge" | "settings" | "section" | "sub" | "panelPage" | "textReader" | "viewer";
 
 function pushChatLayers(s: State, out: Layer[], sheet = s.sheet, panelStack = s.panelStack ?? []) {
   if ((s.gsel || (s.sel && s.assistants?.some((a) => a.id === s.sel && Boolean(a.topics)))) && s.mobile !== "list") out.push("topics");
@@ -59,6 +59,8 @@ export function layers(s: State, narrow: boolean): Layer[] {
     out.push("knowledge");
   } else if (s.page === "stars") {
     out.push("stars");
+  } else if (s.page === "ideas") {
+    out.push("ideas");
   } else if (s.page === "feed") {
     if (!s.feedFromTab) out.push("feed");
     if (s.feedWatchOpen) out.push("feedWatch");
@@ -85,6 +87,7 @@ const CLOSE: Record<Layer, () => void> = {
   plugins: closePlugins,
   pluginDetail: () => openPlugins(),
   stars: goHome,
+  ideas: goHome,
   apps: goHome,
   app: closeApp,
   feed: goHome,

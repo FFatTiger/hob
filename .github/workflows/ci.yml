@@ -39,7 +39,7 @@ jobs:
   # 镜像打得出来，服务器版的装、升级、退回、恢复都走得通
   server:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -50,4 +50,14 @@ jobs:
           tags: hob:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # 演练用当前代码打的云桌面：发版提交上，这个版本的镜像还没发布，拉不到
+      - id: desktop
+        run: echo "version=$(node -p 'require("./desktop/desktopd/package.json").version')" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: desktop
+          load: true
+          tags: ghcr.io/ffattiger/hob-desktop:${{ steps.desktop.outputs.version }}
+          cache-from: type=gha,scope=desktop
+          cache-to: type=gha,mode=max,scope=desktop
       - run: scripts/rehearse-server.sh hob:ci

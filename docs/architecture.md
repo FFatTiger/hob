@@ -207,6 +207,7 @@ Hob 在服务器上时，用户可以把自己的电脑接进来，让命令和�
     background-usage.jsonl   后台功能单独调模型的用量：一行一次调用，带来源（推荐提问 / 首页推荐 / 话题起名 / 头像标志物）、助手、服务商、模型和 token
     suggestions.json        推荐提问：各助手主对话/话题/群的最近一轮那几句，重启后读回来
     home-suggestions.json   首页推荐：从事实清单和最近对话里想出来的胶囊，材料的指纹和结果
+    ideas.json               灵感：现在摆着的、点过和去掉的、下一次整理的时间
     seeded.json              首次启动建过的内置内容（devTeam: true = 敏捷团队已建）
     engine/                  引擎目录：auth.json、models.json、bin（rg / fd）、资源；旧 mcp.json 迁移后保留为 mcp.json.bak
     plugins.json             已装插件、来源、开关、助手范围、工具开关和非敏感配置
@@ -571,7 +572,7 @@ Hob 在服务器上时，用户可以把自己的电脑接进来，让命令和�
 
 ## 后台功能（`shared/background.ts`、`server/src/background-usage.ts`）
 
-用户没开口、Hob 自己在后台调用模型的功能都归到设置 → 后台功能一处，一行一个开关：动态、主动联系、推荐提问、首页推荐、任务结束提示沉淀技能、话题自动起名、新建助手时选头像标志物、头像自动生成（记忆自动记那一行只跳到记忆设置）。`settings.general.background`（`BackgroundSettings`）存这五个新开关，旧设置缺的字段按开补；旧数据里 `models.suggest === null`（以前用推荐模型兼做开关）迁成推荐提问关，并把当时跟着停的首页推荐、话题起名一起记成关；模型设置里的推荐模型只管用哪个模型。
+用户没开口、Hob 自己在后台调用模型的功能都归到设置 → 后台功能一处，一行一个开关：动态、主动联系、推荐提问、首页推荐、任务结束提示沉淀技能、话题自动起名、新建助手时选头像标志物、头像自动生成（记忆自动记那一行只跳到记忆设置），还有灵感。`settings.general.background`（`BackgroundSettings`）存这六个开关，旧设置缺的字段按开补；旧数据里 `models.suggest === null`（以前用推荐模型兼做开关）迁成推荐提问关，并把当时跟着停的首页推荐、话题起名一起记成关；模型设置里的推荐模型只管用哪个模型。
 
 - **在调用模型之前判断**：`FeedService.runRound`、`ProactiveService.look`、`Router.generateSuggestionsFor`、`HomeSuggestionsService.refresh`、`AssistantTopicsService.autoName`、`AssistantLookManager.writeInBackground`、`assistantJobResultEvent` 的沉淀提示各查自己那一项；关掉以后不排、不起会话、不发请求，不是调了再丢结果。动态关掉时 `runRound` 直接返回，不再出现「这一轮不要发」那种轮次。设置页上手动点「让模型写」或任务详情里手动回顾是用户自己开口，不受这些开关影响。
 - **关掉时已有的结果**：推荐提问和首页推荐清空不显示（切开关时立即清并写回文件，重启后关着也不显示）；动态已经发出去的保留；沉淀提示关掉后结果里不再带那一句。
@@ -593,6 +594,14 @@ Hob 在服务器上时，用户可以把自己的电脑接进来，让命令和�
 - **生成**：后台每 30 分钟看一次，刚加载完等 20 秒再看第一次（这时显示上次存下的）；不看安静时段，也不占主动联系每天说几句话的名额。材料和模型的 ref 一起算指纹，指纹没变不调模型（重启后照样不回退）。用推荐提问那个模型（`followUpPick`；模型只管用哪个，开关是 设置 → 后台功能 → 首页推荐，关着时 `refresh` 不跑、已有推荐清空）。一次纯生成，系统提示词 `HOME_SUGGESTIONS_SYSTEM_PROMPT`（和 `FOLLOW_UP_SYSTEM_PROMPT` 放在一起，同一套道理：为什么短、什么时候不给、不替用户编事实和拍板、用用户的语言；另讲首页的不同：用户还没进任何对话，在看全局，推荐要指向一件具体的事而不是一个领域）。模型回一个 JSON 数组，每项 `{assistantId, text}`；代码挡掉材料里没有的助手、超过 `HOME_MAX_SUGGESTION_WIDTH`（34 显示宽度，约 15 个汉字或 34 个字母；对话里的推荐提问仍是 24）的、重复的，最多留 4 条。
 - **存储和推送**：结果和指纹在 `system/home-suggestions.json`，原子写，启动时读回；换了就推 `home-suggestions` 事件（换整份），bootstrap 里也带 `homeSuggestions`，前端 store 合并。已经归档的助手提出的不再显示。
 - **推荐提问也落盘**：对话里的推荐提问（Router 的 `generateSuggestionsFor`）存在 `system/suggestions.json`，启动时读回；用户发消息、这一轮开始跑照旧清掉，并写回文件。
+
+## 灵感（`server/src/ideas.ts`）
+
+助手想到、觉得用户会喜欢、但要他点头才开始的事。不分类型，也不推送。开关是 设置 → 后台功能 → 灵感。
+
+- **来处**：`add_idea` 工具，主助手的主对话里有（看一眼时顺手放），每天整理的会话里也有。字数按显示宽度限；带 `quote` 的要在用户自己发过的消息里找得到（`searchHistory` 的 `said`，不存不显示）；和现有的、历史里的同一句退回。
+- **每天整理一次**：单次定时器，`nextRunAt` 存着。距上次至少 20 小时再随机加 0～4 小时；落在安静时段挪到结束后 30～150 分钟；3 天没说过话或已经摆满不跑；出错 2 小时后再试，最多三次。独立会话（`assistants/<主助手>/ideas/`，用量算「灵感」），系统提示词 `IDEAS_PROMPT` 加动态用的那段身份和记忆，模型取后台「辅助」那一类；联网搜索和动态同一份每日预算。材料里更早说过的话是在各会话里随机挑位置读一小段，不整份读。
+- **存储和对外**：`system/ideas.json`（`items`、最近 60 条 `history`、`lastRunAt`、`nextRunAt`）。最多 6 条，放 7 天或过了 `until` 撤下。还没有过真的灵感时给随包带的例子（id `starter-`），放进第一条以后整组撤下。bootstrap 带 `ideas`，有增减推 `ideas` 事件（换整份）。`GET /api/ideas`；`POST /api/ideas/:id/start` 以用户身份把 `say` 带引用发进那个助手的主对话；`POST /api/ideas/:id/dismiss`。
 
 ## 首页动态（`server/src/feed.ts`）
 
@@ -983,7 +992,7 @@ Hob 首次启动会安装自带的「密码库」（来源 `BUILTIN_SOURCE`）�
 
 不另外记账：对话、任务、动态和主动联系直接从会话记录里的 assistant 消息统计（每条 assistant 消息算一次请求，带 `provider`、`model`、`timestamp` 和 `usage` 的 input / output / cacheRead / cacheWrite），后台功能单独调模型的那几种把服务商回的 usage 记到 `system/background-usage.jsonl`。花费是按 token 数和单价自己算的，不用会话里的 `usage.cost`（自定义服务商那里都是 0）。
 
-- 来源（`UsageSource`）：助手自己的对话（`router.jsonl`，含 `archive/assistants/` 里的）算「对话」（`chat`），任务会话（`worker.jsonl`，按 `job.json` 归到所属助手）算「任务」（`job`）；动态每日一轮和判断会话（`assistants/<id>/feed/*.jsonl`，归档助手也算）算「动态」（`feed`）；主对话里带 proactive 标记的那一轮从对话里分出来算「主动联系」（`proactive`）：读 `router.jsonl` 时看 `hob.event` 的 `details.proactive`，后面跟着的 assistant 消息算主动联系，用户再说一句或来了别的事件就回到对话。推荐提问、首页推荐、话题起名、头像标志物各记一行（`follow-up` / `home` / `topic-name` / `look`），带助手 id。
+- 来源（`UsageSource`）：助手自己的对话（`router.jsonl`，含 `archive/assistants/` 里的）算「对话」（`chat`），任务会话（`worker.jsonl`，按 `job.json` 归到所属助手）算「任务」（`job`）；动态每日一轮和判断会话（`assistants/<id>/feed/*.jsonl`，归档助手也算）算「动态」（`feed`）；整理灵感的会话（`assistants/<id>/ideas/*.jsonl`）算「灵感」（`ideas`）；主对话里带 proactive 标记的那一轮从对话里分出来算「主动联系」（`proactive`）：读 `router.jsonl` 时看 `hob.event` 的 `details.proactive`，后面跟着的 assistant 消息算主动联系，用户再说一句或来了别的事件就回到对话。推荐提问、首页推荐、话题起名、头像标志物各记一行（`follow-up` / `home` / `topic-name` / `look`），带助手 id。
 - 统计（`server/src/usage.ts`）：每份会话记下读到第几行；多了新行只读多出来的（主动联系的分段状态跟着上次读到的位置接着算），旧的行改过才整份重读。第一次扫描一段一段读，段和段之间让别的请求先跑，服务照常响应。后台用量记录不大，变了就整份重读。按设置时区把时间戳归到哪一天。
 - 消耗页按模型、按来源、按助手分开：按来源把对话、任务和每一种后台功能各列一行；按助手写对话 / 任务 / 后台各占多少。设置 → 后台功能每行右侧写最近 7 天的花费（没有调用就不写；模型没定价时写「—」）。
 - 价格（`server/src/usage-prices.ts`）：默认单价从 `https://models.dev/api.json` 拉（美元 / 百万 token，四项），存 `HOB_HOME/cache/usage-prices.json`，一天最多更新一次；拉不到就留上次的并在页面写清原因，失败后 10 分钟内不重试（不然每次打开页面都要等一次超时）。服务商 id 是用户自己起的，所以按模型 id 匹配：先找完全一样的，多个服务商都有时优先模型厂商自己那家（`canonical_model_id` 指回自己，或在厂商名单里），再取第一个。匹配不上的记「未定价」，花费不计。

@@ -46,14 +46,61 @@ describe("主动联系设置和调度", () => {
     expect(() => settings({ dailyLimit: 4 })).toThrow(/每天最多主动联系/);
     expect(() => settings({ quietStart: "晚上" })).toThrow(/安静时段/);
   });
-  it("整点调度、重载与关闭", () => {
-    expect([30, 60, 120, 240].map(intervalCron)).toEqual(["*/30 * * * *", "0 */1 * * *", "0 */2 * * *", "0 */4 * * *"]);
+  const minutes = (value: number) => new Date(Date.parse(NOW) + value * 60_000).toISOString();
+  const nextLook = () => hob.runtime.proactive.nextLookAt()?.toISOString();
+
+  it("启动排在几分钟后；间隔和开关没变不重排；重启照原来的时刻；关掉就不排", () => {
+    hob.runtime.proactive.random = () => 0.5;
     hob.runtime.proactive.reload();
-    expect(hob.runtime.proactive.nextLookAt()?.toISOString()).toBe("2026-11-27T02:00:00.000Z");
+    expect(nextLook()).toBe(minutes(12.5));
+    hob.runtime.proactive.random = () => 0;
+    settings({ dailyLimit: 5 }); hob.runtime.proactive.reload();
+    expect(nextLook()).toBe(minutes(12.5));
+    const restarted = new ProactiveService(hob.runtime);
+    restarted.reload();
+    expect(restarted.nextLookAt()?.toISOString()).toBe(minutes(12.5));
+    restarted.stop();
     settings({ intervalMinutes: 30 }); hob.runtime.proactive.reload();
-    expect(hob.runtime.proactive.nextLookAt()?.toISOString()).toBe("2026-11-27T02:00:00.000Z");
+    expect(nextLook()).toBe(minutes(30 * 0.7));
     settings({ enabled: false }); hob.runtime.proactive.reload();
-    expect(hob.runtime.proactive.nextLookAt()).toBeUndefined();
+    expect(nextLook()).toBeUndefined();
+  });
+
+  it("用户说完话以后再看：刚看过不久只往后推，转交进来的不算", async () => {
+    vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    writeFileSync(join(hob.home, "system/proactive.json"), JSON.stringify({ items: {}, deferred: [], nextLookAt: minutes(300) }));
+    hob.runtime.proactive.random = () => 0;
+    hob.runtime.proactive.start();
+    await hob.runtime.router.addItem("hob", { kind: "user", text: "交接资料", from: { assistantId: "helper", name: "资料助手", delegationId: "d-1" } });
+    expect(nextLook()).toBe(minutes(300));
+    await hob.runtime.router.addItem("hob", { kind: "user", text: "周末想去爬山" });
+    expect(nextLook()).toBe(minutes(15));
+    // 半个间隔以内刚看过：不往前拉
+    writeFileSync(join(hob.home, "system/proactive.json"), JSON.stringify({ items: {}, deferred: [], lastLookAt: NOW }));
+    hob.runtime.proactive.random = () => 1;
+    await hob.runtime.router.addItem("hob", { kind: "user", text: "再查下天气" });
+    expect(nextLook()).toBe(minutes(40));
+    hob.runtime.proactive.random = () => 0;
+    await hob.runtime.router.addItem("hob", { kind: "user", text: "还有路线" });
+    expect(nextLook()).toBe(minutes(40));
+    hob.runtime.proactive.stop();
+  });
+
+  it("一个月里看一眼的时刻分散，不落在安静时段", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    let seed = 1;
+    hob.runtime.proactive.random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+    const times: Date[] = [];
+    vi.spyOn(hob.runtime.proactive, "look").mockImplementation(async (now) => { times.push(now!); });
+    hob.runtime.proactive.start();
+    await vi.advanceTimersByTimeAsync(30 * 24 * 60 * 60_000);
+    hob.runtime.proactive.stop();
+    expect(times.length).toBeGreaterThan(300);
+    expect(times.filter((at) => hob.runtime.proactive.isQuiet(at))).toEqual([]);
+    const perMinute = new Map<number, number>();
+    for (const at of times) perMinute.set(at.getMinutes(), (perMinute.get(at.getMinutes()) ?? 0) + 1);
+    expect(Math.max(...perMinute.values()) / times.length).toBeLessThan(0.1);
   });
   it("旧 seen 记录不冒充成功列过", () => {
     writeFileSync(join(hob.home, "system/proactive.json"), JSON.stringify({ seen: { old: NOW }, deferred: [] }));
@@ -275,9 +322,11 @@ describe("跟进与安静时段", () => {
     vi.setSystemTime(new Date("2026-11-27T14:30:00Z"));
     const event = spyEvent(hob);
     const routine = hob.runtime.routines.create({ assistantId: "hob", name: "材料跟进", instruction: "问问准备情况", schedules: ["0 9 * * *"], once: true, instructionBy: "hob" });
+    hob.runtime.proactive.random = () => 0.5;
     await hob.runtime.routines.fire(routine.id); expect(event).not.toHaveBeenCalled();
-    expect(hob.runtime.proactive.state().deferred[0]?.dueAt).toBe("2026-11-28T00:00:00.000Z");
-    vi.setSystemTime(new Date("2026-11-28T00:00:01Z"));
+    // 安静时段 8 点结束（上海），推到之后 20～90 分钟里的一刻
+    expect(hob.runtime.proactive.state().deferred[0]?.dueAt).toBe("2026-11-28T00:55:00.000Z");
+    vi.setSystemTime(new Date("2026-11-28T00:55:01Z"));
     const restarted = new ProactiveService(hob.runtime); await restarted.releaseDeferred(); restarted.stop();
     expect(event).toHaveBeenCalledTimes(1); expect(hob.runtime.proactive.state().deferred).toEqual([]);
   });

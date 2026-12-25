@@ -210,7 +210,8 @@ upkeep() {
   client say guest "跑「echo 客人在用」" "结果是 客人在用"
   local guest
   guest=$(guests)
-  client say owner "跑「dd if=/dev/zero of=big bs=1M count=6000; echo 写完了」" "服务器磁盘空间不足"
+  # 直接写盘：先进缓存的话，盘慢的机器上会先碰到沙箱的内存上限
+  client say owner "跑「dd if=/dev/zero of=big bs=1M count=6000 oflag=direct; echo 写完了」" "服务器磁盘空间不足"
   expect "$(guests)" "$guest"
   client say owner "跑「rm -f big; ls big; echo 删掉了」" "删掉了"
   sed -i '/^HOB_DISK_KEEP_GB=/d' .env

@@ -512,24 +512,37 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
       ? "用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（比如备份恢复、改密码、更新），先读技能「Hob 使用手册」（hob-guide）：每项功能是什么、在界面哪里、你能直接代办哪些，都在里面。Hob 的设置你能直接看和改（show_settings、update_settings），用户说了要怎么改，就替他改好，改完告诉他改了什么。"
       : "用户问 Hob 自己的功能怎么用、在哪设置，先读技能「Hob 使用手册」（hob-guide）再回答。要改 Hob 的设置，告诉用户在界面哪里改，或者请他找主助手代办。",
   );
+  if (!/^#+\s/.test(CARD_CHEATSHEET_ZH.trimStart())) lines.push("", "### 卡片");
   lines.push(CARD_CHEATSHEET_ZH);
-  lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），有两个去处，各有各的用处。选择和信息放在一起给的——先把几个方案、几组数据说清，再让用户选——写在回复的卡片里：用户对着信息做决定，选完结果作为系统消息回到对话，你接着办。做事做到一半，必须先问清才能往下做的，用 ask_user：它同样一次问完（要选的给选项，要填的出填空题，用户在一张卡上答完一起交回），但它是工具调用，会先把这一轮停在这里，适合那些没有答案就没法继续的事——包括做了撤不回的事之前的确认。能自己查到、按常理就能定的，自己定了再告诉用户。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
-  if (settings.abilities?.exec !== false) lines.push(scriptToolsLine(settings));
-  if (settings.desktopEnabled) lines.push(...desktopPromptLines({
+  lines.push("", "### 问用户", `要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），有两个去处，各有各的用处。选择和信息放在一起给的——先把几个方案、几组数据说清，再让用户选——写在回复的卡片里：用户对着信息做决定，选完结果作为系统消息回到对话，你接着办。做事做到一半，必须先问清才能往下做的，用 ask_user：它同样一次问完（要选的给选项，要填的出填空题，用户在一张卡上答完一起交回），但它是工具调用，会先把这一轮停在这里，适合那些没有答案就没法继续的事——包括做了撤不回的事之前的确认。能自己查到、按常理就能定的，自己定了再告诉用户。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
+  if (settings.abilities?.exec !== false) lines.push("", "### 脚本", scriptToolsLine(settings));
+  if (settings.desktopEnabled) lines.push("", "### 云桌面", ...desktopPromptLines({
     role: "router",
     abilities: settings.abilities,
     credentialsEnabled: settings.credentialsEnabled,
     totpSetupEnabled: settings.totpSetupEnabled,
     passkeysEnabled: settings.passkeysEnabled,
   }));
-  if (settings.searchEnabled) lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。");
-  if (settings.imageEnabled) lines.push("用户需要图片，用 generate_image 生成，生成后会显示在对话里。");
-  if (settings.abilities?.exec !== false) lines.push(...APPS_PROMPT_LINES);
-  if (settings.knowledgeNames?.length) lines.push(`能查的知识库：${settings.knowledgeNames.join("、")}。问到可能写在这些库里的内容，先用 search_knowledge 查；用到的内容照抄出处链接，方便用户核对，库里没有就直说没有。`);
+  let infoHeadingAdded = false;
+  const ensureInfoHeading = () => {
+    if (infoHeadingAdded) return;
+    infoHeadingAdded = true;
+    lines.push("", "### 查资料和图片");
+  };
+  if (settings.searchEnabled) { ensureInfoHeading(); lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。"); }
+  if (settings.imageEnabled) { ensureInfoHeading(); lines.push("用户需要图片，用 generate_image 生成，生成后会显示在对话里。"); }
+  if (settings.abilities?.exec !== false) {
+    if (!/^#+\s/.test((APPS_PROMPT_LINES[0] ?? "").trimStart())) lines.push("", "### 应用");
+    lines.push(...APPS_PROMPT_LINES);
+  }
+  if (settings.knowledgeNames?.length) {
+    ensureInfoHeading();
+    lines.push(`能查的知识库：${settings.knowledgeNames.join("、")}。问到可能写在这些库里的内容，先用 search_knowledge 查；用到的内容照抄出处链接，方便用户核对，库里没有就直说没有。`);
+  }
   if (settings.skills?.some((skill) => skill.enabled !== false)) lines.push("能用的技能在「技能」一节的清单里，需要时直接读它的 SKILL.md。");
   const disabled = [settings.memory === "off" && "记忆", !settings.searchEnabled && "联网搜索", !settings.imageEnabled && "图像生成", !settings.desktopEnabled && "云桌面"].filter(Boolean);
   if (disabled.length) lines.push(`未启用的能力：${disabled.join("、")}，在 设置 里开。`);
-  lines.push(TODOS_LINE);
+  lines.push("", "### 待办", TODOS_LINE);
   lines.push(...aboutSection(settings.aboutYou));
   const groupRules = group ? store.groupRules(group.id) : [];
   if (globalRules.length || groupRules.length || rules.length) {

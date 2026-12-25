@@ -249,11 +249,15 @@ const SAFE_HREF = /^(https?:|mailto:|\/|#|\.)/i;
 // 页面路由都在 hash 里，站内没有别的路径：/ 开头（不是 //、/api/）的链接是服务器上的文件，点开走文件预览
 const FILE_HREF = /^\/(?!\/|api\/)/;
 
+/** 助手有时把文件写成 file:///…：去掉前缀就是服务器上的绝对路径，和直接写路径一样处理（点开时再解码）。 */
+const FILE_SCHEME = /^file:\/\/(localhost)?(?=\/)/i;
+
 function enhanceLinks(html: string): string {
   return html
-    .replace(/<a href="([^"]*)"/g, (_m, href: string) =>
-      parseKnowledgeLink(href) ? `<a class="knowledge-citation" href="${href}"` : FILE_HREF.test(href.trim()) ? `<a class="file-link" href="${href}"` : SAFE_HREF.test(href.trim()) ? `<a target="_blank" rel="noreferrer" href="${href}"` : "<a",
-    )
+    .replace(/<a href="([^"]*)"/g, (_m, raw: string) => {
+      const href = raw.trim().replace(FILE_SCHEME, "");
+      return parseKnowledgeLink(href) ? `<a class="knowledge-citation" href="${href}"` : FILE_HREF.test(href) ? `<a class="file-link" href="${href}"` : SAFE_HREF.test(href) ? `<a target="_blank" rel="noreferrer" href="${href}"` : "<a";
+    })
     .replace(/(<a class="knowledge-citation"[^>]*>)/g, `$1${iconSvg("doc", 13)}`)
     // 模型常照着附带资料的格式把出处写在括号里；标签本身已经够醒目，括号去掉
     .replace(/[（(]\s*(<a class="knowledge-citation"[^>]*>[\s\S]*?<\/a>)\s*[）)]/g, "$1");

@@ -343,7 +343,7 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
   if (post.reaction === "less" || post.reaction === "stop") {
     return (
       <div className="hf hf-less" ref={ref as RefObject<HTMLDivElement>}>
-        <span className="hf-less-text">{post.reaction === "stop" ? t("已反馈：以后别做这类") : t("已减少这类推荐")}</span>
+        <span className="hf-less-text">{post.reaction === "stop" ? t("已反馈：不再执行此类事项") : t("已减少这类推荐")}</span>
         <span className="hf-less-dot">·</span>
         <button className="hf-undo" onClick={() => void reactFeed(post.id, null)}>{t("撤销")}</button>
       </div>
@@ -356,7 +356,7 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
       <button onClick={() => void chatFeed(post)}>{page ? <Icon name="chat" size={16} /> : null}{t("聊聊")}</button>
       <button className={post.starred ? "on" : ""} onClick={() => void starFeed(post)}>{page ? <Icon name={post.starred ? "starFilled" : "star"} size={16} /> : null}{post.starred ? t("已收藏") : tIn("动态", "收藏")}</button>
       {post.kind === "done" ? <button className={post.reaction === "useful" ? "on" : ""} onClick={() => void reactFeed(post.id, post.reaction === "useful" ? null : "useful")}>{t("有用")}</button> : null}
-      <button onClick={() => void reactFeed(post.id, post.kind === "done" ? "stop" : "less")}>{page ? <Icon name="eyeoff" size={16} /> : null}{post.kind === "done" ? t("以后别做这类") : t("不感兴趣")}</button>
+      <button onClick={() => void reactFeed(post.id, post.kind === "done" ? "stop" : "less")}>{page ? <Icon name="eyeoff" size={16} /> : null}{post.kind === "done" ? t("不再执行此类事项") : t("不感兴趣")}</button>
     </>
   );
   return (
@@ -367,7 +367,7 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
           <span className="hf-name">{owner?.name ?? post.assistantId}</span>
           {post.kind === "done" ? <span className="hf-time">{t("替你做了")}</span> : null}
           <span className="hf-time">{fmtWhen(post.at)}</span>
-          {fresh || post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
+          {fresh || post.unread ? <span className="hf-new" role="img" aria-label={t("未查看")} /> : null}
           {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
         <div className={`hf-text-wrap${long && !open ? " collapsed" : ""}`} ref={textRef}>
@@ -390,7 +390,7 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
         {post.image ? <img className="hf-img" src={appUrl(post.image)} alt="" loading="lazy" /> : null}
         {post.link ? (
           <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">
-            {post.link.image ? <img className="hf-link-img" src={post.link.image} alt="" loading="lazy" /> : null}
+            {post.link.image ? <img className="hf-link-img" src={appUrl(post.link.image)} alt="" loading="lazy" onError={(event) => { event.currentTarget.style.display = "none"; }} /> : null}
             <span className="hf-link-t">{post.link.title}</span>
             <span className="hf-link-s"><Icon name="globe" size={12} />{post.link.site}</span>
           </a>
@@ -478,7 +478,7 @@ export function FeedPage({ full = false, standalone = false, active = true }: { 
         ) : (
           <EmptyState
             icon="spark"
-            title={t("还没有动态")}
+            title={t("暂无动态")}
             action={{ label: t("去和 Hob 聊聊"), onClick: () => { goHome(); void select("hob"); } }}
           />
         )}
@@ -541,9 +541,9 @@ export const APPS_CAROUSEL_MS = 7000;
 
 function AppTile({ app }: { app: AppSummary }) {
   const sub = app.unavailable
-    ? t("地址打不开")
+    ? app.computer?.online === false ? t("电脑离线") : t("地址无法打开")
     : app.visitsToday
-      ? t("今天 {n} 次访问", { n: app.visitsToday })
+      ? t("今日 {n} 次访问", { n: app.visitsToday })
       : null;
   return (
     <button type="button" className="ha" onClick={() => openApp(app.id)} title={app.summary}>

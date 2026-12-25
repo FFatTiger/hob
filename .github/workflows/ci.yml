@@ -35,3 +35,19 @@ jobs:
         env:
           # 避免启动时后台克隆官方插件源与测试临时目录的清理竞争。
           HOB_PLUGIN_OFFICIAL_URL: http://127.0.0.1:1/index.json
+
+  # 镜像打得出来，服务器版的装、升级、退回、恢复都走得通
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: hob:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - run: scripts/rehearse-server.sh hob:ci

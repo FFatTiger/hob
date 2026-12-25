@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -23,6 +23,7 @@ import {
   COMPACTION_HANDOFF_SUFFIX,
 } from "../src/compaction/fallback.ts";
 import { redactSensitiveText } from "../src/text.ts";
+import { logAt, rmSync } from "./stored-files.ts";
 
 function makeUsage(input = 10_000, output = 100) {
   return {
@@ -477,7 +478,7 @@ describe("确定性兜底摘要（A30）", () => {
     const env = makeTempPiHost();
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -536,7 +537,7 @@ describe("确定性兜底摘要（A30）", () => {
     const env = makeTempPiHost();
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -579,7 +580,7 @@ describe("确定性兜底摘要（A30）", () => {
     const env = makeTempPiHost();
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",
@@ -621,7 +622,7 @@ describe("确定性兜底摘要（A30）", () => {
     let closed = false;
     try {
       const opened = await env.host.open({
-        file: env.file,
+        log: logAt(env.file),
         cwd: env.dir,
         model: "hob-faux/m-64k",
         thinking: "off",

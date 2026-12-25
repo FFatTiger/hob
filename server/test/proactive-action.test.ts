@@ -195,7 +195,7 @@ describe("主动做的来源、工具边界和交付", () => {
     expect(hob.runtime.feed.setReaction(post.id, "useful")?.reaction).toBe("useful");
     expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "有用")).toBe(true);
     hob.runtime.feed.setReaction(post.id, "stop");
-    expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "以后别做这类")).toBe(true);
+    expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "不再执行此类事项")).toBe(true);
     expect(hob.runtime.store.rules("hob")).toEqual([]);
   });
 });

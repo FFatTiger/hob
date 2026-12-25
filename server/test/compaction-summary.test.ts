@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -71,6 +71,7 @@ import {
   estimateSummaryTokens,
   type CompactionPreparation,
 } from "../src/compaction/tail.ts";
+import { logAt, readFileSync, rmSync, writeFileSync } from "./stored-files.ts";
 
 function makeModel(id = "m-128k", contextWindow = 128_000, maxTokens = 16_384, provider = "hob-faux"): Model<Api> {
   return {
@@ -566,7 +567,7 @@ describe("Hob 压缩摘要模板、预算、采样与确定性段落（480）", 
 describe("整理摘要模型选择与失败回退当前会话模型（A21、A45）", () => {
   it("resolveUpkeepSummaryModelRef 优先用 upkeep 配置，未配或不可用时退回 undefined（当前会话模型）", () => {
     const catalog = {
-      find: (ref: string) =>
+      current: (ref: string) =>
         ref === "p/upkeep" || ref === "p/main"
           ? ({ ref, provider: "p", id: ref.slice(2), name: ref, reasoning: false, thinkingLevels: ["off"], input: ["text"], contextWindow: 64_000, maxTokens: 8_192, cost: { input: 0, output: 0 } })
           : undefined,
@@ -615,7 +616,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       const sessionFile = join(dir, "session.jsonl");
       const upkeepModel = await host.model("hob-faux/upkeep-64k");
       const opened = await host.open({
-        file: sessionFile,
+        log: logAt(sessionFile),
         cwd: dir,
         model: "hob-faux/session-128k",
         thinking: "off",
@@ -739,7 +740,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       const sessionFile = join(dir, "session.jsonl");
       const upkeepModel = await host.model("hob-faux/upkeep-32k");
       const opened = await host.open({
-        file: sessionFile,
+        log: logAt(sessionFile),
         cwd: dir,
         model: "hob-faux/session-1m",
         thinking: "off",
@@ -821,7 +822,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
 
       let resolveDelayMs = 0;
       const opened = await host.open({
-        file: join(dir, "session.jsonl"),
+        log: logAt(join(dir, "session.jsonl")),
         cwd: dir,
         model: "hob-faux/session-64k",
         thinking: "off",
@@ -890,7 +891,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
       });
       const upkeepModel = await host.model("hob-faux/upkeep-32k");
       const opened = await host.open({
-        file: join(dir, "session.jsonl"),
+        log: logAt(join(dir, "session.jsonl")),
         cwd: dir,
         model: "hob-faux/session-64k",
         thinking: "off",
@@ -992,7 +993,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         retry: { maxRetries: 0, baseDelayMs: 1 },
       });
       const opened = await host.open({
-        file: join(dir, "session.jsonl"),
+        log: logAt(join(dir, "session.jsonl")),
         cwd: dir,
         model: "hob-faux/m-8k",
         thinking: "off",
@@ -1045,7 +1046,7 @@ describe("整理摘要模型选择与失败回退当前会话模型（A21、A45�
         retry: { maxRetries: 0, baseDelayMs: 1 },
       });
       const opened = await host.open({
-        file: join(dir, "session.jsonl"),
+        log: logAt(join(dir, "session.jsonl")),
         cwd: dir,
         model: "hob-faux/m-64k",
         thinking: "off",

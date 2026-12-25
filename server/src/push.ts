@@ -13,10 +13,18 @@ const webpush = requirePush("web-push") as typeof import("web-push");
 
 const PUSH = "system/push.json";
 
-/** 一条订阅存下来的样子（密钥只在这里）。 */
-interface DeviceRecord extends PushDevice {
+/** 给一台设备加密用的 */
+export interface PushKeys {
   p256dh: string;
   auth: string;
+}
+
+/** 按网页推送的办法加密成只有这台设备解得开的一段（base64url）。 */
+export const sealFor = ({ p256dh, auth }: PushKeys, text: string): string =>
+  webpush.encrypt(p256dh, auth, text, "aes128gcm").cipherText.toString("base64url");
+
+/** 一条订阅存下来的样子（密钥只在这里）。 */
+interface DeviceRecord extends PushDevice, PushKeys {
   /** 实时活动的两个中转地址：开一个新的、更新现在这个 */
   live?: LiveEndpoints;
 }
@@ -344,6 +352,11 @@ export class PushService {
     if (device?.live?.[key] !== url) return;
     delete device.live[key];
     this.write();
+  }
+
+  keysOf(endpoint: string): PushKeys | undefined {
+    const device = this.load().devices.find((item) => item.endpoint === endpoint);
+    return device && { p256dh: device.p256dh, auth: device.auth };
   }
 
   /** 登记过实时活动地址的设备。 */

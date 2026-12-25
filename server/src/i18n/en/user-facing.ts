@@ -563,6 +563,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "完整输出在 {path}": "Full output: {path}",
   "推送服务拒绝（{status}{reason}）": "Push service rejected the request ({status}{reason}).",
   "无法连接推送服务（{reason}）": "Can't connect to the push service ({reason}).",
+  "后台任务": "Background task",
   "测试通知：收到此消息说明推送功能正常。": "Test notification: push notifications are working.",
   "{assistant} · 等待你的回答": "{assistant} · Waiting for your answer",
   "有问题等你回答": "A question is waiting for your answer",

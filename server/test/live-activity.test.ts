@@ -1,7 +1,9 @@
+import { createECDH, randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, Job } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
-import { installLiveActivity, type LiveMessage } from "../src/live-activity.ts";
+import { installLiveActivity, sealed, type LiveMessage } from "../src/live-activity.ts";
 import { sessionTodos, writeTodos } from "../src/todos.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
 
@@ -223,5 +225,18 @@ describe("实时活动", () => {
     expect(JSON.stringify(hob.runtime.push.view())).not.toContain("v1/live");
     hob.runtime.push.unsubscribe(DEVICE);
     expect(hob.runtime.push.liveDevices()).toEqual([]);
+  });
+
+  it("发出去的那份：任务名、任务和对话编号只有手机解得开，外面看得到的是状态、进度和时间", () => {
+    const phone = createECDH("prime256v1"), auth = randomBytes(16);
+    phone.generateKeys();
+    const keys = { p256dh: phone.getPublicKey("base64url"), auth: auth.toString("base64url") };
+    const state = { phase: "running", title: "整理六月的行程", job: "t-9", chat: "chat-7", done: 1, total: 3, since: 1_700_000_000, others: 2 } as const;
+    const out = sealed({ event: "update", state, stale: 1_700_001_800 }, keys);
+    expect(JSON.stringify(out)).not.toMatch(/行程|t-9|chat-7/);
+    expect(out).toMatchObject({ event: "update", stale: 1_700_001_800, state: { phase: "running", title: "后台任务", done: 1, total: 3, since: 1_700_000_000, others: 2 } });
+    const ece = createRequire(import.meta.url)("http_ece") as { decrypt(body: Buffer, how: object): Buffer };
+    const plain = ece.decrypt(Buffer.from(out.state.sealed, "base64url"), { version: "aes128gcm", privateKey: phone, authSecret: auth.toString("base64url") });
+    expect(JSON.parse(plain.toString())).toEqual({ title: "整理六月的行程", job: "t-9", chat: "chat-7" });
   });
 });

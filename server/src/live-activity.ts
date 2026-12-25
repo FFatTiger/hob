@@ -4,11 +4,12 @@ import { plainText } from "../../shared/plain-text.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
 import type { Approval, HobEvent, Job, TodoItem } from "../../shared/types.ts";
 import { placeOf } from "./place.ts";
+import { sealFor, type PushKeys } from "./push.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readTodos, sessionTodos } from "./todos.ts";
 import { currentUserContext, runInUserContext } from "./user-context.ts";
 
-/** 字段和应用的 Shared/LiveJob.swift、中转 relay/server.mjs 一致。不加密，只放任务名、状态和进度。 */
+/** 手机上要显示的。任务名和点开去哪里只有手机解得开，中转和苹果看得到的是状态、进度和时间（sealed）。 */
 export interface LiveState {
   phase: "running" | "waiting" | "done" | "failed";
   title: string;
@@ -28,11 +29,16 @@ export interface LiveMessage {
   dismiss?: number;
 }
 
-/** 发给中转，返回状态码；410 是这个地址没用了。测试注入假的。 */
-export type LiveSender = (url: string, message: LiveMessage) => Promise<number>;
+/** 真正发出去的样子，字段和应用的 Shared/LiveJob.swift、中转 relay/server.mjs 一致。苹果要求外面这层是明文，任务名换成一句通用的，原来的和通知一样加密。 */
+export function sealed({ state: { title, job, chat, ...state }, ...message }: LiveMessage, keys: PushKeys) {
+  return { ...message, state: { ...state, title: t("后台任务"), sealed: sealFor(keys, JSON.stringify({ title, job, chat })) } };
+}
 
-const relaySend: LiveSender = async (url, message) =>
-  (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(message), signal: AbortSignal.timeout(15_000) })).status;
+/** 发给中转，返回状态码；410 是这个地址没用了。测试注入假的。 */
+export type LiveSender = (url: string, message: LiveMessage, keys: PushKeys) => Promise<number>;
+
+const relaySend: LiveSender = async (url, message, keys) =>
+  (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sealed(message, keys)), signal: AbortSignal.timeout(15_000) })).status;
 
 const START_AFTER_MS = 2 * 60_000;
 const MERGE_MS = 15_000;
@@ -54,7 +60,7 @@ function progress(items: TodoItem[]): { done?: number; total?: number } {
 
 /**
  * 现在该显示什么：主角是等用户处理的那件，否则最早开始的任务；没有在跑的任务就什么都没有。
- * 对话里的提问只说「有问题等你回答」：问题原文是对话内容，不能明文发出去。
+ * 对话里的提问只说「有问题等你回答」，原文留在通知和应用里。
  */
 export function liveState(jobs: Job[], approvals: Approval[], todos: (record: Job | Approval) => TodoItem[]): LiveState | undefined {
   const live = jobs.filter(isLive);
@@ -104,7 +110,9 @@ export function installLiveActivity(runtime: HobRuntime, send: LiveSender = rela
     phone.queue = phone.queue.then(async () => {
       let status: number;
       try {
-        status = await send(url, message);
+        const keys = runtime.push.keysOf(endpoint);
+        if (!keys) return; // 排队时这台设备退订了
+        status = await send(url, message, keys);
         if (status >= 200 && status < 300) return;
       } catch (error) {
         console.error("实时活动发送失败：", error instanceof Error ? error.message : String(error));

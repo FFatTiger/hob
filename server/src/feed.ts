@@ -83,6 +83,9 @@ interface FeedRecord {
   image?: string;
   kind?: "done";
   jobId?: string;
+  /** 只有「替你做了」有：对话里那条消息和同一轮发的文件；旧记录没有，正文是整份任务报告 */
+  itemId?: string;
+  files?: FeedPost["files"];
   reaction?: FeedPost["reaction"];
   seen?: boolean;
   /** 用户点过「聊聊」几次 */
@@ -315,7 +318,10 @@ export class FeedService {
         id: record.id,
         assistantId: record.assistantId,
         at: record.at,
-        text: record.text,
+        // 旧的「替你做了」存的是写给助手验收的报告：只给第一行（任务标题）
+        text: record.kind === "done" && !record.itemId ? record.text.split("\n")[0]! : record.text,
+        ...(record.itemId ? { itemId: record.itemId } : {}),
+        ...(record.files?.length ? { files: record.files } : {}),
         ...(record.link ? { link: { ...record.link, ...(record.link.image ? { image: `api/feed/${encodeURIComponent(record.id)}/cover` } : {}) } } : {}),
         ...(record.image ? { image: record.image } : {}),
         ...(record.kind ? { kind: record.kind, jobId: record.jobId } : {}),
@@ -335,16 +341,12 @@ export class FeedService {
     return url ? webThumbnail(this.runtime.home, url, imageFetcher()) : null;
   }
 
-  /** 主动做的交付走独立入口，不占外部资讯的条数，也不参与网址去重。 */
-  addActionResult(job: import("../../shared/types.ts").Job): void {
-    const id = `done-${job.id}-${job.rounds?.length ?? 0}`;
+  /** 主动做的结果：助手在对话里告诉用户的那段话。走独立入口，不占外部资讯的条数，也不参与网址去重；一个任务一轮一条。 */
+  addActionResult(result: { jobId: string; round: number; assistantId: string; at: string; text: string; itemId: string; files?: FeedPost["files"] }): void {
+    const { round, files, ...rest } = result;
+    const id = `done-${result.jobId}-${round}`;
     if (this.record(id)) return;
-    const record: FeedRecord = {
-      id, kind: "done", jobId: job.id, assistantId: job.assistantId,
-      at: job.endedAt ?? new Date().toISOString(),
-      text: `${job.title}\n${job.summary ?? job.statusReason ?? "任务没有交代结果"}`,
-    };
-    this.db.append(POSTS, record);
+    this.db.append(POSTS, { ...rest, id, kind: "done", ...(files?.length ? { files } : {}) } satisfies FeedRecord);
     this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
   }
 

@@ -63,7 +63,7 @@ describe("主动联系设置和调度", () => {
 
 describe("事实输入", () => {
   it("反馈只列一次，新一轮别的事实不夹带旧反馈", async () => {
-    hob.runtime.feed.addActionResult(proactiveJob({ summary: "整理了星图对比清单" }));
+    hob.runtime.feed.addActionResult({ jobId: "t-1", round: 0, assistantId: "hob", at: NOW, text: "整理了星图对比清单", itemId: "a-1" });
     const post = hob.runtime.feed.posts()[0]!;
     hob.runtime.feed.setReaction(post.id, "useful");
     const bodies: string[] = [];

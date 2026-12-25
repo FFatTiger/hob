@@ -3,6 +3,10 @@ import { Type } from "typebox";
 import { makeHob, call, text, waitFor, type TestHob } from "./helpers.ts";
 import { answerApproval } from "../src/actions.ts";
 import { guardProactiveTools } from "../src/proactive-tools.ts";
+import { PROACTIVE_RESULT_LINE } from "../src/prompt.ts";
+import { userDb } from "../src/db.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 let hob: TestHob;
 beforeEach(() => {
@@ -93,7 +97,7 @@ describe("主动做的来源、工具边界和交付", () => {
     const app = { id: "reading", assistantId: "hob", name: "阅读资料", dir: hob.home, running: true } as any;
     hob.runtime.apps.save(app);
     const stop = vi.spyOn(hob.runtime.apps, "stop").mockImplementation(() => {});
-    hob.faux.setResponses([call("stop_app", { app: "reading" }), call("report", { outcome: "done", result: "已停止阅读应用，可按需重新开启。" }), text("NO_REPLY")]);
+    hob.faux.setResponses([call("stop_app", { app: "reading" }), call("report", { outcome: "done", result: "已停止阅读应用，可按需重新开启。" }), text("完成"), text("阅读应用我先停了，要看的时候再开。")]);
     const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "整理阅读资料", instruction: "整理资料" });
     await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
     expect(stop).toHaveBeenCalledTimes(1);
@@ -150,7 +154,6 @@ describe("主动做的来源、工具边界和交付", () => {
     await hob.runtime.jobs.waitIdle();
     expect(hob.runtime.store.approvals()).toHaveLength(0);
     expect(hob.runtime.store.job(job.id)?.status).toBe("done");
-    expect(hob.runtime.feed.posts()[0]?.jobId).toBe(job.id);
   });
 
   it("主助手的主动轮直接执行，结束后不影响普通轮次", async () => {
@@ -193,7 +196,8 @@ describe("主动做的来源、工具边界和交付", () => {
 
   it("结果可标有用或以后别做这类，反馈进入下一次事实，不自动写规则", () => {
     const job = { id: "t-results", assistantId: "hob", title: "观测对比", instruction: "整理", status: "done" as const, createdAt: new Date().toISOString(), endedAt: new Date().toISOString(), summary: "整理了观测条件，可按天气选择。", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] };
-    hob.runtime.feed.addActionResult(job); hob.runtime.feed.addActionResult(job);
+    const told = { jobId: job.id, round: 0, assistantId: "hob", at: job.endedAt, text: job.summary, itemId: "a-1" };
+    hob.runtime.feed.addActionResult(told); hob.runtime.feed.addActionResult(told);
     expect(hob.runtime.feed.posts()).toHaveLength(1);
     const post = hob.runtime.feed.posts()[0]!;
     expect(hob.runtime.feed.setReaction(post.id, "useful")?.reaction).toBe("useful");
@@ -201,5 +205,36 @@ describe("主动做的来源、工具边界和交付", () => {
     hob.runtime.feed.setReaction(post.id, "stop");
     expect(hob.runtime.proactive.collectFacts().some((fact) => fact.label === "不再执行此类事项")).toBe(true);
     expect(hob.runtime.store.rules("hob")).toEqual([]);
+  });
+
+  const work = (name = "report") => call(name, { outcome: "done", result: "验收报告：核对过三处来源，文件在工作目录。" });
+
+  it("结果由助手说给用户，同一段话和发的文件进动态；消息额度满了也照常说", async () => {
+    vi.spyOn(hob.runtime.proactive, "canSpeak").mockReturnValue(false);
+    mkdirSync(join(hob.home, "work"), { recursive: true });
+    writeFileSync(join(hob.home, "work/路线.md"), "# 路线");
+    hob.faux.setResponses([
+      work(), text("完成"),
+      call("send_file", { path: join(hob.home, "work/路线.md") }),
+      text("你上周提过想去**山里走走**，我把三条路线整理好了。"),
+    ]);
+    const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "整理路线", instruction: "整理" });
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    const said = hob.runtime.router.allItems("hob").findLast((item) => item.kind === "assistant")!;
+    expect(hob.runtime.feed.posts()).toMatchObject([{ kind: "done", jobId: job.id, assistantId: "hob", itemId: said.id, text: "你上周提过想去**山里走走**，我把三条路线整理好了。", files: [{ name: "路线.md" }] }]);
+    expect(JSON.stringify(hob.runtime.router.sessionEntries("hob"))).toContain(PROACTIVE_RESULT_LINE);
+  });
+
+  it("结果那一轮没开口就不进动态", async () => {
+    hob.faux.setResponses([work(), text("完成"), text("NO_REPLY")]);
+    await hob.runtime.jobs.start("hob", { origin: "proactive", title: "整理菜谱", instruction: "整理" });
+    await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
+    expect(hob.runtime.feed.posts()).toEqual([]);
+  });
+
+  it("旧的主动做动态只给第一行，存的不改", () => {
+    userDb(hob.home).append("feed/posts.jsonl", { id: "done-t-old-0", kind: "done", jobId: "t-old", assistantId: "hob", at: new Date().toISOString(), text: "整理账单\n做了什么：…\n文件路径：…" });
+    expect(hob.runtime.feed.posts()[0]!.text).toBe("整理账单");
+    expect(hob.runtime.feed.record("done-t-old-0")!.text).toContain("文件路径");
   });
 });

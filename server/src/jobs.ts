@@ -46,7 +46,7 @@ import { engineDir } from "./config.ts";
 import { jobModel, assistantForPlace, compactionSummaryOptions } from "./models.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
 import { overviewTool } from "./overview.ts";
-import { buildWorkerPrompt, type Abilities, type PromptSettings } from "./prompt.ts";
+import { buildWorkerPrompt, PROACTIVE_RESULT_LINE, type Abilities, type PromptSettings } from "./prompt.ts";
 import type { MemoryTurnContext } from "./memory/types.ts";
 import { loadedVisibleSkills, skillDirOf, visibleSkills } from "./skills.ts";
 import { combinedSkills, recordSkillUse, usableAssistantSkills } from "./assistant-skills.ts";
@@ -1512,13 +1512,14 @@ export class JobManager {
     const resultDetails: EventDetails = {
       job: { id: job.id, round: next.rounds?.length ?? 0, kind: "result" },
       workDone: true,
-      ...(job.origin === "proactive" ? { proactive: true as const } : {}),
+      ...(job.origin === "proactive" ? { proactive: true as const, proactiveResult: { jobId: job.id, round: next.rounds?.length ?? 0 } } : {}),
       ...(status === "failed" || status === "stuck" ? { urgent: true } : {}),
       ...(job.webhookId || job.externalDriven ? { externalDriven: true } : {}),
       ...(job.webhookId ? { webhookId: job.webhookId } : {}),
     };
 
-    if (job.origin === "proactive" && status === "done") this.runtime.feed.addActionResult(next);
+    // 主动做的事用户还不知道：由助手在结果这一轮用自己的话告诉他，说出口的那段再进动态（router.postActionResult）
+    const unheard = job.origin === "proactive" ? `\n${PROACTIVE_RESULT_LINE}` : "";
     if (job.routineId) {
       const routine = this.store.routine(job.routineId);
       if (routine) {
@@ -1533,13 +1534,13 @@ export class JobManager {
         this.store.saveRoutine(updated);
         this.bus.emit({ type: "routine", routine: updated });
         const resultsHint = backgroundSettings(this.runtime.settings.settings.general).sedimentHint;
-        void this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }), {
+        void this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }) + unheard, {
           routine: { id: routine.id, name: routine.name, jobId: job.id },
           ...resultDetails,
         }).catch((error) => console.error("发送定时任务结果失败：", error));
       }
     } else if (assistant) {
-      const text = assistantJobResultEvent(this.runtime.home, next, { toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: backgroundSettings(this.runtime.settings.settings.general).sedimentHint });
+      const text = assistantJobResultEvent(this.runtime.home, next, { toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: backgroundSettings(this.runtime.settings.settings.general).sedimentHint }) + unheard;
       if (delegationId) {
         void this.runtime.router.relay(job.assistantId, text, delegationId, resultDetails).catch((error: unknown) => {
           this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);

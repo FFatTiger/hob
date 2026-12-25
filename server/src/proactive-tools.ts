@@ -6,7 +6,9 @@ const CONTACT = new Set(["ask_user", "send_file", "request_secret", "request_app
 const TASK_WORK = new Set(["bash", "browser", "run-code", "report"]);
 
 export function proactiveContactReason(runtime: HobRuntime, assistantId: string, place?: Place, jobId?: string): string | undefined {
-  const active = jobId ? runtime.store.job(jobId)?.origin === "proactive" : runtime.router.turnOrigin(assistantId, place).proactive;
+  // 主动做的结果那一轮要告诉用户，不受每天主动联系的次数限制
+  const origin = jobId ? undefined : runtime.router.turnOrigin(assistantId, place);
+  const active = jobId ? runtime.store.job(jobId)?.origin === "proactive" : origin!.proactive && !origin!.resultTurn;
   if (active && !runtime.proactive.canSpeak()) return "今天主动联系额度已用完；本轮不再出卡或发送文件，保留准备结果，等用户发起或后续有额度时再联系。";
 }
 
@@ -17,7 +19,7 @@ export function proactiveToolGate(runtime: HobRuntime, assistantId: string, plac
   const contactReason = proactiveContactReason(runtime, assistantId, place, jobId);
   if (contactReason && CONTACT.has(name)) return contactReason;
   // 脚本含义无法可靠静态分类；任务约束其生命周期，提示词按实际后果判断。
-  if (TASK_WORK.has(name)) return jobId ? undefined : "这轮主动做的工作请用 start_job 开始；任务会负责计数、限时，并把结果交到动态。";
+  if (TASK_WORK.has(name)) return jobId ? undefined : "这轮主动做的工作请用 start_job 开始；任务会负责计数、限时，做完把结果交回给你。";
   // Relay would lose the source or escape the single-job budget, so keep work in this job.
   if (["message_assistant", "message_group", "open_topic", "reply_job", "review_job"].includes(name)) return "主动做的工作用 start_job 开始并留在本次任务内；把需要的资料交给新任务，新的转交、续做和定时请等用户发起。";
 }

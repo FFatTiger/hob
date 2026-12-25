@@ -452,6 +452,43 @@ export function walkSessionEntries(
 }
 
 /**
+ * 主动做的结果那一轮说给用户的话和发给他的文件：从带着这个结果的事件（重启后续跑的也带着）起，到用户插话或别的事件为止。
+ * 没说话、以 NO_REPLY 收尾或出错就是 undefined。assistantTotal 是整个会话的助手消息数，条目 id 照它推。
+ */
+export function proactiveReply(entries: readonly SessionEntry[], result: { jobId: string; round: number }, assistantTotal: number) {
+  const mine = (entry: SessionEntry) => {
+    const found = isEventEntry(entry) ? (entry.details as { proactiveResult?: typeof result } | undefined)?.proactiveResult : undefined;
+    return found?.jobId === result.jobId && found.round === result.round;
+  };
+  const boundary = (entry: SessionEntry) => isUserMessageEntry(entry) || (isEventEntry(entry) && !mine(entry));
+  let start = entries.findLastIndex(mine);
+  if (start < 0) return undefined;
+  for (let index = start - 1; index >= 0 && !boundary(entries[index]!); index -= 1) if (mine(entries[index]!)) start = index;
+
+  const files: { path: string; name: string; meta?: string }[] = [];
+  let seen = 0;
+  let inTurn = true;
+  let final: AssistantEntry | undefined;
+  let reply: { nth: number; at: string; text: string } | undefined;
+  for (const entry of entries.slice(start + 1)) {
+    inTurn &&= !boundary(entry);
+    if (isAssistantEntry(entry)) {
+      seen += 1;
+      if (!inTurn) continue;
+      final = entry;
+      const raw = messageText(entry.message.content);
+      const text = errorEcho(entry.message) || saysNoReply(raw) ? "" : redactWebhookSecrets(stripNoReply(raw));
+      if (text) reply = { nth: seen, at: entry.timestamp, text };
+    } else if (inTurn && entry.type === "custom" && entry.customType === ITEM_TYPE) {
+      const item = entry.data as Item;
+      if (item.kind === "file") files.push({ path: item.path, name: item.name, ...(item.meta ? { meta: item.meta } : {}) });
+    }
+  }
+  if (!reply || !final || final.message.stopReason === "error" || final.message.stopReason === "aborted" || saysNoReply(messageText(final.message.content))) return undefined;
+  return { itemId: `a-${assistantTotal - seen + reply.nth}`, at: reply.at, text: reply.text, files };
+}
+
+/**
  * 从条目数组下标 startIdx 往回扫描，确定进入 entries[startIdx] 时的 (inEvent, lead, routine) 初始状态。
  * 返回 undefined 表示还没碰到足够的分界，需要继续往前读更早的块。
  */

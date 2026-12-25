@@ -1122,8 +1122,8 @@ export class FeedService {
     return [JUDGE_PROMPT, "", ...this.profilePrompt(assistant, memory)].join("\n");
   }
 
-  /** 两个会话共用的一段：身份、职责、用户信息、规则、记忆。 */
-  private profilePrompt(assistant: Assistant, preloadedMemory?: string): string[] {
+  /** 后台会话（动态两种、灵感）共用的一段：身份、职责、用户信息、规则、记忆。 */
+  profilePrompt(assistant: Assistant, preloadedMemory?: string): string[] {
     const general = this.runtime.settings.settings.general;
     const lines = [`你是「${assistant.name}」，职责：${assistant.duty}。`];
     if (assistant.dutyLong?.trim()) lines.push(`详细职责：${assistant.dutyLong.trim()}`);
@@ -1140,7 +1140,7 @@ export class FeedService {
     return lines;
   }
 
-  private async loadMemoryText(): Promise<string> {
+  async loadMemoryText(): Promise<string> {
     // readPromptMemory() 返回 undefined 表示被安全策略拒绝、清洗后为空或当前提供者无记忆；
     // 绝不回退到原始文件读取，避免绕过目录边界检查与元数据/superseded 清洗。
     return (await this.runtime.memory.readPromptMemory()) ?? "";
@@ -1441,11 +1441,9 @@ export class FeedService {
     };
   }
 
-  /** 一个助手的动态这一轮：独立后台会话，用它的任务模型；不进对话、不进任务列表。关掉时根本不跑这一轮。 */
-  async runRound(assistant: Assistant, now: Date = new Date()): Promise<void> {
-    if (!this.settings().enabled) return;
-    if (this.remainingToday(now) <= 0) return;
-    const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general).map((tool) => {
+  /** 后台会话用的联网搜索和读网页，搜索算进动态的每日预算（灵感那一轮也用这份）；没配置搜索就是空的。 */
+  searchTools() {
+    return searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general).map((tool) => {
       if (tool.name !== "web_search") return tool;
       return { ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         const at = new Date();
@@ -1454,6 +1452,13 @@ export class FeedService {
         return tool.execute(...args);
       } };
     });
+  }
+
+  /** 一个助手的动态这一轮：独立后台会话，用它的任务模型；不进对话、不进任务列表。关掉时根本不跑这一轮。 */
+  async runRound(assistant: Assistant, now: Date = new Date()): Promise<void> {
+    if (!this.settings().enabled) return;
+    if (this.remainingToday(now) <= 0) return;
+    const tools = this.searchTools();
     // 没有联网搜索就没法去外面找新东西：这一轮不跑，也不占今天的次数
     if (!tools.length) {
       console.error(`动态这一轮跳过：「${assistant.name}」没有可用的联网搜索。`);

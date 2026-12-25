@@ -20,8 +20,12 @@ async function* lines(log: SessionLog): AsyncGenerator<any> {
   for await (const batch of log.scan()) for (const line of batch) yield JSON.parse(line.data);
 }
 
-/** 逐行扫描所有可见对话。收藏筛选使用快照，原消息不在时仍能查到。 */
-export async function searchHistory(store: Store, options: { query?: string; starred?: boolean; limit?: number; context?: number } = {}): Promise<HistorySearchResult> {
+const collapse = (text: string) => text.replace(/\s+/g, " ").trim().toLocaleLowerCase();
+
+/** 逐行扫描所有可见对话。收藏筛选使用快照，原消息不在时仍能查到。
+ * said：只找用户自己发的、空白归一后含这一段的消息（助手转来和用户转发的不算他说的）。 */
+export async function searchHistory(store: Store, options: { query?: string; said?: string; starred?: boolean; limit?: number; context?: number } = {}): Promise<HistorySearchResult> {
+  const said = collapse(options.said ?? "");
   const words = (options.query ?? "").trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
   const stars = store.stars();
   const marked = new Set(stars.map((star) => key(star.conversation, star.itemId)));
@@ -46,6 +50,7 @@ export async function searchHistory(store: Store, options: { query?: string; sta
     const redacted = redactWebhookSecrets(rawItem.text);
     const item = { ...rawItem, text: rawItem.speaker === "user" ? redacted : replyPlainText(redacted) };
     if (!item.text.trim() || !words.every((word) => item.text.toLocaleLowerCase().includes(word))) return;
+    if (said && (item.speaker !== "user" || !collapse(item.text).includes(said))) return;
     const starred = marked.has(key(ref, item.id));
     if (options.starred && !starred) return;
     found.push({ conversation: ref, conversationName: conversationName(ref), itemId: item.id, speaker: item.speaker, speakerName: item.speaker === "user" ? "用户" : names.get(item.speaker) ?? item.speaker, at: item.at, snippet: historySnippet(item.text, words, options.context ?? 60), starred });
@@ -58,7 +63,7 @@ export async function searchHistory(store: Store, options: { query?: string; sta
     const flush = () => { if (held.length && !saysNoReply(held.at(-1)!.text)) held.forEach((item) => add(ref, { ...item, text: stripNoReply(item.text) })); held = []; };
     for await (const entry of lines(log)) {
       if (entry.type === "custom" && entry.customType === "hob.user") {
-        if (typeof entry.data?.text === "string") add(ref, { id: entry.id, speaker: "user", at: entry.timestamp, text: entry.data.text });
+        if (typeof entry.data?.text === "string" && !(said && (entry.data.from || entry.data.forwardedFrom))) add(ref, { id: entry.id, speaker: "user", at: entry.timestamp, text: entry.data.text });
       } else if (entry.type === "custom_message" && entry.customType === "hob.event") {
         flush(); event = true; proactiveSilent = Boolean(entry.details?.proactiveSilent);
       } else if (entry.type === "message" && entry.message?.role === "user") {

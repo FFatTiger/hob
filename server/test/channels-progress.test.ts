@@ -320,11 +320,14 @@ describe.each([["内置平台", false], ["插件带来的平台", true]])("%s", 
 
   it.each([["能改消息的接着改那一条", FULL], ["改不了的只说一次", PLAIN]] as const)("显示不了草稿的地方，等久了说一声还在处理：%s", async (_name, caps) => {
     const { fake } = await setup(caps, {}, 50);
-    // 等那句话发出来了再回
-    hob.faux.setResponses([async () => { await waitFor(() => fake.sent.length === 1, 15_000); return fauxAssistantMessage("九点有一班。"); }] as never);
+    let finish = () => {};
+    const gate = new Promise<void>((done) => { finish = done; });
+    hob.faux.setResponses([async () => { await gate; return fauxAssistantMessage("九点有一班。"); }] as never);
     fake.say("几点有船");
     await waitFor(() => fake.sent.length === 1, 15_000);
     expect(fake.sent[0]!.text).toMatch(/仍在处理，发送 \/status 可查看进度，发送 \/stop 可停止。\s+正在思考…/);
+    // 那句话看过了再回：先回的话，它会被改成用时
+    finish();
     await waitFor(() => fake.sent.length === 2);
     await settle();
     expect(fake.sent[1]!.text).toBe("九点有一班。");

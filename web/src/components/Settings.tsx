@@ -3509,7 +3509,7 @@ function backgroundCategoryLabel(category: BackgroundModelCategory): string {
 function backgroundCategoryDesc(category: BackgroundModelCategory, compactionBasic = false): string {
   switch (category) {
     case "assist":
-      return t("推荐提问、首页推荐、话题自动起名、头像标志物、头像构思");
+      return t("推荐提问、首页推荐、灵感、话题自动起名、头像标志物、头像构思");
     case "feed":
       return t("动态生成与挑选判断");
     case "upkeep":

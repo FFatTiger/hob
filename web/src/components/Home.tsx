@@ -171,8 +171,8 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
   );
   const starters = useMemo(
-    () => (isIdle && idleSlot && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters(canHost(s.me)) : []),
-    [isIdle, idleSlot, resume.length, feedPreview.length, hasHistory, s.me],
+    () => (isIdle && idleSlot && resume.length === 0 && feedPreview.length === 0 && !hasHistory && !s.ideas.length ? homeStarters(canHost(s.me)) : []),
+    [isIdle, idleSlot, resume.length, feedPreview.length, hasHistory, s.ideas.length, s.me],
   );
   const showStarters = starters.length > 0;
   const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)

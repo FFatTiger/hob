@@ -275,7 +275,7 @@ export class IdeasService {
       label: "放进灵感",
       description: "把一件你觉得用户会喜欢、但要他点头才开始的事放进「灵感」。他点了按钮，就等于在对话里对你说了 say 那句话。",
       parameters: Type.Object({
-        text: Type.String({ description: "你对他说的一句话，听得出是你在提议，最多 60 个字。" }),
+        text: Type.String({ description: "你对他说的一句话，像当面跟他提议那样说，最多 60 个字。" }),
         action: Type.String({ description: "按钮上的字，跟着这件事走，最多 6 个字。" }),
         say: Type.String({ description: "他点下去等于对你说的那句话，单独读也明白要做什么，最多 80 个字。" }),
         why: Type.Optional(Type.String({ description: "从哪想到的，也是对他说的一句话，最多 40 个字；没有就不填。" })),

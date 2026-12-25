@@ -370,7 +370,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "定时任务": "Schedules",
   "会话压缩": "Session compaction",
   "头像构思": "Avatar concept",
-  "对话、任务、沉淀技能、定时任务、会话压缩和动态从会话文件统计；主动联系按轮次标记统计；推荐提问、首页推荐、话题起名、头像标志物和头像构思各自记下自己调模型用的量。": "Conversations, jobs, skill saving, schedules, session compaction and the feed are counted from session files; proactive messages follow turn markers; follow-up suggestions, home suggestions, topic titles, avatar emblems and avatar concepts each record the usage of their own model calls.",
+  "对话、任务、沉淀技能、定时任务、会话压缩、动态和灵感从会话文件统计；主动联系按轮次标记统计；推荐提问、首页推荐、话题起名、头像标志物和头像构思各自记下自己调模型用的量。": "Conversations, jobs, skill saving, schedules, session compaction, the feed and ideas are counted from session files; proactive messages follow turn markers; follow-up suggestions, home suggestions, topic titles, avatar emblems and avatar concepts each record the usage of their own model calls.",
   "话题自动起名": "Topic titles",
   "头像标志物": "Avatar emblems",
   // Kioku 记忆与本地记忆迁入
@@ -964,7 +964,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "当前协议不支持自动拉取模型列表与连通测试，可直接手动维护模型并保存。": "This protocol does not support automatic model listing or connection testing; add models manually and save directly.",
   "辅助": "Assist",
   "整理": "Upkeep",
-  "推荐提问、首页推荐、话题自动起名、头像标志物、头像构思": "Follow-up suggestions, home suggestions, auto-name topics, avatar emblem, avatar concept",
+  "推荐提问、首页推荐、灵感、话题自动起名、头像标志物、头像构思": "Follow-up suggestions, home suggestions, ideas, auto-name topics, avatar emblem, avatar concept",
   "动态生成与挑选判断": "Feed generation and selection",
   "长对话压缩摘要、修复卡片": "Long-chat compaction summary, card repair",
   "跟随任务执行模型": "Follow the job model",

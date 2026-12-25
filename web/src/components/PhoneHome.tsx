@@ -107,8 +107,8 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
     [active, s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
   );
   const starters = useMemo(
-    () => (active && isIdle && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters(canHost(s.me)) : []),
-    [active, isIdle, resume.length, feedPreview.length, hasHistory, s.me],
+    () => (active && isIdle && resume.length === 0 && feedPreview.length === 0 && !hasHistory && !s.ideas.length ? homeStarters(canHost(s.me)) : []),
+    [active, isIdle, resume.length, feedPreview.length, hasHistory, s.ideas.length, s.me],
   );
   const showStarters = starters.length > 0;
   const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)

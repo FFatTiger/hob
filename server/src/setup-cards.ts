@@ -80,8 +80,8 @@ const CONFIRMED: Record<string, (runtime: HobRuntime, args: any) => Promise<stri
     if (!result.ok) throw new Error(result.error);
     return `用户同意，线路 ${id} 已经改接「${nodeTitle(node, store)}」，它下面的话题一起跟着走。`;
   },
-  "remote-access.set": async (runtime, { mode }: { mode: "off" | "funnel" }) => {
-    const view = await runtime.tailscale.setMode(mode);
+  "remote-access.set": async (runtime, { mode, url }: { mode: "off" | "funnel" | "manual"; url?: string }) => {
+    const view = await runtime.tailscale.setMode(mode, url);
     if (view.problem) {
       const parts = [view.problem.text];
       if (view.problem.link) parts.push(`启用链接：${view.problem.link}`);
@@ -89,6 +89,7 @@ const CONFIRMED: Record<string, (runtime: HobRuntime, args: any) => Promise<stri
       throw new Error(parts.join("\n"));
     }
     if (mode === "off") return "用户同意，远程访问已关闭。";
+    if (mode === "manual") return `用户同意，远程访问地址已改为 ${view.url}。`;
     return `用户同意，公网远程访问已开启：${view.url ?? ""}。`;
   },
 };

@@ -35,7 +35,7 @@ import { checkPrice } from "./usage-prices.ts";
 import { currentUserContext, runInUserContext } from "./user-context.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
 import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets, normalizeProxyPresetId } from "./desktop-proxy.ts";
-import { normalizeRemoteAccessUrl, safeNormalizeRemoteAccessUrl } from "./tailscale.ts";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import { PROACTIVE_ACTION_LIMITS, DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import {
@@ -413,9 +413,10 @@ function normalize(raw: unknown, base: Settings): Settings {
         return { tailscale: input.tailscale };
       }
       if (input.tailscale === "manual") {
-        const remoteAccessUrl = safeNormalizeRemoteAccessUrl(input.remoteAccessUrl);
-        if (remoteAccessUrl) {
-          return { tailscale: "manual" as const, remoteAccessUrl };
+        try {
+          return { tailscale: "manual" as const, remoteAccessUrl: normalizeRemoteAccessUrl(input.remoteAccessUrl) };
+        } catch {
+          return {};
         }
       }
       return {};

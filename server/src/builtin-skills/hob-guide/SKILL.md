@@ -36,8 +36,9 @@ metadata:
   # 2026-12-25 核过：自带密码库界面移至「设置 → 密码」（云桌面与填写登录、插件与市场两篇已改）
   # 2026-12-25 核过：官方插件市场改为静态索引（format: 1）与签名校验、按需取包、无缓存退回 GitHub 仓库、多人服务器共用官方缓存与 offersPlugin 准入（插件与市场一篇已改）
   # 2026-12-25 核过：新增「远程访问」一篇（通过 Tailscale serve / funnel 开关远程访问与容器用法），接入电脑一篇补充 Hob 地址选择说明
-  checked: 2026-12-25 18:47
-  sources: server/src/router.ts server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/feed-watch.ts server/src/jobs.ts shared/proactive.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/auth/multi-user.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/passwords.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/relocate.ts server/src/db-remote.ts server/src/file-mirror.ts server/src/storage-files.ts server/src/storage-cli.ts server/src/desktop-tools.ts server/src/desktop-agent-glow.ts server/src/desktop-browser-activity.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/desktop-browser-observe.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts shared/plugin-hooks.ts server/src/plugin-hooks.ts server/src/channels/ server/src/computers/ server/src/tailscale.ts server/src/hob-address.ts desktop/ server/src/plugin-sources.ts server/src/plugin-store.ts server/src/quota.ts server/src/search-plugins.ts
+  # 2026-12-26 核过：远程访问新增「手动填写地址」模式，不依赖 tailscale 命令，助手修改需确认（远程访问一篇已改）
+  checked: 2026-12-26
+  sources: server/src/router.ts server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/feed-watch.ts server/src/jobs.ts shared/proactive.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/auth/multi-user.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/passwords.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/relocate.ts server/src/db-remote.ts server/src/file-mirror.ts server/src/storage-files.ts server/src/storage-cli.ts server/src/desktop-tools.ts server/src/desktop-agent-glow.ts server/src/desktop-browser-activity.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/desktop-browser-observe.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts shared/plugin-hooks.ts server/src/plugin-hooks.ts server/src/channels/ server/src/computers/ server/src/tailscale.ts server/src/hob-address.ts shared/remote-access.ts desktop/ server/src/plugin-sources.ts server/src/plugin-store.ts server/src/quota.ts server/src/search-plugins.ts
 ---
 
 应用、卡片、技能、脚本另读专门技能。
@@ -60,7 +61,7 @@ metadata:
 - 插件自动运行：给插件写钩子、清单、返回、调试 `references/plugin-hooks.md`
 - 应用：长期服务、网页、环境变量、市场 `references/apps.md`
 - 聊天渠道：在对话里接入聊天软件，线路、配对、话题、命令 `references/channels.md`；自带的平台怎么建机器人 `references/channel-setup.md`；写一个新聊天平台的插件 `references/channel-plugins.md`
-- 远程访问：通过 Tailscale serve / funnel 开关远程访问、容器用法 `references/remote-access.md`
+- 远程访问：通过 Tailscale 或手动填写 VPN / 反向代理地址开关远程访问、容器用法 `references/remote-access.md`
 - 动态与主动联系：动态、关注、主动准备与额度、反馈、安静时段 `references/feed-and-proactive.md`
 - 外观与头像：主题配色、语言、头像 `references/appearance.md`
 - 通知与主屏幕：推送、设备、主屏幕 `references/notifications-and-pwa.md`

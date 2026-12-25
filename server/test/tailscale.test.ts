@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import type { RemoteAccessMode } from "../../shared/types.ts";
 import {
   MAC_TAILSCALE_BIN,
   Tailscale,
-  normalizeRemoteAccessUrl,
   type TailscaleExec,
   type TailscaleHost,
 } from "../src/tailscale.ts";
@@ -433,6 +433,9 @@ describe("Tailscale", () => {
     expect(normalizeRemoteAccessUrl("https://hob.example.com/")).toBe("https://hob.example.com");
     expect(normalizeRemoteAccessUrl("http://100.91.30.86:30148///")).toBe("http://100.91.30.86:30148");
     expect(normalizeRemoteAccessUrl(" https://hob.example.com/sub/ ")).toBe("https://hob.example.com/sub");
+    expect(normalizeRemoteAccessUrl("https://[::1]:30148/u/abc/")).toBe("https://[::1]:30148/u/abc");
+    // 中文域名会被 URL 转成 punycode（xn--），照常可用
+    expect(normalizeRemoteAccessUrl("https://例子.测试/")).toBe("https://xn--fsqu00a.xn--0zwm56d");
     expect(() => normalizeRemoteAccessUrl("")).toThrow();
     expect(() => normalizeRemoteAccessUrl("   ")).toThrow();
     expect(() => normalizeRemoteAccessUrl("ftp://hob.example.com")).toThrow();
@@ -442,16 +445,25 @@ describe("Tailscale", () => {
     expect(() => normalizeRemoteAccessUrl("https://hob.example.com?foo=1")).toThrow();
     expect(() => normalizeRemoteAccessUrl("https://hob.example.com/?")).toThrow();
     expect(() => normalizeRemoteAccessUrl("https://hob.example.com#section")).toThrow();
+    for (const unsafe of [
+      "https://$(id).example.com",
+      "https://hob.example.com/$(id)",
+      "https://hob.example.com/a;b",
+      "https://hob.example.com/a&b",
+      "https://hob.example.com/`id`",
+    ]) {
+      expect(() => normalizeRemoteAccessUrl(unsafe), unsafe).toThrow("远程访问地址只能包含字母、数字和 . _ ~ - / : 这些字符。");
+    }
   });
 
-  it("manual 模式不调用 tailscale CLI，url 返回自定义地址，funnelUrl 与 hostname 为 undefined", async () => {
+  it("manual 模式不调用 tailscale CLI，url 返回自定义地址，manual -> off 现查状态但不关 443/8443", async () => {
     const calls: string[][] = [];
     const { ts, getSavedMode, getSavedUrl } = createHarness({
       savedMode: "manual",
       savedUrl: "http://100.91.30.86:30148",
-      exec: async (_file, args) => {
+      exec: async (file, args) => {
         calls.push(args);
-        throw new Error("should never call tailscale in manual mode");
+        throw enoent(file);
       },
     });
 
@@ -469,15 +481,42 @@ describe("Tailscale", () => {
     expect(getSavedUrl()).toBe("https://hob.example.com");
     expect(calls).toEqual([]);
 
-    // manual -> off 也不调用 CLI
+    // manual -> serve 失败时保留 manual 模式、原地址并返回 problem
+    const serveFailed = await ts.setMode("serve");
+    expect(serveFailed).toEqual({
+      state: "missing",
+      mode: "manual",
+      url: "https://hob.example.com",
+      problem: { text: "未找到 Tailscale。" },
+    });
+    expect(getSavedMode()).toBe("manual");
+    expect(getSavedUrl()).toBe("https://hob.example.com");
+    calls.length = 0;
+
+    // manual -> off 现查真实状态（不写死 ready），且不碰 serve/funnel 规则
     const off = await ts.setMode("off");
-    expect(off).toEqual({ state: "ready", mode: "off" });
+    expect(off).toEqual({ state: "missing", mode: "off" });
     expect(getSavedMode()).toBe("off");
     expect(getSavedUrl()).toBeUndefined();
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([["status", "--json"]]);
+
+    // Tailscale 就绪时，manual -> off 也只查 status --json，不去关用户自己的 443/8443 规则
+    const readyCalls: string[][] = [];
+    const { ts: tsReady, getSavedMode: getReadyMode } = createHarness({
+      savedMode: "manual",
+      savedUrl: "https://hob.example.com",
+      exec: async (_file, args) => {
+        readyCalls.push(args);
+        if (args[0] === "status") return { stdout: RUNNING_STATUS, stderr: "" };
+        throw new Error(`unexpected: ${args.join(" ")}`);
+      },
+    });
+    expect(await tsReady.setMode("off")).toEqual({ state: "ready", mode: "off" });
+    expect(getReadyMode()).toBe("off");
+    expect(readyCalls).toEqual([["status", "--json"]]);
   });
 
-  it("serve -> manual 会清理旧的 Tailscale 转发规则；无 CLI 或清理失败不阻塞保存", async () => {
+  it("serve/funnel -> manual 先走关闭流程：无 CLI 不阻塞，清理失败返回 problem 且不改设置", async () => {
     const calls: string[][] = [];
     const { ts, getSavedMode, getSavedUrl } = createHarness({
       savedMode: "serve",
@@ -516,7 +555,7 @@ describe("Tailscale", () => {
       ["serve", "--yes", "--https=8443", "--set-path=/", "off"],
     ]);
 
-    // 无 CLI 时切到 manual 不阻塞
+    // 无 CLI 时现有 off 流程允许关闭，因此切到 manual 不阻塞
     const { ts: tsMissing, getSavedMode: getModeMissing, getSavedUrl: getUrlMissing } = createHarness({
       savedMode: "serve",
       exec: async (file) => { throw enoent(file); },
@@ -526,8 +565,8 @@ describe("Tailscale", () => {
     expect(getModeMissing()).toBe("manual");
     expect(getUrlMissing()).toBe("https://hob.example.com");
 
-    // 清理报错时记录日志但不阻塞保存
-    const { ts: tsErr, getSavedMode: getModeErr, logs } = createHarness({
+    // 清理报错时返回 problem、不改设置、模式仍是 funnel
+    const { ts: tsErr, getSavedMode: getModeErr, getSavedUrl: getUrlErr } = createHarness({
       savedMode: "funnel",
       exec: async (_file, args) => {
         if (args[0] === "status") return { stdout: RUNNING_STATUS, stderr: "" };
@@ -536,8 +575,9 @@ describe("Tailscale", () => {
       },
     });
     const errView = await tsErr.setMode("manual", "https://hob.example.com");
-    expect(errView).toEqual({ state: "ready", mode: "manual", url: "https://hob.example.com" });
-    expect(getModeErr()).toBe("manual");
-    expect(logs.length).toBe(1);
+    expect(errView.mode).toBe("funnel");
+    expect(errView.problem?.text).toBeTruthy();
+    expect(getModeErr()).toBe("funnel");
+    expect(getUrlErr()).toBeUndefined();
   });
 });

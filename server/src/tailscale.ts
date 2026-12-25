@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { userInfo } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { t } from "../../shared/i18n.ts";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import type { RemoteAccessMode, RemoteAccessProblem, RemoteAccessView } from "../../shared/types.ts";
 import { sanitizeErrorSummary } from "./text.ts";
 
@@ -106,44 +107,6 @@ export function isRunningInContainer(): boolean {
   return existsSync("/.dockerenv") || existsSync("/run/.containerenv");
 }
 
-/** 校验并规范化手动远程访问地址：仅允许 http/https，拒绝账号密码、query、fragment，去掉末尾斜杠。 */
-export function normalizeRemoteAccessUrl(raw: unknown): string {
-  if (typeof raw !== "string" || !raw.trim()) {
-    throw new Error(t("请填写远程访问地址（以 http:// 或 https:// 开头）。"));
-  }
-  const trimmed = raw.trim();
-  if (trimmed.includes("?") || trimmed.includes("#")) {
-    throw new Error(t("远程访问地址不能包含查询参数或锚点（? 或 #）。"));
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error(t("远程访问地址无效，请填完整的 http:// 或 https:// 地址。"));
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(t("远程访问地址仅支持 http:// 或 https:// 协议。"));
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error(t("远程访问地址不能包含用户名或密码。"));
-  }
-  if (parsed.search || parsed.hash) {
-    throw new Error(t("远程访问地址不能包含查询参数或锚点（? 或 #）。"));
-  }
-  if (!parsed.hostname) {
-    throw new Error(t("远程访问地址无效，请填完整的 http:// 或 https:// 地址。"));
-  }
-  return parsed.toString().replace(/\/+$/, "");
-}
-
-export function safeNormalizeRemoteAccessUrl(raw: unknown): string | undefined {
-  try {
-    return normalizeRemoteAccessUrl(raw);
-  } catch {
-    return undefined;
-  }
-}
-
 function isEnoent(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "ENOENT");
 }
@@ -228,7 +191,11 @@ export class Tailscale {
   /** manual 模式时保存的自定义地址（不含末尾斜杠） */
   private manualUrl(): string | undefined {
     if (this.host.savedMode() !== "manual") return undefined;
-    return safeNormalizeRemoteAccessUrl(this.host.savedUrl?.());
+    try {
+      return normalizeRemoteAccessUrl(this.host.savedUrl?.());
+    } catch {
+      return undefined;
+    }
   }
 
   /** 开启着且可用时 Hob 的访问地址（不含末尾斜杠） */
@@ -349,15 +316,13 @@ export class Tailscale {
   private buildView(probe: ProbeResult): RemoteAccessView {
     const mode = this.host.savedMode();
     const view: RemoteAccessView = {
-      state: mode === "manual" ? "ready" : probe.state,
+      state: probe.state,
       mode,
     };
     if (mode === "manual") {
       const url = this.manualUrl();
       if (url) view.url = url;
-      return view;
-    }
-    if (probe.state === "ready" && mode !== "off") {
+    } else if (probe.state === "ready" && mode !== "off") {
       view.url = `https://${probe.dnsName}`;
     }
     if (this.lastProblem) {
@@ -408,48 +373,19 @@ export class Tailscale {
     return (trimmed ? JSON.parse(trimmed) ?? {} : {}) as ServeStatusJson;
   }
 
-  private async turnOffOwnRules(
-    bin: string,
-    dnsName: string,
-    prevMode: "serve" | "funnel",
-    status: ServeStatusJson,
-  ): Promise<void> {
-    const hobTarget = this.targetUrl(this.host.hobPort());
-    const appsPort = this.host.appsPort();
-    const appsTarget = appsPort !== false && appsPort > 0 ? this.targetUrl(appsPort) : undefined;
-    const command = prevMode === "funnel" ? "funnel" : "serve";
-    if (isPortOurs(status, dnsName, 443, hobTarget)) {
-      await this.exec(bin, [command, "--yes", "--https=443", "--set-path=/", "off"], {
-        timeout: COMMAND_TIMEOUT_MS,
-      });
-    }
-    if (appsTarget && isPortOurs(status, dnsName, 8443, appsTarget)) {
-      await this.exec(bin, [command, "--yes", "--https=8443", "--set-path=/", "off"], {
-        timeout: COMMAND_TIMEOUT_MS,
-      });
-    }
-  }
-
   private async applyMode(mode: RemoteAccessMode, isStartup: boolean, manualUrlInput?: string): Promise<RemoteAccessView> {
     if (mode === "manual") {
       const normalizedUrl = normalizeRemoteAccessUrl(manualUrlInput);
       const prevMode = this.host.savedMode();
       if (prevMode === "serve" || prevMode === "funnel") {
-        try {
-          const probe = await this.probe();
-          if (probe.state === "ready") {
-            const status = await this.readServeStatus(probe.bin);
-            await this.turnOffOwnRules(probe.bin, probe.dnsName, prevMode, status);
-          }
-        } catch (error) {
-          this.onLog(`切换到手动地址时清理旧 Tailscale 转发失败：${sanitizeErrorSummary(error, { fallback: t("Tailscale 设置失败，请稍后重试。") })}`);
-        }
+        const closed = await this.applyMode("off", false);
+        if (closed.problem) return closed;
       }
       this.host.saveMode("manual", normalizedUrl);
       this.active = false;
       this.lastProblem = undefined;
       this.lastAppsError = undefined;
-      return { state: "ready", mode: "manual", url: normalizedUrl };
+      return this.view();
     }
 
     if (mode === "off" && this.host.savedMode() === "manual") {
@@ -457,7 +393,7 @@ export class Tailscale {
       this.active = false;
       this.lastProblem = undefined;
       this.lastAppsError = undefined;
-      return { state: "ready", mode: "off" };
+      return this.view();
     }
 
     const probe = await this.probe();
@@ -493,9 +429,18 @@ export class Tailscale {
     }
 
     if (mode === "off") {
-      const prevMode = this.host.savedMode() === "funnel" ? "funnel" : "serve";
+      const command = this.host.savedMode() === "funnel" ? "funnel" : "serve";
       try {
-        await this.turnOffOwnRules(bin, dnsName, prevMode, status);
+        if (isPortOurs(status, dnsName, 443, hobTarget)) {
+          await this.exec(bin, [command, "--yes", "--https=443", "--set-path=/", "off"], {
+            timeout: COMMAND_TIMEOUT_MS,
+          });
+        }
+        if (appsTarget && isPortOurs(status, dnsName, 8443, appsTarget)) {
+          await this.exec(bin, [command, "--yes", "--https=8443", "--set-path=/", "off"], {
+            timeout: COMMAND_TIMEOUT_MS,
+          });
+        }
       } catch (error) {
         this.lastProblem = this.classifyError(error);
         return this.buildView(probe);

@@ -276,6 +276,8 @@ describe("远程访问接口、应用地址与 baseUrl", () => {
       "https://user:pass@hob.example.com",
       "https://hob.example.com?a=1",
       "https://hob.example.com#frag",
+      "https://$(id).example.com",
+      "https://hob.example.com/$(id)",
     ]) {
       const badRes = await app.request("http://127.0.0.1:30148/api/remote-access", {
         method: "PUT",
@@ -326,12 +328,51 @@ describe("远程访问接口、应用地址与 baseUrl", () => {
     const addr = hob.runtime.apps.address(rec);
     expect(addr.url).not.toContain(":8443");
 
-    // 助手 update_settings 直接生效
+    // 助手 update_settings 改 manual 先发确认卡，不直接生效
     const tools = buildRouterTools(hob.runtime, "hob");
     const update = tools.find((t) => t.name === "update_settings")!;
     const manualRes = await update.execute("m1", { area: "remote-access", changes: { mode: "manual", url: "https://hob.example.com/" } } as never, undefined as never, undefined as never, undefined as never);
-    const text = manualRes.content.map((c) => ("text" in c ? c.text ?? "" : "")).join("\n");
-    expect(text).toContain("https://hob.example.com");
+    expect((manualRes as { terminate?: boolean }).terminate).toBe(true);
+    expect(hob.runtime.settings.own.remoteAccessUrl).toBe("http://100.91.30.86:30148");
+    const manualCard = hob.runtime.store.cards().find((c) => c.status === "open" && c.confirm?.action === "remote-access.set")!;
+    expect(manualCard.confirm?.args).toEqual({ mode: "manual", url: "https://hob.example.com" });
+    expect(manualCard.card.header?.title).toBe("修改远程访问地址");
+    expect(JSON.stringify(manualCard.card)).toContain("地址：https://hob.example.com");
+    expect(JSON.stringify(manualCard.card)).not.toContain("http 地址不加密");
+    expect(JSON.stringify(manualCard.card)).not.toContain("当前的 Tailscale 远程访问会关闭");
+    expect(JSON.stringify(manualCard.card)).toContain('"type":"primary_filled"');
+
+    let delivered = "";
+    hob.runtime.router.deliverCardAnswer = async (cardId) => {
+      delivered = hob.runtime.store.card(cardId)?.pendingDelivery?.text ?? "";
+    };
+    const confirmedManual = await answerConfirmCard(hob.runtime, manualCard, { action: { kind: "confirm" }, button_text: "保存" });
+    expect(confirmedManual.status).toBe(200);
+    expect(hob.runtime.settings.own.tailscale).toBe("manual");
     expect(hob.runtime.settings.own.remoteAccessUrl).toBe("https://hob.example.com");
+    expect(delivered).toBe("用户同意，远程访问地址已改为 https://hob.example.com。");
+
+    // 当前为 serve 且改成 http manual 时：确认卡带不加密提示、关闭 Tailscale 提示及 danger 按钮
+    const hobTs = setup({}, { tailscale: { exec: makeFakeExec(), inContainer: () => false } });
+    await hobTs.runtime.tailscale.setMode("serve");
+    const tsUpdate = buildRouterTools(hobTs.runtime, "hob").find((t) => t.name === "update_settings")!;
+    const httpRes = await tsUpdate.execute("m2", { area: "remote-access", changes: { mode: "manual", url: "http://100.64.0.10:30148/" } } as never, undefined as never, undefined as never, undefined as never);
+    expect((httpRes as { terminate?: boolean }).terminate).toBe(true);
+    expect(hobTs.runtime.settings.own.tailscale).toBe("serve");
+    const httpCard = hobTs.runtime.store.cards().find((c) => c.status === "open" && c.confirm?.action === "remote-access.set")!;
+    const cardJson = JSON.stringify(httpCard.card);
+    expect(cardJson).toContain("地址：http://100.64.0.10:30148");
+    expect(cardJson).toContain("http 地址不加密，请只在可信的局域网或 VPN 中使用。");
+    expect(cardJson).toContain("当前的 Tailscale 远程访问会关闭，通过它打开的 Hob 会断开。");
+    expect(cardJson).toContain('"type":"danger"');
+
+    let tsDelivered = "";
+    hobTs.runtime.router.deliverCardAnswer = async (cardId) => {
+      tsDelivered = hobTs.runtime.store.card(cardId)?.pendingDelivery?.text ?? "";
+    };
+    await answerConfirmCard(hobTs.runtime, httpCard, { action: { kind: "confirm" }, button_text: "保存" });
+    expect(hobTs.runtime.settings.own.tailscale).toBe("manual");
+    expect(hobTs.runtime.settings.own.remoteAccessUrl).toBe("http://100.64.0.10:30148");
+    expect(tsDelivered).toBe("用户同意，远程访问地址已改为 http://100.64.0.10:30148。");
   });
 });

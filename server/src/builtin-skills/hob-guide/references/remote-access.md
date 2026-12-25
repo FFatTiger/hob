@@ -4,28 +4,25 @@
 
 ## 是什么
 
-自己部署 Hob 时，默认只在本机或局域网里能打开。远程访问由 Hob 直接调用本机的 `tailscale` 命令，把 Hob 放到 `https://<机器名>.<网络名>.ts.net` 上，不需要自己买域名、申请证书或在路由器上开放端口。
+自己部署 Hob 时，默认只在本机或局域网里能打开。可以通过本机的 Tailscale 把 Hob 放到 `https://<机器名>.<网络名>.ts.net`（不需要自己买域名、申请证书或在路由器上开放端口），也可以手动填写自己的 VPN 或反向代理地址。
 
 - **关闭**：默认，只能通过现有地址打开 Hob。
 - **仅 Tailscale 网络**（`serve`）：只有登录同一个 Tailscale 网络的设备能打开，适合个人手机、笔记本和要接入的电脑都在同一个 Tailscale 网络里的情况。
 - **公网**（`funnel`）：公网上任何人都能打开这个地址的登录页（仍然需要登录密码）。同时在没有单独配置 `HOB_WEBHOOK_BASE_URL` 或渠道「Hob 的网址」时，入站 Webhook 和聊天渠道会默认用这个公网地址。
-- **手动填写地址**（`manual`）：当本机没有安装 `tailscale` CLI（例如容器、独立 VPN 或自有反向代理）时，直接填写 Hob 主地址（如 `https://hob.example.com` 或 `http://100.91.30.86:30148`）。仅允许 `http://` 和 `https://`，不支持账号密码、查询参数或锚点，保存时会自动去掉末尾斜杠；连通性与 TLS 由外部 VPN/反代负责。填写 `http://` 仅限可信内网/VPN。
-  - `manual` 模式下 Hob 不会调用 `tailscale` CLI，也不会把该地址当作公网 `funnelUrl` 暴露给渠道/Webhook，也不会替应用地址拼接 `:8443`。
-  - 从 `serve` / `funnel` 切到 `manual` 时会先尝试清理旧的 Tailscale 转发规则（若本机无 CLI 或清理失败，不阻塞保存）。
-  - 第一版只配置 Hob 主地址（`remoteAccessUrl`），不修改 `apps.url`。
-- 应用在默认的独立端口方式下运行时，Hob 会一并把应用端口暴露到 `https://<机器名>.<网络名>.ts.net:8443`；从 Tailscale 地址打开 Hob 时，应用的链接自动指向 8443 端口。
+- **手动填写地址**（`manual`）：使用自己的 VPN、反向代理，或在没装 `tailscale` 命令的环境里，直接填从其他网络打开 Hob 的完整地址（`http://` 或 `https://`，不带账号密码、`?` 和 `#`）。Hob 只保存这个地址，网络和 HTTPS 证书由外部 VPN 或反向代理提供，不会把它当公网地址给渠道和 Webhook 用，也不会替应用开 `:8443`。`http://` 不加密，只应在可信的局域网或 VPN 中使用；接入电脑的命令只接受 https 地址，或本机、内网 IP、`.local`、Tailscale 域名的 http 地址。
+- 应用在默认的独立端口方式下运行时，开启 Tailscale 远程访问会一并把应用端口暴露到 `https://<机器名>.<网络名>.ts.net:8443`；从 Tailscale 地址打开 Hob 时，应用的链接自动指向 8443 端口。
 - 多用户服务器上的访问地址由管理员在启动配置里定死，不显示「远程访问」这一页。
 
 ## 在哪
 
-「设置 → 远程访问」（位于「基础」组，渠道后面）：切换关闭 / 仅 Tailscale 网络 / 公网，复制访问地址，查看未安装、未连接、容器内或报错时的处理方式。
+「设置 → 远程访问」（位于「基础」组，渠道后面）：切换关闭 / 仅 Tailscale 网络 / 公网 / 手动填写地址，复制访问地址，查看未安装、未连接、容器内或报错时的处理方式。
 
 ## 怎么用
 
-1. 在运行 Hob 的电脑上安装并登录 Tailscale，确认已连接。
-2. 打开「设置 → 远程访问」，选择「仅 Tailscale 网络」或「公网」，点击后立即生效；配置通过 `tailscale serve/funnel --bg` 保存在 Tailscale 侧，Hob 或机器重启后会在后台自动恢复。
-3. 从非公网切换到「公网」前会再次确认，请确保 Hob 登录密码足够安全；如果当前浏览器正是通过这个 Tailscale 地址打开 Hob，点击「关闭」前也会再次确认。
-4. **Docker / 容器里怎么用**：容器里通常调用不到宿主机的 `tailscale`，页面会直接给出需要在宿主机上运行的两条命令：
+1. **用 Tailscale**：在运行 Hob 的电脑上安装并登录 Tailscale，打开「设置 → 远程访问」，选择「仅 Tailscale 网络」或「公网」，点击后立即生效；配置通过 `tailscale serve/funnel --bg` 保存在 Tailscale 侧，Hob 或机器重启后会在后台自动恢复。
+2. **手动填写地址**：选择「手动填写地址」，输入地址后点「保存」。如果当前开着 Tailscale 远程访问，保存时会先关闭旧的 Tailscale 转发（关闭失败会报错且不改设置）；正通过该 Tailscale 地址打开 Hob 时，保存前会先弹出确认。
+3. 从非公网切换到「公网」前会再次确认，请确保 Hob 登录密码足够安全；如果当前浏览器正是通过 Tailscale 地址打开 Hob，点击「关闭」前也会再次确认。
+4. **Docker / 容器里怎么用**：容器里通常调用不到宿主机的 `tailscale`，可以直接切到「手动填写地址」填入外部地址，或按页面给出的两条命令在宿主机上运行：
    - Hob 本体：`tailscale serve --bg --https=443 http://127.0.0.1:<Hob 端口>`
    - 应用端口：`tailscale serve --bg --https=8443 http://127.0.0.1:<应用端口>`（在容器里运行应用时，还需要给容器配置环境变量 `HOB_APPS_URL=https://<机器名>.<网络名>.ts.net:8443`，让 Hob 知道应用的外部地址）。
 
@@ -34,9 +31,9 @@
 主助手在一对一主对话中可以代为查看和调整：
 
 - `show_settings("remote-access")`：查看当前 Tailscale 状态（是否已安装、已连接、容器环境）、当前模式、地址以及最近一次失败原因。
-- `update_settings("remote-access", { mode: "serve" | "funnel" | "off" | "manual", url?: string })`：
-  - 切到 `serve` 或 `manual`（需提供 `url`）会直接生效并返回访问地址（或失败原因与解决办法）；
-  - 切到 `funnel` 或 `off` 会先发出确认卡，用户同意后再执行。
+- `update_settings("remote-access", { mode: "serve" | "funnel" | "manual" | "off", url?: string })`：
+  - 切到 `serve` 会直接生效并返回访问地址（或失败原因与解决办法）；
+  - 切到 `funnel`、`manual`（需提供 `url`）或 `off` 会先发出确认卡，用户同意后再执行。
 
 ## 常见情况
 

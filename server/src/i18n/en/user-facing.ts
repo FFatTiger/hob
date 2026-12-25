@@ -322,7 +322,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "此服务器未提供云桌面。": "This server doesn't offer cloud desktops.",
   "云桌面未运行。": "The cloud desktop isn't running.",
   "服务器磁盘空间不足，写入量最大的云桌面已停止。请删除不需要的文件后继续。": "The server's disk was almost full and your cloud desktop was writing the most, so it was stopped. Delete files you don't need, then continue.",
-  "当前账号未开通云桌面，如需使用请联系{admin}。": "Your account doesn't include a cloud desktop. Contact {admin} to get one.",
+  "当前账号无法使用云桌面。": "Cloud desktop isn't available for this account.",
   "云桌面已关闭，请在「设置 → 云桌面」中开启。": "The cloud desktop is turned off. Turn it on in Settings → Cloud desktop.",
   "网络未连接，请检查网络或代理设置后重试。": "Couldn't connect. Check your network or proxy settings and try again.",
   "Hob 内部错误，请重试。详细原因已记录在日志中。": "Something went wrong inside Hob. Try again. Details are in the log.",

@@ -832,7 +832,7 @@ function DesktopSection() {
 }
 
 function managedDesktopText({ enabled, managed }: DesktopView): string {
-  if (!managed?.allowed) return t("当前账号未开通云桌面，如需使用请联系{admin}。", { admin: staff() });
+  if (!managed?.allowed) return t("当前账号无法使用云桌面。");
   if (!enabled) return t("已关闭，助手无法使用云桌面。桌面中的数据会保留。");
   if (managed.starting) return t("正在启动，需要几秒。");
   if (managed.open) return t("正在运行。");

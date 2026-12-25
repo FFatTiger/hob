@@ -194,7 +194,7 @@ it("不给用的用不了，自己也能关；关了不叫醒，设置页看得�
   limits.set(lin.home, { desktop: false });
   expect(lin.desktop.clientView()).toMatchObject({ enabled: false, managed: { allowed: false } });
   expect(lin.desktop.wakes).toBe(false);
-  await expect(lin.ask()).rejects.toThrow("当前账号未开通云桌面，如需使用请联系管理员。");
+  await expect(lin.ask()).rejects.toThrow("当前账号无法使用云桌面。");
   limits.delete(lin.home);
   lin.settings.setDesktop(lin.settings.get().revision, { url: "", enabled: false, off: true });
   expect(lin.desktop.clientView()).toMatchObject({ enabled: false, managed: { allowed: true } });

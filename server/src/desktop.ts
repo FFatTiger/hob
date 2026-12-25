@@ -13,7 +13,7 @@ import {
 } from "./desktop-proxy.ts";
 import { failureReason } from "./failure-reason.ts";
 import { relayFetch } from "./network-proxy.ts";
-import { admin, limitsOf } from "./quota.ts";
+import { limitsOf } from "./quota.ts";
 import { DesktopLink, listDesktops, type DesktopState } from "./sandbox/desktop-link.ts";
 import { sandboxSocket } from "./sandbox/workspace.ts";
 import { readSecrets } from "./secrets.ts";
@@ -167,7 +167,7 @@ export class DesktopService {
   /** watch 是只盯着屏幕状态：不为它把桌面叫起来 */
   connection({ watch = false } = {}) {
     const { enabled, url, token, managed } = this.configuration();
-    if (managed && !managed.allowed) throw new Error(t("当前账号未开通云桌面，如需使用请联系{admin}。", { admin: admin() }));
+    if (managed && !managed.allowed) throw new Error(t("当前账号无法使用云桌面。"));
     if (managed && !enabled) throw new Error(t("云桌面已关闭，请在「设置 → 云桌面」中开启。"));
     if (managed && watch) return { url: this.own!.watchUrl, token };
     if (!enabled || !url || !token) throw new Error("云桌面未配置或尚未启用。");

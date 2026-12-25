@@ -31,7 +31,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "仅对当前账号生效。填写地址和令牌并保存后，改用该云桌面；清空地址并保存可恢复默认。": "This only affects you. Enter the address and token and save to switch to yours. To switch back, clear the address and save.",
   "正在打开云桌面，未运行时需等待几秒…": "Opening the cloud desktop. This takes a few seconds if it isn't running…",
   "云桌面连接已断开，请点击「重试」重新连接。": "The cloud desktop disconnected. Select “Retry” to reconnect.",
-  "当前账号未开通云桌面，如需使用请联系{admin}。": "Your account doesn't include a cloud desktop. Contact {admin} to get one.",
+  "当前账号无法使用云桌面。": "Cloud desktop isn't available for this account.",
   "已关闭，助手无法使用云桌面。桌面中的数据会保留。": "Off. Assistants can't use the cloud desktop. Everything on it is kept.",
   "正在启动，需要几秒。": "Starting. This takes a few seconds.",
   "正在运行。": "Running.",

@@ -75,7 +75,7 @@ import { kiokuConnection, saveKiokuConnection, KiokuService } from "./memory/pro
 import { loreConnection, saveLoreConnection, testLoreConnection } from "./memory/providers/lore.ts";
 import { checkModelsPatch, fitThinking, SHARED_PROVIDER, thinkingLevelsOf } from "./models.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
-import { admin, requireOwnKeys } from "./quota.ts";
+import { requireOwnKeys } from "./quota.ts";
 import { inspectOpenAISearchStatus } from "./openai-search.ts";
 import { isListableProviderApi, PROVIDER_APIS } from "./providers.ts";
 import {
@@ -436,7 +436,7 @@ export function updateDesktopSettings(
 ): DesktopView {
   const { managed } = ctx.runtime.desktop;
   if (managed && !input.url.trim() && !input.token) {
-    if (!managed.allowed) throw new SettingsActionError(t("当前账号未开通云桌面，如需使用请联系{admin}。", { admin: admin() }), 403);
+    if (!managed.allowed) throw new SettingsActionError(t("当前账号无法使用云桌面。"), 403);
     if (!ctx.runtime.settings.setDesktop(input.revision, { url: "", enabled: false, off: !input.enabled })) throw new SettingsActionError(CONFLICT_ERROR, 409);
     ctx.releaseSessions();
     if (!input.enabled) void ctx.runtime.desktop.stop().catch((error) => console.error("云桌面没有停下：", error));

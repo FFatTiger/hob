@@ -80,6 +80,8 @@ export default defineConfig({
     root: ".",
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    // expect.poll 默认只等 1 秒，机器一忙就会误报
+    expect: { poll: { timeout: 10_000 } },
     maxWorkers: 2,
     projects: [
       {

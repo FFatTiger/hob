@@ -44,6 +44,7 @@ const VALID_SOURCES = new Set<string>([
   "routine",
   "compaction",
   "feed",
+  "ideas",
   "proactive",
   "follow-up",
   "home",
@@ -492,6 +493,7 @@ function sessionOf(path: string): { archived: boolean; source: UsageSource; fold
   if (name === "router") return { archived, source: "chat", folder: parts[1]! };
   // 动态每一轮的会话单独一份：用量算动态，不算对话
   if (parts[2] === "feed") return { archived, source: "feed", folder: parts[1]! };
+  if (parts[2] === "ideas") return { archived, source: "ideas", folder: parts[1]! };
   if (parts[2] !== "jobs") return undefined;
   if (name === "worker") return { archived, source: "job", jobId: parts[3]! };
   return parts[4] === "sediment" ? { archived, source: "sediment", jobId: parts[3]!, since: Number(name) } : undefined;

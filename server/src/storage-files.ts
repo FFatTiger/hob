@@ -12,7 +12,7 @@ const BACKUP_MARKER = ".hob-backup.json";
 const SPACE_MARGIN = 100 * 1024 * 1024;
 
 /** 这些坏了一份不影响别的，以前读到坏的也是跳过：留在原地、说一声。其余的坏了就停下，不能当成空的往下跑。 */
-const SKIP_BROKEN = /(?:^|\/)(?:job|topic|apps)\.json$|\/app-stats\/|^feed\/|^system\/(?:webhooks|proactive|suggestions|home-suggestions|interrupted-turns|backup-state|desktop-screens|provider-plugins)\.json$/;
+const SKIP_BROKEN = /(?:^|\/)(?:job|topic|apps)\.json$|\/app-stats\/|^feed\/|^system\/(?:webhooks|proactive|suggestions|home-suggestions|ideas|interrupted-turns|backup-state|desktop-screens|provider-plugins)\.json$/;
 
 export interface ImportSummary {
   imported: number;

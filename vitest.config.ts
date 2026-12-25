@@ -28,6 +28,7 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/feed-diversity.test.ts",
   "server/test/feed-watch-service.test.ts",
   "server/test/feed.test.ts",
+  "server/test/ideas.test.ts",
   "server/test/fill-login-e2e.test.ts",
   "server/test/gateway.test.ts",
   "server/test/hosted/*.test.ts",

@@ -399,6 +399,7 @@ export async function applySettingsPatch(
   runtime.proactive.reload();
   runtime.feed.reload();
   if (timezoneChanged || previousBackground.homeSuggestions !== nextBackground.homeSuggestions) runtime.homeSuggestions.reload();
+  if (previousBackground.ideas !== nextBackground.ideas) runtime.ideas.reload();
   runtime.backup.reload();
   runtime.cleanup.reload();
   if (previousBackground.followUp && !nextBackground.followUp) runtime.router.clearAllSuggestions();

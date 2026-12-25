@@ -2552,7 +2552,7 @@ export interface UsageSettings {
 
 /**
  * 用量的来源：助手自己的对话、任务的会话，以及后台功能自己调模型的那几种。
- * 对话、任务、沉淀技能、定时任务、会话压缩和动态从会话文件统计；主动联系按轮次标记统计；
+ * 对话、任务、沉淀技能、定时任务、会话压缩、动态和灵感从会话文件统计；主动联系按轮次标记统计；
  * 推荐提问、首页推荐、话题起名、头像标志物、头像构思记在 system/background-usage.jsonl。
  */
 export type UsageSource =
@@ -2562,6 +2562,7 @@ export type UsageSource =
   | "routine"
   | "compaction"
   | "feed"
+  | "ideas"
   | "proactive"
   | "follow-up"
   | "home"

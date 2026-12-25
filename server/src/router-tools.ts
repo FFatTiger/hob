@@ -487,6 +487,8 @@ export function buildRouterTools(
       },
     },
     searchHistoryTool(runtime),
+    // 主助手在主对话里看一眼时，顺手把要他点头的事放进「灵感」
+    ...(assistant().primary && !groupId && !topicId ? [runtime.ideas.tool(assistantId)] : []),
     saveSkillTool(runtime, assistantId, place, cwd, undefined, [cwd, ownWorkDir]),
     searchPluginsTool(runtime.plugins, assistantId),
     searchMarketAppsTool(runtime, assistantId),

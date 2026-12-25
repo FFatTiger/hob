@@ -345,6 +345,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "尚未查询": "Not checked yet",
   "每轮结束后生成几条可能的后续提问，显示在输入框上方。每轮调用一次推荐提问模型。": "After each round, Hob thinks of a few things you might say next and shows them above the composer. One call per round on the follow-up suggestion model.",
   "首页推荐": "Home suggestions",
+  "灵感": "Ideas",
   "根据进行中的事项生成推荐提问，显示在首页输入框下方。仅在内容变化时调用模型。": "Hob turns what is in flight into a few suggestions below the home composer. A model is called only when the material changes.",
   "任务结束提示沉淀技能": "Save-as-skill reminder after jobs",
   "任务完成时在结果中提醒助手回顾，并将有价值的做法保存为技能。关闭后不再提醒，仍可在任务详情中手动回顾。": "When a job finishes, the result reminds the assistant to review it and save reusable steps as a skill. When off, the reminder is skipped; you can still review from the job details.",

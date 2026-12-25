@@ -4616,6 +4616,7 @@ export class RouterManager {
       settings: this.runtime.settings.get(),
       desktop: { ...this.runtime.desktop.clientView(), ...this.runtime.desktopScreens.desktopVersionState() },
       homeSuggestions: this.runtime.homeSuggestions.items(),
+      ideas: this.runtime.ideas.items(),
       avatars: this.runtime.avatarGen.view(),
       faces: [...this.runtime.faces.list()],
       ...(update ? { update } : {}),

@@ -353,6 +353,12 @@ export class FeedService {
     return records.length ? `用户对主动做的反馈：\n${records.map((record) => `[${record.id}] ${record.text}（${this.reactionText(record, new Set())}）`).join("\n")}` : "";
   }
 
+  /** 用户收藏过或点过「聊聊」的最近几条，灵感那一轮拿来看他喜欢什么。 */
+  engaged(limit: number): string[] {
+    const starred = new Set(this.runtime.store.stars().filter((star) => star.conversation.kind === "feed").map((star) => star.itemId));
+    return this.records().filter((record) => starred.has(record.id) || (record.chats ?? 0) > 0).slice(-limit).map((record) => record.text);
+  }
+
   /** 一条动态在收藏里的样子（POST /api/stars 用）。 */
   starOf(id: string): { assistantId: string; at: string; text: string } | undefined {
     const record = this.record(id);

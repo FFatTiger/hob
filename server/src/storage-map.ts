@@ -20,7 +20,7 @@ const DATA_FILES: { dir: string; names: string[] }[] = [
     dir: "system",
     names: [
       "settings.json", "secrets.json", "passwords.json", "push.json", "stars.json", "seeded.json", "plugins.json", "provider-plugins.json", "plugin-sources.json",
-      "desktop-screens.json", "login-auto.json", "webhooks.json", "proactive.json", "suggestions.json", "home-suggestions.json",
+      "desktop-screens.json", "login-auto.json", "webhooks.json", "proactive.json", "suggestions.json", "home-suggestions.json", "ideas.json",
       "interrupted-turns.json", "backup-state.json", "computers.json", "channels.json", "channel-map.json", "channel-posts.json", "background-usage.jsonl",
     ],
   },
@@ -32,6 +32,7 @@ const DATA_FILES: { dir: string; names: string[] }[] = [
     { dir: `${dir}/jobs/*`, names: ["job.json", "worker.jsonl"] },
     { dir: `${dir}/jobs/*/sediment`, names: ["*.jsonl"] },
     { dir: `${dir}/feed`, names: ["*.jsonl"] },
+    { dir: `${dir}/ideas`, names: ["*.jsonl"] },
     { dir: `${dir}/app-stats`, names: ["*.json"] },
   ]),
   ...["groups/*", "archive/groups/*", "archive/groups/*/topics/*"].flatMap((dir) => [{ dir, names: GROUP }, { dir: `${dir}/members`, names: ["*.jsonl"] }]),

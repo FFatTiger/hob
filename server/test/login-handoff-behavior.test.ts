@@ -391,7 +391,7 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       const workerPrompt = buildWorkerPrompt(hob.runtime.store, "t-consistency", promptOpts);
       const expectedLine = loginLine(true, true);
       expect(routerPrompt).toContain(expectedLine);
-      expect(workerPrompt).toContain(expectedLine);
+      expect(workerPrompt).toContain(loginLine(true, true, "Hob"));
       expect(expectedLine).toContain("关联页签");
       expect(expectedLine).toContain("fill_new_password");
       expect(expectedLine).toContain("邮箱");

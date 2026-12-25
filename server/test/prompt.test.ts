@@ -308,9 +308,9 @@ describe("系统提示词", () => {
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
       // 开了密码管理器，助手照样要知道网页上的事用浏览器命令做
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain("网页上的事用 browser 工具");
-      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
+      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(loginLine(false, false, "Hob"));
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
-      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
+      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true, false, "Hob"));
       expect(credentialsPrompt).not.toContain("通行密钥");
       const passkeyPrompt = loginLine(false, true);
       expect(passkeyPrompt).toContain("action=passkey");
@@ -318,7 +318,7 @@ describe("系统提示词", () => {
       expect(passkeyPrompt).toContain("「以后都允许」");
       expect(passkeyPrompt).toContain("名字填「Hob」");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
-      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
+      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(loginLine(false, true, "Hob"));
     } finally { hob.close(); }
   });
 

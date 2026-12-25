@@ -174,7 +174,10 @@ export const desktopScreenshotParams = Type.Object({
   })),
 });
 
-const desktopActionPointSchema = Type.Object({ x: Type.Integer(), y: Type.Integer() });
+const desktopActionPointSchema = (description: string) => Type.Object({
+  x: Type.Integer({ description: "水平像素坐标（整数）。" }),
+  y: Type.Integer({ description: "垂直像素坐标（整数）。" }),
+}, { description });
 
 const desktopActionItemSchema = Type.Object({
   type: Type.Union([
@@ -186,22 +189,30 @@ const desktopActionItemSchema = Type.Object({
     Type.Literal("key"),
     Type.Literal("scroll"),
     Type.Literal("wait"),
-  ]),
-  x: Type.Optional(Type.Integer()),
-  y: Type.Optional(Type.Integer()),
-  from: Type.Optional(desktopActionPointSchema),
-  to: Type.Optional(desktopActionPointSchema),
-  button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")])),
-  count: Type.Optional(Type.Integer()),
-  text: Type.Optional(Type.String()),
-  keys: Type.Optional(Type.String()),
-  dy: Type.Optional(Type.Integer()),
-  dx: Type.Optional(Type.Integer()),
-  ms: Type.Optional(Type.Integer()),
+  ], {
+    description: "动作类型：click 点击、move 移动指针、drag 左键拖动、type 输入文本、paste 剪贴板粘贴、key 按键、scroll 滚轮滚动、wait 等待。",
+  }),
+  x: Type.Optional(Type.Integer({ description: "目标水平像素坐标（整数，由 coord_space 决定为屏幕或窗口相对坐标；click、move、scroll 必填）。" })),
+  y: Type.Optional(Type.Integer({ description: "目标垂直像素坐标（整数，由 coord_space 决定为屏幕或窗口相对坐标；click、move、scroll 必填）。" })),
+  from: Type.Optional(desktopActionPointSchema("拖动起点坐标 {x, y}（整数像素；drag 必填）。")),
+  to: Type.Optional(desktopActionPointSchema("拖动终点坐标 {x, y}（整数像素；drag 必填）。")),
+  button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")], {
+    description: "鼠标按键：left（默认）、right 或 middle（仅 click 使用）。",
+  })),
+  count: Type.Optional(Type.Integer({ description: "连续点击次数，1–3 的整数，默认 1（仅 click 使用）。" })),
+  text: Type.Optional(Type.String({ description: "输入或粘贴的文本，不能含空字符；type 限 1–5000 字符（含非 ASCII 自动走剪贴板 ctrl+v 粘贴），paste 限非空且不超过 512KB。" })),
+  keys: Type.Optional(Type.String({ description: "X11 键名或组合键（最多 8 个键名用 + 连接）：组合键写 ctrl+l、alt+Home，单键写 Return；key 必填，paste 选填（默认 ctrl+v）。" })),
+  dy: Type.Optional(Type.Integer({ description: "垂直滚轮格数，-50 到 50 的整数，正数向下滚、负数向上滚（scroll 必填）。" })),
+  dx: Type.Optional(Type.Integer({ description: "水平滚轮格数，-50 到 50 的整数，正数向右滚、负数向左滚（scroll 选填）。" })),
+  ms: Type.Optional(Type.Integer({ description: "等待时间（毫秒），0–5000 的整数，单次调用所有 wait 累计不超过 30000 毫秒（wait 必填）。" })),
 });
 
 export const desktopActionParams = Type.Object({
-  actions: Type.Array(desktopActionItemSchema, { minItems: 1, maxItems: 100 }),
+  actions: Type.Array(desktopActionItemSchema, {
+    minItems: 1,
+    maxItems: 100,
+    description: "按顺序执行的桌面动作列表（1–100 项）。",
+  }),
   window_id: Type.Optional(Type.String({
     description: "执行前先聚焦的目标窗口 ID（由 desktop_window list 获取）；窗口不存在或已关闭时报错，不误点其他窗口。",
   })),

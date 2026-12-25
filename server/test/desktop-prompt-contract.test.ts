@@ -210,12 +210,20 @@ describe("云桌面提示词与能力开关契约（正反对照）", () => {
         expect(prompt).toContain("独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离");
         expect(prompt).toContain("未托管的桌面程序不会自动重启");
         expect(prompt).toContain("hob-guide");
-        expect(prompt).toContain(loginLine(true, true));
 
         // 界面开关由手册说明，不作为助手可直接调用的工具。
         expect(prompt).not.toContain("常驻应用看板");
         expect(prompt).not.toContain("保持运行");
       }
+
+      expect(routerPrompt).toContain(loginLine(true, true));
+      expect(routerPrompt).toContain("网页授权用 ask_user 出卡");
+      expect(workerPrompt).toContain(loginLine(true, true, "Hob"));
+      expect(workerPrompt).toContain("网页授权用 ask_user 问「Hob」，它会去问用户");
+      expect(workerPrompt).not.toContain("网页授权用 ask_user 出卡");
+      expect(desktopPromptLines({ role: "worker", assistantName: "运维", credentialsEnabled: true }).at(-1)).toContain(
+        "网页授权用 ask_user 问「运维」，它会去问用户",
+      );
 
       expect(routerPrompt).toContain("start_job 的 desktop");
       expect(workerPrompt).toContain("任务不能新建或删除长期屏");

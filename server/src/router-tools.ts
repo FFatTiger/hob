@@ -571,7 +571,7 @@ export function buildRouterTools(
       label: "创建任务",
       description: "把事情交给后台任务执行。任务只看得到你写的 note 和 files 里的文件。",
       parameters: Type.Object({
-        title: Type.String({ description: "任务标题，短，如「查磁盘占用」" }),
+        title: Type.String({ description: "任务标题，短，如「整理报名表」" }),
         note: Type.String({ description: HANDOFF_NOTE_DESCRIPTION }),
         cwd: Type.Optional(
           Type.String({
@@ -901,7 +901,7 @@ export function buildRouterTools(
     {
       name: "set_rule",
       label: "记录规则",
-      description: `记下用户定的一条规则。text 写成一行完整的话，照用户的原意写：要怎么做、什么情况下先问他，单独读这一行也明白该怎么做，比如「发布公众号前先问我」「BUG 修好、验证通过后直接合并 PR」。${groupId ? (isGroupTopic ? "在话题里要填 scope：topic 只在这个话题生效，group 写到整个群。" : "在群里记的，只在这个群生效。") : isAssistantTopic ? "在话题里要填 scope：topic 只在这个话题生效，assistant 写到你的规则里。" : ""}`,
+      description: `记下用户定的一条规则。text 写成一行完整的话，照用户的原意写：要怎么做、什么情况下先问他，单独读这一行也明白该怎么做，比如「发布公众号前先问我」「花钱超过 200 元先问我」。${groupId ? (isGroupTopic ? "在话题里要填 scope：topic 只在这个话题生效，group 写到整个群。" : "在群里记的，只在这个群生效。") : isAssistantTopic ? "在话题里要填 scope：topic 只在这个话题生效，assistant 写到你的规则里。" : ""}`,
       parameters: Type.Object({
         text: Type.String({ description: "规则原文，一行完整的话" }),
         ...(scopeSchema ? { scope: scopeSchema } : {}),

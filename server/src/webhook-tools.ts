@@ -197,7 +197,7 @@ export function buildWebhookTools(
       label: "新增 Webhook",
       description: `新增一条入站 Webhook，只在用户当面对话的轮次可用（外部/Webhook 触发轮次不可用）。创建后会私下返回真实入站地址与密钥，用于直接写入发送方脚本或配置，不要在对话或文件中复述。${canActForOthers() ? "主助手在单聊里可传 assistantId 为其他助手创建。" : ""}`,
       parameters: Type.Object({
-        name: Type.String({ description: "Webhook 名称，如「手机脚本结束」" }),
+        name: Type.String({ description: "Webhook 名称，如「报名表有人提交」" }),
         instruction: Type.Optional(Type.String({ description: "收到投递后要做的事（留空则让助手自行判断）" })),
         delivery: Type.Optional(Type.Union([Type.Literal("job"), Type.Literal("message")], { default: "job", description: "收到后做什么：job 起后台任务（默认），message 往对话投一条消息" })),
         auth: Type.Optional(Type.Union([Type.Literal("bearer"), Type.Literal("hmac")], { default: "bearer", description: "鉴权方式：bearer（默认）或 hmac" })),

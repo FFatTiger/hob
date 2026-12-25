@@ -75,7 +75,7 @@ export const PROPS = {
     ]),
   },
   server: {
-    label: "服务器/运维",
+    label: "系统/运维",
     emblem: "小机箱",
     color: "slate",
     dx: 2,
@@ -107,7 +107,7 @@ export const PROPS = {
     ]),
   },
   house: {
-    label: "家/NAS/生活",
+    label: "家庭/生活",
     emblem: "小房子",
     color: "teal",
     dx: 0,
@@ -169,7 +169,7 @@ export const PROPS = {
     ]),
   },
   wifi: {
-    label: "网络/路由器",
+    label: "网络/连接",
     emblem: "信号弧",
     color: "teal",
     dx: 2,

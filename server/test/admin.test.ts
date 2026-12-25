@@ -757,7 +757,7 @@ describe("七个老工具带 assistantId", () => {
       expect(setRuleTool.parameters.properties).not.toHaveProperty("mode");
       expect(setRuleTool.parameters.properties.text.description).toBe("规则原文，一行完整的话");
       expect(setRuleTool.description).toBe(
-        "记下用户定的一条规则。text 写成一行完整的话，照用户的原意写：要怎么做、什么情况下先问他，单独读这一行也明白该怎么做，比如「发布公众号前先问我」「BUG 修好、验证通过后直接合并 PR」。",
+        "记下用户定的一条规则。text 写成一行完整的话，照用户的原意写：要怎么做、什么情况下先问他，单独读这一行也明白该怎么做，比如「发布公众号前先问我」「花钱超过 200 元先问我」。",
       );
 
       await run(hob, "hob", "create_routine", { name: "周报", instruction: "写周报", schedules: ["0 17 * * 5"], assistantId: "write" });

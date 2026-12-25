@@ -478,7 +478,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ ok: true });
   });
 
-  // 首页动态：新的在前；标「不感兴趣」或撤销；看过（点「聊聊」时带 chat: true）
+  // 灵感：现在摆着的；点了就把那句话发进主对话；去掉
   app.get("/api/ideas", (c) => c.json({ items: runtime.ideas.items() }));
   app.post("/api/ideas/:id/start", async (c) => {
     const started = await runtime.ideas.accept(c.req.param("id"));
@@ -486,6 +486,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
   app.post("/api/ideas/:id/dismiss", (c) => runtime.ideas.dismiss(c.req.param("id")) ? c.json({ ok: true }) : c.json({ error: t("这条灵感已经不在了") }, 404));
 
+  // 首页动态：新的在前；标「不感兴趣」或撤销；看过（点「聊聊」时带 chat: true）
   app.get("/api/feed", (c) => c.json({ posts: runtime.feed.posts() }));
   app.get("/api/feed/:id/cover", async (c) => {
     const cover = await runtime.feed.cover(c.req.param("id"));

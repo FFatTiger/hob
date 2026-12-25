@@ -1,7 +1,10 @@
 import { t } from "../../../shared/i18n.ts";
 import { memo, useEffect, useRef, useState } from "react";
 import { fileKind } from "../../../shared/files.ts";
-import { fileUrl, openFilePreview } from "../store.ts";
+import { isImagePath } from "../../../shared/media.ts";
+import { fileIcon } from "../file-icons.ts";
+import { Icon } from "../icons.tsx";
+import { fileUrl, openFilePreview, photoUrl } from "../store.ts";
 import { samplePeaks } from "../waveform.ts";
 
 let playing: HTMLAudioElement | null = null;
@@ -72,3 +75,29 @@ export const MediaCard = memo(function MediaCard({ path, name, fallback, itemId 
   if (kind === "video") return <div className="media-video" data-item-id={itemId}><video controls playsInline preload="metadata" src={fileUrl(path)} onError={() => setFailed(true)} /><button onClick={() => openFilePreview(path, name)}>{name}</button></div>;
   return fallback;
 });
+
+function FileCard({ name, path, meta, fresh, itemId }: { name: string; path: string; meta?: string; fresh?: boolean; itemId?: string }) {
+  return (
+    <button className={`att filecard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={e => openFilePreview(path, name, { origin: e.currentTarget })}>
+      <span className="ico">
+        <Icon name={fileIcon(path)} size={18} />
+      </span>
+      <span>
+        <span className="n" style={{ display: "block" }}>
+          {name}
+        </span>
+        {meta ? <span className="m">{meta}</span> : null}
+      </span>
+    </button>
+  );
+}
+
+/** 一个发给用户的文件，对话和动态里同一个样子：图片直接显示缩略图（点开预览），音视频能放，其余是文件卡。 */
+export function FileAttachment({ path, name, meta, fresh, itemId }: { path: string; name: string; meta?: string; fresh?: boolean; itemId?: string }) {
+  if (!isImagePath(path)) return <MediaCard path={path} name={name} itemId={itemId} fallback={<FileCard path={path} name={name} meta={meta} fresh={fresh} itemId={itemId} />} />;
+  return (
+    <button className={`imgcard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={e => openFilePreview(path, name, { origin: e.currentTarget })} title={name}>
+      <img src={photoUrl(path)} alt={name} loading="lazy" />
+    </button>
+  );
+}

@@ -5,6 +5,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { staff } from "../../../shared/service.ts";
 import { plainText } from "../../../shared/plain-text.ts";
+import { isImagePath } from "../../../shared/media.ts";
+import { fileIcon } from "../file-icons.ts";
 import { activityParts } from "../../../shared/activity-text.ts";
 import type { ActivityLine, Approval, AssistantSummary, Job } from "../../../shared/types.ts";
 import { canUseOwnKeys } from "../account.ts";
@@ -12,7 +14,7 @@ import { appUrl } from "../base-url.ts";
 import { answerHere, whereOf, type HomeFeedPreviewItem, type HomeResumeItem, type HomeStarter } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openFeed, openJob, openJobs, select, selectGroup, useApp, useAppSelect } from "../store.ts";
+import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openFeed, openJob, openJobs, photoUrl, select, selectGroup, useApp, useAppSelect } from "../store.ts";
 import { fmtElapsed, fmtWhen } from "../util.ts";
 import { GroupCluster } from "./Groups.tsx";
 import { openJobRow } from "./HomeSections.tsx";
@@ -305,7 +307,11 @@ export function ResumeSection({
 export function FeedPreviewCard({ item, now }: { item: HomeFeedPreviewItem; now: number }) {
   const { post, assistant } = item;
   const when = fmtWhen(post.at, new Date(now));
-  const thumb = post.image ? appUrl(post.image) : post.link?.image;
+  // 「替你做了」带的文件：图片当缩略图，其余在正文下面写名字
+  const files = post.itemId ? post.files ?? [] : [];
+  const picture = files.find((file) => isImagePath(file.path));
+  const docs = files.filter((file) => !isImagePath(file.path));
+  const thumb = post.image ? appUrl(post.image) : picture ? photoUrl(picture.path) : post.link?.image;
   const linkLabel = post.link ? [post.link.site, post.link.title].filter(Boolean).join(" · ") : "";
   return (
     <button
@@ -322,7 +328,13 @@ export function FeedPreviewCard({ item, now }: { item: HomeFeedPreviewItem; now:
       </span>
       <span className="hs-feed-body">
         <span className="hs-feed-copy">
-          <span className={`hs-feed-text${linkLabel ? " clamped-2" : ""}`}>{plainText(post.text)}</span>
+          <span className={`hs-feed-text${linkLabel || docs.length ? " clamped-2" : ""}`}>{plainText(post.text)}</span>
+          {docs.length ? (
+            <span className="hs-feed-src">
+              <Icon name={fileIcon(docs[0]!.path)} size={12} />
+              <span className="hs-feed-src-text">{docs.map((file) => file.name).join(" · ")}</span>
+            </span>
+          ) : null}
           {linkLabel ? (
             <span className="hs-feed-src">
               <Icon name="globe" size={12} />

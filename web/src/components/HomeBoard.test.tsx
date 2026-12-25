@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AssistantSummary } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
 
-const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn(), unwatchFeed: vi.fn(), openFeed: vi.fn(), clearFeedFocus: vi.fn(), openApps: vi.fn(), openApp: vi.fn(), getKnowledgeEntry: vi.fn(), openEmbeddedImage: vi.fn(), openFilePreview: vi.fn(), setNotice: vi.fn() }));
+const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn(), unwatchFeed: vi.fn(), openFeed: vi.fn(), clearFeedFocus: vi.fn(), jumpToItem: vi.fn(), photoUrl: (path: string) => path, fileUrl: (path: string) => path, openApps: vi.fn(), openApp: vi.fn(), getKnowledgeEntry: vi.fn(), openEmbeddedImage: vi.fn(), openFilePreview: vi.fn(), setNotice: vi.fn() }));
 const feed = vi.hoisted(() => ({ posts: [] as FeedPost[] }));
 
 vi.mock("../store.ts", () => ({
@@ -19,6 +19,7 @@ vi.mock("./Panel.tsx", () => ({ activityParts: () => ["", ""] }));
 
 import type { AppSummary } from "../../../shared/types.ts";
 import { HomeSuggest } from "./Home.tsx";
+import { HomeFeedSection } from "./HomeBits.tsx";
 import { Apps, FeedPage, FeedRow, isFeedTextLong } from "./HomeBoard.tsx";
 
 const at = "2026-11-27T01:30:00.000Z";
@@ -45,6 +46,27 @@ describe("动态一整页", () => {
     expect(html).not.toContain("不感兴趣");
     feed.posts = [{ ...feed.posts[0], reaction: "stop" }];
     expect(renderToStaticMarkup(<FeedPage />)).toContain("已反馈：不再执行此类事项");
+  });
+  it("有回到对话的结果：列出文件、换成「去对话」，不再给任务入口；旧的照旧", () => {
+    feed.posts = [{ id: "f-new", kind: "done", jobId: "t-guide", itemId: "i-told", files: [{ path: "/srv/out/行李清单.md", name: "行李清单.md", meta: "两页" }, { path: "/srv/out/路线.png", name: "路线.png" }], assistantId: "hob", at, text: "清单整理好了。" }];
+    const html = renderToStaticMarkup(<FeedPage />);
+    expect(html).toContain("去对话");
+    expect(html).not.toContain("聊聊");
+    expect(html).not.toContain("查看任务和产出");
+    expect(html).toContain("filecard");
+    expect(html).toContain("行李清单.md");
+    expect(html).toContain("imgcard");
+    feed.posts = [{ id: "f-old", kind: "done", jobId: "t-guide", assistantId: "hob", at, text: "整理行李清单" }];
+    const old = renderToStaticMarkup(<FeedPage />);
+    expect(old).toContain("查看任务和产出");
+    expect(old).toContain("聊聊");
+    expect(old).not.toContain("去对话");
+  });
+  it("首页预览也带上结果的文件：图片当缩略图，其余写名字", () => {
+    const post: FeedPost = { id: "f-new", kind: "done", itemId: "i-told", files: [{ path: "/srv/out/行李清单.md", name: "行李清单.md" }, { path: "/srv/out/路线.png", name: "路线.png" }], assistantId: "hob", at, text: "清单整理好了。" };
+    const html = renderToStaticMarkup(<HomeFeedSection now={Date.parse(at)} items={[{ post, assistant: { id: "hob", name: "Hob", sprite: "hob" } as AssistantSummary }]} />);
+    expect(html).toContain("行李清单.md");
+    expect(html).toContain('<img src="/srv/out/路线.png"');
   });
   it("每张卡片底下有三个动作；不感兴趣的收成一行，可以撤销", () => {
     const html = renderFeed();

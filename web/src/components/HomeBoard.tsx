@@ -12,7 +12,7 @@ import { appUrl } from "../base-url.ts";
 import { prefersReducedMotion } from "../motion.ts";
 import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
-import { chatFeed, clearFeedFocus, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, shallow, starFeed, useApp, useAppSelect, type State } from "../store.ts";
+import { chatFeed, clearFeedFocus, closeFeedWatch, goHome, jumpToItem, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, shallow, starFeed, useApp, useAppSelect, type State } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
 import { Disclosure } from "./Disclosure.tsx";
 import { EmptyState } from "./EmptyState.tsx";
@@ -20,6 +20,7 @@ import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
 import { HomeFeedSection, HomeSec, LiveRow, ResumeSection, StarterSection, AskCard } from "./HomeBits.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { FileAttachment } from "./MediaCard.tsx";
 import { Masonry } from "./Masonry.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 
@@ -353,7 +354,9 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
   const owner = s.assistants.find((a) => a.id === post.assistantId);
   const actions = (
     <>
-      <button onClick={() => void chatFeed(post)}>{page ? <Icon name="chat" size={16} /> : null}{t("聊聊")}</button>
+      {post.itemId
+        ? <button onClick={() => { void jumpToItem(post.assistantId, post.itemId!); void seenFeed(post.id); }}>{page ? <Icon name="chat" size={16} /> : null}{t("去对话")}</button>
+        : <button onClick={() => void chatFeed(post)}>{page ? <Icon name="chat" size={16} /> : null}{t("聊聊")}</button>}
       <button className={post.starred ? "on" : ""} onClick={() => void starFeed(post)}>{page ? <Icon name={post.starred ? "starFilled" : "star"} size={16} /> : null}{post.starred ? t("已收藏") : tIn("动态", "收藏")}</button>
       {post.kind === "done" ? <button className={post.reaction === "useful" ? "on" : ""} onClick={() => void reactFeed(post.id, post.reaction === "useful" ? null : "useful")}>{t("有用")}</button> : null}
       <button onClick={() => void reactFeed(post.id, post.kind === "done" ? "stop" : "less")}>{page ? <Icon name="eyeoff" size={16} /> : null}{post.kind === "done" ? t("不再执行此类事项") : t("不感兴趣")}</button>
@@ -381,7 +384,8 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
             onToggle={toggleOpen}
           />
         ) : null}
-        {post.jobId ? <a className="hf-link" href={`#/chat/${encodeURIComponent(post.assistantId)}/job/${encodeURIComponent(post.jobId)}`} onClick={(event) => {
+        {post.itemId && post.files?.length ? <div className="hf-files">{post.files.map((file) => <FileAttachment key={file.path} {...file} />)}</div> : null}
+        {post.jobId && !post.itemId ? <a className="hf-link" href={`#/chat/${encodeURIComponent(post.assistantId)}/job/${encodeURIComponent(post.jobId)}`} onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
           void select(post.assistantId, true, false, true);

@@ -526,7 +526,13 @@ function AppShell() {
       {s.page === "stars" ? <Stars narrow={narrow} /> : null}
       {s.page === "ideas" ? <IdeasPage narrow={narrow} /> : null}
       {s.page === "apps" ? <Apps narrow={narrow} /> : null}
-      {s.page === "feed" ? (s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />) : null}
+      {s.page === "feed" ? (
+        <>
+          {s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />}
+          {/* 动态里「替你做了」的文件点开预览，要盖在动态页上面 */}
+          {narrow ? mobileLayers : <FilePreviewOverlay />}
+        </>
+      ) : null}
       {plugins.mounted ? <Plugins narrow={narrow} leaving={plugins.leaving} /> : null}
       {knowledge.mounted ? (
         <>

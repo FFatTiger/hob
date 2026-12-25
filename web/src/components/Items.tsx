@@ -10,7 +10,7 @@ import { isRoutineDueNote } from "../../../shared/routine-note.ts";
 import { Markdown } from "./Markdown.tsx";
 import { splitTables } from "../markdown.ts";
 import { AppCard } from "./Apps.tsx";
-import { MediaCard } from "./MediaCard.tsx";
+import { FileAttachment, MediaCard } from "./MediaCard.tsx";
 import { ImageGenCard } from "./ImageGen.tsx";
 import { Brief } from "./Brief.tsx";
 import { spokenPreview, topicFace } from "../topics.ts";
@@ -982,31 +982,6 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
   );
 }
 
-function FileCard({ name, path, meta, fresh, itemId }: { name: string; path: string; meta?: string; fresh: boolean; itemId: string }) {
-  return (
-    <button className={`att filecard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={e => openFilePreview(path, name, { origin: e.currentTarget })}>
-      <span className="ico">
-        <Icon name={fileIcon(path)} size={18} />
-      </span>
-      <span>
-        <span className="n" style={{ display: "block" }}>
-          {name}
-        </span>
-        {meta ? <span className="m">{meta}</span> : null}
-      </span>
-    </button>
-  );
-}
-
-/** 图片条目：缩略图，点开文件预览（预览里再点可以放大）。 */
-function ImageCard({ name, path, fresh, itemId }: { name: string; path: string; fresh: boolean; itemId: string }) {
-  return (
-    <button className={`imgcard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={e => openFilePreview(path, name, { origin: e.currentTarget })} title={name}>
-      <img src={photoUrl(path)} alt={name} loading="lazy" />
-    </button>
-  );
-}
-
 /**
  * 折行的气泡收到最长那一行：浏览器按最大宽度折行，折完盒子还是最大宽度，右边会空出一截。
  * 量出每行文字的最右端，把 max-width 收到那里；每行都放得下，折行位置不变，变了就退回去。
@@ -1524,11 +1499,7 @@ const ItemView = memo(function ItemView({
     );
   }
 
-  return isImagePath(item.path) ? (
-    <ImageCard path={item.path} name={item.name} fresh={fresh} itemId={item.id} />
-  ) : (
-    <MediaCard path={item.path} name={item.name} itemId={item.id} fallback={<FileCard path={item.path} name={item.name} meta={item.meta} fresh={fresh} itemId={item.id} />} />
-  );
+  return <FileAttachment path={item.path} name={item.name} meta={item.meta} fresh={fresh} itemId={item.id} />;
 });
 
 const GestureCard = memo(function GestureCard({ item, touch, onTouchStartItem, children }: { item: Item; touch: boolean; onTouchStartItem?: (item: Item | GroupItem, event: React.PointerEvent) => void; children: ReactNode }) {

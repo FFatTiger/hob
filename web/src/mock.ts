@@ -5988,8 +5988,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       stats: { reads: 4, commands: 0, edits: 1 }, activity: [],
       summary: L("已按保暖、照明、记录三组整理装备清单。出发前核对云量和场地公告，按清单逐项准备即可。", "The checklist groups equipment into warmth, lighting, and notes. Check cloud cover and venue notices before departure, then pack each item."),
     };
-    feedPosts.unshift({ id: "feed-proactive-observation", kind: "done", jobId, assistantId: "hob", at: minsAgo(4), unread: true,
-      text: L("下周观测活动的准备清单整理好了，分为保暖、照明和记录三组。打开任务查看完整清单，出发前再核对云量和场地公告，就可以逐项准备。", "Your checklist for next week's observation outing is ready, grouped into warmth, lighting, and notes. Open the task for the full checklist, then check cloud cover and venue notices before departure.") });
+    // 助手在对话里告诉用户的那几句，同一段话就是动态里的短卡
+    const told = L("你说下周要去天文社的观测活动，我把准备清单整理好了：保暖最要紧，山上夜里会降到 5 度。出发前一天我再帮你看一次云量。", "You mentioned the astronomy club outing next week, so I put the checklist together. Warm layers matter most: it drops to 5°C up there at night. I'll check cloud cover again the day before.");
+    const list = { path: "/mock/observation-checklist.md", name: L("观测准备清单.md", "observation-checklist.md"), meta: L("三组，14 项", "Three groups, 14 items") };
+    const hobItems = (db.items.hob ??= []);
+    hobItems.push(
+      { kind: "assistant", id: "item-proactive-told", at: minsAgo(4), text: told, lead: true },
+      { kind: "file", id: "item-proactive-file", at: minsAgo(4), ...list },
+    );
+    feedPosts.unshift({ id: "feed-proactive-observation", kind: "done", jobId, itemId: "item-proactive-told", files: [list], assistantId: "hob", at: minsAgo(4), unread: true, text: told });
+    // 改版以前发的：正文只有标题，还是从任务里看产出
+    feedPosts.splice(1, 0, { id: "feed-proactive-old", kind: "done", jobId, assistantId: "hob", at: minsAgo(26 * 60), text: L("整理观测准备清单", "Prepare an observation checklist") });
   }
   if (scene === "home-empty" || scene === "home-feed-only") {
     // 337：刚装好、还没有活干过（或仅留动态无历史）：没有任务、问题、定时，也没有应用；对话和群都还没说过话
@@ -11382,7 +11391,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return path;
     },
     fileUrl: (path, opts) =>
-      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? appUrl("mock/readme-page.html") : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? appUrl(path) : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
+      path === "/mock/observation-checklist.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent(L("# 观测准备清单\n\n- 保暖：羽绒服、毛线帽、手套、热饮\n- 照明：红光手电、备用电池\n- 记录：观测本、铅笔、星图", "# Observation checklist\n\n- Warmth: down jacket, beanie, gloves, a hot drink\n- Light: red flashlight, spare batteries\n- Notes: logbook, pencil, star chart"))}` : path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? appUrl("mock/readme-page.html") : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? appUrl(path) : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
     fileMeta: async (path) => {
       const name = path.split("/").pop() ?? path;
       const dot = name.lastIndexOf(".");

@@ -703,7 +703,7 @@ function storeCardValues(scene: SceneId, cardId: string, values: Record<string, 
 /** 消耗页的假数据：四个模型、三个助手（一个有归档），一年的用量；工作日多、周末少，最近几个月用得更多。 */
 /** 多用户里的普通用户：自己什么都没配，模型是管理员给的 */
 const GIVEN = demoMe.role === "member";
-/** &models=none：服务方的模型一个都用不了 */
+/** &models=none：一个共用模型都没有给 */
 const NO_MODELS = typeof location !== "undefined" && new URLSearchParams(location.search).get("models") === "none";
 const givenModels = () => (NO_MODELS ? [] : MOCK_MODELS.models);
 const given = (ref: string): string => (GIVEN ? `hob-shared/shared/${ref.split("/").at(-1)}` : ref);
@@ -7235,10 +7235,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   if (GIVEN) {
     const settings = db.settings.settings;
     settings.providers = [];
-    settings.image = { source: "given" };
-    settings.knowledge = { embedding: { source: "given", model: "demo" } };
+    settings.image = { source: NO_MODELS ? "off" : "given" };
+    settings.knowledge = { embedding: NO_MODELS ? { source: "off" } : { source: "given", model: "demo" } };
     settings.search = defaultSearch();
-    settings.models = { ...settings.models, roster: givenModels().map(({ ref }) => ({ ref: given(ref), note: "" })), conversation: { ref: NO_MODELS ? "" : given("faux/fast"), thinking: "off" }, work: { ref: given("faux/smart"), thinking: "high" } };
+    settings.models = { ...settings.models, roster: givenModels().map(({ ref }) => ({ ref: given(ref), note: "" })), conversation: { ref: NO_MODELS ? "" : given("faux/fast"), thinking: "off" }, work: { ref: NO_MODELS ? "" : given("faux/smart"), thinking: "high" } };
   }
   if (scene === "topic-panel") {
     const longClaude = "anthropic/claude-sonnet-4-6-20260901-enterprise-preview";
@@ -7712,7 +7712,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       };
     }),
     ...(mockPluginProviderSummaries.length ? { pluginProviders: clone(mockPluginProviderSummaries) } : {}),
-    ...(GIVEN ? { given: { name: sharedName() } } : {}),
+    ...(GIVEN && (!NO_MODELS || !demoMe.can.ownKeys) ? { given: { name: sharedName() } } : {}),
     builtin: clone(MOCK_BUILTIN),
     settings: clone(db.settings),
     models: {

@@ -1,4 +1,5 @@
 // 模型名单：从引擎的模型注册表拿可用的聊天模型，解析每个角色 / 每个任务用哪个模型。
+import { resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type {
   Assistant,
@@ -49,6 +50,12 @@ export { THINKING_LEVELS, isThinkingLevel };
 /** 共用模型在用的人那边的服务商 id（oauth-policy.ts 的 RESERVED_PROVIDER_IDS 里留着，别人不能起这个名）。 */
 export const SHARED_PROVIDER = "hob-shared";
 export const isShared = (ref: string): boolean => ref.startsWith(`${SHARED_PROVIDER}/`);
+
+const offered = new Map<string, () => boolean>();
+/** 登记怎么看有没有共用模型给这个人；上游暂时坏了的也算给着 */
+export const offerModels = (home: string, any: () => boolean): void => { offered.set(resolve(home), any); };
+/** 有没有共用模型给这个人；没登记过的当有 */
+export const givenModels = (home: string): boolean => offered.get(resolve(home))?.() ?? true;
 
 /** 保存自定义思考档前的校验：不合法就报错（http 回 400），界面原样显示原因。 */
 export function checkThinkingMap(raw: unknown): ThinkingLevelMapSetting {
@@ -164,9 +171,10 @@ export class ModelCatalog {
    * 设置里选着的这个，现在实际用哪个。共用模型归管理员挑，换供应商、下架时选着它的人没做错什么，也没法自己修：
    * 换成现在还提供的第一个（对话里会说一声，见 Router 的 noteSwap）。自己填 Key 的删掉了就是没有，不替他换成别的花钱；
    * 管理员不让他用自己的 Key 时，他原来选的也换成共用的第一个，让用了自己恢复。
+   * 共用的一个都没有了，就用他自己选的默认对话模型。
    */
   current(ref: string): ModelInfo | undefined {
-    return this.find(ref) ?? ((isShared(ref) || !ownKeysOf(this.pi.home)) && this.firstShared ? this.find(this.firstShared) : undefined);
+    return this.find(ref) ?? (isShared(ref) || !ownKeysOf(this.pi.home) ? this.find(this.firstShared ?? this.settings().conversation.ref) : undefined);
   }
 
   async get(maxAgeMs = 30_000): Promise<ModelInfo[]> {
@@ -435,9 +443,9 @@ function missingModel(): NoModelError {
   return new NoModelError(NO_MODEL_NOTE);
 }
 
-/** 同上，按是谁来说：别人用的是服务方给的模型，不叫他去配。 */
+/** 同上，按是谁来说：用着服务方给的模型的，不叫他去配；没有给、能用自己 Key 的，请他添加。 */
 export const noModelNote = (home: string): string => (isHostHome(home) ? NO_MODEL_NOTE : ownKeysOf(home)
-  ? t("模型服务暂不可用，请稍后再试。如仍无法使用，请联系{admin}，或在「设置 → 服务商」中添加自己的 API Key。", { admin: admin() })
+  ? !givenModels(home) ? t("尚无可用模型。请在「设置 → 服务商」中添加自己的 API Key。") : t("模型服务暂不可用，请稍后再试。如仍无法使用，请联系{admin}，或在「设置 → 服务商」中添加自己的 API Key。", { admin: admin() })
   : t("模型服务暂不可用，请稍后再试。如仍无法使用，请联系{admin}。", { admin: admin() }));
 
 /** Router 这一轮用哪个模型：助手自己的对话模型，没有就全局。 */

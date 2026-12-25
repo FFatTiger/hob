@@ -9,7 +9,7 @@ import { BACKGROUND_MODEL_CATEGORIES } from "../../../shared/background.ts";
 import type { SharedDefaults, SharedModel } from "../../../shared/accounts.ts";
 import type { BackgroundModelSettings, ModelPick } from "../../../shared/types.ts";
 import { CONTEXT_OVERFLOW_ERROR } from "../context-overflow.ts";
-import { isShared, noModelNote, SHARED_PROVIDER } from "../models.ts";
+import { isShared, noModelNote, offerModels, SHARED_PROVIDER } from "../models.ts";
 import { admin, ownKeysOf } from "../quota.ts";
 import type { HobRuntime } from "../runtime.ts";
 import { isPlainError, plainError } from "../text.ts";
@@ -57,6 +57,7 @@ export class SharedModels {
    * 他选着的都撤掉了，也换成现在这些，不然派任务时没有可挑的；撤掉的那几个留在名单里标着不可用，放回来时接着能用。
    */
   async attach(userId: string, runtime: HobRuntime): Promise<void> {
+    offerModels(runtime.home, () => this.options.sharing.models(runtime.home).length > 0);
     const engine = await runtime.pi.runtime();
     const offers = await this.offers(runtime.home);
     if (offers.size) engine.registerNativeProvider(this.provider(userId, runtime.home, offers));

@@ -68,7 +68,7 @@ const demo = MOCKED ? params.get("account") : null;
 export const demoLogin = demo !== null && !["owner", "member", "trial"].includes(demo);
 
 const role = demo === "member" || demo === "trial" ? "member" as const : "owner" as const;
-export const demoMe: Me = { id: role === "owner" ? "owner" : "ut9c4v6h2ndse", name: role === "owner" ? "Robin" : "Jonas", ...(demo ? { email: role === "owner" ? "robin@example.com" : "jonas.lindqvist@example.com" } : {}), role, can: { hostSettings: role === "owner", ownKeys: demo !== "trial", ...(demo === "owner" ? { multiUser: true as const } : {}), } };
+export const demoMe: Me = { id: role === "owner" ? "owner" : "ut9c4v6h2ndse", name: role === "owner" ? "Robin" : "Jonas", ...(demo ? { email: role === "owner" ? "robin@example.com" : "jonas.lindqvist@example.com" } : {}), role, can: { hostSettings: role === "owner", ownKeys: demo !== "trial", ...(role === "member" && params.get("models") === "none" ? { sharedModels: false } : {}), ...(demo === "owner" ? { multiUser: true as const } : {}), } };
 
 export const demoInfo: AuthInfo = {
   mode: "multi", serverVersion: "1.0.0", password: true, signUp: "open", canResetPassword: true,

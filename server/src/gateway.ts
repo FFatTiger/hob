@@ -263,8 +263,8 @@ export async function openGateway(options: GatewayOptions): Promise<Gateway> {
     await accounts.remove(id);
   };
   const version = readCurrentVersion();
-  /** 设置里多出来的页 */
-  const can = (account: Account) => (account.id === OWNER_ID && own ? { multiUser: true as const } : {});
+  /** 设置里多出来的页，有没有共用模型给他 */
+  const can = (account: Account) => (account.id !== OWNER_ID ? { sharedModels: sharing.models(pool.homeOf(account.id)).length > 0 } : own ? { multiUser: true as const } : {});
   const auth = authRoutes({ accounts, version, signUp, password, mailReady: Boolean(smtpUrl), listed: Boolean(listed && password && smtpUrl), providers: () => providers.views, extras: hosted?.extras, remove: (id) => unload(id, { remove: true }), can });
   /** 管理别人要用到的 */
   const manage: ManageHost = { accounts, signUp, setSignUp: (signUp) => save({ signUp }), signUpFixed: Boolean(fixedSignUp), password, mailReady: Boolean(smtpUrl), unload };

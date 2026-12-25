@@ -41,7 +41,7 @@ import type {
 } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { refreshSystemPrompt } from "./pi.ts";
-import { backgroundModelPick, compactionSummaryOptions, conversationPick, assistantForPlace, defaultWorkRef, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, isShared, noModelNote, NoModelError, SHARED_PROVIDER } from "./models.ts";
+import { backgroundModelPick, compactionSummaryOptions, conversationPick, assistantForPlace, defaultWorkRef, jobModel, nameOf, noteOf, thinkingForPick, thinkingLevelsOf, fitThinking, usableRefs, givenModels, isShared, noModelNote, NoModelError, SHARED_PROVIDER } from "./models.ts";
 import { ensureWorkDir } from "./sandbox/workspace.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
@@ -3534,7 +3534,7 @@ export class RouterManager {
   private async modelGap(assistantId: string, place?: Place): Promise<string | undefined> {
     const found = this.store.assistant(assistantId);
     if (!found) return noModelNote(this.runtime.home);
-    await this.runtime.models.get();
+    const usable = await this.runtime.models.get();
     const assistant = assistantForPlace(this.store, found, place, this.runtime.models, this.runtime.settings.settings.models);
     let ref: string;
     try {
@@ -3545,7 +3545,7 @@ export class RouterManager {
     }
     if (this.runtime.models.current(ref)) return undefined;
     // 普通用户自己配的那个删掉了，服务方给的不替他换上（见 ModelCatalog.current）
-    return !isHostHome(this.runtime.home) && ownKeysOf(this.runtime.home) && !isShared(ref) ? t("所选模型已不可用，请在「设置 → 模型」中更换。") : noModelNote(this.runtime.home);
+    return !isHostHome(this.runtime.home) && ownKeysOf(this.runtime.home) && usable.length && (!isShared(ref) || !givenModels(this.runtime.home)) ? t("所选模型已不可用，请在「设置 → 模型」中更换。") : noModelNote(this.runtime.home);
   }
 
   /**

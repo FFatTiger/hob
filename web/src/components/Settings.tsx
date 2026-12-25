@@ -342,7 +342,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   const news = useHostedNews();
   const desktopUpdate = s.desktop?.needsUpdate === true;
   const primary = (s.assistants ?? []).find((a) => a.primary);
-  const canAskPrimary = Boolean(primary && hasConfiguredChatModel(s.settings?.settings?.models));
+  const canAskPrimary = Boolean(primary && hasConfiguredChatModel(s.settings?.settings?.models, s.me));
   // 换分栏、进出子页都从顶上看起
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -2861,14 +2861,14 @@ function ProviderForm({
     if (draft.isNew) { patch({ models }); return; }
     const existing = view.providers.find((provider) => provider.id === draft.id);
     if (!existing || existing.kind !== "custom") return;
-    const hadModel = hasConfiguredChatModel(s.settings.settings.models);
+    const hadModel = hasConfiguredChatModel(s.settings.settings.models, s.me);
     setBusy(true);
     setError(null);
     const { id, keyConfigured, oauth: _oauth, ...body } = existing;
     const result = await saveProvider(id, { ...body, models });
     setBusy(false);
     if (!result.ok) { setError(result.error); return; }
-    if (!hadModel && hasConfiguredChatModel(result.view.settings.settings.models)) {
+    if (!hadModel && hasConfiguredChatModel(result.view.settings.settings.models, s.me)) {
       onSaved(result.view, t("已保存"), true);
       return;
     }
@@ -2946,7 +2946,7 @@ function ProviderForm({
 
   const commit = async () => {
     if (busy) return;
-    const hadModel = hasConfiguredChatModel(s.settings.settings.models);
+    const hadModel = hasConfiguredChatModel(s.settings.settings.models, s.me);
     setBusy(true);
     setError(null);
     setTestError(null);
@@ -2991,7 +2991,7 @@ function ProviderForm({
       return;
     }
     if (canTestBeforeSave) onConnection(id, "connected");
-    const becameReady = !hadModel && hasConfiguredChatModel(result.view.settings.settings.models);
+    const becameReady = !hadModel && hasConfiguredChatModel(result.view.settings.settings.models, s.me);
     onSaved(result.view, t("已保存"), becameReady);
   };
 

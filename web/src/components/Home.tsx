@@ -135,7 +135,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     [s.assistants],
   );
   const suggestions = useMemo(() => homeSuggestions(s.assistants, examples(canHost(s.me)), s.homeSuggestions), [s.assistants, s.homeSuggestions, s.me]);
-  const ready = hasConfiguredChatModel(s.settings?.settings?.models);
+  const ready = hasConfiguredChatModel(s.settings?.settings?.models, s.me);
   // 首帧即确定列数（0/1/2），让头部和输入框坐标零跳动，同时避免对 .home-in 使用 :has(.hboard)
   const hasModule: Record<HomeModuleId, boolean> = {
     asks: data.asks.length > 0,

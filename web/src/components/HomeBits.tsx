@@ -17,22 +17,18 @@ import { fmtElapsed, fmtWhen } from "../util.ts";
 import { GroupCluster } from "./Groups.tsx";
 import { openJobRow } from "./HomeSections.tsx";
 
-/** 还没有可用的对话模型：主人去添加一个；别人的模型是管理员给的，说明情况和找谁，不叫他去配。首页和对话里各有各的样式。 */
+/** 还没有可用的对话模型：去添加一个；不能用自己 Key 的，模型是管理员给的，说明情况和找谁。首页和对话里各有各的样式。 */
 export function SetupModelCard({ home }: { home?: boolean }) {
-  const me = useAppSelect((s) => s.me), member = me?.role === "member";
+  const me = useAppSelect((s) => s.me), member = me?.role === "member", own = !member || canUseOwnKeys(me);
   return (
     <div className={home ? "home-setup" : "setup"}>
       {member ? (
         <div>
-          <div className="home-setup-t">{t("模型服务暂不可用")}</div>
-          <div className="note">{t("请稍后再试。如仍无法使用，请联系{admin}。", { admin: staff() })}</div>
+          <div className="home-setup-t">{own ? t("添加一个模型") : t("模型服务暂不可用")}</div>
+          <div className="note">{own ? t("填写自己的 API Key 后即可开始对话。") : t("请稍后再试。如仍无法使用，请联系{admin}。", { admin: staff() })}</div>
         </div>
       ) : <div className={home ? "home-setup-t" : undefined}>{t("添加一个模型")}</div>}
-      {!member || canUseOwnKeys(me) ? (
-        <button type="button" className={member ? "hob-btn" : "hob-btn hob-btn-primary"} onClick={() => openAddProvider()}>
-          {member ? t("使用自己的 API Key") : t("添加服务商")}
-        </button>
-      ) : null}
+      {own ? <button type="button" className="hob-btn hob-btn-primary" onClick={() => openAddProvider()}>{t("添加服务商")}</button> : null}
     </div>
   );
 }

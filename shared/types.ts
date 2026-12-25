@@ -760,7 +760,7 @@ export interface ProvidersView {
   providers: ProviderView[];
   /** 来自插件的模型服务商（不在 settings.providers 中编辑） */
   pluginProviders?: PluginProviderSummary[];
-  /** 服务方提供的那一家，普通用户才有：只读，没有地址和 Key，模型在 models["hob-shared"]，一个都没有就是暂不可用 */
+  /** 服务方提供的那一家，给着模型的普通用户才有：只读，没有地址和 Key，模型在 models["hob-shared"]，一个都没有就是暂不可用 */
   given?: { name: string };
   builtin: { id: string; name: string; supportsApiKey?: boolean; supportsOAuth?: boolean }[];
   settings: SettingsFile;

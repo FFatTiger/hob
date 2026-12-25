@@ -10414,6 +10414,7 @@ main.home { align-items: flex-start; }
   font-weight: 600;
   color: var(--text);
 }
+.home-setup .note { text-wrap: balance; }
 .home-setup .hob-btn {
   flex: none;
   white-space: nowrap;

@@ -40,6 +40,8 @@ export interface Can {
   hostSettings: boolean;
   /** 能不能用自己的服务商和 Key；旧服务器没有这一项，都能 */
   ownKeys?: boolean;
+  /** 有没有共用模型给他用，普通用户才有这一项；false 时没有自己的模型就用不了，请他添加服务商 */
+  sharedModels?: boolean;
   /** 联网搜索、图像生成、知识库这几页：能用自己的 Key、或者管理员提供了才有东西可看。没有这一项就显示 */
   search?: boolean;
   image?: boolean;

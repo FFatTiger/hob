@@ -52,7 +52,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
     () => (active ? homeSuggestions(s.assistants, examples(canHost(s.me)), s.homeSuggestions) : []),
     [active, s.assistants, s.homeSuggestions, s.me],
   );
-  const ready = hasConfiguredChatModel(s.settings?.settings?.models);
+  const ready = hasConfiguredChatModel(s.settings?.settings?.models, s.me);
   const hour = new Date(now).getHours();
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   const jump = (part: Part) => page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });

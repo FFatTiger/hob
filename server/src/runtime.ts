@@ -269,6 +269,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   if (sandbox.kind === "container") sandbox.timezone = () => settings.settings.general.timezone;
   // 思考档只看 Hob 自己的设置（默认规则 + 每个模型的自定义档位），不看引擎注册表里自带的映射
   const models = new ModelCatalog(options.pi, () => settings.settings.models);
+  options.pi.defaultModel = () => settings.settings.models.conversation.ref;
   const providers = new ProviderServiceImpl({
     home: options.home,
     settings,

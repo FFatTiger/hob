@@ -199,7 +199,7 @@ describe("首次使用引导卡片", () => {
     expect(readyPhone).not.toContain("现在没有要你处理的事");
   });
 
-  it("普通用户没有可用模型：说明情况和找谁，不叫他去添加；能用自己的 Key 的才多一个次要按钮", () => {
+  it("普通用户没有可用模型：能用自己的 Key 的请他添加；不能用的说明情况和找谁，不叫他去添加", () => {
     const show = (ownKeys: boolean) => {
       state.me = { id: "u1", name: "Ann", email: "ann@example.com", role: "member", can: { hostSettings: false, ownKeys } };
       return [<Home />, <PhoneHome />, <Chat />].map((page) => renderToStaticMarkup(page));
@@ -207,12 +207,25 @@ describe("首次使用引导卡片", () => {
     for (const html of show(false)) {
       expect(html).toContain("模型服务暂不可用");
       expect(html).toContain("请稍后再试。如仍无法使用，请联系管理员。");
-      expect(html).not.toMatch(/添加一个模型|添加服务商|使用自己的 API Key/);
-    }
-    for (const html of show(true)) {
-      expect(html).toContain("使用自己的 API Key");
       expect(html).not.toMatch(/添加一个模型|添加服务商/);
     }
+    const inviting = (pages: string[]) => {
+      for (const html of pages) {
+        expect(html).toMatch(/添加一个模型[\s\S]*填写自己的 API Key 后即可开始对话。[\s\S]*hob-btn-primary[^>]*>添加服务商/);
+        expect(html).not.toContain("暂不可用");
+      }
+    };
+    inviting(show(true));
+
+    // 以前自动选上的共用模型都撤了：设置里还留着，也算没有
+    state.models = { roster: [{ ref: "hob-shared/shared/m", note: "" }], conversation: { ref: "hob-shared/shared/m", thinking: "low" }, work: { ref: "hob-shared/shared/m", thinking: "high" } };
+    for (const html of show(true)) expect(html).not.toContain("添加一个模型");
+    state.me = { ...state.me!, can: { hostSettings: false, ownKeys: true, sharedModels: false } };
+    inviting([<Home />, <PhoneHome />, <Chat />].map((page) => renderToStaticMarkup(page)));
+
+    // 发过消息：那句提示点了就去添加
+    state.items = { hob: [{ kind: "note", id: "n1", at: "2026-01-01T00:00:01Z", icon: "info", text: "尚无可用模型。请在「设置 → 服务商」中添加自己的 API Key。" }] };
+    expect(renderToStaticMarkup(<Chat />)).toMatch(/<button type="button" class="sys-group sys-setup"[^>]*>[\s\S]*?尚无可用模型/);
   });
 
   it("对话页没配模型时发消息后，报错可点击且前往设置卡片仍保留", () => {

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteAccessMode } from "../../shared/types.ts";
-import { MAC_TAILSCALE_BIN, Tailscale, type TailscaleExec, type TailscaleHost } from "../src/tailscale.ts";
+import {
+  MAC_TAILSCALE_BIN,
+  Tailscale,
+  normalizeRemoteAccessUrl,
+  type TailscaleExec,
+  type TailscaleHost,
+} from "../src/tailscale.ts";
 
 function enoent(file: string): NodeJS.ErrnoException {
   const err = new Error(`spawn ${file} ENOENT`) as NodeJS.ErrnoException;
@@ -26,6 +32,7 @@ function createHarness(opts: {
   hobPort?: number;
   appsPort?: number | false;
   savedMode?: RemoteAccessMode;
+  savedUrl?: string;
   platform?: NodeJS.Platform;
   inContainer?: boolean;
   username?: string;
@@ -35,13 +42,18 @@ function createHarness(opts: {
   exec: TailscaleExec;
 }) {
   let savedMode: RemoteAccessMode = opts.savedMode ?? "off";
+  let savedUrl: string | undefined = opts.savedUrl;
   const logs: string[] = [];
   const host: TailscaleHost = {
     host: () => opts.host ?? "127.0.0.1",
     hobPort: () => opts.hobPort ?? 30148,
     appsPort: () => opts.appsPort ?? 30149,
     savedMode: () => savedMode,
-    saveMode: (mode) => { savedMode = mode; },
+    savedUrl: () => savedUrl,
+    saveMode: (mode, url) => {
+      savedMode = mode;
+      savedUrl = mode === "manual" ? url : undefined;
+    },
   };
   const ts = new Tailscale(host, {
     exec: opts.exec,
@@ -53,7 +65,7 @@ function createHarness(opts: {
     lateRetryMs: opts.lateRetryMs ?? 1000,
     onLog: (msg) => logs.push(msg),
   });
-  return { ts, getSavedMode: () => savedMode, logs };
+  return { ts, getSavedMode: () => savedMode, getSavedUrl: () => savedUrl, logs };
 }
 
 describe("Tailscale", () => {
@@ -415,5 +427,117 @@ describe("Tailscale", () => {
     expect((await ts.setMode("serve")).problem?.text).toBeTruthy();
     expect(getSavedMode()).toBe("off");
     expect(calls).toEqual(["status --json", "serve status --json"]);
+  });
+
+  it("normalizeRemoteAccessUrl 校验与规范化", () => {
+    expect(normalizeRemoteAccessUrl("https://hob.example.com/")).toBe("https://hob.example.com");
+    expect(normalizeRemoteAccessUrl("http://100.91.30.86:30148///")).toBe("http://100.91.30.86:30148");
+    expect(normalizeRemoteAccessUrl(" https://hob.example.com/sub/ ")).toBe("https://hob.example.com/sub");
+    expect(() => normalizeRemoteAccessUrl("")).toThrow();
+    expect(() => normalizeRemoteAccessUrl("   ")).toThrow();
+    expect(() => normalizeRemoteAccessUrl("ftp://hob.example.com")).toThrow();
+    expect(() => normalizeRemoteAccessUrl("hob.example.com")).toThrow();
+    expect(() => normalizeRemoteAccessUrl("https://user:pass@hob.example.com")).toThrow();
+    expect(() => normalizeRemoteAccessUrl("https://user@hob.example.com")).toThrow();
+    expect(() => normalizeRemoteAccessUrl("https://hob.example.com?foo=1")).toThrow();
+    expect(() => normalizeRemoteAccessUrl("https://hob.example.com/?")).toThrow();
+    expect(() => normalizeRemoteAccessUrl("https://hob.example.com#section")).toThrow();
+  });
+
+  it("manual 模式不调用 tailscale CLI，url 返回自定义地址，funnelUrl 与 hostname 为 undefined", async () => {
+    const calls: string[][] = [];
+    const { ts, getSavedMode, getSavedUrl } = createHarness({
+      savedMode: "manual",
+      savedUrl: "http://100.91.30.86:30148",
+      exec: async (_file, args) => {
+        calls.push(args);
+        throw new Error("should never call tailscale in manual mode");
+      },
+    });
+
+    ts.start();
+    expect(await ts.view()).toEqual({ state: "ready", mode: "manual", url: "http://100.91.30.86:30148" });
+    expect(ts.url).toBe("http://100.91.30.86:30148");
+    expect(ts.funnelUrl).toBeUndefined();
+    expect(ts.hostname).toBeUndefined();
+    expect(calls).toEqual([]);
+
+    // 更新 manual 地址也不调用 CLI
+    const updated = await ts.setMode("manual", "https://hob.example.com/");
+    expect(updated).toEqual({ state: "ready", mode: "manual", url: "https://hob.example.com" });
+    expect(getSavedMode()).toBe("manual");
+    expect(getSavedUrl()).toBe("https://hob.example.com");
+    expect(calls).toEqual([]);
+
+    // manual -> off 也不调用 CLI
+    const off = await ts.setMode("off");
+    expect(off).toEqual({ state: "ready", mode: "off" });
+    expect(getSavedMode()).toBe("off");
+    expect(getSavedUrl()).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("serve -> manual 会清理旧的 Tailscale 转发规则；无 CLI 或清理失败不阻塞保存", async () => {
+    const calls: string[][] = [];
+    const { ts, getSavedMode, getSavedUrl } = createHarness({
+      savedMode: "serve",
+      hobPort: 30148,
+      appsPort: 30149,
+      exec: async (_file, args) => {
+        calls.push(args);
+        if (args[0] === "status") return { stdout: RUNNING_STATUS, stderr: "" };
+        if (args[0] === "serve" && args[1] === "status") {
+          return {
+            stdout: JSON.stringify({
+              Web: {
+                "workstation.tail1234.ts.net:443": {
+                  Handlers: { "/": { Proxy: "http://127.0.0.1:30148" } },
+                },
+                "workstation.tail1234.ts.net:8443": {
+                  Handlers: { "/": { Proxy: "http://127.0.0.1:30149" } },
+                },
+              },
+            }),
+            stderr: "",
+          };
+        }
+        return { stdout: "", stderr: "" };
+      },
+    });
+
+    const view = await ts.setMode("manual", "http://100.91.30.86:30148/");
+    expect(view).toEqual({ state: "ready", mode: "manual", url: "http://100.91.30.86:30148" });
+    expect(getSavedMode()).toBe("manual");
+    expect(getSavedUrl()).toBe("http://100.91.30.86:30148");
+    expect(calls).toEqual([
+      ["status", "--json"],
+      ["serve", "status", "--json"],
+      ["serve", "--yes", "--https=443", "--set-path=/", "off"],
+      ["serve", "--yes", "--https=8443", "--set-path=/", "off"],
+    ]);
+
+    // 无 CLI 时切到 manual 不阻塞
+    const { ts: tsMissing, getSavedMode: getModeMissing, getSavedUrl: getUrlMissing } = createHarness({
+      savedMode: "serve",
+      exec: async (file) => { throw enoent(file); },
+    });
+    const missingView = await tsMissing.setMode("manual", "https://hob.example.com/");
+    expect(missingView).toEqual({ state: "ready", mode: "manual", url: "https://hob.example.com" });
+    expect(getModeMissing()).toBe("manual");
+    expect(getUrlMissing()).toBe("https://hob.example.com");
+
+    // 清理报错时记录日志但不阻塞保存
+    const { ts: tsErr, getSavedMode: getModeErr, logs } = createHarness({
+      savedMode: "funnel",
+      exec: async (_file, args) => {
+        if (args[0] === "status") return { stdout: RUNNING_STATUS, stderr: "" };
+        if (args[0] === "serve" && args[1] === "status") throw new Error("boom");
+        return { stdout: "", stderr: "" };
+      },
+    });
+    const errView = await tsErr.setMode("manual", "https://hob.example.com");
+    expect(errView).toEqual({ state: "ready", mode: "manual", url: "https://hob.example.com" });
+    expect(getModeErr()).toBe("manual");
+    expect(logs.length).toBe(1);
   });
 });

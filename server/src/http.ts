@@ -3597,17 +3597,24 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   registerChannelRoutes(app, runtime);
   registerComputerRoutes(app, runtime);
 
-  // 远程访问（Tailscale serve / funnel）：多用户服务器上由管理员在启动配置里定死，不开放此接口
+  // 远程访问（Tailscale serve / funnel 或手动填写地址）：多用户服务器上由管理员在启动配置里定死，不开放此接口
   app.get("/api/remote-access", async (c) => {
     if (runtime.config.multiUser) return c.json({ error: t("多用户模式不支持远程访问设置。") }, 404);
     return c.json(await runtime.tailscale.view());
   });
   app.put("/api/remote-access", async (c) => {
     if (runtime.config.multiUser) return c.json({ error: t("多用户模式不支持远程访问设置。") }, 404);
-    const body = (await c.req.json().catch(() => null)) as { mode?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { mode?: unknown; url?: unknown } | null;
     const mode = body?.mode;
-    if (mode !== "off" && mode !== "serve" && mode !== "funnel") {
-      return c.json({ error: t("远程访问模式无效，请填 off、serve 或 funnel。") }, 400);
+    if (mode !== "off" && mode !== "serve" && mode !== "funnel" && mode !== "manual") {
+      return c.json({ error: t("远程访问模式无效，请填 off、serve、funnel 或 manual。") }, 400);
+    }
+    if (mode === "manual") {
+      try {
+        return c.json(await runtime.tailscale.setMode("manual", typeof body?.url === "string" ? body.url : undefined));
+      } catch (error) {
+        return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      }
     }
     return c.json(await runtime.tailscale.setMode(mode));
   });

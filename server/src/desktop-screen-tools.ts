@@ -112,7 +112,7 @@ export const START_JOB_DESKTOP_SCHEMA = Type.Optional(Type.Object({
     description: "仅 mode=\"ephemeral\" 有效：引用「设置 → 云桌面」中已配置的命名出口代理预设 ID；配置代理时自动启用独立登录，不可与 proxy 同时传入。",
   })),
   proxy: Type.Optional(Type.String({
-    description: "仅 mode=\"ephemeral\" 有效：无认证的出口代理地址（http://、https://、socks5://、socks5h://）；严禁传用户名或密码（带认证代理请用 proxy_preset）；配置代理时自动启用独立登录。",
+    description: "仅 mode=\"ephemeral\" 有效：无认证的出口代理地址（http://、https://、socks5://、socks5h://），不带用户名和密码；要认证的代理用 proxy_preset；配置代理时自动启用独立登录。",
   })),
   proxy_source: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("direct")], {
     description: "create 时可选：不传代理参数时默认跟随「设置 → 云桌面」的默认出口；填 direct 明确直连。配置 proxy 或 proxy_preset 时来源固定为本屏代理。",
@@ -757,7 +757,7 @@ export const ROUTER_DESKTOP_SCREEN_PARAMS = Type.Object({
     description: "create/update 时可选：引用「设置 → 云桌面」中已配置的命名出口代理预设 ID（仅独立登录屏可用）；update 传 null 可清除代理改回直连。不可与 proxy 同时传入。",
   })),
   proxy: Type.Optional(Type.Union([Type.String(), Type.Null()], {
-    description: "create/update 时可选：无认证出口代理地址（http://、https://、socks5://、socks5h://，仅独立登录屏可用）；严禁在参数中传用户名或密码（带认证代理请用 proxy_preset）；update 传 null 可清除代理改回直连。",
+    description: "create/update 时可选：无认证出口代理地址（http://、https://、socks5://、socks5h://，仅独立登录屏可用），不带用户名和密码；要认证的代理用 proxy_preset；update 传 null 可清除代理改回直连。",
   })),
   proxy_source: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("direct")], {
     description: "create/update 时可选：不传代理参数时跟随默认出口；填 direct 明确直连；list 返回 default、screen 或 direct 三种来源。",
@@ -803,7 +803,7 @@ const WORKER_DESKTOP_SCREEN_PARAMS = Type.Object({
     description: "create 时可选：引用「设置 → 云桌面」中已配置的命名出口代理预设 ID；配置代理时自动启用独立登录，不可与 proxy 同时传入。",
   })),
   proxy: Type.Optional(Type.String({
-    description: "create 时可选：无认证出口代理地址（http://、https://、socks5://、socks5h://）；严禁在参数中传用户名或密码（带认证代理请用 proxy_preset）；配置代理时自动启用独立登录。",
+    description: "create 时可选：无认证出口代理地址（http://、https://、socks5://、socks5h://），不带用户名和密码；要认证的代理用 proxy_preset；配置代理时自动启用独立登录。",
   })),
   proxy_source: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("direct")], {
     description: "create 时可选：不传代理参数时跟随默认出口；填 direct 明确直连；配置 proxy 或 proxy_preset 时使用本屏代理。",

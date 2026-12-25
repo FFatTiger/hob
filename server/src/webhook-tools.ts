@@ -28,7 +28,7 @@ function fail(text: string) {
 }
 
 const SECRET_USAGE_NOTE =
-  "【保密与使用说明】上面的真实入站地址和密钥仅用于在当前合规轮次里直接写入发送方配置或本地脚本，绝不要在聊天回复、笔记、文档、任务说明或给其他助手的消息中复述真实密钥；对外说明或示例请使用 <WEBHOOK_SECRET> 占位符。";
+  "【保密与使用说明】上面的真实入站地址和密钥仅用于在当前合规轮次里直接写入发送方配置或本地脚本，不要在聊天回复、笔记、文档、任务说明或给其他助手的消息中复述真实密钥；对外说明或示例请使用 <WEBHOOK_SECRET> 占位符。";
 
 export interface WebhookToolsOptions {
   /** 测试可注入轮次来源；默认读 runtime.router.turnOrigin(assistantId, place)。 */
@@ -68,12 +68,12 @@ export function buildWebhookTools(
     const origin = options.turnOrigin ? options.turnOrigin() : router.turnOrigin(assistantId, place);
     if (origin.externalDriven) {
       return action === "read_secret"
-        ? "当前轮次包含外部事件或 Webhook 触发内容，禁止读取 Webhook 密钥；请用户在与助手的直接对话中发起请求。"
-        : "当前轮次包含外部事件或 Webhook 触发内容，禁止创建、修改或删除 Webhook；请用户在与助手的直接对话中发起操作。";
+        ? "当前轮次包含外部事件或 Webhook 触发内容，不能读取 Webhook 密钥；请用户在与助手的直接对话中发起请求。"
+        : "当前轮次包含外部事件或 Webhook 触发内容，不能创建、修改或删除 Webhook；请用户在与助手的直接对话中发起操作。";
     }
     if (!origin.userInitiated) {
       return action === "read_secret"
-        ? "仅在用户当面对话触发的轮次中才允许读取 Webhook 密钥；后台事件或非用户直接触发的轮次禁止读取。"
+        ? "仅在用户当面对话触发的轮次中才允许读取 Webhook 密钥；后台事件或非用户直接触发的轮次不能读取。"
         : "仅在用户当面对话触发的轮次中才允许创建、修改或删除 Webhook；当前不是用户直接发起的对话轮次。";
     }
     return null;
@@ -129,7 +129,7 @@ export function buildWebhookTools(
       description: `查看入站 Webhook。不填 webhookId 列出当前助手名下的 Webhook 与助手级 Webhook 总并发上限；填 webhookId 查看详情和最近投递记录；在用户当面对话的合规轮次里传 includeSecret: true 可私下取回真实入站地址和密钥用于写入发送方配置或本地脚本。${canActForOthers() ? "主助手在单聊里可传 assistantId 查看其他助手的 Webhook。" : ""}`,
       parameters: Type.Object({
         webhookId: Type.Optional(Type.String({ description: "可选，Webhook 的 id；不填列出全部" })),
-        includeSecret: Type.Optional(Type.Boolean({ description: "可选，传 true 且指定 webhookId 时在用户当面对话轮次下取回真实入站地址与密钥（外部触发轮次禁止）" })),
+        includeSecret: Type.Optional(Type.Boolean({ description: "可选，传 true 且指定 webhookId 时取回真实入站地址与密钥，只在用户当面对话的轮次可用（外部触发轮次不可用）" })),
         ...(canActForOthers() ? { assistantId: Type.Optional(Type.String({ description: "可选，操作哪个助手的 Webhook；不填是你自己的" })) } : {}),
       }),
       execute: async (_id, params: any) => {
@@ -195,9 +195,9 @@ export function buildWebhookTools(
     {
       name: "create_webhook",
       label: "新增 Webhook",
-      description: `新增一条入站 Webhook（仅用户当面对话轮次可用，外部/Webhook 触发轮次禁止调用）。创建后会私下返回真实入站地址与密钥用于直接写入发送方脚本或配置，绝不在对话或文件中复述。${canActForOthers() ? "主助手在单聊里可传 assistantId 为其他助手创建。" : ""}`,
+      description: `新增一条入站 Webhook，只在用户当面对话的轮次可用（外部/Webhook 触发轮次不可用）。创建后会私下返回真实入站地址与密钥，用于直接写入发送方脚本或配置，不要在对话或文件中复述。${canActForOthers() ? "主助手在单聊里可传 assistantId 为其他助手创建。" : ""}`,
       parameters: Type.Object({
-        name: Type.String({ description: "Webhook 名称，如「手机脚本结束」" }),
+        name: Type.String({ description: "Webhook 名称，如「报名表有人提交」" }),
         instruction: Type.Optional(Type.String({ description: "收到投递后要做的事（留空则让助手自行判断）" })),
         delivery: Type.Optional(Type.Union([Type.Literal("job"), Type.Literal("message")], { default: "job", description: "收到后做什么：job 起后台任务（默认），message 往对话投一条消息" })),
         auth: Type.Optional(Type.Union([Type.Literal("bearer"), Type.Literal("hmac")], { default: "bearer", description: "鉴权方式：bearer（默认）或 hmac" })),

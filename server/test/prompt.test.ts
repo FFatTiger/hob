@@ -571,3 +571,55 @@ describe("技能按谁能用分档（票 197）", () => {
     } finally { hob.close(); }
   });
 });
+
+describe("「你手里有什么」三级小标题", () => {
+  const base = { timezone: "Asia/Shanghai", aboutYou: { name: "", language: "", notes: "" }, memory: "off" as const };
+
+  it("所有能力开启时按原句顺序插入七个小标题且不重复", () => {
+    const hob = makeHob();
+    try {
+      const prompt = buildSystemPrompt(hob.runtime.store, "hob", {
+        ...base,
+        desktopEnabled: true,
+        searchEnabled: true,
+        imageEnabled: true,
+        knowledgeNames: ["项目资料"],
+      });
+      const section = prompt.slice(prompt.indexOf("## 你手里有什么"), prompt.indexOf("## 助手"));
+      const headings = ["### 卡片", "### 问用户", "### 脚本", "### 云桌面", "### 查资料和图片", "### 应用", "### 待办"];
+      let cursor = -1;
+      for (const heading of headings) {
+        const at = section.indexOf(`\n${heading}\n`);
+        expect(at, heading).toBeGreaterThan(cursor);
+        expect(section.indexOf(`\n${heading}\n`, at + 1), `${heading} 不重复`).toBe(-1);
+        cursor = at;
+      }
+      expect(section.indexOf("### 查资料和图片")).toBeLessThan(section.indexOf("用 web_search 查"));
+      expect(section.indexOf("### 应用")).toBeLessThan(section.indexOf("能查的知识库：项目资料"));
+    } finally { hob.close(); }
+  });
+
+  it("未启用对应能力时不加多余小标题；仅有知识库时把「查资料和图片」放在知识库那句前", () => {
+    const hob = makeHob();
+    try {
+      const bare = buildSystemPrompt(hob.runtime.store, "hob", {
+        ...base,
+        abilities: { exec: false, write: false, image: false },
+      });
+      expect(bare).toContain("\n### 卡片\n");
+      expect(bare).toContain("\n### 问用户\n");
+      expect(bare).toContain("\n### 待办\n");
+      expect(bare).not.toContain("### 脚本");
+      expect(bare).not.toContain("### 云桌面");
+      expect(bare).not.toContain("### 查资料和图片");
+      expect(bare).not.toContain("### 应用");
+
+      const onlyKnowledge = buildSystemPrompt(hob.runtime.store, "hob", {
+        ...base,
+        knowledgeNames: ["项目资料"],
+      });
+      expect(onlyKnowledge.indexOf("### 应用")).toBeLessThan(onlyKnowledge.indexOf("### 查资料和图片"));
+      expect(onlyKnowledge).toContain("### 查资料和图片\n能查的知识库：项目资料");
+    } finally { hob.close(); }
+  });
+});

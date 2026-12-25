@@ -90,6 +90,7 @@ import { sandboxFor } from "./sandbox/index.ts";
 import { sandboxBashTool, sandboxFileTools } from "./sandbox/session-tools.ts";
 import { computerTools, copyFilesTool, type SessionComputers } from "./computers/session-tools.ts";
 import { protectedFileTools } from "./write-protection.ts";
+import { guardUnreadWrite } from "./write-guard.ts";
 
 export { bundledPluginEntry };
 
@@ -1631,9 +1632,14 @@ export class PiHost {
       ...strictTools(options.customTools ?? []),
     ];
     const copies = Boolean(options.computers) && options.tools.includes("bash") && options.tools.includes("write");
-    const customTools = options.computers
+    const routedTools = options.computers
       ? [...computerTools(localTools, options.tools, options.cwd, options.computers), ...(copies ? [copyFilesTool(options.computers, sandbox, options.cwd, options.writeGuard)] : [])]
       : localTools;
+    const customTools = guardUnreadWrite(routedTools, options.tools, options.cwd, {
+      sandbox,
+      computers: options.computers,
+      writeGuard: options.writeGuard,
+    });
     initialToolNames = new Set<string>(customTools.map((tool) => tool.name));
     // 本轮里每个失败调用的记录（工具名 + 清理后的参数）；新的一轮从零计
     const repeatFailures: RepeatFailureLog = new Map();

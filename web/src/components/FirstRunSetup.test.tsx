@@ -42,6 +42,7 @@ vi.mock("../store.ts", () => {
     approvals: {},
     drafts: {},
     homeSuggestions: [],
+    ideas: [],
     cards: {},
     apps: [],
     stars: [],

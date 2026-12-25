@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Cron } from "croner";
+import { proactiveSettings } from "../../shared/proactive.ts";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Assistant, FeedLink, FeedPost, FeedSettings, FeedWatchGroup, FeedWatchItem, FeedWatchKind, FeedWatchView } from "../../shared/types.ts";
@@ -99,6 +100,10 @@ interface FeedState {
   rounds: Record<string, string>;
   /** 巡查今天搜了几次（按设置时区的日历日）；换了一天从 0 算 */
   searches?: { date: string; count: number };
+  /** 下一拍巡查的时刻：停下再加载还照它 */
+  nextBeatAt?: string;
+  /** 这一天安静时段结束后隔几分钟才开始判断 */
+  judgeHold?: { date: string; minutes: number };
 }
 
 /** 用户在界面上取消关注的目标（按助手、带时间），防止助手下一轮自己加回来。 */
@@ -135,6 +140,10 @@ const JUDGE_POSTS = 2;
 /** 巡查节拍：每 15 分钟一次，避开整点和半点。 */
 const WATCH_CRON = "7,22,37,52 * * * *";
 const WATCH_BEAT_MS = 15 * 60 * 1000;
+/** 每一拍比节拍晚 0～13 分钟开始，动态不挤在固定的分钟上。 */
+const WATCH_JITTER_MS = 13 * 60 * 1000;
+/** 安静时段结束后隔 20～120 分钟才发第一批判断。 */
+const JUDGE_HOLD_MINUTES = [20, 120] as const;
 /** 同一个搜索词两次之间至少隔这么久：预算多、搜索词少时也不对着同一个词连着搜。 */
 const SEARCH_MIN_MS = 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -269,7 +278,10 @@ function sameUrl(a: string, b: string): boolean {
  * 定时器全部由这里自己停（stop），设置变了调 reload。
  */
 export class FeedService {
-  private cron?: Cron;
+  private timer?: NodeJS.Timeout;
+  private beatAt?: Date;
+  /** 时刻里的随机都从这里来，测试固定它。 */
+  random: () => number = Math.random;
   /** 一次节拍还没跑完时不让下一拍叠上来（判断会话可能比 15 分钟长）。 */
   running = false;
   /** 最近取消关注的完整条目，供撤销时放回原位且保留巡查状态。 */
@@ -470,7 +482,13 @@ export class FeedService {
     try {
       const raw = this.db.read<Partial<FeedState>>(STATE, {});
       const searches = raw.searches && typeof raw.searches.date === "string" && Number.isFinite(raw.searches.count) ? raw.searches : undefined;
-      return { rounds: raw.rounds && typeof raw.rounds === "object" && !Array.isArray(raw.rounds) ? raw.rounds as Record<string, string> : {}, ...(searches ? { searches } : {}) };
+      const hold = raw.judgeHold && typeof raw.judgeHold.date === "string" && Number.isFinite(raw.judgeHold.minutes) ? raw.judgeHold : undefined;
+      return {
+        rounds: raw.rounds && typeof raw.rounds === "object" && !Array.isArray(raw.rounds) ? raw.rounds as Record<string, string> : {},
+        ...(searches ? { searches } : {}),
+        ...(typeof raw.nextBeatAt === "string" ? { nextBeatAt: raw.nextBeatAt } : {}),
+        ...(hold ? { judgeHold: hold } : {}),
+      };
     } catch (error) {
       console.error("读取动态状态失败：", error);
       return { rounds: {} };
@@ -782,20 +800,40 @@ export class FeedService {
   }
 
   stop(): void {
-    this.cron?.stop();
-    this.cron = undefined;
+    clearTimeout(this.timer);
+    this.timer = this.beatAt = undefined;
   }
 
-  /** 开关变了：按现在开没开重新排巡查；巡查不再借主动联系的间隔。 */
+  /** 开关变了：按现在开没开重新排巡查；巡查不再借主动联系的间隔。排着的那一拍不重排。 */
   reload(): void {
-    this.cron?.stop();
-    this.cron = undefined;
-    if (!this.settings().enabled) return;
-    this.cron = new Cron(WATCH_CRON, { timezone: this.timezone }, () => void this.look().catch((error) => console.error("动态巡查失败：", error)));
+    if (!this.settings().enabled) {
+      this.stop();
+      return;
+    }
+    if (this.timer) return;
+    const saved = Date.parse(this.state().nextBeatAt ?? "");
+    this.arm(saved > Date.now() ? saved : this.nextBeat());
+  }
+
+  /** 下一个节拍再往后错开一点。 */
+  private nextBeat(): number {
+    const tick = new Cron(WATCH_CRON, { timezone: this.timezone }).nextRun(new Date(Date.now() + 1000))!;
+    return tick.getTime() + this.random() * WATCH_JITTER_MS;
+  }
+
+  /** 错开后的时刻自己存着：按节拍触发再原地等，多用户时等的这一会儿服务会被停掉。 */
+  private arm(at: number): void {
+    this.saveState({ ...this.state(), nextBeatAt: new Date(at).toISOString() });
+    this.beatAt = new Date(at);
+    this.timer = setTimeout(() => {
+      this.arm(this.nextBeat());
+      void this.look().catch((error) => console.error("动态巡查失败：", error));
+    }, Math.max(0, at - Date.now()));
+    this.timer.unref?.();
   }
 
   nextRunAt(): Date | undefined {
-    return this.cron?.nextRun() ?? undefined;
+    return this.beatAt;
   }
 
   /** 最近 7 天和用户说过话的助手（只看直接对话：主对话和助手话题）。 */
@@ -1015,7 +1053,7 @@ export class FeedService {
   async judge(now: Date = new Date()): Promise<void> {
     if (!this.settings().enabled) return;
     if (this.runtime.proactive.isQuiet(now)) return;
-    if (this.remainingToday(now) <= 0) return;
+    if (this.remainingToday(now) <= 0 || this.heldAfterQuiet(now)) return;
     const candidates = this.candidates(now);
     const byAssistant = new Map<string, FeedCandidate[]>();
     for (const candidate of candidates) {
@@ -1032,6 +1070,22 @@ export class FeedService {
       if (!batch.length) continue;
       await this.runJudge(assistant, batch, now);
     }
+  }
+
+  /** 安静时段刚结束时先不发：当天结束后过一段才开始判断，这一段一天定一次。 */
+  private heldAfterQuiet(now: Date): boolean {
+    const { quietStart, quietEnd } = proactiveSettings(this.runtime.settings.settings.general);
+    if (quietStart === quietEnd) return false;
+    const state = this.state();
+    const date = localDate(this.timezone, now);
+    let hold = state.judgeHold;
+    if (hold?.date !== date) {
+      const [from, to] = JUDGE_HOLD_MINUTES;
+      hold = { date, minutes: Math.round(from + this.random() * (to - from)) };
+      this.saveState({ ...state, judgeHold: hold });
+    }
+    const minutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+    return (minutes(localClock(this.timezone, now)) - minutes(quietEnd) + 1440) % 1440 < hold.minutes;
   }
 
   /** 判断会话：短上下文，用后台轻量模型、低思考档；这一批判断完就从候选里删掉。 */

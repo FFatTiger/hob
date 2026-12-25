@@ -49,6 +49,7 @@ import type {
   AvatarGenView,
   Face,
   HomeSuggestion,
+  Idea,
   LookPatch,
   Bootstrap,
   ChannelLineView,
@@ -312,12 +313,14 @@ export interface State {
   approvals: Record<string, Approval>;
   drafts: Record<string, Draft>;
   homeSuggestions: HomeSuggestion[]; // 首页输入框下面的推荐，服务端后台生成
+  ideas: Idea[]; // 灵感：首页放两条，其余在灵感页；新的在前
+  ideaFocusId: string | null; // 从首页点进灵感页时要定位的那一条
   cards: Record<string, CardRecord>;
   settings: SettingsFile;
   settingsError: string | null;
   locale: Locale;
   globalRules: { rules: Rule[] | null; error: string | null; busy: boolean };
-  page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed";
+  page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed" | "ideas";
   pluginId: string | null;
   pluginPage: PluginPage;
   pluginInstall: Record<string, PluginInstallProgress>;
@@ -564,6 +567,8 @@ function initial(): State {
     approvals: {},
     drafts: {},
     homeSuggestions: [],
+    ideas: [],
+    ideaFocusId: null,
     cards: {},
     settings: { revision: 0, settings: EMPTY_SETTINGS },
     settingsError: null,
@@ -726,6 +731,7 @@ function initial(): State {
     state.pluginPage = bootRoute.pluginPage ?? "installed";
   }
   if (bootRoute.stars) state.page = "stars";
+  if (bootRoute.ideas) state.page = "ideas";
   if (bootRoute.knowledge) state.page = "knowledge";
   if (bootRoute.apps) {
     state.page = "apps";
@@ -1911,6 +1917,7 @@ async function loadBootstrap(reconnect = false) {
       routines: boot.routines,
       approvals: index(boot.approvals),
       homeSuggestions: boot.homeSuggestions ?? [],
+      ideas: boot.ideas ?? [],
       ...(reconnect ? {} : { cards: {} }),
       update: boot.update ?? null,
       desktop: boot.desktop ?? null,
@@ -2039,6 +2046,9 @@ function applyEventState(ev: HobEvent) {
       break;
     case "home-suggestions":
       set({ homeSuggestions: ev.items });
+      break;
+    case "ideas":
+      set({ ideas: ev.items });
       break;
     case "storage":
       set((s) => ({
@@ -2859,6 +2869,11 @@ export function applyRoute(hash: string) {
   if (route.stars) {
     set({ viewer: null, textReader: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     openStars();
+    return;
+  }
+  if (route.ideas) {
+    set({ viewer: null, textReader: null });
+    openIdeas();
     return;
   }
   if (route.knowledge) {
@@ -5449,6 +5464,7 @@ const CLEAR_FEED_STATE = {
   feedWatchOpen: false,
   feedFromTab: false,
   feedFocusId: null,
+  ideaFocusId: null,
 } as const;
 
 let appsLoaded = false;
@@ -6095,6 +6111,50 @@ export function openFeed(focusId?: string) {
 
 export function clearFeedFocus() {
   if (state.feedFocusId !== null) set({ feedFocusId: null });
+}
+
+/** 灵感页（整页，两端一样，侧栏和标签栏没有入口）。传 focusId 时滚到对应那一条。 */
+export function openIdeas(focusId?: string) {
+  goHome();
+  set({ page: "ideas", ideaFocusId: focusId ?? null });
+}
+
+export function clearIdeaFocus() {
+  if (state.ideaFocusId !== null) set({ ideaFocusId: null });
+}
+
+/** 灵感的主按钮：服务端已经把那句话发出去了，这里只打开那个助手的对话。失败时这一条留着。 */
+export async function startIdea(id: string): Promise<void> {
+  try {
+    const { assistantId } = await api.startIdea(id);
+    set((s) => ({ ideas: s.ideas.filter((idea) => idea.id !== id) }));
+    await openAssistantMain(assistantId);
+  } catch (error) {
+    set({ notice: t("操作失败：{error}", { error: errText(error) }) });
+  }
+}
+
+/** 聊聊：和动态一样，打开对话、把这句放进引用，不发送，灵感还留着。 */
+export async function chatIdea(idea: Idea) {
+  await openAssistantMain(idea.assistantId);
+  setQuote({ itemId: idea.id, text: idea.text.replace(/\s+/g, " ").slice(0, 60) });
+  focusComposer();
+}
+
+/** 不需要：先从界面拿掉；没去成就放回原来的位置。 */
+export async function dismissIdea(id: string) {
+  const at = state.ideas.findIndex((idea) => idea.id === id);
+  if (at < 0) return;
+  const removed = state.ideas[at]!;
+  set((s) => ({ ideas: s.ideas.filter((idea) => idea.id !== id) }));
+  try {
+    await api.dismissIdea(id);
+  } catch (error) {
+    set((s) => ({
+      ideas: s.ideas.some((idea) => idea.id === id) ? s.ideas : [...s.ideas.slice(0, at), removed, ...s.ideas.slice(at)],
+      notice: t("操作失败：{error}", { error: errText(error) }),
+    }));
+  }
 }
 
 /** 打开动态页下面的关注清单层；手机上从底部动态标签或设置进来时都标上 feedFromTab，返回回到手机动态标签页。 */

@@ -401,6 +401,29 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
   );
 }
 
+/** 整页卡片流里定位到一张：滚到中间、描一下边。动态和灵感页共用；focusId 为空（或页面不可见、还没加载好时传空）就什么都不做。 */
+export function useCardFocus(page: RefObject<HTMLElement | null>, key: "feedId" | "ideaId", focusId: string | null, count: number, clear: () => void): string | null {
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusId) return;
+    let clearTimer: number | undefined;
+    const raf = window.requestAnimationFrame(() => {
+      const card = [...(page.current?.querySelectorAll<HTMLElement>(".feed-card") ?? [])].find((el) => el.dataset[key] === focusId);
+      if (card) {
+        card.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        setFocusedId(focusId);
+        clearTimer = window.setTimeout(() => setFocusedId((current) => (current === focusId ? null : current)), 1800);
+      }
+      clear();
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (clearTimer !== undefined) window.clearTimeout(clearTimer);
+    };
+  }, [focusId, count]);
+  return focusedId;
+}
+
 /**
  * 「动态」：电脑上是竖栏「动态」那一整页（full：竖栏固定在最左，内容占满右边），手机上是底部「动态」标签。
  * 一条一张卡片，操作常驻在每张卡片底下，不用悬停；电脑的宽屏上两列错落排（一列到底会空出一大片），从左到右按时间先后。
@@ -408,32 +431,13 @@ export function FeedRow({ post, page, active = true }: { post: FeedPost; page?: 
 export function FeedPage({ full = false, standalone = false, active = true }: { full?: boolean; standalone?: boolean; active?: boolean }) {
   const s = useApp();
   const pageRef = useRef<HTMLElement>(null);
-  const [focusedId, setFocusedId] = useState<string | null>(null);
   // 和卡片上的点一样：这一趟打开时是新的，看过了也还算在「n 条新的」里
   const freshIds = useRef(new Set<string>());
   if (active) {
     for (const post of s.feed) if (post.unread) freshIds.current.add(post.id);
   }
   const fresh = s.feed.filter((post) => freshIds.current.has(post.id)).length;
-  useEffect(() => {
-    if (!active || !s.feedFocusId || s.feedLoaded === false) return;
-    const targetId = s.feedFocusId;
-    let clearTimer: number | undefined;
-    const raf = window.requestAnimationFrame(() => {
-      const root = pageRef.current;
-      const card = root ? [...root.querySelectorAll<HTMLElement>(".feed-card[data-feed-id]")].find((el) => el.dataset.feedId === targetId) : undefined;
-      if (card) {
-        card.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-        setFocusedId(targetId);
-        clearTimer = window.setTimeout(() => setFocusedId((current) => (current === targetId ? null : current)), 1800);
-      }
-      clearFeedFocus();
-    });
-    return () => {
-      window.cancelAnimationFrame(raf);
-      if (clearTimer !== undefined) window.clearTimeout(clearTimer);
-    };
-  }, [active, s.feedFocusId, s.feedLoaded, s.feed.length]);
+  const focusedId = useCardFocus(pageRef, "feedId", active && s.feedLoaded !== false ? s.feedFocusId : null, s.feed.length, clearFeedFocus);
   const watchItems = (s.feedWatch?.groups ?? []).flatMap((group) => group.items);
   const watchTotal = watchItems.length;
   const watchFailing = watchItems.filter((item) => Boolean(item.error)).length;

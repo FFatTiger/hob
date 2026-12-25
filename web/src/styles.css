@@ -10397,8 +10397,8 @@ main.home { align-items: flex-start; }
 
 /* 模块：左边宽的一栏、右边窄的一栏，各自从上往下排，高度跟着内容走；标题在卡片外面，通过底色深浅和留白拉开层次 */
 /* 头部和下面两栏同宽、左右对齐；只有一栏或没有模块时跟着收成 720 居中 */
-.home-in.home-empty :is(.home-head, .home-ask, .home-setup, .home-sug),
-.home-in.home-single :is(.home-head, .home-ask, .home-setup, .home-sug) { max-width: 720px; }
+.home-in.home-empty :is(.home-head, .home-ask, .home-setup, .home-sug, .home-ideas),
+.home-in.home-single :is(.home-head, .home-ask, .home-setup, .home-sug, .home-ideas) { max-width: 720px; }
 .home-setup {
   display: flex;
   align-items: center;
@@ -11482,6 +11482,48 @@ main.home { align-items: flex-start; }
   height: 100%;
   object-fit: cover;
 }
+/* 灵感：首页两张小卡只有头像和一句话（全文，不截），整张可点；电脑并排、手机上下 */
+.home-ideas { width: 100%; }
+.home-in > .home-ideas { margin-top: 24px; }
+.idea-minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: var(--sp-3); }
+.idea-mini {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  min-width: 0;
+  min-height: 52px;
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--field) 62%, var(--bg));
+  color: var(--text);
+  font-size: var(--fs-base);
+  line-height: 1.5;
+  text-align: left;
+}
+.idea-mini > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.dark .idea-mini { background: color-mix(in srgb, var(--field) 84%, var(--bg)); }
+/* 灵感页：手机上一列，边距和「动态」标签一样；卡片套在动态页的卡片框里 */
+.feedpage.setpage.ideas-page.narrow .feed-in { padding: var(--sp-2) calc(14px + env(safe-area-inset-right, 0px)) calc(40px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px)); }
+.feedpage.setpage.ideas-page.narrow .feed-list { grid-template-columns: minmax(0, 1fr); margin-top: var(--sp-4); }
+.ideas-page .sethead { flex: none; }
+.ideas-page .idea { padding-bottom: var(--sp-3); overflow-wrap: anywhere; }
+.idea-head { display: flex; align-items: center; gap: var(--sp-5); }
+.idea-head .hf-name { flex: 1; min-width: 0; }
+.idea-x { display: grid; place-items: center; flex: none; width: 32px; height: 32px; margin-right: calc(-1 * var(--sp-4)); border-radius: var(--r-md); color: var(--text3); }
+.idea-text { margin-top: var(--sp-5); font-size: var(--fs-lg); font-weight: 600; line-height: 1.6; }
+.idea-why { margin-top: var(--sp-2); color: var(--text2); font-size: var(--fs-md); line-height: 1.6; }
+.idea-acts { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-top: var(--sp-7); }
+.idea-acts .hob-btn:not(.hob-btn-primary) { background: var(--bg); }
+.idea-acts .hob-btn:disabled { opacity: .45; }
+@media (hover: hover) {
+  .idea-mini:hover { background: var(--sel); }
+  .idea-x:hover { background: var(--sel); color: var(--text); }
+}
+@media (max-width: 767px) {
+  .idea-acts .hob-btn { min-height: 44px; padding-inline: var(--sp-8); }
+  .idea-x { width: 44px; height: 44px; margin: -6px calc(-1 * var(--sp-6)) -6px 0; }
+}
+
 /* 首次使用（完全无历史）「可以这样开始」：桌面 2×2 轻底卡片，手机单列 */
 .hs-starters {
   display: grid;

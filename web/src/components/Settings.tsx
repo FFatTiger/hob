@@ -4165,6 +4165,13 @@ function BackgroundSection() {
             "home",
           )}
           {featureRow(
+            "ideas",
+            t("灵感"),
+            t("每天最多整理一次，提出几件可以一起做的事，显示在首页和灵感页。"),
+            background.ideas,
+            () => saveBackground({ ideas: !background.ideas }),
+          )}
+          {featureRow(
             "sediment",
             t("任务结束提示沉淀技能"),
             t("任务完成时在结果中提醒助手回顾，并将有价值的做法保存为技能。关闭后不再提醒，仍可在任务详情中手动回顾。"),

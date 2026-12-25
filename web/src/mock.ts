@@ -46,6 +46,7 @@ import type {
   GroupSummary,
   HobEvent,
   HomeSuggestion,
+  Idea,
   ImageKeyView,
   ImageSettings,
   ImageTestResult,
@@ -5816,6 +5817,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         { assistantId: "coin", text: L("超支的那两笔标出来", "Flag the two categories that went over") },
       ]
     : [];
+  // 灵感：几件要点头才开始的事，跨开不同的领域；第一条带来由
+  let ideas: Idea[] = scene === "s1" || scene === "s6"
+    ? [
+        { id: "idea-rehearse", assistantId: "hob", at: minsAgo(60), text: L("要不要我扮一位只有十分钟的采购负责人，挑挑你那份报价方案的毛病？", "Want me to play a buyer with only ten minutes and poke holes in your proposal?"), action: L("来吧", "Let's go"), say: L("来吧，你扮采购负责人，挑我方案的毛病。", "Let's go. Play the buyer and challenge my proposal."), why: L("你昨天说周四要去见客户，还没找人对练过。", "Yesterday you said you're meeting the client on Thursday and haven't rehearsed with anyone.") },
+        { id: "idea-hike", assistantId: "travel", at: minsAgo(70), text: L("周末山里是晴天，我可以排一条当天往返、不用早起的路线。", "It'll be sunny in the hills this weekend. I can plan a day trip that doesn't need an early start."), action: L("先排一条", "Plan one"), say: L("排一条周末当天往返、不用早起的徒步路线。", "Plan a weekend day hike that doesn't need an early start.") },
+        { id: "idea-calendar", assistantId: "house", at: minsAgo(80), text: L("相册里今年有两百多张家里人的照片，挑十二张排成一份年历？", "You have over two hundred family photos from this year. Pick twelve for a calendar?"), action: L("挑挑看", "Pick some"), say: L("从今年的照片里挑十二张，排一份年历给我看。", "Pick twelve photos from this year and lay out a calendar for me.") },
+        { id: "idea-chapter", assistantId: "book", at: minsAgo(90), text: L("那本书停在第三章两个月了，我用十分钟讲给你听，再决定要不要接着读。", "That book has sat at chapter three for two months. Let me talk you through it in ten minutes, then you decide whether to go on."), action: L("讲给我听", "Tell me"), say: L("把第三章讲给我听，十分钟那种。", "Talk me through chapter three in about ten minutes.") },
+      ]
+    : [];
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
   const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
@@ -8036,6 +8046,22 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       return { post: clone(post) };
     },
+    startIdea: async (id) => {
+      const idea = ideas.find((entry) => entry.id === id);
+      if (!idea) throw new ApiError(404, "这条灵感已不在");
+      const at = new Date().toISOString();
+      pushItem(idea.assistantId, { kind: "user", id: uid("mock-u"), at, text: idea.say });
+      pushItem(idea.assistantId, { kind: "assistant", id: uid("mock-a"), at, text: L("好，这就开始。", "Sure, starting now.") });
+      touch(idea.assistantId, L("好，这就开始。", "Sure, starting now."));
+      ideas = ideas.filter((entry) => entry.id !== id);
+      emit({ type: "ideas", items: clone(ideas) });
+      return { assistantId: idea.assistantId };
+    },
+    dismissIdea: async (id) => {
+      ideas = ideas.filter((entry) => entry.id !== id);
+      emit({ type: "ideas", items: clone(ideas) });
+      return { ok: true };
+    },
     feedSeen: async (id) => {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");
@@ -8366,6 +8392,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       settings: clone(db.settings),
       desktop: clone(desktop),
       homeSuggestions: clone(homeSuggestions),
+      ideas: clone(ideas),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
       appUpdates: clone(mockAppUpdates),

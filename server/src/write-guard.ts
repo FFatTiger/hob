@@ -1,5 +1,4 @@
 // 保护已有内容的文件不被 write 整份盖掉：本会话里还没用 read、edit、write 成功碰过的非空文件，先拦下来让模型看一眼再决定。
-import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, posix, resolve } from "node:path";
@@ -12,7 +11,7 @@ import {
 import { HOB_SIDE, slashPath } from "../../shared/computers.ts";
 import type { ComputerLink } from "./computers/hub.ts";
 import { locate, type SessionComputers } from "./computers/session-tools.ts";
-import type { RemoteSandbox, Sandbox } from "./sandbox/index.ts";
+import type { Sandbox } from "./sandbox/index.ts";
 import { writablePath } from "./write-protection.ts";
 
 type AnyTool = ToolDefinition<any, any>;
@@ -40,61 +39,18 @@ interface ResolvedTarget {
   link?: ComputerLink;
 }
 
-function countBufferLines(buf: Buffer): number | undefined {
-  if (buf.length === 0) return undefined;
-  let newlines = 0;
-  for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) newlines++;
-  return buf[buf.length - 1] === 0x0a ? newlines : newlines + 1;
-}
-
-async function localFileLines(path: string, signal?: AbortSignal): Promise<number | undefined> {
-  const info = await stat(path);
-  if (!info.isFile() || info.size === 0) return undefined;
-  return await new Promise<number | undefined>((done, fail) => {
-    const stream = createReadStream(path);
-    let newlines = 0;
-    let last = -1;
-    const abort = () => { stream.destroy(new Error("aborted")); };
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-    stream.on("data", (chunk: Buffer | string) => {
-      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      if (!buf.length) return;
-      for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) newlines++;
-      last = buf[buf.length - 1]!;
-    });
-    stream.on("error", (error) => { signal?.removeEventListener("abort", abort); fail(error); });
-    stream.on("end", () => {
-      signal?.removeEventListener("abort", abort);
-      done(last === -1 ? undefined : last === 0x0a ? newlines : newlines + 1);
-    });
-  });
-}
-
-async function sandboxFileLines(sandbox: RemoteSandbox, path: string, signal?: AbortSignal): Promise<number | undefined> {
-  const child = sandbox.spawn("sh", ["-c", 'if [ -f "$1" ] && [ -s "$1" ]; then awk "END{print NR}" "$1"; fi', "sh", path], { cwd: "/", env: {} });
-  let out = "";
-  const abort = () => { child.kill("SIGKILL"); };
-  signal?.addEventListener("abort", abort, { once: true });
-  if (signal?.aborted) abort();
-  child.stdout?.on("data", (chunk: Buffer) => { out += chunk.toString(); });
-  try {
-    const code = await new Promise<number | null>((done, fail) => {
-      child.on("error", fail);
-      child.on("close", (value) => done(value));
-    });
-    if (code !== 0) return undefined;
-    const lines = Number(out.trim());
-    return Number.isInteger(lines) && lines > 0 ? lines : undefined;
-  } finally {
-    signal?.removeEventListener("abort", abort);
+/** 这个文件已经有内容了吗。看不成（离线、没权限）就抛错，由调用处放行，让原工具报真错。 */
+async function hasContent(target: ResolvedTarget, sandbox: Sandbox): Promise<boolean> {
+  if (target.link) {
+    const info = await target.link.stat(target.path);
+    return info.kind === "file" && Boolean(info.size);
   }
-}
-
-async function computerFileLines(link: ComputerLink, path: string): Promise<number | undefined> {
-  const info = await link.stat(path);
-  if (info.kind !== "file" || !info.size) return undefined;
-  return countBufferLines(await link.readFile(path));
+  if (sandbox.kind !== "container") {
+    const info = await stat(target.path);
+    return info.isFile() && info.size > 0;
+  }
+  const child = sandbox.spawn("sh", ["-c", '[ -f "$1" ] && [ -s "$1" ]', "sh", target.path], { cwd: "/", env: {} });
+  return await new Promise((done, fail) => { child.on("error", fail); child.on("close", (code) => done(code === 0)); });
 }
 
 async function resolveTarget(
@@ -175,25 +131,18 @@ export function guardUnreadWrite(
           writablePath(options.writeGuard.home, options.writeGuard.roots(), probe.path);
         }
         if (!probe || !touched.has(probe.key)) {
-          let lines: number | undefined;
+          let filled = false;
           try {
             target = probe?.place === HOB_SIDE
               ? probe
               : await resolveTarget(args ?? {}, baseCwd, options.sandbox, options.computers, true, options.writeGuard?.home);
-            if (target && !touched.has(target.key)) {
-              lines = target.place !== HOB_SIDE
-                ? await computerFileLines(target.link!, target.path)
-                : options.sandbox.kind === "container"
-                  ? await sandboxFileLines(options.sandbox, target.path, signal)
-                  : await localFileLines(target.path, signal);
-            }
+            filled = Boolean(target && !touched.has(target.key)) && await hasContent(target!, options.sandbox);
           } catch {
             // 看文件状态失败（比如电脑离线、权限不足）：不加这道拦，让原工具报真错
-            lines = undefined;
           }
-          if (target && lines !== undefined) {
+          if (filled) {
             return {
-              content: [{ type: "text" as const, text: `没有写：${target.name} 已有 ${lines} 行，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。` }],
+              content: [{ type: "text" as const, text: `没有写：${target!.name} 已经有内容，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。` }],
               details: undefined,
               isError: true,
             };

@@ -73,13 +73,13 @@ describe("guardUnreadWrite", () => {
     expect(readFileSync(file, "utf8")).toBe("填入内容");
   });
 
-  it("没看过的已有非空文件不写，返回带行数的精确报错", async () => {
+  it("没看过的已有非空文件不写，返回怎么做的说明", async () => {
     const { write } = makeTools(dir);
     const file = join(dir, "notes.md");
     writeFileSync(file, "第一行\n第二行\n第三行");
     const result = await write.execute("1", { path: "notes.md", content: "新内容" });
     expect(result.isError).toBe(true);
-    expect(resultText(result)).toBe("没有写：notes.md 已有 3 行，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。");
+    expect(resultText(result)).toBe("没有写：notes.md 已经有内容，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。");
     expect(readFileSync(file, "utf8")).toBe("第一行\n第二行\n第三行");
   });
 
@@ -92,7 +92,7 @@ describe("guardUnreadWrite", () => {
     await expect(read.execute("1", { path: "plan.md", offset: 99 })).rejects.toThrow();
     const blocked = await write.execute("2", { path: "plan.md", content: "换掉" });
     expect(blocked.isError).toBe(true);
-    expect(resultText(blocked)).toContain("已有 4 行");
+    expect(resultText(blocked)).toContain("已经有内容");
 
     // 成功读前 1 行即算看过
     const readRes = await read.execute("3", { path: "./sub/../plan.md", offset: 1, limit: 1 });
@@ -162,7 +162,7 @@ describe("guardUnreadWrite", () => {
     await read.execute("1", { path: sharedFile, computer: "hob" });
     const blockedOnRemote = await write.execute("2", { path: sharedFile, content: "override", computer: "workstation" });
     expect(blockedOnRemote.isError).toBe(true);
-    expect(resultText(blockedOnRemote)).toBe("没有写：same.txt 已有 2 行，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。");
+    expect(resultText(blockedOnRemote)).toBe("没有写：same.txt 已经有内容，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。");
 
     // 电脑离线时不加这道拦，让原来的报错出来
     online = false;
@@ -197,7 +197,7 @@ describe("guardUnreadWrite", () => {
     writeFileSync(file, "a\nb\n");
     const blocked = await write.execute("1", { path: "box.txt", content: "c" });
     expect(blocked.isError).toBe(true);
-    expect(resultText(blocked)).toBe("没有写：box.txt 已有 2 行，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。");
+    expect(resultText(blocked)).toBe("没有写：box.txt 已经有内容，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。");
 
     await read.execute("2", { path: "box.txt" });
     const allowed = await write.execute("3", { path: "box.txt", content: "c" });
@@ -241,7 +241,7 @@ describe("guardUnreadWrite", () => {
       await hob.runtime.router.waitIdle("hob");
 
       expect(sawWriteDescription).toContain(WRITE_READ_FIRST_NOTE);
-      expect(toolResults[0]).toBe("没有写：existing.txt 已有 2 行，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。");
+      expect(toolResults[0]).toBe("没有写：existing.txt 已经有内容，这次对话里还没看过。要在原来的基础上改，用 edit；确定整个换掉，先 read 再写。");
       expect(toolResults[1]).toContain("旧第一行");
       expect(toolResults[2]).toContain("Successfully wrote");
       expect(readFileSync(target, "utf8")).toBe("看过再盖掉");

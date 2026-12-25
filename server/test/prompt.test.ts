@@ -595,11 +595,11 @@ describe("「你手里有什么」三级小标题", () => {
         cursor = at;
       }
       expect(section.indexOf("### 查资料和图片")).toBeLessThan(section.indexOf("用 web_search 查"));
-      expect(section.indexOf("### 应用")).toBeLessThan(section.indexOf("能查的知识库：项目资料"));
+      expect(section.indexOf("能查的知识库：项目资料")).toBeLessThan(section.indexOf("### 应用"));
     } finally { hob.close(); }
   });
 
-  it("未启用对应能力时不加多余小标题；仅有知识库时把「查资料和图片」放在知识库那句前", () => {
+  it("未启用对应能力时不加多余小标题；仅有知识库时也归在「查资料和图片」下", () => {
     const hob = makeHob();
     try {
       const bare = buildSystemPrompt(hob.runtime.store, "hob", {
@@ -618,7 +618,7 @@ describe("「你手里有什么」三级小标题", () => {
         ...base,
         knowledgeNames: ["项目资料"],
       });
-      expect(onlyKnowledge.indexOf("### 应用")).toBeLessThan(onlyKnowledge.indexOf("### 查资料和图片"));
+      expect(onlyKnowledge.indexOf("### 查资料和图片")).toBeLessThan(onlyKnowledge.indexOf("### 应用"));
       expect(onlyKnowledge).toContain("### 查资料和图片\n能查的知识库：项目资料");
     } finally { hob.close(); }
   });

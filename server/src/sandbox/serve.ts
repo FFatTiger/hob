@@ -36,11 +36,11 @@ export function http2Server(route: (stream: ServerHttp2Stream, headers: Incoming
   return server;
 }
 
-/** 两头接起来，任一头断了另一头也断 */
+/** 两头接起来，任一头断了，另一头把手上的送完也断 */
 function join2(stream: ServerHttp2Stream, socket: Socket): void {
   stream.pipe(socket).pipe(stream);
   stream.on("error", () => socket.destroy());
-  stream.on("close", () => socket.destroy());
+  stream.on("close", () => socket.destroySoon());
   socket.on("error", () => stream.close());
   socket.on("close", () => { if (!stream.closed) stream.close(); });
 }

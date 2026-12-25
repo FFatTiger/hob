@@ -58,7 +58,8 @@ export class DesktopLink {
         socket.on("error", () => socket.destroy());
         ask(this.socketPath, { action: "desktop-link", home: this.home, token: this.token, ...this.place(), watch }).then(({ socket: inner }) => {
           if (socket.destroyed) { inner.destroy(); return; }
-          inner.on("error", () => socket.destroy()).on("close", () => socket.destroy());
+          // 里面那头发完就关了，这边可能还没送完：送完再关，不然最后一段会丢
+          inner.on("error", () => socket.destroy()).on("close", () => socket.destroySoon());
           socket.on("close", () => inner.destroy());
           socket.pipe(inner).pipe(socket);
         }, () => socket.destroy());

@@ -54,7 +54,7 @@ async function serve(options: { max?: number; idleMs?: number; yieldMs?: number;
           const fake: Fake = { home, token, ...place, screens: 0, server: createServer((req, res) => {
             res.setHeader("connection", "close"); // 用完就断，不等保持的连接过期
             if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end("{}"); return; }
-            if (huge) { res.end(Buffer.alloc(huge * 1024 * 1024)); return; }
+            if (huge) { res.end(Buffer.alloc(Math.round(huge * 1024 * 1024))); return; }
             res.end(JSON.stringify({ whose: home, path: req.url }));
           }) };
           fakes.push(fake);
@@ -312,6 +312,23 @@ it("桌面回多大由用户说了算：普通用户的照限量断开，下载�
   slow.resume();
   await expect.poll(() => vi.mocked(from.resume).mock.calls.length).toBeGreaterThan(0);
   slow.terminate(); wss.close();
+});
+
+it("收得慢的人也收得到最后一段：里面那头先发完、先断开", async () => {
+  await serve();
+  const lin = await user("lin");
+  // 要最后一小块正好还没送出去才看得出来，所以大小各不相同，多试些次
+  try {
+    for (let round = 0; round < 60; round += 1) {
+      const size = 300_000 + round * 6_789;
+      huge = size / 1024 / 1024;
+      const reply = await lin.desktop.request("/api/screens/hob/files", { passThrough: true });
+      await new Promise((done) => setTimeout(done, 5));
+      let got = 0;
+      for await (const chunk of reply.body!) { got += (chunk as Uint8Array).byteLength; if (got % 3 === 0) await new Promise((done) => setTimeout(done, 1)); }
+      expect(got).toBe(size);
+    }
+  } finally { huge = 0; }
 });
 
 it("gVisor 的网络规则：默认丢弃，只回 6080、只问沙箱服务的域名口；假地址和 IPv6 的门不放", () => {

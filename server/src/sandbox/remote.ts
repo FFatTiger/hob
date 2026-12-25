@@ -137,7 +137,7 @@ export function exposePort(session: ClientHttp2Session, port: number, at: number
       const taken = session.request({ ":method": "POST", ":path": "/take", "x-id": id }, { endStream: false });
       taken.pipe(socket).pipe(taken);
       taken.on("error", () => socket.destroy());
-      taken.on("close", () => { taking -= 1; socket.destroy(); });
+      taken.on("close", () => { taking -= 1; socket.destroySoon(); });
       socket.on("error", () => taken.close());
       socket.on("close", () => { if (!taken.closed) taken.close(); });
     }
@@ -152,7 +152,8 @@ export function relayServer(dial: () => Promise<Duplex>): Server {
     dial().then((stream) => {
       socket.pipe(stream).pipe(socket);
       stream.on("error", () => socket.destroy());
-      stream.on("close", () => socket.destroy());
+      // 那头发完就关了，这边可能还没送完：送完再关，不然最后一段会丢
+      stream.on("close", () => socket.destroySoon());
       socket.on("close", () => stream.destroy());
     }, () => socket.destroy());
   });

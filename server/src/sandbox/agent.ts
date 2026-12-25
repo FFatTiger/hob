@@ -39,7 +39,7 @@ createServer((socket) => {
   socket.on("error", () => out.destroy());
   out.on("error", () => socket.destroy());
   socket.on("close", () => out.destroy());
-  out.on("close", () => socket.destroy());
+  out.on("close", () => socket.destroySoon()); // 对面先关时，手上的还没送完
 }).listen(Number(new URL(PROXY).port), "127.0.0.1");
 
 const { route } = serve({

@@ -143,13 +143,13 @@ export class Desktops {
     item.sockets.add(hob).add(inner);
     if (!watch) item.links += 1;
     const done = () => {
-      hob.destroy();
+      // 桌面那头发完就关了，这边可能还没送完：送完再关，不然最后一段会丢
+      hob.destroySoon();
       inner.destroy();
       if (!item.sockets.delete(inner)) return;
-      item.sockets.delete(hob);
       if (!watch) { item.links -= 1; item.usedAt = Date.now(); }
     };
-    hob.on("close", done);
+    hob.on("close", () => { item.sockets.delete(hob); done(); });
     inner.on("close", done).on("error", done);
     try { await once(inner, "connect"); }
     catch (error) {

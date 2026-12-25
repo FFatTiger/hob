@@ -1,6 +1,7 @@
 // 沙箱上网的出口：一个普通的 HTTP 代理（CONNECT 和 http:// 转发），只连公网。
 // 沙箱自己没有网卡，程序认 HTTP_PROXY 才上得了网；域名在这里解析，沙箱里不需要 DNS。
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
+import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { connectPublic, PrivateAddressError } from "./public-address.ts";
 
@@ -38,7 +39,8 @@ export function createEgressProxy(): Server {
       req.pipe(upstream);
     } catch (error) { const { status, text } = explain(error); refuse(status, text); }
   });
-  server.on("connect", (req, client: Duplex, head: Buffer) => {
+  server.on("connect", (req, duplex: Duplex, head: Buffer) => {
+    const client = duplex as Socket;
     client.on("error", () => client.destroy());
     const refuse = (error: unknown) => {
       const { status, text } = explain(error);
@@ -55,7 +57,8 @@ export function createEgressProxy(): Server {
         upstream.pipe(client).pipe(upstream);
       });
       upstream.on("error", (error) => { if (connected) client.destroy(); else refuse(error); });
-      upstream.on("close", () => { if (connected) client.destroy(); });
+      // 对面发完就关了，这边可能还没送完：送完再关，不然最后一段会丢
+      upstream.on("close", () => { if (connected) client.destroySoon(); });
       client.on("close", () => upstream.destroy());
     } catch (error) { refuse(error); }
   });

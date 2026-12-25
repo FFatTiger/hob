@@ -1,3 +1,4 @@
+import { ACTION_MINUTES } from "./proactive.ts";
 import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "./proactive-tools.ts";
 import { homedir } from "node:os";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -46,7 +47,7 @@ import { engineDir } from "./config.ts";
 import { jobModel, assistantForPlace, compactionSummaryOptions } from "./models.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
 import { overviewTool } from "./overview.ts";
-import { buildWorkerPrompt, type Abilities, type PromptSettings } from "./prompt.ts";
+import { buildWorkerPrompt, PROACTIVE_RESULT_LINE, type Abilities, type PromptSettings } from "./prompt.ts";
 import type { MemoryTurnContext } from "./memory/types.ts";
 import { loadedVisibleSkills, skillDirOf, visibleSkills } from "./skills.ts";
 import { combinedSkills, recordSkillUse, usableAssistantSkills } from "./assistant-skills.ts";
@@ -1014,7 +1015,7 @@ export class JobManager {
   private async launch(job: Job, followUp?: string): Promise<void> {
     if (job.origin === "proactive") {
       const firstStartedAt = job.rounds?.find((round) => round.startedAt)?.startedAt ?? job.startedAt;
-      if (firstStartedAt && Date.now() - Date.parse(firstStartedAt) >= 15 * 60_000) throw new Error(t("主动做超过 15 分钟总时长上限"));
+      if (firstStartedAt && Date.now() - Date.parse(firstStartedAt) >= ACTION_MINUTES * 60_000) throw new Error(t("主动做超过 {minutes} 分钟总时长上限", { minutes: ACTION_MINUTES }));
       this.runtime.proactive.actionStarted(job.id);
     }
     const running: Job = {
@@ -1512,13 +1513,14 @@ export class JobManager {
     const resultDetails: EventDetails = {
       job: { id: job.id, round: next.rounds?.length ?? 0, kind: "result" },
       workDone: true,
-      ...(job.origin === "proactive" ? { proactive: true as const } : {}),
+      ...(job.origin === "proactive" ? { proactive: true as const, proactiveResult: { jobId: job.id, round: next.rounds?.length ?? 0 } } : {}),
       ...(status === "failed" || status === "stuck" ? { urgent: true } : {}),
       ...(job.webhookId || job.externalDriven ? { externalDriven: true } : {}),
       ...(job.webhookId ? { webhookId: job.webhookId } : {}),
     };
 
-    if (job.origin === "proactive" && status === "done") this.runtime.feed.addActionResult(next);
+    // 主动做的事用户还不知道：由助手在结果这一轮用自己的话告诉他，说出口的那段再进动态（router.postActionResult）
+    const unheard = job.origin === "proactive" ? `\n${PROACTIVE_RESULT_LINE}` : "";
     if (job.routineId) {
       const routine = this.store.routine(job.routineId);
       if (routine) {
@@ -1533,13 +1535,13 @@ export class JobManager {
         this.store.saveRoutine(updated);
         this.bus.emit({ type: "routine", routine: updated });
         const resultsHint = backgroundSettings(this.runtime.settings.settings.general).sedimentHint;
-        void this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }), {
+        void this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }) + unheard, {
           routine: { id: routine.id, name: routine.name, jobId: job.id },
           ...resultDetails,
         }).catch((error) => console.error("发送定时任务结果失败：", error));
       }
     } else if (assistant) {
-      const text = assistantJobResultEvent(this.runtime.home, next, { toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: backgroundSettings(this.runtime.settings.settings.general).sedimentHint });
+      const text = assistantJobResultEvent(this.runtime.home, next, { toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: backgroundSettings(this.runtime.settings.settings.general).sedimentHint }) + unheard;
       if (delegationId) {
         void this.runtime.router.relay(job.assistantId, text, delegationId, resultDetails).catch((error: unknown) => {
           this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);
@@ -2336,10 +2338,10 @@ export class JobManager {
     const idleMs = this.runtime.settings.settings.work.jobStallMinutes * 60_000;
     for (const [jobId, worker] of this.workers) {
       const job = this.store.job(jobId);
-      // 总时长包含等待：主动做是有界的准备工作，15 分钟可完成一轮检索或小脚本；更长的交用户决定。
+      // 总时长包含等待：主动做是有界的准备工作，做成能直接用的东西要这么久；更长的交用户决定。
       const firstStartedAt = job?.rounds?.find((round) => round.startedAt)?.startedAt ?? job?.startedAt;
-      if (job?.origin === "proactive" && firstStartedAt && now - Date.parse(firstStartedAt) >= 15 * 60_000) {
-        void this.finish(jobId, "stuck", undefined, t("主动做超过 15 分钟总时长上限"));
+      if (job?.origin === "proactive" && firstStartedAt && now - Date.parse(firstStartedAt) >= ACTION_MINUTES * 60_000) {
+        void this.finish(jobId, "stuck", undefined, t("主动做超过 {minutes} 分钟总时长上限", { minutes: ACTION_MINUTES }));
         continue;
       }
       if (job?.status === "running" && job.startedAt && job.expect && worker.pausedAt === undefined) {

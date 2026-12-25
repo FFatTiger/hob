@@ -134,6 +134,35 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
     expect(raw).toContain("接着说完了");
   });
 
+  it("主动做的结果那一轮被打断：续上以后说的话照样进动态", async () => {
+    const { home, faux, pi } = makeTempHome();
+    const prevEnvPassword = process.env.HOB_PASSWORD;
+    process.env.HOB_PASSWORD = "test";
+    const server = await startHob({ home, port: 0, pi });
+    cleanups.push(async () => {
+      if (prevEnvPassword === undefined) delete process.env.HOB_PASSWORD;
+      else process.env.HOB_PASSWORD = prevEnvPassword;
+    });
+    server.runtime.assistantLook.autoWrite = false;
+    server.runtime.store.saveJob({ id: "t-walk", assistantId: "hob", title: "整理路线", instruction: "整理", origin: "proactive", status: "done", createdAt: new Date().toISOString(), stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
+    const gate = deferred<void>();
+    let modelStarted = false;
+    faux.setResponses([async () => { modelStarted = true; await gate.promise; return text("来不及说完"); }]);
+    await server.runtime.router.event("hob", "任务做完了", { proactive: true, proactiveResult: { jobId: "t-walk", round: 0 } });
+    await waitFor(() => modelStarted);
+    await server.close();
+    gate.resolve();
+
+    const pi2 = restartPi(home, "faux-1", [text("三条路线整理好了。")]);
+    const restarted = await startHob({ home, port: 0, pi: pi2 });
+    cleanups.push(async () => {
+      await restarted.close();
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+    await waitFor(() => restarted.runtime.feed.posts().length === 1);
+    expect(restarted.runtime.feed.posts()[0]).toMatchObject({ jobId: "t-walk", text: "三条路线整理好了。" });
+  });
+
   it("工具执行到一半被打断：重启后给这次调用补上失败结果，模型带着上下文接着做，命令不自动重跑", async () => {
     const { home, faux, pi } = makeTempHome();
     const prevEnvPassword = process.env.HOB_PASSWORD;

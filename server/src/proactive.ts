@@ -1,13 +1,14 @@
-// 主动联系：隔一段时间由主助手主动看一眼各处的状态；安静时段内的轮次直接跳过。
-// 主动事实来自审批、任务、定时、检查记录和对话；没有新事实时，只在近期用户对话值得回看且有工作额度时看一轮。
-// 助手自己设的跟进碰到安静时段要往后推，推迟记在数据库的 system/proactive.json，重启后照原样补送。
-import { Cron } from "croner";
-import type { Approval, Assistant, CardRecord, Group, Item, Job, Place, Routine, ProactiveSettings } from "../../shared/types.ts";
+// 主动联系：隔一段时间由主助手主动看一眼各处的状态；时刻不对齐整点，安静时段内不看。
+// 主动事实来自审批、任务、定时、检查记录和对话；上次看完以后没有新消息也没有新事实，就不调模型。
+// 下一次看的时刻和推迟的跟进记在数据库的 system/proactive.json，重启后照原样接上。
+import type { Approval, Assistant, CardRecord, Group, GroupItem, HobEvent, Item, Job, Place, Routine, ProactiveSettings } from "../../shared/types.ts";
 import type { TurnOutcome } from "./router.ts";
 import { agoText } from "./time.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { assistantTodos, assistantTopicTodos, groupTodos } from "./config.ts";
 import { userDb, type DataDoc } from "./db.ts";
+import { historyText } from "./follow-up.ts";
+import { recentConversations } from "./recent-talk.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readTodoBook } from "./todos.ts";
 import { newId } from "./ids.ts";
@@ -32,6 +33,8 @@ interface ListedFact {
 
 interface ProactiveState {
   lastLookAt?: string;
+  /** 下一次看一眼的时刻；重启后还在将来就照它。 */
+  nextLookAt?: string;
   /** 列过的条目：键 → 上次列出时的样子。变了的才再列，不在了就删掉。 */
   items: Record<string, ListedFact>;
   /** 今天首次启动的主动任务；ID 用于同日重复回调去重，续做另由任务首轮记录识别。 */
@@ -46,14 +49,14 @@ type FactGroup = "todos" | "waiting" | "blocked" | "scheduled" | "checks" | "ask
 const FACT_HEADINGS: Record<FactGroup, string> = {
   feedback: "用户对主动做的反馈：",
   todos: "没做完的待办：",
-  waiting: "在等用户回答或确认：",
+  waiting: "用户在 Hob 里已经看得到提醒的：",
   blocked: "受阻或失败、用户还没看到：",
   scheduled: "今天和明天要到点的定时和跟进：",
   checks: "尚未处理或用户未读的检查命中：",
   asked: "问过用户、超过半天没回：",
 };
 
-const FACT_ORDER: FactGroup[] = ["todos", "waiting", "blocked", "scheduled", "checks", "asked", "feedback"];
+const FACT_ORDER: FactGroup[] = ["todos", "blocked", "scheduled", "checks", "asked", "feedback", "waiting"];
 
 export interface ProactiveFact {
   key: string;
@@ -91,6 +94,16 @@ const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 const EXCERPT_MAX = 70;
 /** 用户最近这么久内在任何对话里说过话，就当他在忙：这一轮先不打扰，下一轮再说。 */
 const BUSY_WINDOW_MS = 15 * 60 * 1000;
+/** 主动做的一件最多多少分钟（含等待）。 */
+export const ACTION_MINUTES = 30;
+/** 看一眼最多带几段最近的对话。 */
+const LOOK_CONVERSATIONS = 6;
+const MINUTE = 60_000;
+
+/** 这是用户本人说的话：助手转交、委派、转发进来的同样是用户条目，但说话的不是用户。 */
+function userSaid(item: Item | GroupItem): boolean {
+  return item.kind === "user" && !item.from && !(item.forwardedFrom && "assistantId" in item.forwardedFrom);
+}
 
 /**
  * 等多久、多久没动只分这几档：半天、一天、三天、一周。
@@ -154,7 +167,7 @@ function excerpt(text: string): string {
   return clean.length > EXCERPT_MAX ? `${clean.slice(0, EXCERPT_MAX)}…` : clean;
 }
 
-/** 间隔换成 cron：整点对齐，30 分钟是每个整点和半点，2 / 4 小时是从 0 点起每隔几个小时。 */
+/** 间隔换成 cron：整点对齐，30 分钟是每个整点和半点，2 / 4 小时是从 0 点起每隔几个小时。首页推荐在用。 */
 export function intervalCron(intervalMinutes: number): string {
   if (intervalMinutes < 60) return `*/${intervalMinutes} * * * *`;
   return `0 */${Math.max(1, Math.round(intervalMinutes / 60))} * * *`;
@@ -167,8 +180,15 @@ export function intervalCron(intervalMinutes: number): string {
 export class ProactiveService {
   private looking = false;
   private actionStarting = false;
-  private daily: Cron[] = [];
   private timers: NodeJS.Timeout[] = [];
+  /** 看一眼只有这一个定时器：单次的，到点后自己排下一次。 */
+  private lookTimer?: NodeJS.Timeout;
+  private lookAt?: Date;
+  /** 现在这个定时器是按哪个间隔排的；设置里没改就不重排。 */
+  private interval?: number;
+  private unsubscribe?: () => void;
+  /** 时刻里的随机都从这里来，测试固定它。 */
+  random: () => number = Math.random;
 
   constructor(private readonly runtime: HobRuntime) {}
 
@@ -185,6 +205,7 @@ export class ProactiveService {
       const raw = userDb(this.runtime.home).read<Partial<ProactiveState>>(STATE, {});
       return {
         ...(typeof raw.lastLookAt === "string" ? { lastLookAt: raw.lastLookAt } : {}),
+        ...(typeof raw.nextLookAt === "string" ? { nextLookAt: raw.nextLookAt } : {}),
         items: isListedItems(raw.items) ? raw.items : {},
         ...(raw.spoken && typeof raw.spoken === "object" && typeof raw.spoken.date === "string" && typeof raw.spoken.count === "number" ? { spoken: raw.spoken } : {}),
         ...(raw.actions && typeof raw.actions.date === "string" && Number.isFinite(raw.actions.count) ? { actions: raw.actions } : {}),
@@ -202,30 +223,98 @@ export class ProactiveService {
   }
 
   start(): void {
+    this.unsubscribe ??= this.runtime.bus.subscribe((event) => this.heard(event));
     this.reload();
     void this.releaseDeferred().catch((error) => console.error("补送推迟的投递失败：", error));
   }
 
   stop(): void {
-    for (const cron of this.daily) cron.stop();
-    this.daily = [];
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.clearLook();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
   }
 
-  /** 设置里的间隔或开关变了：按现在的设置重新排。 */
+  /** 设置里的间隔或开关变了才重排；别的设置保存时照原来排的时刻。 */
   reload(): void {
-    for (const cron of this.daily) cron.stop();
-    this.daily = [];
-    const settings = this.settings();
-    if (!settings.enabled) return;
-    const cron = new Cron(intervalCron(settings.intervalMinutes), { timezone: this.timezone }, () => void this.look().catch((error) => console.error("主动看一眼失败：", error)));
-    this.daily.push(cron);
+    const { enabled, intervalMinutes } = this.settings();
+    if (!enabled) {
+      this.clearLook();
+      return;
+    }
+    if (this.interval === intervalMinutes) return;
+    const starting = this.interval === undefined;
+    this.interval = intervalMinutes;
+    if (!starting) {
+      this.planAfterLook(Date.now());
+      return;
+    }
+    const saved = Date.parse(this.state().nextLookAt ?? "");
+    this.plan(saved > Date.now() ? saved : this.awake(Date.now() + this.between(5, 20) * MINUTE));
   }
 
-  /** 下一次主动看一眼的时间：调度是否按间隔排好可以在这里看。 */
+  /** 下一次主动看一眼的时间。 */
   nextLookAt(): Date | undefined {
-    return this.daily[0]?.nextRun() ?? undefined;
+    return this.lookAt;
+  }
+
+  private clearLook(): void {
+    clearTimeout(this.lookTimer);
+    this.lookTimer = this.lookAt = this.interval = undefined;
+  }
+
+  /** 两个数之间随机取一个。 */
+  private between(from: number, to: number): number {
+    return from + this.random() * (to - from);
+  }
+
+  /** 落在安静时段里的，改到安静时段结束后一到三小时之间的一刻；醒着的时间不够长就在结束那一刻。 */
+  private awake(at: number): number {
+    const end = this.quietEndAfter(new Date(at));
+    if (!end) return at;
+    const later = end.getTime() + this.between(60, 180) * MINUTE;
+    return this.isQuiet(new Date(later)) ? end.getTime() : later;
+  }
+
+  private plan(at: number): void {
+    this.save({ ...this.state(), nextLookAt: new Date(at).toISOString() });
+    clearTimeout(this.lookTimer);
+    this.lookAt = new Date(at);
+    this.lookTimer = setTimeout(() => void this.due().catch((error) => console.error("主动看一眼失败：", error)), Math.max(0, at - Date.now()));
+    this.lookTimer.unref?.();
+  }
+
+  /** 看完一次以后的下一次：间隔上下浮动三成。 */
+  private planAfterLook(now: number): void {
+    this.plan(this.awake(now + this.settings().intervalMinutes * MINUTE * this.between(0.7, 1.3)));
+  }
+
+  /** 用户刚说完话时线索最新：安静下来一阵再看。 */
+  private afterTalk(now: number): number {
+    return now + this.between(15, 40) * MINUTE;
+  }
+
+  private async due(): Promise<void> {
+    const now = new Date();
+    if (this.isBusy(now)) {
+      this.plan(this.awake(this.afterTalk(now.getTime())));
+      return;
+    }
+    this.planAfterLook(now.getTime());
+    await this.look(now);
+  }
+
+  /** 用户在任何对话里说了话：下一次挪到他停下来以后。刚看过不久的只往后推，不提前。 */
+  private heard(event: HobEvent): void {
+    if ((event.type !== "item" && event.type !== "group-item") || !this.lookAt || !userSaid(event.item)) return;
+    const now = Date.now();
+    // 旧消息改了（点表情之类）也会再发一次，不算新说的话
+    if (now - Date.parse(event.item.at) > MINUTE) return;
+    const last = Date.parse(this.state().lastLookAt ?? "");
+    const recent = now - last < this.settings().intervalMinutes * MINUTE / 2;
+    const candidate = this.afterTalk(now);
+    this.plan(this.awake(recent ? Math.max(this.lookAt.getTime(), candidate) : candidate));
   }
 
   /** 现在是不是在安静时段里：开始早于结束时是同一天，否则跨午夜。 */
@@ -265,8 +354,8 @@ export class ProactiveService {
   }
 
   private defer(routineId: string, at: Date): boolean {
-    const due = this.quietEndAfter(at);
-    if (!due || due.getTime() <= at.getTime()) return false;
+    const end = this.quietEndAfter(at);
+    if (!end || end.getTime() <= at.getTime()) return false;
     const state = this.state();
     const existing = state.deferred.find((entry) => entry.kind === "routine" && entry.routineId === routineId);
     if (existing) {
@@ -278,7 +367,8 @@ export class ProactiveService {
       id: newId("df-"),
       kind: "routine",
       routineId,
-      dueAt: due.toISOString(),
+      // 不正好在安静时段结束那一刻送
+      dueAt: new Date(end.getTime() + this.between(20, 90) * MINUTE).toISOString(),
       createdAt: at.toISOString(),
     };
     this.save({ ...state, deferred: [...state.deferred, record] });
@@ -340,9 +430,10 @@ export class ProactiveService {
     const retained = Object.fromEntries(Object.entries(state.items).filter(([key]) => liveKeys.has(key)));
     if (Object.keys(retained).length !== Object.keys(state.items).length) this.save({ ...state, items: retained });
     const fresh = facts.filter((fact) => state.items[fact.key]?.fingerprint !== fact.fingerprint);
-    // 没有结构化事实时，近期用户对话仍可能有值得提前准备的事；每个节拍最多看一次。
-    const recentTalk = this.conversations(now.getTime() - RECENT_MS).some((conversation) => conversation.items.some((item) => item.kind === "user" && !item.from && Date.parse(item.at) > now.getTime() - RECENT_MS));
-    if (!fresh.length && (!recentTalk || this.actionUnavailable(now))) return;
+    // 上次看完以后没有新消息、也没有新事实：不调模型。用户已经看得到提醒的那些，有变化不算新事实
+    const since = Math.max(Date.parse(state.lastLookAt ?? "") || 0, now.getTime() - RECENT_MS);
+    const talked = this.conversations(since).some((conversation) => conversation.items.some((item) => userSaid(item) && Date.parse(item.at) > since));
+    if (!talked && fresh.every((fact) => fact.group === "waiting")) return;
     const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
     if (!primary) return;
     this.looking = true;
@@ -376,9 +467,20 @@ export class ProactiveService {
   /** 排队结束、真正交给模型之前重新取状态。 */
   prepareLook(keys: string[], now = new Date(), prefix?: string): string | undefined {
     const facts = this.collectFacts(now).filter((fact) => keys.includes(fact.key));
-    if (keys.length && !facts.length) return;
+    const state = this.state();
+    const talk = this.recentTalk(now, state.lastLookAt);
+    if (keys.length && !facts.length && !talk) return;
     const availability = this.actionUnavailable(now);
-    return `${this.factsText(facts, this.state().items, prefix)}\n\n主动做：${availability ?? "现在可以开始；用 start_job 承接一件事，便于计数、限时和交付结果。"}\n${this.canSpeak(now) ? "" : "今天主动消息额度已用完，这轮不展示文字或找用户的卡片；主动做仍可在自己的额度内进行。"}`;
+    return `${this.factsText(facts, state.items, talk, prefix)}\n\n主动做：${availability ?? `现在可以开始；用 start_job 承接一件事，一件最多 ${ACTION_MINUTES} 分钟，便于计数、限时和交付结果。`}\n${this.canSpeak(now) ? "" : "今天主动消息额度已用完，这轮不展示文字或找用户的卡片；主动做仍可在自己的额度内进行。"}`;
+  }
+
+  /** 上次看完以后有新消息的对话，每段最后几句；主助手的主对话就在它的上下文里，不放。 */
+  private recentTalk(now: Date, lastLookAt: string | undefined): string {
+    const since = Math.max(Date.parse(lastLookAt ?? "") || 0, now.getTime() - RECENT_MS);
+    const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
+    return recentConversations(this.runtime, since, LOOK_CONVERSATIONS, primary && `assistant:${primary.id}`)
+      .map((conversation) => `### ${conversation.label}\n${historyText(conversation.turns)}`)
+      .join("\n\n");
   }
 
   actionUnavailable(now = new Date()): string | undefined {
@@ -437,22 +539,15 @@ export class ProactiveService {
     const since = now.getTime() - BUSY_WINDOW_MS, approvals = this.runtime.store.approvals(), cards = this.runtime.store.cards();
     for (const conversation of this.conversations(since)) {
       if (this.repliedAfter(conversation, new Date(since).toISOString(), approvals, cards)) return true;
-      for (let index = conversation.items.length - 1; index >= 0; index -= 1) {
-        const item = conversation.items[index]!;
-        if (item.kind !== "user") continue;
-        // 助手转交、委派进来的同样是用户条目，但说话的不是用户
-        if (item.from) continue;
-        if (item.forwardedFrom && "assistantId" in item.forwardedFrom) continue;
-        // 这个对话里最近的一条用户消息：不够新就看下一个对话，不能就此下结论
-        if (Date.parse(item.at) > since) return true;
-        break;
-      }
+      // 这个对话里最近的一条用户消息：不够新就看下一个对话，不能就此下结论
+      const last = conversation.items.findLast(userSaid);
+      if (last && Date.parse(last.at) > since) return true;
     }
     return false;
   }
 
-  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>, prefix = "主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"): string {
-    const lines = [prefix];
+  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>, talk: string, prefix = "主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"): string {
+    const lines = [prefix, ...(talk ? ["", "最近聊的：", talk] : [])];
     const line = (fact: ProactiveFact) => {
       const previous = listed[fact.key];
       if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.where}：${fact.body}（上次提到时：${previous.label}；现在：${fact.label}）[${fact.key}]`;

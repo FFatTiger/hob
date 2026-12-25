@@ -237,4 +237,23 @@ describe("主动做的来源、工具边界和交付", () => {
     expect(hob.runtime.feed.posts()[0]!.text).toBe("整理账单");
     expect(hob.runtime.feed.record("done-t-old-0")!.text).toContain("文件路径");
   });
+
+  it("主动说的话不推手机；调过 notify_user 才推；普通轮次照旧", async () => {
+    const send = vi.spyOn(hob.runtime.push, "send").mockResolvedValue(undefined as never);
+    const turn = async (details: Parameters<typeof hob.runtime.router.event>[2], ...responses: Parameters<typeof hob.faux.setResponses>[0]) => {
+      send.mockClear();
+      hob.faux.setResponses(responses);
+      await hob.runtime.router.event("hob", "看一眼", details);
+      await hob.runtime.router.waitIdle("hob");
+      return send.mock.calls.length;
+    };
+    expect(await turn({ proactive: true }, text("周末有雨，路线改天走。"))).toBe(0);
+    expect(hob.runtime.router.unread("hob")).toBeGreaterThan(0);
+    expect(await turn({ proactive: true }, call("notify_user", {}), text("报名今晚截止。"))).toBe(1);
+    expect(JSON.stringify(hob.runtime.router.sessionEntries("hob"))).toContain("这一轮的话会推送到用户的手机。");
+    // 上一轮调过的不带到下一轮
+    expect(await turn({ proactive: true }, text("菜谱整理好了。"))).toBe(0);
+    expect(await turn({}, call("notify_user", {}), text("好的。"))).toBe(1);
+    expect(JSON.stringify(hob.runtime.router.sessionEntries("hob"))).toContain("这一轮的回复本来就会推送。");
+  });
 });

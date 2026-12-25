@@ -393,6 +393,10 @@ interface RouterState {
   turnProactive?: boolean;
   turnProactiveSilent?: boolean;
   turnProactiveResult?: boolean;
+  /** 这次收尾里有不是主动的来由（用户的话、别的事件）：主动事件和它们排在一起收尾时，照常推送 */
+  turnRings?: boolean;
+  /** 这一轮调过 notify_user */
+  turnNotify?: boolean;
   turnExternalDriven: boolean;
   /** 本轮是否可跳过“仍有其他在跑任务/转交”抑制（用户主动、失败/受阻任务回流、定时汇报） */
   turnBypassBusy: boolean;
@@ -1912,6 +1916,7 @@ export class RouterManager {
       state.turnProactive = false;
       state.turnProactiveSilent = false;
       state.turnProactiveResult = false;
+      state.turnRings = true;
       state.eventTurn = undefined;
       state.turnOnOutcome = undefined;
       if (state.place.groupId) {
@@ -1950,6 +1955,7 @@ export class RouterManager {
       state.turnProactiveSilent = Boolean(details?.proactiveSilent);
       state.turnProactive = Boolean(details?.proactive);
       state.turnProactiveResult = Boolean(details?.proactiveResult);
+      state.turnRings ||= !details?.proactive;
       state.turnExternalDriven = Boolean(details?.externalDriven || details?.webhookId);
       state.turnBypassBusy = Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
       state.turnHandoffChain = details?.topicHandoffChain?.length ? [...details.topicHandoffChain] : undefined;
@@ -3412,6 +3418,14 @@ export class RouterManager {
     };
   }
 
+  /** notify_user：主动的这一轮要让手机响。不是主动的轮次返回 false，它本来就推。 */
+  notifyUser(assistantId: string, place?: Place): boolean {
+    const state = this.routers.get(sessionKey(assistantId, place));
+    if (!state?.turnProactive) return false;
+    state.turnNotify = true;
+    return true;
+  }
+
   /** 这一轮收尾：待办清理由 todosBusy 判断，单聊推送在此判定，群会话交给 GroupManager 按波次收口判定。 */
   private finishTurn(state: RouterState): TurnOutcome | undefined {
     if (state.running > 0) return undefined;
@@ -3441,10 +3455,13 @@ export class RouterManager {
       // 没回出来的原因在网页上是一行灰字；用户在聊天软件里等着，也要告诉他
       if (error && !outcome.delegation) this.runtime.channels.outbox.text(nodeOf(state.assistantId, state.place), t("回复失败：{reason}", { reason: plainText(error) }), this.replyTo(state.assistantId, state.place));
       const suppressedByPendingWork = !outcome.bypassBusy && this.hasPendingWork(state.assistantId, state.place);
-      const shouldPush =
-        (outcome.workDone || Boolean(error)) &&
-        !outcome.delegation &&
-        (Boolean(error) || (!outcome.silent && !outcome.dispatched && Boolean(outcome.text) && !suppressedByPendingWork));
+      // 主动说的话只留未读、不响手机（出错也一样）；助手调过 notify_user 的照常推，手上还有别的活也推
+      const shouldPush = state.turnNotify
+        ? !outcome.silent && Boolean(outcome.text || error)
+        : !(state.turnProactive && !state.turnRings) &&
+          (outcome.workDone || Boolean(error)) &&
+          !outcome.delegation &&
+          (Boolean(error) || (!outcome.silent && !outcome.dispatched && Boolean(outcome.text) && !suppressedByPendingWork));
       if (shouldPush) {
         pushAssistantTurnEnd(
           { push: this.runtime.push, store: this.store, unread: (id, place) => this.unread(id, place) },
@@ -3471,6 +3488,8 @@ export class RouterManager {
     state.turnProactive = false;
     state.turnProactiveSilent = false;
     state.turnProactiveResult = false;
+    state.turnRings = false;
+    state.turnNotify = false;
     state.turnUserInitiated = false;
     state.turnExternalDriven = false;
     state.turnBypassBusy = false;

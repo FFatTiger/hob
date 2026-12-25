@@ -452,6 +452,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "查看 Webhook": "Viewing webhook",
   "设置 Webhook": "Setting webhook",
   "发送文件": "Sending file",
+  "通知用户": "Notifying you",
   "更换头像": "Changing avatar",
   "新建助手": "Creating assistant",
   "交给「{name}」": "Handing off to “{name}”",

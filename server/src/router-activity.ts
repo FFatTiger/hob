@@ -92,6 +92,7 @@ export function activityLabel(
     case "create_webhook": case "update_webhook": case "delete_webhook": labelText = withValue(t("设置 Webhook"), value("name")); break;
     case "send_file": labelText = withValue(t("发送文件"), basename(value("path"))); break;
     case "set_avatar": labelText = t("更换头像"); break;
+    case "notify_user": labelText = t("通知用户"); break;
     case "create_assistant": labelText = t("新建助手"); break;
     case "message_assistant": { const id = value("assistantId"); labelText = id ? t("交给「{name}」", { name: assistantName?.(id) ?? id }) : t("交给助手"); break; }
     case "hand_back": labelText = t("交回"); break;

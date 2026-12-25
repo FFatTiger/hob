@@ -1087,6 +1087,13 @@ export function buildRouterTools(
       },
     },
     ...buildWebhookTools(runtime, assistantId, place),
+    ...(assistant().primary && !groupId && !topicId ? [{
+      name: "notify_user",
+      label: "通知用户",
+      description: "让用户的手机响一下。你主动说的话平时只留下未读，等他打开再看；晚一会儿看到就来不及的事，先调它，再把话说出来。",
+      parameters: Type.Object({}),
+      execute: async () => ok(router.notifyUser(assistantId, place) ? "这一轮的话会推送到用户的手机。" : "这一轮的回复本来就会推送。"),
+    }] : []),
     {
       name: "send_file",
       label: "发送文件",

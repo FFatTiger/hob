@@ -93,6 +93,7 @@ import { readSecrets, writeSecret } from "./secrets.ts";
 import { sameNode, type OwnerNode } from "./ownership.ts";
 import { nodeById, type ConfirmAsk } from "./setup-cards.ts";
 import { generalSkillsDir, skillViews } from "./skills.ts";
+import { normalizeRemoteAccessUrl } from "./tailscale.ts";
 import { THINKING_LEVELS } from "../../shared/thinking.ts";
 
 export type SettingsAreaId =
@@ -1363,16 +1364,18 @@ const CHANNELS_AREA: SettingsArea = {
 const REMOTE_ACCESS_AREA: SettingsArea = {
   id: "remote-access",
   name: "远程访问",
-  summary: "通过 Tailscale 在其他网络中打开 Hob：查看状态、开启（仅 Tailscale 网络或公网）或关闭。",
+  summary: "通过 Tailscale 在其他网络中打开 Hob，或手动填写自定义访问地址：查看状态、开启（仅 Tailscale 网络、公网或手动地址）或关闭。",
   where: "设置 → 远程访问",
   editable: true,
-  settingsKeys: ["tailscale"],
+  settingsKeys: ["tailscale", "remoteAccessUrl"],
   fields: [
-    { name: "mode", label: "模式", type: "enum", options: ["off", "serve", "funnel"], description: "off（关闭）、serve（仅 Tailscale 网络）或 funnel（公网）" },
+    { name: "mode", label: "模式", type: "enum", options: ["off", "serve", "funnel", "manual"], description: "off（关闭）、serve（仅 Tailscale 网络）、funnel（公网）或 manual（手动填写地址，连通性与 TLS 由外部 VPN/反代负责）" },
+    { name: "url", label: "手动地址", type: "string", description: "manual 模式必填，完整的 http:// 或 https:// 地址（不含账号密码、查询参数和锚点）；连通性与 TLS 由外部 VPN/反代负责" },
   ],
   notes: [
     "仅单用户模式可用；多用户服务器上的地址由管理员在启动配置里定死。",
-    "切换为 serve 会直接生效；切换为 funnel 或 off 会先出一张确认卡请用户同意。",
+    "切换为 serve 或 manual 会直接生效；切换为 funnel 或 off 会先出一张确认卡请用户同意。",
+    "manual 模式下 Hob 不调用 tailscale CLI，连通性与 TLS 由外部 VPN 或反向代理负责；填 http:// 仅限可信内网/VPN。",
   ],
   read: async ({ runtime }) => {
     if (runtime.config.multiUser) {
@@ -1387,8 +1390,8 @@ const REMOTE_ACCESS_AREA: SettingsArea = {
     }
     checkAllowedKeys(REMOTE_ACCESS_AREA, changes);
     const mode = changes.mode;
-    if (mode !== "off" && mode !== "serve" && mode !== "funnel") {
-      throw new SettingsActionError("mode 必须填 off、serve 或 funnel。", 400);
+    if (mode !== "off" && mode !== "serve" && mode !== "funnel" && mode !== "manual") {
+      throw new SettingsActionError("mode 必须填 off、serve、funnel 或 manual。", 400);
     }
     if (mode === "funnel") {
       return {
@@ -1417,6 +1420,20 @@ const REMOTE_ACCESS_AREA: SettingsArea = {
           button: t("关闭"),
           danger: true,
         },
+      };
+    }
+    if (mode === "manual") {
+      let normalizedUrl: string;
+      try {
+        normalizedUrl = normalizeRemoteAccessUrl(changes.url);
+      } catch (error) {
+        throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400);
+      }
+      const view = await runtime.tailscale.setMode("manual", normalizedUrl);
+      return {
+        changed: [labelOf("remoteAccess")],
+        details: [`远程访问已切换为手动地址：${view.url ?? normalizedUrl}`],
+        effectiveNote: "已立即生效。连通性与 TLS 由外部 VPN/反代负责。",
       };
     }
     const view = await runtime.tailscale.setMode("serve");

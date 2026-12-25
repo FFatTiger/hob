@@ -146,4 +146,38 @@ describe("RemoteAccessContent", () => {
     expect(containerHtml).toContain("tailscale serve --bg --https=8443 http://127.0.0.1:30149");
     expect(containerHtml).toContain("运行后，通过 Tailscale 地址打开 Hob。");
   });
+
+  it("渲染 manual 模式：输入框、http 提示、隐藏 Tailscale CLI 安装提示", () => {
+    const html = renderToStaticMarkup(
+      <RemoteAccessContent
+        view={{ state: "missing", mode: "manual", url: "http://100.91.30.86:30148" }}
+        error={null}
+        busyMode={null}
+        checking={false}
+        onRefresh={noop}
+        onSelect={noop}
+        onRetryProblem={noop}
+      />,
+    );
+    expect(html).toContain("手动填写地址");
+    expect(html).toContain("http://100.91.30.86:30148");
+    expect(html).toContain("仅限可信内网/VPN");
+    expect(html).toContain("保存");
+    expect(html).not.toContain("未找到 Tailscale");
+    expect(html).not.toContain("https://tailscale.com/download");
+
+    const httpsHtml = renderToStaticMarkup(
+      <RemoteAccessContent
+        view={{ state: "ready", mode: "manual", url: "https://hob.example.com" }}
+        error={null}
+        busyMode={null}
+        checking={false}
+        onRefresh={noop}
+        onSelect={noop}
+        onRetryProblem={noop}
+      />,
+    );
+    expect(httpsHtml).toContain("https://hob.example.com");
+    expect(httpsHtml).not.toContain("仅限可信内网/VPN");
+  });
 });

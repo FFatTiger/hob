@@ -369,8 +369,9 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     hobPort: () => runtime.apps.hobPort,
     appsPort: () => (!options.config.apps.sameOrigin && !options.config.apps.url ? runtime.apps.appsPort : false),
     savedMode: () => settings.own.tailscale ?? "off",
-    saveMode: (mode) => {
-      const saved = settings.setTailscale(mode);
+    savedUrl: () => settings.own.remoteAccessUrl,
+    saveMode: (mode, url) => {
+      const saved = settings.setTailscale(mode, url);
       bus.emit({ type: "settings", settings: saved });
     },
   }, options.tailscale);

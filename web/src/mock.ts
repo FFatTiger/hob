@@ -11219,8 +11219,16 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ...channelMock,
     ...computerMock,
     remoteAccess: async () => clone(remoteState),
-    setRemoteAccess: async (mode: RemoteAccessMode) => {
+    setRemoteAccess: async (mode: RemoteAccessMode, url?: string) => {
       await new Promise((resolve) => setTimeout(resolve, 150));
+      if (mode === "manual") {
+        const cleaned = (url ?? "").trim().replace(/\/+$/, "");
+        if (!/^https?:\/\/[^/?#@]+/i.test(cleaned)) {
+          throw new Error(L("远程访问地址无效，请填完整的 http:// 或 https:// 地址。", "Invalid remote access URL. Enter a full http:// or https:// address."));
+        }
+        remoteState = { state: "ready", mode: "manual", url: cleaned };
+        return clone(remoteState);
+      }
       if (remotePreset === "denied" && mode !== "off") {
         remoteState = {
           state: "ready",

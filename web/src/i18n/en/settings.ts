@@ -1061,4 +1061,9 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "关掉远程访问|关闭": "Turn off",
   "关闭远程访问": "Turn off remote access",
   "关闭后，通过该地址打开的 Hob 会断开。": "Hob sessions opened through this address will disconnect.",
+  "手动填写地址": "Manual URL",
+  "手动访问地址": "Manual access URL",
+  "直接填写外部 VPN 或反向代理提供的 Hob 主地址，不调用本机 tailscale CLI。": "Enter the primary Hob URL provided by your external VPN or reverse proxy without invoking the local tailscale CLI.",
+  "支持 http:// 或 https://，不含账号密码、查询参数或锚点；保存时自动去掉末尾斜杠。连通性与 TLS 由外部 VPN/反代负责。": "Supports http:// or https:// without credentials, query parameters, or fragments; trailing slashes are trimmed on save. Connectivity and TLS are managed by your external VPN or reverse proxy.",
+  "仅限可信内网/VPN": "Trusted LAN/VPN only",
 };

@@ -9,6 +9,10 @@
 - **关闭**：默认，只能通过现有地址打开 Hob。
 - **仅 Tailscale 网络**（`serve`）：只有登录同一个 Tailscale 网络的设备能打开，适合个人手机、笔记本和要接入的电脑都在同一个 Tailscale 网络里的情况。
 - **公网**（`funnel`）：公网上任何人都能打开这个地址的登录页（仍然需要登录密码）。同时在没有单独配置 `HOB_WEBHOOK_BASE_URL` 或渠道「Hob 的网址」时，入站 Webhook 和聊天渠道会默认用这个公网地址。
+- **手动填写地址**（`manual`）：当本机没有安装 `tailscale` CLI（例如容器、独立 VPN 或自有反向代理）时，直接填写 Hob 主地址（如 `https://hob.example.com` 或 `http://100.91.30.86:30148`）。仅允许 `http://` 和 `https://`，不支持账号密码、查询参数或锚点，保存时会自动去掉末尾斜杠；连通性与 TLS 由外部 VPN/反代负责。填写 `http://` 仅限可信内网/VPN。
+  - `manual` 模式下 Hob 不会调用 `tailscale` CLI，也不会把该地址当作公网 `funnelUrl` 暴露给渠道/Webhook，也不会替应用地址拼接 `:8443`。
+  - 从 `serve` / `funnel` 切到 `manual` 时会先尝试清理旧的 Tailscale 转发规则（若本机无 CLI 或清理失败，不阻塞保存）。
+  - 第一版只配置 Hob 主地址（`remoteAccessUrl`），不修改 `apps.url`。
 - 应用在默认的独立端口方式下运行时，Hob 会一并把应用端口暴露到 `https://<机器名>.<网络名>.ts.net:8443`；从 Tailscale 地址打开 Hob 时，应用的链接自动指向 8443 端口。
 - 多用户服务器上的访问地址由管理员在启动配置里定死，不显示「远程访问」这一页。
 
@@ -30,8 +34,8 @@
 主助手在一对一主对话中可以代为查看和调整：
 
 - `show_settings("remote-access")`：查看当前 Tailscale 状态（是否已安装、已连接、容器环境）、当前模式、地址以及最近一次失败原因。
-- `update_settings("remote-access", { mode: "serve" | "funnel" | "off" })`：
-  - 切到 `serve` 会直接生效并返回访问地址（或失败原因与解决办法）；
+- `update_settings("remote-access", { mode: "serve" | "funnel" | "off" | "manual", url?: string })`：
+  - 切到 `serve` 或 `manual`（需提供 `url`）会直接生效并返回访问地址（或失败原因与解决办法）；
   - 切到 `funnel` 或 `off` 会先发出确认卡，用户同意后再执行。
 
 ## 常见情况

@@ -1,4 +1,4 @@
-// 设置 → 远程访问：通过本机 Tailscale serve / funnel 在其他网络中打开 Hob。
+// 设置 → 远程访问：通过本机 Tailscale serve / funnel 或手动填写地址在其他网络中打开 Hob。
 import { useEffect, useState } from "react";
 import { t, tIn } from "../../../shared/i18n.ts";
 import type { RemoteAccessMode, RemoteAccessView } from "../../../shared/types.ts";
@@ -14,6 +14,7 @@ function modeDescription(mode: RemoteAccessMode): string {
   switch (mode) {
     case "serve": return t("登录同一个 Tailscale 网络的设备可以打开。");
     case "funnel": return t("任何人都可以打开登录页面，请使用安全的登录密码。");
+    case "manual": return t("直接填写外部 VPN 或反向代理提供的 Hob 主地址，不调用本机 tailscale CLI。");
     default: return t("只能通过现有地址打开 Hob。");
   }
 }
@@ -27,14 +28,52 @@ function sameOriginUrl(url: string | undefined): boolean {
   }
 }
 
+function validateManualUrl(raw: string): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: t("请填写远程访问地址（以 http:// 或 https:// 开头）。") };
+  }
+  if (trimmed.includes("?") || trimmed.includes("#")) {
+    return { ok: false, error: t("远程访问地址不能包含查询参数或锚点（? 或 #）。") };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: t("远程访问地址无效，请填完整的 http:// 或 https:// 地址。") };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: t("远程访问地址仅支持 http:// 或 https:// 协议。") };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: t("远程访问地址不能包含用户名或密码。") };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, error: t("远程访问地址不能包含查询参数或锚点（? 或 #）。") };
+  }
+  if (!parsed.hostname) {
+    return { ok: false, error: t("远程访问地址无效，请填完整的 http:// 或 https:// 地址。") };
+  }
+  return { ok: true, url: parsed.toString().replace(/\/+$/, "") };
+}
+
+function isPlainHttpUrl(raw: string): boolean {
+  return /^http:\/\//i.test(raw.trim());
+}
+
 export interface RemoteAccessContentProps {
   view: RemoteAccessView | null;
   error: string | null;
   busyMode: RemoteAccessMode | null;
   checking: boolean;
+  manualDraft?: boolean;
+  manualUrl?: string;
+  manualError?: string | null;
   onRefresh: () => void;
   onSelect: (mode: RemoteAccessMode) => void;
   onRetryProblem: () => void;
+  onManualUrlChange?: (value: string) => void;
+  onSaveManual?: () => void;
 }
 
 export function RemoteAccessContent({
@@ -42,11 +81,20 @@ export function RemoteAccessContent({
   error,
   busyMode,
   checking,
+  manualDraft = false,
+  manualUrl,
+  manualError = null,
   onRefresh,
   onSelect,
   onRetryProblem,
+  onManualUrlChange,
+  onSaveManual,
 }: RemoteAccessContentProps) {
   const busy = busyMode !== null;
+  const activeMode: RemoteAccessMode = manualDraft ? "manual" : (view?.mode ?? "off");
+  const isManual = activeMode === "manual";
+  const inputUrl = manualUrl ?? (view?.mode === "manual" ? (view.url ?? "") : "");
+  const showHttpWarning = isManual && isPlainHttpUrl(inputUrl);
 
   return (
     <>
@@ -58,7 +106,7 @@ export function RemoteAccessContent({
         <ErrorState title={t("远程访问状态加载失败")} error={error} onRetry={onRefresh} />
       ) : !view ? (
         <DelayedSkeleton count={2} />
-      ) : view.state === "ready" ? (
+      ) : (
         <Group>
           <div className="group-card ra-card">
             <div className="ra-mode-row">
@@ -68,87 +116,137 @@ export function RemoteAccessContent({
                   { key: "off", label: tIn("远程访问的状态", "关闭") },
                   { key: "serve", label: t("仅 Tailscale 网络") },
                   { key: "funnel", label: t("公网") },
+                  { key: "manual", label: t("手动填写地址") },
                 ]}
-                value={view.mode}
+                value={activeMode}
                 disabled={busy}
                 onChange={onSelect}
               />
               {busy ? (
                 <span className="ra-busy" role="status">
                   <Icon name="spin" size={14} className="spin" />
-                  <span>{busyMode === "off" ? t("正在关闭…") : t("正在开启…")}</span>
+                  <span>{busyMode === "off" ? t("正在关闭…") : busyMode === "manual" ? t("正在保存…") : t("正在开启…")}</span>
                 </span>
               ) : null}
             </div>
-            <p className="note ra-note">{modeDescription(view.mode)}</p>
-            {view.mode !== "off" && view.url ? (
-              <div className="ra-url-row">
-                <a className="ra-url" href={view.url} target="_blank" rel="noreferrer">
-                  <span>{view.url}</span>
-                  <Icon name="out" size={13} />
-                </a>
-                <button type="button" className="hob-btn hob-btn-sm" onClick={() => copyCommand(view.url!)}>
-                  {t("复制")}
-                </button>
-              </div>
-            ) : null}
-            {view.problem ? (
-              <div className="err ra-problem" role="alert">
-                <p className="ra-problem-text">{view.problem.text}</p>
-                {view.problem.command ? <Command value={view.problem.command} /> : null}
-                <div className="ra-actions">
-                  {view.problem.link ? (
-                    <a className="hob-btn hob-btn-primary hob-btn-sm" href={view.problem.link} target="_blank" rel="noreferrer">
-                      {t("前往启用")}
+
+            {isManual ? (
+              <>
+                <p className="note ra-note">{modeDescription("manual")}</p>
+                <form
+                  className="ra-manual-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    onSaveManual?.();
+                  }}
+                >
+                  <div className="ra-url-row">
+                    <input
+                      type="url"
+                      className="hob-input ra-manual-input"
+                      aria-label={t("手动访问地址")}
+                      placeholder="https://hob.example.com"
+                      value={inputUrl}
+                      disabled={busy}
+                      onChange={(event) => onManualUrlChange?.(event.target.value)}
+                    />
+                    <button type="submit" className="hob-btn hob-btn-primary hob-btn-sm" disabled={busy}>
+                      {t("保存")}
+                    </button>
+                  </div>
+                  <p className="note ra-note">
+                    {t("支持 http:// 或 https://，不含账号密码、查询参数或锚点；保存时自动去掉末尾斜杠。连通性与 TLS 由外部 VPN/反代负责。")}
+                  </p>
+                  {showHttpWarning ? (
+                    <p className="note ra-note" role="status">
+                      {t("仅限可信内网/VPN")}
+                    </p>
+                  ) : null}
+                  {manualError ? (
+                    <div className="err ra-problem" role="alert">
+                      <p className="ra-problem-text">{manualError}</p>
+                    </div>
+                  ) : null}
+                </form>
+                {view.mode === "manual" && view.url ? (
+                  <div className="ra-url-row">
+                    <a className="ra-url" href={view.url} target="_blank" rel="noreferrer">
+                      <span>{view.url}</span>
                       <Icon name="out" size={13} />
                     </a>
-                  ) : null}
-                  <button type="button" className="hob-btn hob-btn-sm" disabled={busy} onClick={onRetryProblem}>
-                    {t("重试")}
+                    <button type="button" className="hob-btn hob-btn-sm" onClick={() => copyCommand(view.url!)}>
+                      {t("复制")}
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            ) : view.state === "ready" ? (
+              <>
+                <p className="note ra-note">{modeDescription(view.mode)}</p>
+                {view.mode !== "off" && view.url ? (
+                  <div className="ra-url-row">
+                    <a className="ra-url" href={view.url} target="_blank" rel="noreferrer">
+                      <span>{view.url}</span>
+                      <Icon name="out" size={13} />
+                    </a>
+                    <button type="button" className="hob-btn hob-btn-sm" onClick={() => copyCommand(view.url!)}>
+                      {t("复制")}
+                    </button>
+                  </div>
+                ) : null}
+                {view.problem ? (
+                  <div className="err ra-problem" role="alert">
+                    <p className="ra-problem-text">{view.problem.text}</p>
+                    {view.problem.command ? <Command value={view.problem.command} /> : null}
+                    <div className="ra-actions">
+                      {view.problem.link ? (
+                        <a className="hob-btn hob-btn-primary hob-btn-sm" href={view.problem.link} target="_blank" rel="noreferrer">
+                          {t("前往启用")}
+                          <Icon name="out" size={13} />
+                        </a>
+                      ) : null}
+                      <button type="button" className="hob-btn hob-btn-sm" disabled={busy} onClick={onRetryProblem}>
+                        {t("重试")}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            ) : view.state === "missing" ? (
+              <>
+                <p className="ra-desc">{t("未找到 Tailscale。请在运行 Hob 的电脑上安装并登录 Tailscale。")}</p>
+                <div className="ra-actions">
+                  <a className="hob-btn hob-btn-primary" href="https://tailscale.com/download" target="_blank" rel="noreferrer">
+                    {t("下载 Tailscale")}
+                    <Icon name="out" size={13} />
+                  </a>
+                  <button type="button" className="hob-btn" disabled={checking} onClick={onRefresh}>
+                    {checking ? t("正在检查…") : t("重新检查")}
                   </button>
                 </div>
-              </div>
-            ) : null}
-          </div>
-        </Group>
-      ) : view.state === "missing" ? (
-        <Group>
-          <div className="group-card ra-card">
-            <p className="ra-desc">{t("未找到 Tailscale。请在运行 Hob 的电脑上安装并登录 Tailscale。")}</p>
-            <div className="ra-actions">
-              <a className="hob-btn hob-btn-primary" href="https://tailscale.com/download" target="_blank" rel="noreferrer">
-                {t("下载 Tailscale")}
-                <Icon name="out" size={13} />
-              </a>
-              <button type="button" className="hob-btn" disabled={checking} onClick={onRefresh}>
-                {checking ? t("正在检查…") : t("重新检查")}
-              </button>
-            </div>
-          </div>
-        </Group>
-      ) : view.state === "offline" ? (
-        <Group>
-          <div className="group-card ra-card">
-            <p className="ra-desc">{t("Tailscale 未连接。请在运行 Hob 的电脑上登录并连接 Tailscale。")}</p>
-            <div className="ra-actions">
-              <button type="button" className="hob-btn hob-btn-primary" disabled={checking} onClick={onRefresh}>
-                {checking ? t("正在检查…") : t("重新检查")}
-              </button>
-            </div>
-          </div>
-        </Group>
-      ) : (
-        <Group>
-          <div className="group-card ra-card">
-            <p className="ra-desc">{t("Hob 运行在容器中。请在主机上安装 Tailscale，并运行以下命令：")}</p>
-            {view.hostCommands?.[0] ? <Command value={view.hostCommands[0]} /> : null}
-            {view.hostCommands?.[1] ? (
-              <>
-                <p className="note ra-note">{t("应用使用以下命令：")}</p>
-                <Command value={view.hostCommands[1]} />
               </>
-            ) : null}
-            <p className="note ra-note">{t("运行后，通过 Tailscale 地址打开 Hob。")}</p>
+            ) : view.state === "offline" ? (
+              <>
+                <p className="ra-desc">{t("Tailscale 未连接。请在运行 Hob 的电脑上登录并连接 Tailscale。")}</p>
+                <div className="ra-actions">
+                  <button type="button" className="hob-btn hob-btn-primary" disabled={checking} onClick={onRefresh}>
+                    {checking ? t("正在检查…") : t("重新检查")}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="ra-desc">{t("Hob 运行在容器中。请在主机上安装 Tailscale，并运行以下命令：")}</p>
+                {view.hostCommands?.[0] ? <Command value={view.hostCommands[0]} /> : null}
+                {view.hostCommands?.[1] ? (
+                  <>
+                    <p className="note ra-note">{t("应用使用以下命令：")}</p>
+                    <Command value={view.hostCommands[1]} />
+                  </>
+                ) : null}
+                <p className="note ra-note">{t("运行后，通过 Tailscale 地址打开 Hob。")}</p>
+              </>
+            )}
           </div>
         </Group>
       )}
@@ -163,12 +261,24 @@ export function RemoteAccessSection() {
   const [busyMode, setBusyMode] = useState<RemoteAccessMode | null>(null);
   const [lastAttempt, setLastAttempt] = useState<RemoteAccessMode | null>(null);
   const [confirmMode, setConfirmMode] = useState<"funnel" | "off" | null>(null);
+  const [manualDraft, setManualDraft] = useState(false);
+  const [manualUrl, setManualUrl] = useState("");
+  const [manualError, setManualError] = useState<string | null>(null);
+
+  const syncFromView = (next: RemoteAccessView) => {
+    setView(next);
+    if (next.mode === "manual") {
+      setManualUrl(next.url ?? "");
+      setManualDraft(false);
+      setManualError(null);
+    }
+  };
 
   const refresh = async () => {
     setChecking(true);
     setError(null);
     try {
-      setView(await loadRemoteAccess());
+      syncFromView(await loadRemoteAccess());
     } catch (caught) {
       setError(errText(caught));
     } finally {
@@ -180,21 +290,44 @@ export function RemoteAccessSection() {
     void refresh();
   }, []);
 
-  const apply = async (next: RemoteAccessMode) => {
+  const apply = async (next: RemoteAccessMode, url?: string) => {
     setLastAttempt(next);
     setBusyMode(next);
     setError(null);
+    setManualError(null);
     try {
-      setView(await setRemoteAccess(next));
+      const saved = await setRemoteAccess(next, url);
+      syncFromView(saved);
+      if (next !== "manual") {
+        setManualDraft(false);
+      }
     } catch (caught) {
-      setError(errText(caught));
+      const message = errText(caught);
+      if (next === "manual") {
+        setManualError(message);
+      } else {
+        setError(message);
+      }
     } finally {
       setBusyMode(null);
     }
   };
 
   const handleSelect = (next: RemoteAccessMode) => {
-    if (!view || busyMode !== null || next === view.mode) return;
+    if (!view || busyMode !== null) return;
+    if (next === "manual") {
+      setManualDraft(true);
+      setManualError(null);
+      if (!manualUrl && view.mode === "manual" && view.url) {
+        setManualUrl(view.url);
+      }
+      return;
+    }
+    if (next === view.mode) {
+      setManualDraft(false);
+      setManualError(null);
+      return;
+    }
     if (next === "funnel" && view.mode !== "funnel") {
       setConfirmMode("funnel");
       return;
@@ -206,6 +339,16 @@ export function RemoteAccessSection() {
     void apply(next);
   };
 
+  const handleSaveManual = () => {
+    if (busyMode !== null) return;
+    const checked = validateManualUrl(manualUrl);
+    if (!checked.ok) {
+      setManualError(checked.error);
+      return;
+    }
+    void apply("manual", checked.url);
+  };
+
   const retryTarget: RemoteAccessMode = lastAttempt ?? (view?.mode === "off" ? "serve" : (view?.mode ?? "serve"));
 
   return (
@@ -215,9 +358,17 @@ export function RemoteAccessSection() {
         error={error}
         busyMode={busyMode}
         checking={checking}
+        manualDraft={manualDraft}
+        manualUrl={manualUrl}
+        manualError={manualError}
         onRefresh={() => void refresh()}
         onSelect={handleSelect}
-        onRetryProblem={() => void apply(retryTarget)}
+        onRetryProblem={() => void apply(retryTarget, retryTarget === "manual" ? manualUrl : undefined)}
+        onManualUrlChange={(value) => {
+          setManualUrl(value);
+          if (manualError) setManualError(null);
+        }}
+        onSaveManual={handleSaveManual}
       />
       {confirmMode === "funnel" ? (
         <DialogShell

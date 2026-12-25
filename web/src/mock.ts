@@ -7343,7 +7343,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   }
   let globalRules: Rule[] = [
     ...[
-      L("删除或覆盖文件、数据和备份之前，先问我。", "Ask me before deleting or overwriting files, data or backups."),
+      L("删除文件、数据和备份，或者用新内容整个盖掉原来的内容之前，先问我。", "Ask me before deleting files, data or backups, or replacing existing content entirely."),
       L("对外发消息、发邮件、发布内容，或者付费、充值、改计费之前，先问我。", "Ask me before sending messages or emails, publishing content, or paying, topping up or changing billing."),
       L("停止或重启别人正在用的服务和设备之前，先问我。", "Ask me before stopping or restarting services or devices that others are using."),
       L("改网络、防火墙、登录方式这类可能让我连不上的设置之前，先问我。", "Ask me before changing network, firewall or sign-in settings that could cut off my access."),

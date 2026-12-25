@@ -66,7 +66,7 @@ import { readChecked } from "./sandbox/workspace.ts";
 type Tool = ToolDefinition<any, any>;
 
 /** 执行时间的参数说明：cron 表达式和具体时间都收。 */
-const SCHEDULES_DESCRIPTION = "一个或多个；可以是 cron 表达式，也可以是具体时间（如 2026-11-08T09:00），到执行时间只运行一次。";
+const SCHEDULES_DESCRIPTION = "一个或多个；可以是 cron 表达式，也可以是具体时间（如 2026-11-08T09:00），到执行时间只运行一次。按用户的时区算，和【现在】一样。";
 
 /** once 的参数说明。 */
 const ONCE_DESCRIPTION = "可选。为 true 时设置为仅运行一次：没有检查脚本的，运行一次后停止；有检查脚本的，第一次有输出后停止。已停止的定时任务还在，可以重新启用。";

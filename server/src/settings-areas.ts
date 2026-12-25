@@ -2490,7 +2490,7 @@ const BACKGROUND_AREA: SettingsArea = {
   fields: [
     { name: "proactive", label: "主动联系", type: "object", description: `对象 { enabled?, intervalMinutes? (${PROACTIVE_INTERVALS.join("|")}), dailyLimit? (${PROACTIVE_DAILY_LIMITS.join("|")}), actionLimit? (0|1|2|4), quietStart? ("HH:MM"), quietEnd? ("HH:MM") }` },
     { name: "feed", label: "首页动态", type: "object", description: `对象 { enabled?, dailyLimit? (${FEED_DAILY_LIMITS.join("|")}), searchBudget? (${FEED_SEARCH_BUDGETS.join("|")}) }` },
-    { name: "background", label: "后台功能开关", type: "object", description: "对象 { followUp?（推荐提问）, homeSuggestions?（首页推荐）, sedimentHint?（任务结束提示沉淀技能）, topicName?（话题自动起名）, lookEmblem?（新建助手时选头像标志物） }（均为 true/false）" },
+    { name: "background", label: "后台功能开关", type: "object", description: "对象 { followUp?（推荐提问）, homeSuggestions?（首页推荐）, ideas?（灵感）, sedimentHint?（任务结束提示沉淀技能）, topicName?（话题自动起名）, lookEmblem?（新建助手时选头像标志物） }（均为 true/false）" },
     { name: "avatarAutoGenerate", label: "头像自动生成", type: "boolean", description: "新建助手时若当前头像系列缺图是否自动生成" },
   ],
   read: async (ctx) => {
@@ -2551,6 +2551,7 @@ const BACKGROUND_AREA: SettingsArea = {
     const bgLabels: Record<(typeof BACKGROUND_SWITCHES)[number], string> = {
       followUp: "推荐提问",
       homeSuggestions: "首页推荐",
+      ideas: "灵感",
       sedimentHint: "任务结束提示沉淀技能",
       topicName: "话题自动起名",
       lookEmblem: "新建助手时选头像标志物",

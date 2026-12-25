@@ -2008,6 +2008,31 @@ export interface FeedPost {
   starred?: boolean;
   /** 用户还没看过；划进画面一半算看过 */
   unread?: boolean;
+  /** 只有「替你做了」有：助手在对话里告诉用户的那条消息，点进去回到那里。旧的没有，正文只有标题 */
+  itemId?: string;
+  /** 只有「替你做了」有：同一轮里发给用户的文件 */
+  files?: { path: string; name: string; meta?: string }[];
+}
+
+/**
+ * 灵感：助手想到、觉得用户会喜欢、但要他点头才开始的一件事。摆在那里让他挑，不点就什么都不发生。
+ * 不分类型：Hob 做得到的都算，可能是聊一场，也可能开一个任务，点了以后由助手自己判断。
+ */
+export interface Idea {
+  id: string;
+  /** 谁提的，也是点了以后去和谁说 */
+  assistantId: string;
+  /** 助手对用户说的一句话 */
+  text: string;
+  /** 按钮上的字，跟着这件事走 */
+  action: string;
+  /** 点下去等于用户说的那句话 */
+  say: string;
+  /** 从哪想到的；没有就不写 */
+  why?: string;
+  at: Iso;
+  /** 有时效的：过了就撤下 */
+  until?: Iso;
 }
 
 /** 关注清单里一项盯的是什么：GitHub 仓库、RSS、会更新的网页，或者搜索词。 */
@@ -2405,6 +2430,8 @@ export interface BackgroundSettings {
   followUp: boolean;
   /** 首页推荐：首页输入框下面那排胶囊 */
   homeSuggestions: boolean;
+  /** 灵感：每天最多整理一次，摆在首页和「灵感」页 */
+  ideas: boolean;
   /** 任务结束后在结果里提示助手回顾、沉淀技能 */
   sedimentHint: boolean;
   /** 话题没写标题时，用第一条消息自动起名 */
@@ -3023,6 +3050,7 @@ export interface Bootstrap {
   faces?: Face[];
   /** 从手上的事里想出来的首页推荐；后台生成，变了才重来 */
   homeSuggestions?: HomeSuggestion[];
+  ideas?: Idea[];
   /** 当前静态网页版本指纹（dist/web 切换后供前端重连比对） */
   webVersion?: string;
   /** 动态未读数（侧栏/标签栏红点用，启动时不拉全量动态列表） */
@@ -3086,6 +3114,7 @@ export type HobEvent =
   | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
   | { type: "faces"; faces: Face[] } // 自己做的头像增减（换整份）
   | { type: "home-suggestions"; items: HomeSuggestion[] } // 首页推荐重新生成（换整份）
+  | { type: "ideas"; items: Idea[] } // 灵感有增减（换整份，新的在前）
   | { type: "backup" } // 备份状态或待恢复状态变化
   | { type: "storage"; stats: StorageStats } // 存储空间占用或定期清理结果变化
   | { type: "settings"; settings: SettingsFile }; // 设置（含主题、语言、模型、各能力配置）变化

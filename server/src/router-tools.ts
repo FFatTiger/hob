@@ -62,6 +62,7 @@ import { existingTopicCwdImmutable, isWorkspaceCwdChanged, localCwd, normalizeWo
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
 import { sandboxFor } from "./sandbox/index.ts";
 import { readChecked } from "./sandbox/workspace.ts";
+import { roughSchedule } from "./routines.ts";
 
 type Tool = ToolDefinition<any, any>;
 
@@ -70,6 +71,9 @@ const SCHEDULES_DESCRIPTION = "一个或多个；可以是 cron 表达式，也�
 
 /** once 的参数说明。 */
 const ONCE_DESCRIPTION = "可选。为 true 时设置为仅运行一次：没有检查脚本的，运行一次后停止；有检查脚本的，第一次有输出后停止。已停止的定时任务还在，可以重新启用。";
+
+/** around 的参数说明。 */
+const AROUND_DESCRIPTION = "可选。用户没指定几点、大概那个时候就行的，填 true：Hob 在那之后一段时间里挑一个时刻，不卡在整点。用户说了几点的不填。";
 
 const ROUTINE_CHECK_SKILL = "hob-routine-check";
 const routineCheckSkillHint = () => `写法见技能 ${ROUTINE_CHECK_SKILL}：${hobBuiltinSkillFile(ROUTINE_CHECK_SKILL)}`;
@@ -164,12 +168,14 @@ function approvalFromParams(assistantId: string, place: Place | undefined, param
 }
 
 /** 工具返回里说的「每 10 分钟」这类：具体时间只说那一刻，有检查脚本的说明有新内容会怎样，开了 once 的说明会停。 */
-function routineFact(schedules: string[], check: RoutineCheck | undefined, once: boolean | undefined, group = false): string {
+function routineFact(schedules: string[], check: RoutineCheck | undefined, once: boolean | undefined, group = false, around = false): string {
   const points = schedules.map((schedule) => timePointText(schedule));
   const labels = schedules.map((schedule, index) => points[index] ?? cronToChinese(schedule));
   const facts: string[] = [];
   if (points.every(Boolean)) facts.push(`${labels.join("、")}运行一次`);
   if (check) facts.push(`${labels.join("、")}检查一次${check.then === "notify" ? `，有输出时原样发到${group ? "群里" : "对话"}，任务内容不会执行` : `，有输出时连同任务内容交给${group ? "群主" : "你"}处理`}`);
+  // around 换算过的时刻要让模型看到
+  if (around && !check && !points.every(Boolean)) facts.unshift(`实际执行时间是${labels.join("、")}`);
   if (once) facts.push(t("运行一次后停止"));
   return facts.length ? `，${facts.join("；")}` : "";
 }
@@ -269,6 +275,11 @@ export function buildRouterTools(
   };
   /** 新加的检查脚本没写在哪台，就和命令一样在绑定的那台 */
   const newCheck = (given: RoutineCheck): RoutineCheck => (given.computer || !boundComputer ? given : { ...given, computer: boundComputer.computer });
+  /** 填了 around 的换算成具体时刻再存。 */
+  const schedulesOf = (params: any): string[] => {
+    const schedules = (params.schedules as string[] | undefined) ?? [];
+    return params.around ? schedules.map((schedule) => roughSchedule(schedule, runtime.proactive.random)) : schedules;
+  };
   const note = (icon: "memory" | "rule" | "routine" | "split" | "info" | "skill", text: string) =>
     router.addItem(assistantId, { kind: "note", icon, text }, place);
   const profileChanged = (target = assistantId) => bus.emit({ type: "profile", assistantId: target });
@@ -994,6 +1005,7 @@ export function buildRouterTools(
         name: Type.String({ description: "定时任务名称，如「每日简报」" }),
         instruction: Type.String({ description: "到执行时间要执行的内容" }),
         schedules: Type.Array(Type.String({ description: "cron 表达式或具体时间" }), { description: SCHEDULES_DESCRIPTION }),
+        around: Type.Optional(Type.Boolean({ description: AROUND_DESCRIPTION })),
         check: Type.Optional(checkParam(!!groupId, whichComputer())),
         once: Type.Optional(Type.Boolean({ description: ONCE_DESCRIPTION })),
         ...(assistant().primary && !groupId ? { assistantId: Type.Optional(Type.String({ description: "可选，改哪个助手的；不填是你自己的" })) } : {}),
@@ -1009,13 +1021,13 @@ export function buildRouterTools(
             name: String(params.name),
             instruction: String(params.instruction),
             instructionBy: assistantId,
-            schedules: (params.schedules as string[]) ?? [],
+            schedules: schedulesOf(params),
             ...(params.check ? { check: newCheck(params.check) } : {}),
             ...(params.once ? { once: true } : {}),
           });
           await note("routine", t("新增{whose}定时任务 · {name} · {schedules}", { whose: whoseRoutine(target.id), name: routine.name, schedules: routine.schedules.map((schedule) => cronText(schedule, currentLocale())).join("、") }));
           profileChanged(target.id);
-          return ok(`定时任务「${routine.name}」已创建${isGroupTopic || isAssistantTopic ? "，到执行时间会在这个话题里执行" : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。它的目录是 ${routines.checkDir(routine)}，检查脚本在这里运行；脚本要用的其他文件，可以分派任务写到这个目录。${await trialFact(routine)}`);
+          return ok(`定时任务「${routine.name}」已创建${isGroupTopic || isAssistantTopic ? "，到执行时间会在这个话题里执行" : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId, !!params.around)}。它的目录是 ${routines.checkDir(routine)}，检查脚本在这里运行；脚本要用的其他文件，可以分派任务写到这个目录。${await trialFact(routine)}`);
         } catch (error) {
           return routineFail(error);
         }
@@ -1030,6 +1042,7 @@ export function buildRouterTools(
         name: Type.Optional(Type.String()),
         instruction: Type.Optional(Type.String()),
         schedules: Type.Optional(Type.Array(Type.String({ description: "cron 表达式或具体时间" }), { description: SCHEDULES_DESCRIPTION })),
+        around: Type.Optional(Type.Boolean({ description: AROUND_DESCRIPTION })),
         active: Type.Optional(Type.Boolean()),
         check: Type.Optional(Type.Union([checkParam(!!groupId, whichComputer("还在原来的地方"), false), Type.Null()], { description: `${checkDescription()}。传 null 去掉检查。` })),
         once: Type.Optional(Type.Boolean({ description: ONCE_DESCRIPTION })),
@@ -1047,7 +1060,7 @@ export function buildRouterTools(
             ...(instruction ? { instruction } : {}),
             // 修改了内容：这份是当前助手填写的，到执行时间时写明是谁填写的
             ...(instruction && instruction !== found.instruction ? { instructionBy: assistantId } : {}),
-            ...(params.schedules ? { schedules: params.schedules as string[] } : {}),
+            ...(params.schedules ? { schedules: schedulesOf(params) } : {}),
             ...(typeof params.active === "boolean" ? { active: params.active } : {}),
             ...(params.check === null ? { check: null } : params.check ? { check: found.check ? params.check as RoutineCheck : newCheck(params.check) } : {}),
             ...(typeof params.once === "boolean" ? { once: params.once } : {}),
@@ -1055,7 +1068,7 @@ export function buildRouterTools(
           await note("routine", t("修改{whose}定时任务 · {name} · {schedules}", { whose: whoseRoutine(target.id), name: routine.name, schedules: routine.schedules.map((schedule) => cronText(schedule, currentLocale())).join("、") }));
           profileChanged(target.id);
           const where = routinePlace(routine);
-          return ok(`已修改${where ? `「${routine.name}」（${where}）` : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。目录是 ${routines.checkDir(routine)}。${params.check ? await trialFact(routine) : ""}`);
+          return ok(`已修改${where ? `「${routine.name}」（${where}）` : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId, !!params.around && !!params.schedules)}。目录是 ${routines.checkDir(routine)}。${params.check ? await trialFact(routine) : ""}`);
         } catch (error) {
           return routineFail(error);
         }

@@ -88,6 +88,28 @@ export function validate(schedules: string[], timezone: string): void {
   }
 }
 
+/**
+ * 只要求大概时候的定时：往后挑一个时刻，不卡在整点和半点。具体时间点往后 3～50 分钟、不跨到第二天；
+ * cron 的分钟字段是单个数字的在同一小时里往后挪，步进和列表不动。没有可挑的分钟就保持原样。
+ */
+export function roughSchedule(schedule: string, random: () => number): string {
+  const later = (from: number, last: number): number | undefined => {
+    const open = [];
+    for (let at = from + 3; at <= Math.min(from + 50, last); at += 1) if (at % 30) open.push(at);
+    return open[Math.floor(random() * open.length)];
+  };
+  const two = (value: number) => String(value).padStart(2, "0");
+  const point = /^(\d{4}-\d{2}-\d{2}[T ])(\d{2}):(\d{2})(.*)$/.exec(schedule.trim());
+  if (point) {
+    const at = later(Number(point[2]) * 60 + Number(point[3]), 24 * 60 - 1);
+    return at === undefined ? schedule : `${point[1]}${two(Math.floor(at / 60))}:${two(at % 60)}${point[4]}`;
+  }
+  const fields = schedule.trim().split(/\s+/);
+  if (fields.length !== 5 || !/^\d{1,2}$/.test(fields[0]!)) return schedule;
+  const at = later(Number(fields[0]), 59);
+  return at === undefined ? schedule : [at, ...fields.slice(1)].join(" ");
+}
+
 /** croner 调度：每个开启的定时按 schedules 起一个 Cron，增删改即时生效。 */
 export class RoutineScheduler {
   private delivering = new Set<string>();

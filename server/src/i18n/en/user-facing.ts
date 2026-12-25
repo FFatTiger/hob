@@ -2,7 +2,7 @@ import type { TranslationEntry } from "../../../../shared/i18n-en.ts";
 /** English translations for server text shown to users. */
 export const userFacingEn: Record<string, TranslationEntry> = {
   "尚未配置模型。请在「设置 → 服务商」中添加服务商，再到「设置 → 模型」选择模型": "No model is set up yet. Add a provider in Settings → Providers, then choose a model in Settings → Models",
-  "主动做超过 15 分钟总时长上限": "The proactive task reached its 15-minute total time limit.",
+  "主动做超过 {minutes} 分钟总时长上限": "The proactive task reached its {minutes}-minute total time limit.",
   "这个源已经添加过了": "This source has already been added.",
   "这台机器没有装 git，可以改填索引 JSON 的地址": "Git is not installed on this machine. You can use an index JSON URL instead.",
   "已经装了来自「{source}」的 {name}，先卸载它再装这个": "{name} from “{source}” is already installed. Uninstall it before installing this one.",

@@ -29,6 +29,12 @@ function spyEvent(hob: TestHob, outcome = result()) {
   return Object.assign(event, { deliveredTexts });
 }
 let hob: TestHob;
+/** 待确认的提醒变了不会自己触发看一眼：让用户在主对话里说过一句，再过了忙的那一阵。 */
+async function talked() {
+  vi.setSystemTime(Date.now() + 60_000);
+  await hob.runtime.router.addItem("hob", { kind: "user", text: "课程的事帮我记着" });
+  vi.setSystemTime(Date.now() + 16 * 60_000);
+}
 beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(NOW)); hob = makeHob({}, { memory: "off" }); });
 afterEach(() => { hob.close(); vi.useRealTimers(); });
 const settings = (patch: Record<string, unknown>) => hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { proactive: { ...DEFAULT_PROACTIVE, ...patch } } });
@@ -121,6 +127,7 @@ describe("事实输入", () => {
     await hob.runtime.proactive.look();
     expect(bodies[0]?.match(/整理了星图对比清单/g)).toHaveLength(1);
     hob.runtime.store.saveApproval(approval());
+    await talked();
     await hob.runtime.proactive.look();
     expect(bodies[1]).not.toContain("整理了星图对比清单");
   });
@@ -133,6 +140,7 @@ describe("事实输入", () => {
       return hob.runtime.router.event("hob", prefix, details, undefined, done);
     });
     hob.faux.setResponses([text("不该运行")]);
+    await talked();
     await hob.runtime.proactive.look(); await hob.runtime.router.waitIdle("hob");
     expect(hob.runtime.router.allItems("hob").some((item) => item.kind === "assistant")).toBe(false);
     expect(hob.runtime.proactive.prepareLook(["approval:q-1"])).toBeUndefined();
@@ -209,6 +217,7 @@ describe("事实输入", () => {
   it("模型报错不丢事实；下一拍重试，成功后才去重", async () => {
     hob.runtime.store.saveApproval(approval());
     const event = spyEvent(hob, result({ error: "502" }));
+    await talked();
     await hob.runtime.proactive.look();
     expect(hob.runtime.proactive.state().items).toEqual({});
     await hob.runtime.proactive.look();
@@ -222,6 +231,7 @@ describe("事实输入", () => {
     hob.runtime.store.saveApproval(approval());
     let finish: ((outcome: TurnOutcome) => void) | undefined;
     const event = vi.spyOn(hob.runtime.router, "event").mockImplementation(async (_id, _text, _details, _place, done) => { finish = done; return true; });
+    await talked();
     await hob.runtime.proactive.look(); await hob.runtime.proactive.look();
     expect(event).toHaveBeenCalledTimes(1);
     finish?.(result({ error: "模型失败" }));
@@ -231,9 +241,11 @@ describe("事实输入", () => {
   });
   it("没变不列、时间跨档带上次状态、已答记录清掉", async () => {
     hob.runtime.store.saveApproval(approval()); const event = spyEvent(hob);
+    await talked();
     await hob.runtime.proactive.look(); await hob.runtime.proactive.look();
     expect(event).toHaveBeenCalledTimes(1);
     vi.setSystemTime(new Date("2026-11-28T01:30:00Z"));
+    await talked();
     await hob.runtime.proactive.look();
     expect(event.deliveredTexts[1]).toContain("上次提到时：等你确认，等了不到半天；现在：等你确认，已等一天");
     hob.runtime.store.saveApproval(approval({ status: "answered" }));
@@ -245,6 +257,33 @@ describe("事实输入", () => {
     expect(hob.runtime.proactive.collectFacts().map((fact) => fact.group)).toEqual(["blocked", "scheduled"]);
     hob.runtime.store.saveState("hob", { readAt: NOW });
     expect(hob.runtime.proactive.collectFacts().map((fact) => fact.group)).toEqual(["scheduled"]);
+  });
+});
+
+describe("看一眼的材料", () => {
+  it("先给别处最近聊的，主对话不放；看得到提醒的放最后，只有它们变了不看", async () => {
+    const base = hob.runtime.store.assistant("hob")!;
+    hob.runtime.store.saveAssistant({ ...base, id: "tutor", name: "课程助手", duty: "课程", primary: false, pinned: false });
+    const event = spyEvent(hob);
+    hob.runtime.store.saveApproval(approval());
+    await hob.runtime.proactive.look();
+    expect(event).not.toHaveBeenCalled();
+    await hob.runtime.router.addItem("hob", { kind: "user", text: "主对话里的话" });
+    await hob.runtime.router.addItem("tutor", { kind: "user", text: `下周想试试手冲${"豆".repeat(300)}` });
+    hob.runtime.store.saveJob(proactiveJob({ status: "failed", statusReason: "材料缺失" }));
+    vi.setSystemTime(new Date(Date.parse(NOW) + 16 * 60_000));
+    await hob.runtime.proactive.look();
+    const body = event.deliveredTexts[0]!;
+    expect(body).toContain("最近聊的：\n### 课程助手 的单聊\n");
+    expect(body).not.toContain("主对话里的话");
+    expect(body).not.toContain("豆".repeat(241));
+    expect(body.indexOf("最近聊的")).toBeLessThan(body.indexOf("受阻或失败"));
+    expect(body.indexOf("受阻或失败")).toBeLessThan(body.indexOf("用户在 Hob 里已经看得到提醒的："));
+    expect(body).toContain("一件最多 30 分钟");
+    // 看完以后没有新话，提醒只是跨了时间档：不调模型
+    vi.setSystemTime(new Date("2026-11-28T03:00:00Z"));
+    await hob.runtime.proactive.look();
+    expect(event).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -290,10 +329,12 @@ describe("主动做的额度与消息额度", () => {
   it("确实发话才计数，NO_REPLY 和派任务不占消息额度", async () => {
     hob.runtime.store.saveApproval(approval());
     hob.faux.setResponses([text("课程材料还在等确认。")]);
+    await talked();
     await hob.runtime.proactive.look(); await hob.runtime.router.waitIdle("hob");
     expect(hob.runtime.proactive.state().spoken?.count).toBe(1);
     hob.runtime.store.saveApproval(approval({ id: "q-2" }));
     hob.faux.setResponses([text("NO_REPLY")]);
+    await talked();
     await hob.runtime.proactive.look(); await hob.runtime.router.waitIdle("hob");
     expect(hob.runtime.proactive.state().spoken?.count).toBe(1);
   });
@@ -301,6 +342,7 @@ describe("主动做的额度与消息额度", () => {
     writeFileSync(join(hob.home, "system/proactive.json"), JSON.stringify({ items: {}, deferred: [], spoken: { date: "2026-11-27", count: 3 } }));
     hob.runtime.store.saveApproval(approval());
     hob.faux.setResponses([call("ask_user", { title: "额度外的问题", options: [{ label: "甲" }, { label: "乙" }] }), text("这句超额消息不应显示")]);
+    await talked();
     await hob.runtime.proactive.look(); await hob.runtime.router.waitIdle("hob");
     expect(hob.runtime.router.allItems("hob").some((item) => item.kind === "assistant" && item.text.includes("超额消息"))).toBe(false);
     expect(hob.runtime.store.approvals()).toHaveLength(1);

@@ -63,21 +63,21 @@ describe("主动做的来源、工具边界和交付", () => {
     expect(hob.runtime.proactive.state().actions?.count).toBe(1);
   });
 
-  it("续做不重置第一次启动起算的 15 分钟总时长", async () => {
+  it("续做不重置第一次启动起算的总时长", async () => {
     vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
     hob.faux.setResponses(Array.from({ length: 6 }, () => finishWork));
     const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "核对资料", instruction: "核对" });
     await hob.runtime.jobs.waitIdle(); await hob.runtime.router.waitIdle("hob");
     const completed = hob.runtime.store.job(job.id)!;
-    const first = Date.parse(completed.startedAt!) - 14 * 60_000;
+    const first = Date.parse(completed.startedAt!) - 29 * 60_000;
     hob.runtime.store.saveJob({ ...completed, startedAt: new Date(first).toISOString() });
     hob.faux.setResponses([call("ask_user", { title: "要按哪种方式整理", options: [{ label: "按主题" }, { label: "按时间" }] }), text("NO_REPLY")]);
     await hob.runtime.jobs.reply(job.id, "核对另一份", "router");
     await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting");
-    hob.runtime.jobs.checkStalls(first + 15 * 60_000);
+    hob.runtime.jobs.checkStalls(first + 30 * 60_000);
     await waitFor(() => hob.runtime.store.job(job.id)?.status === "stuck");
     await hob.runtime.jobs.waitIdle();
-    expect(hob.runtime.store.job(job.id)?.statusReason).toBe("主动做超过 15 分钟总时长上限");
+    expect(hob.runtime.store.job(job.id)?.statusReason).toBe("主动做超过 30 分钟总时长上限");
   });
 
   it("任务首轮已经超过时限时，续做不再打开模型", async () => {
@@ -86,10 +86,10 @@ describe("主动做的来源、工具边界和交付", () => {
     const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "资料初稿", instruction: "整理" });
     await hob.runtime.jobs.waitIdle();
     const done = hob.runtime.store.job(job.id)!;
-    hob.runtime.store.saveJob({ ...done, startedAt: new Date(Date.now() - 16 * 60_000).toISOString() });
+    hob.runtime.store.saveJob({ ...done, startedAt: new Date(Date.now() - 31 * 60_000).toISOString() });
     await hob.runtime.jobs.reply(job.id, "补充资料", "router");
     await hob.runtime.jobs.waitIdle();
-    expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "failed", statusReason: "主动做超过 15 分钟总时长上限" });
+    expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "failed", statusReason: "主动做超过 30 分钟总时长上限" });
     expect(hob.runtime.proactive.state().actions?.count).toBe(1);
   });
 
@@ -185,10 +185,10 @@ describe("主动做的来源、工具边界和交付", () => {
     hob.faux.setResponses([call("ask_user", { title: "要按哪种方式整理", options: [{ label: "按主题" }, { label: "按时间" }] }), async () => { await gate; return text("NO_REPLY"); }]);
     const job = await hob.runtime.jobs.start("hob", { origin: "proactive", title: "核对资料", instruction: "核对" });
     await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting");
-    hob.runtime.jobs.checkStalls(Date.now() + 16 * 60_000);
+    hob.runtime.jobs.checkStalls(Date.now() + 31 * 60_000);
     answer();
     await hob.runtime.jobs.waitIdle();
-    expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "stuck", statusReason: "主动做超过 15 分钟总时长上限" });
+    expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "stuck", statusReason: "主动做超过 30 分钟总时长上限" });
     expect(hob.runtime.feed.posts()).toEqual([]);
     hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { proactive: { ...hob.runtime.settings.settings.general.proactive!, actionLimit: 0 } } });
     await expect(hob.runtime.jobs.start("hob", { origin: "proactive", title: "新资料", instruction: "查资料" })).rejects.toThrow(/关闭/);

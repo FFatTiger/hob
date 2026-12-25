@@ -1,3 +1,4 @@
+import { ACTION_MINUTES } from "./proactive.ts";
 import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "./proactive-tools.ts";
 import { homedir } from "node:os";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -1014,7 +1015,7 @@ export class JobManager {
   private async launch(job: Job, followUp?: string): Promise<void> {
     if (job.origin === "proactive") {
       const firstStartedAt = job.rounds?.find((round) => round.startedAt)?.startedAt ?? job.startedAt;
-      if (firstStartedAt && Date.now() - Date.parse(firstStartedAt) >= 15 * 60_000) throw new Error(t("主动做超过 15 分钟总时长上限"));
+      if (firstStartedAt && Date.now() - Date.parse(firstStartedAt) >= ACTION_MINUTES * 60_000) throw new Error(t("主动做超过 {minutes} 分钟总时长上限", { minutes: ACTION_MINUTES }));
       this.runtime.proactive.actionStarted(job.id);
     }
     const running: Job = {
@@ -2337,10 +2338,10 @@ export class JobManager {
     const idleMs = this.runtime.settings.settings.work.jobStallMinutes * 60_000;
     for (const [jobId, worker] of this.workers) {
       const job = this.store.job(jobId);
-      // 总时长包含等待：主动做是有界的准备工作，15 分钟可完成一轮检索或小脚本；更长的交用户决定。
+      // 总时长包含等待：主动做是有界的准备工作，做成能直接用的东西要这么久；更长的交用户决定。
       const firstStartedAt = job?.rounds?.find((round) => round.startedAt)?.startedAt ?? job?.startedAt;
-      if (job?.origin === "proactive" && firstStartedAt && now - Date.parse(firstStartedAt) >= 15 * 60_000) {
-        void this.finish(jobId, "stuck", undefined, t("主动做超过 15 分钟总时长上限"));
+      if (job?.origin === "proactive" && firstStartedAt && now - Date.parse(firstStartedAt) >= ACTION_MINUTES * 60_000) {
+        void this.finish(jobId, "stuck", undefined, t("主动做超过 {minutes} 分钟总时长上限", { minutes: ACTION_MINUTES }));
         continue;
       }
       if (job?.status === "running" && job.startedAt && job.expect && worker.pausedAt === undefined) {

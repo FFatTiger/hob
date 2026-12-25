@@ -7,6 +7,8 @@ import { agoText } from "./time.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { assistantTodos, assistantTopicTodos, groupTodos } from "./config.ts";
 import { userDb, type DataDoc } from "./db.ts";
+import { historyText } from "./follow-up.ts";
+import { recentConversations } from "./recent-talk.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readTodoBook } from "./todos.ts";
 import { newId } from "./ids.ts";
@@ -47,14 +49,14 @@ type FactGroup = "todos" | "waiting" | "blocked" | "scheduled" | "checks" | "ask
 const FACT_HEADINGS: Record<FactGroup, string> = {
   feedback: "用户对主动做的反馈：",
   todos: "没做完的待办：",
-  waiting: "在等用户回答或确认：",
+  waiting: "用户在 Hob 里已经看得到提醒的：",
   blocked: "受阻或失败、用户还没看到：",
   scheduled: "今天和明天要到点的定时和跟进：",
   checks: "尚未处理或用户未读的检查命中：",
   asked: "问过用户、超过半天没回：",
 };
 
-const FACT_ORDER: FactGroup[] = ["todos", "waiting", "blocked", "scheduled", "checks", "asked", "feedback"];
+const FACT_ORDER: FactGroup[] = ["todos", "blocked", "scheduled", "checks", "asked", "feedback", "waiting"];
 
 export interface ProactiveFact {
   key: string;
@@ -92,6 +94,10 @@ const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 const EXCERPT_MAX = 70;
 /** 用户最近这么久内在任何对话里说过话，就当他在忙：这一轮先不打扰，下一轮再说。 */
 const BUSY_WINDOW_MS = 15 * 60 * 1000;
+/** 主动做的一件最多多少分钟（含等待）。 */
+export const ACTION_MINUTES = 30;
+/** 看一眼最多带几段最近的对话。 */
+const LOOK_CONVERSATIONS = 6;
 const MINUTE = 60_000;
 
 /** 这是用户本人说的话：助手转交、委派、转发进来的同样是用户条目，但说话的不是用户。 */
@@ -424,10 +430,10 @@ export class ProactiveService {
     const retained = Object.fromEntries(Object.entries(state.items).filter(([key]) => liveKeys.has(key)));
     if (Object.keys(retained).length !== Object.keys(state.items).length) this.save({ ...state, items: retained });
     const fresh = facts.filter((fact) => state.items[fact.key]?.fingerprint !== fact.fingerprint);
-    // 上次看完以后没有新消息、也没有新事实：不调模型
+    // 上次看完以后没有新消息、也没有新事实：不调模型。用户已经看得到提醒的那些，有变化不算新事实
     const since = Math.max(Date.parse(state.lastLookAt ?? "") || 0, now.getTime() - RECENT_MS);
     const talked = this.conversations(since).some((conversation) => conversation.items.some((item) => userSaid(item) && Date.parse(item.at) > since));
-    if (!fresh.length && !talked) return;
+    if (!talked && fresh.every((fact) => fact.group === "waiting")) return;
     const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
     if (!primary) return;
     this.looking = true;
@@ -461,9 +467,20 @@ export class ProactiveService {
   /** 排队结束、真正交给模型之前重新取状态。 */
   prepareLook(keys: string[], now = new Date(), prefix?: string): string | undefined {
     const facts = this.collectFacts(now).filter((fact) => keys.includes(fact.key));
-    if (keys.length && !facts.length) return;
+    const state = this.state();
+    const talk = this.recentTalk(now, state.lastLookAt);
+    if (keys.length && !facts.length && !talk) return;
     const availability = this.actionUnavailable(now);
-    return `${this.factsText(facts, this.state().items, prefix)}\n\n主动做：${availability ?? "现在可以开始；用 start_job 承接一件事，便于计数、限时和交付结果。"}\n${this.canSpeak(now) ? "" : "今天主动消息额度已用完，这轮不展示文字或找用户的卡片；主动做仍可在自己的额度内进行。"}`;
+    return `${this.factsText(facts, state.items, talk, prefix)}\n\n主动做：${availability ?? `现在可以开始；用 start_job 承接一件事，一件最多 ${ACTION_MINUTES} 分钟，便于计数、限时和交付结果。`}\n${this.canSpeak(now) ? "" : "今天主动消息额度已用完，这轮不展示文字或找用户的卡片；主动做仍可在自己的额度内进行。"}`;
+  }
+
+  /** 上次看完以后有新消息的对话，每段最后几句；主助手的主对话就在它的上下文里，不放。 */
+  private recentTalk(now: Date, lastLookAt: string | undefined): string {
+    const since = Math.max(Date.parse(lastLookAt ?? "") || 0, now.getTime() - RECENT_MS);
+    const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
+    return recentConversations(this.runtime, since, LOOK_CONVERSATIONS, primary && `assistant:${primary.id}`)
+      .map((conversation) => `### ${conversation.label}\n${historyText(conversation.turns)}`)
+      .join("\n\n");
   }
 
   actionUnavailable(now = new Date()): string | undefined {
@@ -529,8 +546,8 @@ export class ProactiveService {
     return false;
   }
 
-  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>, prefix = "主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"): string {
-    const lines = [prefix];
+  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>, talk: string, prefix = "主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"): string {
+    const lines = [prefix, ...(talk ? ["", "最近聊的：", talk] : [])];
     const line = (fact: ProactiveFact) => {
       const previous = listed[fact.key];
       if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.where}：${fact.body}（上次提到时：${previous.label}；现在：${fact.label}）[${fact.key}]`;

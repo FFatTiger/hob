@@ -10890,10 +10890,12 @@ main.home { align-items: flex-start; }
 }
 .hf-foot {
   display: flex;
-  gap: var(--sp-2);
+  flex-wrap: wrap; /* 窄屏放不下四个就换行，不把字挤成竖排；行距 10px 让 34 高的按钮点按区不互压 */
+  gap: 10px var(--sp-2);
   margin: var(--sp-5) 0 0 -8px;
 }
 .hf-foot button {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-3);

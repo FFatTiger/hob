@@ -166,7 +166,7 @@ interface WorkerState {
   job: Job;
   session?: AgentSession;
   manager?: SessionManager;
-  reported?: { outcome: "done" | "stuck" | "need_approval"; result: string; files?: string[]; url?: string };
+  reported?: { outcome: "done" | "stuck"; result: string; files?: string[]; url?: string };
   lastText?: string;
   /** 这一轮最后一条模型回复是出错（连重试也放弃了）：没交结果时，原因要写它，不写「没交代」 */
   turnError?: string;
@@ -1358,7 +1358,7 @@ export class JobManager {
     await this.finish(workerId, status, worker.reported.result, undefined, worker.reported.files, worker.reported.url);
   }
 
-  reportFromTool(jobId: string, data: { outcome: "done" | "stuck" | "need_approval"; result: string; files?: string[]; url?: string }): void {
+  reportFromTool(jobId: string, data: { outcome: "done" | "stuck"; result: string; files?: string[]; url?: string }): void {
     const worker = this.workers.get(jobId);
     if (!worker) return;
     worker.reported = { ...data, ...(data.files ? { files: data.files.map((path) => resolve(localCwd(worker.job.cwd) ?? this.store.workDir(jobId), path)) } : {}) };

@@ -87,11 +87,12 @@ describe("任务", () => {
     }
   });
 
-  it("report 说等你拍板也是受阻，不拿状态词当原因", async () => {
+  it("report 只接受 done 和 stuck，传 need_approval 会被拒绝并可重新提交", async () => {
     const hob = makeHob();
     try {
       hob.faux.setResponses([
         call("report", { outcome: "need_approval", result: "要你定发布还是先放着" }),
+        call("report", { outcome: "stuck", result: "需要确认是否发布" }),
         text("好"),
       ]);
       hob.faux.appendResponses([text("等你定。")]);
@@ -101,6 +102,7 @@ describe("任务", () => {
 
       const ended = hob.runtime.store.job(job.id)!;
       expect(ended.status).toBe("stuck");
+      expect(ended.summary).toBe("需要确认是否发布");
       expect(ended.statusReason).toBeUndefined();
     } finally {
       hob.close();

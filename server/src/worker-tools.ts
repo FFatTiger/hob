@@ -23,10 +23,11 @@ export function registerReportTool(runtime: HobRuntime, jobId: string, sediment 
   return {
     name: "report",
     label: "提交结果",
-    description: "提交结果。完成了、无法继续，或者需要用户决定时调用。",
+    description: "提交结果。完成了，或者无法继续时调用。",
     parameters: Type.Object({
-      outcome: Type.Unsafe<"done" | "stuck" | "need_approval">(
-        Type.String({ description: "done 要的结果拿到了；stuck 要的结果没拿到（无法继续或未完成），写明做到哪、受阻原因、缺什么；need_approval 需要用户决定才能继续，写明要决定什么。" }),
+      outcome: Type.Union(
+        [Type.Literal("done"), Type.Literal("stuck")],
+        { description: "done 要的结果拿到了；stuck 要的结果没拿到（无法继续或未完成），写明做到哪、受阻原因、缺什么。需要用户拿主意的先用 ask_user 问。" },
       ),
       result: Type.String({ description: "完整结果，按这个顺序写：结论；做了什么；验证了什么、怎么验证的；没验证或不确定的；需要用户决定的。带上数据、链接和文件路径，写给分派任务的助手。" }),
       files: Type.Optional(Type.Array(Type.String(), { description: "交给助手的文件（绝对路径），比如要给用户看的图。" })),
@@ -36,9 +37,9 @@ export function registerReportTool(runtime: HobRuntime, jobId: string, sediment 
     }),
     execute: async (_id, params: any) => {
       // 不认识的结果不能当成已完成：退回让模型重新调用
-      if (params.outcome !== "done" && params.outcome !== "stuck" && params.outcome !== "need_approval") {
+      if (params.outcome !== "done" && params.outcome !== "stuck") {
         return {
-          content: [{ type: "text" as const, text: "outcome 只能是 done、stuck 或 need_approval，请重新调用 report。" }],
+          content: [{ type: "text" as const, text: "outcome 只能是 done 或 stuck，请重新调用 report。" }],
           details: undefined,
           isError: true,
         };

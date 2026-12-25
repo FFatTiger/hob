@@ -55,7 +55,7 @@ describe("工具失败的说法", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       hob.faux.setResponses([
-        call("report", { outcome: "不知道", result: "完成" }),
+        call("login", { site: "", reason: "" }),
         call("read", { path: join(hob.home, "没有这个文件.txt") }),
         call("report", { outcome: "done", result: "完成" }),
         text("做完了。"),
@@ -63,9 +63,9 @@ describe("工具失败的说法", () => {
       const job = await hob.runtime.jobs.start("hob", { title: "试一下", instruction: "试一下" });
       await hob.runtime.jobs.waitIdle();
       const results = toolResults(join(hob.home, "assistants", "hob", "jobs", job.id, "worker.jsonl"));
-      const failed = results.filter((item) => item.name === "report")[0]!;
+      const failed = results.find((item) => item.name === "login")!;
       expect(failed.isError).toBe(true);
-      expect(failed.text).toBe("调用失败：outcome 只能是 done、stuck 或 need_approval，请重新调用 report。");
+      expect(failed.text).toBe("调用失败：site 和 reason 都要填写清楚。");
       const read = results.find((item) => item.name === "read")!;
       expect(read.isError).toBe(true);
       expect(read.text.startsWith("调用失败：")).toBe(false);

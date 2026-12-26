@@ -21,7 +21,7 @@ const OWNER = { email: "owner@example.com", password: "owner-password" };
 let ip = 0;
 const nextIp = () => { ip += 1; return `203.0.${113 + (ip >> 8)}.${ip & 255}`; };
 
-interface Reply<T> { status: number; body: T; cookie: string; setCookies: string[] }
+interface Reply<T> { status: number; body: T; cookie: string; setCookies: string[]; location: string }
 
 function setup(options: { signUp?: SignUp; mail?: Mailer; listed?: (email: string) => boolean; signUpFixed?: boolean } = {}) {
   const state = { signUp: options.signUp ?? "open" as SignUp, unloaded: [] as string[], ended: [] as string[] };
@@ -47,7 +47,7 @@ function setup(options: { signUp?: SignUp; mail?: Mailer; listed?: (email: strin
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     });
     const setCookies = response.headers.getSetCookie();
-    return { status: response.status, body: await response.json().catch(() => undefined) as T, setCookies, cookie: setCookies.map((item) => item.split(";")[0]).join("; ") };
+    return { status: response.status, body: await response.json().catch(() => undefined) as T, setCookies, cookie: setCookies.map((item) => item.split(";")[0]).join("; "), location: response.headers.get("location") ?? "" };
   };
   const patch = async (id: string, input: object) => (await ready).admin.patchUser(id, input as Record<string, unknown>);
   /** 找人，和管理的人看到的一样 */
@@ -65,7 +65,7 @@ const signUp = (email: string, password = "member-password"): Promise<Reply<any>
 
 describe("登录", () => {
   it("没登录能问登录方式；主人用单机时的密码登录，拿到自己是谁", async () => {
-    expect((await world.ask<AuthInfo>("GET", "/api/auth/info")).body).toMatchObject({ mode: "multi", serverVersion: "9.9.9", signUp: "open", canResetPassword: false });
+    expect((await world.ask<AuthInfo>("GET", "/api/auth/info")).body).toMatchObject({ mode: "multi", serverVersion: "9.9.9", signUp: "open", canResetPassword: false, cliLogin: true });
     expect(await world.ask("GET", "/api/me")).toMatchObject({ status: 401, body: { code: "auth.required" } });
     const owner = await world.signIn(OWNER.email.toUpperCase(), OWNER.password);
     expect(owner.status).toBe(200);
@@ -262,6 +262,7 @@ describe("App", () => {
     expect((await world.ask("GET", "/api/auth/app/start?challenge=short&state=s1")).status).toBe(400);
     const start = await world.ask("GET", `/api/auth/app/start?challenge=${challenge}&state=s1`);
     expect(start.status).toBe(302);
+    expect(start.location).toBe("/?app-login=1");
     const signedIn = await world.signIn(OWNER.email, OWNER.password);
     const approve = await world.ask("POST", "/api/auth/app/approve", { cookie: `${start.cookie}; ${signedIn.cookie}`, body: {} });
     const back = new URL(approve.body.redirect);
@@ -302,6 +303,82 @@ describe("App", () => {
     const owner = await world.ask<AppSession>("POST", "/api/auth/app/password", { body: { email: OWNER.email, password: OWNER.password, device } });
     expect((await world.ask("DELETE", `/api/auth/devices/${owner.body.deviceId}`, { cookie: member.cookie })).status).toBe(404);
     expect((await world.ask("GET", "/api/me", { bearer: owner.body.token })).status).toBe(200);
+  });
+
+  it("命令行走浏览器登录：返回 code、10 分钟有效、设备类型为 cli、退出设备后失效", async () => {
+    const verifier = "c".repeat(43), challenge = createHash("sha256").update(verifier).digest("base64url");
+    const cliDevice = { name: "build-box", appVersion: "2.0.1" };
+    const start = await world.ask("GET", `/api/auth/app/start?client=cli&challenge=${challenge}&state=cli-s1`);
+    expect(start.status).toBe(302);
+    expect(start.location).toBe("/?app-login=cli");
+
+    const signedIn = await world.signIn(OWNER.email, OWNER.password);
+    const approve = await world.ask<{ code?: string; redirect?: string }>("POST", "/api/auth/app/approve", { cookie: `${start.cookie}; ${signedIn.cookie}`, body: {} });
+    expect(approve.status).toBe(200);
+    expect(approve.body.code).toEqual(expect.any(String));
+    expect(approve.body.redirect).toBeUndefined();
+    // 为这次登录开的网页会话用完就收
+    expect((await world.ask("GET", "/api/me", { cookie: signedIn.cookie })).status).toBe(401);
+
+    // verifier 不对换不到，且码已消费，第二次也换不到
+    expect((await world.ask("POST", "/api/auth/app/token", { body: { code: approve.body.code, verifier: "x".repeat(43), device: cliDevice } })).status).toBe(400);
+    expect((await world.ask("POST", "/api/auth/app/token", { body: { code: approve.body.code, verifier, device: cliDevice } })).status).toBe(400);
+
+    // 正常换到令牌，能调 /api/me，Identity.fromApp 为 false
+    const start2 = await world.ask("GET", `/api/auth/app/start?client=cli&challenge=${challenge}&state=cli-s2`);
+    const browser = await world.signIn(OWNER.email, OWNER.password);
+    const approve2 = await world.ask<{ code: string }>("POST", "/api/auth/app/approve", { cookie: `${start2.cookie}; ${browser.cookie}`, body: {} });
+    const exchanged = await world.ask<AppSession>("POST", "/api/auth/app/token", { body: { code: approve2.body.code, verifier, device: cliDevice } });
+    expect(exchanged.status).toBe(200);
+    expect(exchanged.body).toMatchObject({ user: { id: OWNER_ID, email: OWNER.email }, deviceId: expect.any(String) });
+    // 同一个码第二次换不到
+    expect((await world.ask("POST", "/api/auth/app/token", { body: { code: approve2.body.code, verifier, device: cliDevice } })).status).toBe(400);
+
+    expect((await world.ask<Me>("GET", "/api/me", { bearer: exchanged.body.token })).body).toMatchObject({ id: OWNER_ID, email: OWNER.email });
+    const { accounts } = await world.ready;
+    const identity = await accounts.identify(new Headers({ authorization: `Bearer ${exchanged.body.token}` }));
+    expect(identity?.fromApp).toBe(false);
+    const sessionRow = await accounts.row("session", exchanged.body.deviceId!);
+    expect(sessionRow).toMatchObject({ kind: "cli", deviceName: "build-box", userAgent: "Hob CLI 2.0.1" });
+
+    // 设备列表里是 cli 和主机名；退出那台设备后令牌失效
+    const { devices } = (await world.ask("GET", "/api/auth/devices", { bearer: exchanged.body.token })).body;
+    expect(devices).toMatchObject([{ id: exchanged.body.deviceId, kind: "cli", name: "build-box", current: true }]);
+    const browser2 = await world.signIn(OWNER.email, OWNER.password);
+    expect((await world.ask("DELETE", `/api/auth/devices/${exchanged.body.deviceId}`, { cookie: browser2.cookie })).status).toBe(200);
+    expect((await world.ask("GET", "/api/me", { bearer: exchanged.body.token })).status).toBe(401);
+
+    // 没给设备名时用「命令行」；不信换令牌请求自己塞的 client/kind
+    const appCode = await accounts.createAppCode(OWNER_ID, challenge, "ios");
+    const asIos = await world.ask<AppSession>("POST", "/api/auth/app/token", { body: { code: appCode, verifier, device: {}, client: "cli", kind: "cli" } });
+    expect((await accounts.row("session", asIos.body.deviceId!))?.kind).toBe("ios");
+    const cliCode = await accounts.createAppCode(OWNER_ID, challenge, "cli");
+    const defaultNamed = await world.ask<AppSession>("POST", "/api/auth/app/token", { body: { code: cliCode, verifier, device: {} } });
+    expect(await accounts.row("session", defaultNamed.body.deviceId!)).toMatchObject({ kind: "cli", deviceName: "命令行", userAgent: "Hob CLI" });
+  });
+
+  it("cli 的码 10 分钟有效，App 的码仍是 60 秒", async () => {
+    const verifier = "t".repeat(43), challenge = createHash("sha256").update(verifier).digest("base64url");
+    const { accounts } = await world.ready;
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now");
+    try {
+      nowSpy.mockReturnValue(baseNow);
+      const appCode = await accounts.createAppCode(OWNER_ID, challenge, "ios");
+      const cliCodeOk = await accounts.createAppCode(OWNER_ID, challenge, "cli");
+      const cliCodeExpired = await accounts.createAppCode(OWNER_ID, challenge, "cli");
+
+      // 61 秒后：App 码过期，cli 码仍可用
+      nowSpy.mockReturnValue(baseNow + 61_000);
+      expect(await accounts.exchangeAppCode(appCode, verifier, device)).toBeUndefined();
+      expect(await accounts.exchangeAppCode(cliCodeOk, verifier, { name: "workstation" })).toBeDefined();
+
+      // 超过 10 分钟后：cli 码过期
+      nowSpy.mockReturnValue(baseNow + 10 * 60_000 + 1_000);
+      expect(await accounts.exchangeAppCode(cliCodeExpired, verifier, { name: "workstation" })).toBeUndefined();
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 

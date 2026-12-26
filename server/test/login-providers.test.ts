@@ -56,7 +56,7 @@ async function setup(env: Record<string, string>, signUp: SignUp = "closed", { m
     return { status: response.status, body, location: response.headers.get("location") ?? "", cookie: response.headers.getSetCookie().map((item) => item.split(";")[0]).join("; ") };
   };
   /** 点登录按钮 → 去那一家 → 带着 code 跳回来。 */
-  const through = async (provider: string, { cookie = "", link, ...extra }: { cookie?: string; app?: boolean; /** 不是登录，是绑到已经登录的账号上；写他的密码 */ link?: string } = {}) => {
+  const through = async (provider: string, { cookie = "", link, ...extra }: { cookie?: string; app?: boolean | "app" | "cli"; /** 不是登录，是绑到已经登录的账号上；写他的密码 */ link?: string } = {}) => {
     const start = await (link === undefined ? ask("POST", "/api/auth/social", { body: { provider, ...extra }, cookie }) : ask("POST", `/api/auth/links/${provider}`, { body: { password: link }, cookie }));
     expect(start.status, JSON.stringify(start.body)).toBe(200);
     const url = new URL(start.body.url);
@@ -166,6 +166,9 @@ describe("单点登录走一遍", () => {
       expect(refused.url.origin).toBe(issuer);
       const reason = new URL(refused.back.location, URL_).searchParams;
       expect([reason.get("error"), reason.get("app-login")]).toEqual(["SIGN_UP_CLOSED", "1"]);
+      const refusedCli = await shut.through("oidc", { app: "cli" });
+      const cliReason = new URL(refusedCli.back.location, URL_).searchParams;
+      expect([cliReason.get("error"), cliReason.get("app-login")]).toEqual(["SIGN_UP_CLOSED", "cli"]);
       expect((await shut.accounts.search({ limit: 10, offset: 0 })).total).toBe(1);
 
       const { back } = await world.through("oidc");

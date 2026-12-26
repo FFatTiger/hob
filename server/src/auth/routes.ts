@@ -121,7 +121,7 @@ export function authRoutes(host: AuthRoutesHost): Hono<AuthEnv> {
   app.use(smallBody);
 
   app.get("/api/auth/info", (c) => c.json({
-    mode: "multi", serverVersion: host.version, password: host.password !== false, signUp: host.signUp(), canResetPassword: host.mailReady && host.password !== false, providers: host.providers(),
+    mode: "multi", serverVersion: host.version, password: host.password !== false, signUp: host.signUp(), canResetPassword: host.mailReady && host.password !== false, cliLogin: true, providers: host.providers(),
     ...(host.listed ? { listed: true } : {}), ...extras?.info(),
   } satisfies AuthInfo));
 
@@ -157,10 +157,11 @@ export function authRoutes(host: AuthRoutesHost): Hono<AuthEnv> {
   });
 
   app.post("/api/auth/social", async (c) => {
-    const input = await body<{ provider: string; app: boolean; next: string }>(c);
+    const input = await body<{ provider: string; app: boolean | "app" | "cli"; next: string }>(c);
     const provider = text(input.provider, 60);
-    // 跳回来以后接着原来要做的：把登录交给 App，或回到要登录才能开的应用
-    const back = new URLSearchParams({ ...(input.app === true ? { "app-login": "1" } : {}), ...(input.next ? { next: text(input.next, 2000) } : {}) }).toString();
+    // 跳回来以后接着原来要做的：把登录交给 App 或命令行，或回到要登录才能开的应用
+    const appLogin = input.app === "cli" ? "cli" : (input.app === true || input.app === "app") ? "1" : undefined;
+    const back = new URLSearchParams({ ...(appLogin ? { "app-login": appLogin } : {}), ...(input.next ? { next: text(input.next, 2000) } : {}) }).toString();
     if (!host.providers().some((item) => item.id === provider)) return fail(c, 400, "auth.unknown_provider", t("未启用此登录方式"));
     const sent = await forward(c, "/sign-in/social", { provider, callbackURL: back ? `/?${back}` : "/", errorCallbackURL: `/?auth-error=1${back ? `&${back}` : ""}`, disableRedirect: true });
     return sent.ok ? c.json({ url: (await sent.result.json() as { url: string }).url }) : sent.response;
@@ -216,15 +217,16 @@ export function authRoutes(host: AuthRoutesHost): Hono<AuthEnv> {
     return appSignIn(c, sent, input.device);
   });
 
-  // App 打开系统的登录窗口：记下它的 challenge，去网页登录；登录好以后网页调 approve，跳回 App
+  // App 或命令行打开登录页：记下 challenge，去网页登录；登录好以后网页调 approve，App 跳回 App，命令行原地显示代码
   app.get("/api/auth/app/start", (c) => {
+    const cli = c.req.query("client") === "cli";
     const challenge = c.req.query("challenge") ?? "";
     const state = c.req.query("state") ?? "";
     if (!CHALLENGE.test(challenge) || !/^[\w.~-]{1,200}$/.test(state)) return fail(c, 400, "auth.bad_request", t("登录请求不完整，请从 App 重新登录"));
-    const value = Buffer.from(JSON.stringify({ challenge, state, at: Date.now() })).toString("base64url");
+    const value = Buffer.from(JSON.stringify({ challenge, state, at: Date.now(), ...(cli ? { client: "cli" } : {}) })).toString("base64url");
     c.header("set-cookie", `${APP_LOGIN_COOKIE}=${value}; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=900${accounts.secure ? "; Secure" : ""}`);
     const provider = c.req.query("provider");
-    return c.redirect(`/?app-login=1${provider ? `&provider=${encodeURIComponent(provider)}` : ""}`);
+    return c.redirect(`/?app-login=${cli ? "cli" : "1"}${provider ? `&provider=${encodeURIComponent(provider)}` : ""}`);
   });
 
   app.post("/api/auth/app/token", async (c) => {
@@ -333,15 +335,16 @@ export function authRoutes(host: AuthRoutesHost): Hono<AuthEnv> {
   app.post("/api/auth/app/approve", async (c) => {
     const { account, sessionId } = c.get("me");
     const raw = cookieOf(c.req.raw.headers, APP_LOGIN_COOKIE);
-    let pending: { challenge: string; state: string; at: number } | undefined;
+    let pending: { challenge: string; state: string; at: number; client?: string } | undefined;
     try { pending = raw ? JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) : undefined; } catch { /* 坏了当没有 */ }
     if (!pending || !CHALLENGE.test(pending.challenge) || Date.now() - pending.at > 15 * 60_000) return fail(c, 400, "auth.link_expired", t("登录已过期，请从 App 重新登录"));
-    const code = await accounts.createAppCode(account.id, pending.challenge);
+    const cli = pending.client === "cli";
+    const code = await accounts.createAppCode(account.id, pending.challenge, cli ? "cli" : "ios");
     c.header("set-cookie", `${APP_LOGIN_COOKIE}=; Path=/api/auth; Max-Age=0`, { append: true });
-    // 为了这次登录 App 才开的网页会话，用完就收；原来就登录着的不动
+    // 为了这次登录才开的网页会话，用完就收；原来就登录着的不动
     const current = (await accounts.devices(account.id, sessionId)).find((device) => device.current);
     if (current && Date.parse(current.createdAt) > pending.at) await accounts.endSessions(account.id, sessionId);
-    return c.json({ redirect: `hob://auth?code=${code}&state=${encodeURIComponent(pending.state)}` });
+    return c.json(cli ? { code } : { redirect: `hob://auth?code=${code}&state=${encodeURIComponent(pending.state)}` }, 200, { "cache-control": "no-store" });
   });
 
   app.all("*", (c) => fail(c, 404, "not_found", t("接口不存在")));

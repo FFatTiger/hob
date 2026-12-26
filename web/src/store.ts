@@ -1774,6 +1774,7 @@ export async function start() {
     if (scene === "boot") return;
     if (demoLogin) { if (holdPage(demoMe)) setMe(demoMe); return showLogin(); }
     setMe(await api.me());
+    if (authEntry.reset || authEntry.app) return showLogin();
     await loadBootstrap();
     if (scene === "read-receipt-chat" && params.get("play") === "1") playReceiptDemo();
     return;

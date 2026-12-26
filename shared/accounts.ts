@@ -18,6 +18,8 @@ export interface AuthInfo {
   listed?: true;
   /** 能不能自己收邮件重设密码；不能就找管理员要链接 */
   canResetPassword: boolean;
+  /** 支持命令行走浏览器登录（hob login）；旧服务器和单机没有这一项 */
+  cliLogin?: true;
   /** app 只有苹果有：这台服务器认哪个 App 从系统里直接拿到的身份。是自己就用系统的登录框，不是就走网页 */
   providers: { id: string; name: string; kind: "apple" | "google" | "github" | "wechat" | "feishu" | "oidc"; app?: string }[];
 }
@@ -65,9 +67,9 @@ export interface AppSession {
 /** GET /api/auth/devices 里的一项：已登录的设备 */
 export interface DeviceView {
   id: string;
-  /** App 是设备名，网页是浏览器的 User-Agent */
+  /** App 和命令行是设备名，网页是浏览器的 User-Agent */
   name: string;
-  kind: "web" | "ios";
+  kind: "web" | "ios" | "cli";
   current: boolean;
   createdAt: string;
   lastSeenAt: string;

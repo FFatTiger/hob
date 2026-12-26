@@ -68,7 +68,7 @@ export function AccountSection() {
         <div className="hob-group devices">
           {(devices ?? []).map((device) => (
             <div className="hob-row dev" key={device.id}>
-              <span className="hob-row-ic"><Icon name={device.kind === "ios" ? "phone" : "monitor"} size={16} /></span>
+              <span className="hob-row-ic"><Icon name={device.kind === "ios" ? "phone" : device.kind === "cli" ? "term" : "monitor"} size={16} /></span>
               <span className="n">{deviceLabel(device)}</span>
               <span className="tm">{device.current ? t("当前设备") : fmtWhen(device.lastSeenAt)}</span>
               <span className="sp" />

@@ -15110,6 +15110,9 @@ html .hc .hc-error-summary { color: var(--danger-text); }
 .login-row .lbl { display: block; margin: 0 0 var(--sp-2); color: var(--text2); font-size: var(--fs-sm); }
 .login-account .login-row .field { margin: 0; }
 .login-account .login-form .hob-btn { margin-top: var(--sp-2); }
+.login-account .ctl { width: 100%; margin-top: var(--sp-8); }
+.login-account .ctl .field { margin: 0; }
+.login-account .ctl .hob-btn { width: auto; flex: none; }
 .login-or { display: flex; align-items: center; gap: var(--sp-5); width: 100%; margin: var(--sp-8) 0 var(--sp-6); color: var(--text3); font-size: var(--fs-sm); }
 .login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .login-providers { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: var(--sp-4); width: 100%; }

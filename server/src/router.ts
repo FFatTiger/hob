@@ -2897,7 +2897,7 @@ export class RouterManager {
   async updateImage(
     assistantId: string,
     id: string,
-    update: { status: "done" | "failed"; path?: string; error?: string },
+    update: { status: "done" | "failed"; path?: string; size?: string; error?: string },
     place?: Place,
   ): Promise<void> {
     const group = this.groupFor(assistantId, place);

@@ -34,7 +34,7 @@ import { cronText, cronToChinese, timePointText } from "../../shared/cron-text.t
 import { newId } from "./ids.ts";
 import { isValidTopicId, placeFields, placeOf, samePlace, sessionKey } from "./place.ts";
 import { findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
-import { generateImage, imageConfigured } from "./image.ts";
+import { generateImage, imageConfigured, imageSize } from "./image.ts";
 import { updateAssistant } from "./actions.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { assistantForPlace, defaultWorkRef, jobModel, noteOf, thinkingLevelsOf, usableRefs } from "./models.ts";
@@ -1340,7 +1340,8 @@ export function buildRouterTools(
             ...(params.size ? { size: String(params.size) } : {}),
             ...(Array.isArray(params.refs) && params.refs.length ? { refs: params.refs.map(String) } : {}),
           });
-          await router.updateImage(assistantId, item.id, { status: "done", path }, place);
+          const real = await imageSize(path);
+          await router.updateImage(assistantId, item.id, { status: "done", path, ...(real ? { size: real } : {}) }, place);
           if (delegationId) runtime.delegations.addFile(delegationId, path);
           return ok(`图片已经显示在对话里。路径：${path}，之后修改图片可以作为参考图。`);
         } catch (error) {

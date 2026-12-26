@@ -1,6 +1,7 @@
 // 图像生成：OpenAI 兼容接口（Key 存 secrets.json，只写不读回界面）。
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
+import { resizeImage } from "@earendil-works/pi-coding-agent";
 import type { ImageSettings } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
 import { IMAGE_TYPES } from "../../shared/media.ts";
@@ -184,6 +185,12 @@ async function openAIImage(
   const fetched = await send(fetchImpl, first.url!, { method: "GET" }, first.url!, ctx.signal);
   const mimeType = fetched.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
   return { data: Buffer.from(await fetched.arrayBuffer()), mimeType };
+}
+
+/** 这张图实际多大，写成 1536x1024；读不出来就没有。出图的比例常和要的不一样，界面照实际的给图框 */
+export async function imageSize(path: string): Promise<string | undefined> {
+  const seen = await resizeImage(readFileSync(path), mimeOfPath(path), { maxWidth: 64, maxHeight: 64 }).catch(() => null);
+  return seen ? `${seen.originalWidth}x${seen.originalHeight}` : undefined;
 }
 
 /** OpenAI 兼容接口的返回里挑第一张图（base64 或 URL 都行）。 */

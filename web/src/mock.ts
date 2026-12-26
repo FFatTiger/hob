@@ -2452,7 +2452,7 @@ cp now.txt "$seen"`,
   if (scene === "image") {
     items.hob = [
       { kind: "user", id: "image-user", at: minsAgo(3), text: "画几张图片给我看看。" },
-      { kind: "image", id: "image-done", at: minsAgo(3), startedAt: minsAgo(3), prompt: "海边的日落", size: "1536x1024", status: "done", path: "/mock/photo.jpg" },
+      { kind: "image", id: "image-done", at: minsAgo(3), startedAt: minsAgo(3), prompt: "海边的日落", size: "1024x1024", status: "done", path: "/mock/photo.jpg" },
       { kind: "image", id: "image-failed", at: minsAgo(2), startedAt: minsAgo(2), prompt: "山间的早晨", status: "failed", error: "图像服务暂时不可用，请稍后重试。" },
       { kind: "image", id: "image-pending", at: minsAgo(1), startedAt: minsAgo(1), prompt: "安静的街道", status: "pending" },
     ];

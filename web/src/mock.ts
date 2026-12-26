@@ -1166,7 +1166,7 @@ interface Db {
  * 演示数据按界面语言出两份。只有 README 截图用到的场景有英文版：界面英文时这些场景的数据
  * 也换成英文，免得截图里一半英文一半中文。别的场景照旧只有中文数据。
  */
-const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "home-empty", "home-idle", "home-idle-day", "home-feed-only", "home-one-ask", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
+const ENGLISH_DEMO_SCENES: SceneId[] = ["job-agent", "job-agent-ask", "s1", "s6", "home-empty", "home-idle", "home-idle-day", "home-feed-only", "home-one-ask", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
 
 function englishDemo(scene: SceneId): boolean {
   return currentLocale() === "en" && ENGLISH_DEMO_SCENES.includes(scene);
@@ -3058,32 +3058,32 @@ cp now.txt "$seen"`,
     if (hobEntry) { hobEntry.busy = false; hobEntry.activity = undefined; }
     const agent = { id: "claude", name: "Claude Code", computer: "studio", model: "sonnet", modelName: "Sonnet 5.6" };
     const lazy: Job = {
-      id: "t-agent-lazy", assistantId: "hob", title: "文章图片改成懒加载", instruction: "把博客文章里的图片改成懒加载，首屏那张除外。改完跑一遍测试和构建，不要提交。",
+      id: "t-agent-lazy", assistantId: "hob", title: L("文章图片改成懒加载", "Lazy-load the post images"), instruction: L("把博客文章里的图片改成懒加载，首屏那张除外。改完跑一遍测试和构建，不要提交。", "Lazy-load the images in blog posts, except the first one on screen. Run the tests and the build afterwards, and don't commit."),
       status: asking ? "waiting" : "running", createdAt: minsAgo(5), startedAt: minsAgo(4), stats: { reads: 3, commands: 2, edits: 2 }, cwd: "studio:/home/me/code/blog", agent,
       activity: [{ at: minsAgo(1), verb: "改", text: "src/components/Figure.tsx" }],
     };
     const feed: Job = {
-      id: "t-agent-feed", assistantId: "hob", title: "修复订阅源里的时区", instruction: "订阅源里的发布时间差了八小时，查一下并修好。",
+      id: "t-agent-feed", assistantId: "hob", title: L("修复订阅源里的时区", "Fix the time zone in the feed"), instruction: L("订阅源里的发布时间差了八小时，查一下并修好。", "Publish times in the feed are eight hours off. Find out why and fix it."),
       status: "done", createdAt: minsAgo(52), startedAt: minsAgo(52), endedAt: minsAgo(44), durationMs: 8 * 60_000, stats: { reads: 6, commands: 3, edits: 1 }, cwd: "studio:/home/me/code/blog", agent,
-      summary: "发布时间漏了时区，按服务器的 UTC 输出了。已改为带时区的写法，并补了一个测试。", activity: [],
+      summary: L("发布时间漏了时区，按服务器的 UTC 输出了。已改为带时区的写法，并补了一个测试。", "The publish time had no time zone and came out as the server's UTC. It now includes the zone, with a test."), activity: [],
     };
     for (const job of [lazy, feed]) jobs[job.id] = job;
     runSteps["t-agent-lazy"] = [
-      { id: "ag-1", kind: "text", at: minsAgo(4), from: "assistant", text: "先看文章页的图片是在哪里渲染的。" },
+      { id: "ag-1", kind: "text", at: minsAgo(4), from: "assistant", text: L("先看文章页的图片是在哪里渲染的。", "First, find where the post page renders its images.") },
       { id: "ag-2", kind: "tool", at: minsAgo(4), name: "grep", title: "搜 `<img`", args: { pattern: "<img", path: "src" }, output: "src/components/Figure.tsx:12:  return <img src={src} alt={alt} />;\nsrc/pages/post.tsx:31:      <img src={post.cover} alt=\"\" />", durationMs: 160 },
       { id: "ag-3", kind: "tool", at: minsAgo(3), name: "read", title: "读 `src/components/Figure.tsx`", args: { path: "src/components/Figure.tsx" }, output: "export function Figure({ src, alt }: Props) {\n  return <img src={src} alt={alt} />;\n}", durationMs: 90 },
       { id: "ag-4", kind: "tool", at: minsAgo(2), name: "edit", title: "改 `src/components/Figure.tsx`", args: { path: "src/components/Figure.tsx", edits: [{ oldText: "  return <img src={src} alt={alt} />;", newText: "  return <img src={src} alt={alt} loading={first ? undefined : \"lazy\"} decoding=\"async\" />;" }] }, output: "已修改", durationMs: 120 },
       { id: "ag-5", kind: "tool", at: minsAgo(1), name: "bash", title: "跑 `npm test`", args: { command: "npm test" }, output: "Test Files  12 passed (12)\n     Tests  48 passed (48)", durationMs: 9400, ...(asking ? {} : { running: true, output: "" }) },
     ];
     if (asking) approvals["ap-agent"] = {
-      id: "ap-agent", assistantId: "hob", title: "允许 Claude Code 运行这条命令？", detail: "`npm install sharp`\n\n在 studio 的 `/home/me/code/blog`，用于生成不同尺寸的图片。",
-      options: [{ key: "A", label: "允许一次" }, { key: "B", label: "允许，同类操作不再询问" }, { key: "C", label: "不允许" }], status: "pending", source: "job", jobId: lazy.id, createdAt: minsAgo(1),
+      id: "ap-agent", assistantId: "hob", title: L("允许 Claude Code 运行这条命令？", "Allow Claude Code to run this command?"), detail: L("`npm install sharp`\n\n在 studio 的 `/home/me/code/blog`，用于生成不同尺寸的图片。", "`npm install sharp`\n\nIn `/home/me/code/blog` on studio, to generate images in different sizes."),
+      options: [{ key: "A", label: L("允许一次", "Allow once") }, { key: "B", label: L("允许，同类操作不再询问", "Allow and don't ask again for similar steps") }, { key: "C", label: L("不允许", "Don't allow") }], status: "pending", source: "job", jobId: lazy.id, createdAt: minsAgo(1),
     };
     items.hob = [
-      { kind: "user", id: "ag-u1", at: minsAgo(53), text: "博客订阅源里的时间不对，让 Claude Code 去修一下。" },
+      { kind: "user", id: "ag-u1", at: minsAgo(53), text: L("博客订阅源里的时间不对，让 Claude Code 去修一下。", "The times in the blog feed are wrong. Ask Claude Code to fix it.") },
       { kind: "job", id: "ag-c1", at: minsAgo(52), jobId: feed.id },
-      asst("ag-a1", minsAgo(43), "修好了：发布时间漏了时区，已补上，并加了一个测试。改动还没提交，在 studio 的 `code/blog` 里。"),
-      { kind: "user", id: "ag-u2", at: minsAgo(5), text: "再让它把文章里的图片改成懒加载，首屏那张不要动。" },
+      asst("ag-a1", minsAgo(43), L("修好了：发布时间漏了时区，已补上，并加了一个测试。改动还没提交，在 studio 的 `code/blog` 里。", "Fixed: the publish time had no time zone. I added it, along with a test. The change isn't committed yet; it's in `code/blog` on studio.")),
+      { kind: "user", id: "ag-u2", at: minsAgo(5), text: L("再让它把文章里的图片改成懒加载，首屏那张不要动。", "Now have it lazy-load the images in posts, but leave the first one alone.") },
       { kind: "job", id: "ag-c2", at: minsAgo(4), jobId: lazy.id },
       ...(asking ? [{ kind: "question", id: "ag-q", at: minsAgo(1), approvalId: "ap-agent" } as Item] : []),
     ];

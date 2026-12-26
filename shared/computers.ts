@@ -25,6 +25,8 @@ export interface ComputerView {
 }
 
 export type CodingAgentAccess = "full" | "ask";
+/** 权限的名字，和设置里写的一样 */
+export const CODING_AGENT_ACCESS: Record<CodingAgentAccess, string> = { full: "完全访问", ask: "需要批准" };
 
 export interface ComputerAgent {
   id: string;

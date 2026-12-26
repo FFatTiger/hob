@@ -55,7 +55,7 @@ import { handOffTodos, readTodos, sessionTodos, updateTodosTool } from "./todos.
 import { searchHistory } from "./history.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { lockedByParent, resolveCwd } from "./ownership.ts";
-import { computerPlace, parseComputerPlace } from "../../shared/computers.ts";
+import { CODING_AGENT_ACCESS, computerPlace, parseComputerPlace } from "../../shared/computers.ts";
 import { bringHere, computerParameter } from "./computers/session-tools.ts";
 import type { DesktopToolSession } from "./desktop-tools.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, localCwd, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
@@ -423,22 +423,9 @@ export function buildRouterTools(
     }).join("\n")
     : "";
 
-  const availableCodingAgents = (() => {
-    const members = groupId ? (store.group(groupId)?.members ?? [assistantId]) : [assistantId];
-    const seen = new Set<string>();
-    const out: ReturnType<typeof runtime.computers.usableAgents> = [];
-    for (const memberId of members) {
-      for (const entry of runtime.computers.usableAgents(memberId)) {
-        const key = `${entry.agent.id}@${entry.computer.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(entry);
-      }
-    }
-    return out;
-  })();
-  const codingAgentDescription = availableCodingAgents.length
-    ? `可选。交给用户电脑上的编程助手来做，它用自己的账号、设置和工具，你只收到它最后写的结果。用户说了要用它时才填，比如「让 Claude Code 改」；用户没提就由你自己的任务来做。填了以后 cwd 要写成那台电脑上的项目目录。能填的：\n${availableCodingAgents.map(({ computer, agent }) => `${agent.id}@${computer.id}（${agent.name}，电脑「${computer.name}」）`).join("\n")}`
+  const codingAgents = runtime.computers.codingAgents(...(groupId ? store.group(groupId)?.members ?? [assistantId] : [assistantId]));
+  const codingAgentDescription = codingAgents.length
+    ? `可选。用户点名要用哪个编程助手，就填它，由它在那台电脑上做这个任务。cwd 填那台电脑上的项目目录。项目里的情况它自己会看，note 里写清要什么结果、用户的要求、做到什么程度算完；它最后写的总结就是任务结果。可以填：\n${codingAgents.map(({ id, computer, agent, access }) => `${id}（电脑「${computer.name}」上的 ${agent.name}，${access ? CODING_AGENT_ACCESS[access] : "没有开启"}）`).join("\n")}`
     : undefined;
 
   const checkFile = (path: string) => {
@@ -647,7 +634,10 @@ export function buildRouterTools(
           // 群里可以指名成员：任务以它的身份跑（提示词、技能、记忆、默认模型都算它的），结果回到这个会话
           const assignee = assigneeOf(groupId ? params.assistantId : undefined);
           if ("error" in assignee) return fail(assignee.error);
-          const rawCwd = normalizeWorkspaceCwdInput(params.cwd);
+          // 写了交给哪台上的编程助手，路径就是那台上的，漏写前缀也认
+          const agentOn = codingAgents.find(({ id }) => id === String(params.agent ?? "").trim())?.computer;
+          const agentCwd = String(params.cwd ?? "").trim().replace(/^~(?=\/|$)/, agentOn?.home ?? "~");
+          const rawCwd = normalizeWorkspaceCwdInput(agentOn && agentCwd.startsWith("/") ? computerPlace(agentOn.id, agentCwd) : params.cwd);
           const explicitCwd = !rawCwd || parseComputerPlace(rawCwd) ? rawCwd
             : boundComputer ? computerPlace(boundComputer.computer, posix.resolve(boundComputer.path, rawCwd)) : resolve(cwd, rawCwd);
           const origin = router.turnOrigin(assistantId, place);
@@ -673,7 +663,7 @@ export function buildRouterTools(
           if (job.status === "failed") return fail(`任务启动失败：${job.statusReason ?? "原因不明"}`);
           const desktopNote = formatStartJobDesktopNote(runtime, job);
           const usedModel = job.agent
-            ? `由电脑「${job.agent.computer ?? ""}」上的 ${job.agent.name} 来做。`
+            ? `由电脑「${job.agent.computer ?? ""}」上的 ${job.agent.name} 来做。${codingAgents.find(({ id }) => id === String(params.agent).trim())?.access === "ask" ? "它的权限是「需要批准」：运行命令、修改文件之前会在对话里发卡片，用户本人点了才继续，没点就停在那里。把这一点告诉用户。" : ""}`
             : job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
           if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}${desktopNote}结果会回到这里。`);
           if (job.after?.length) {

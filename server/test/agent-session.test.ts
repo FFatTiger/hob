@@ -11,6 +11,7 @@ import type { HobEvent, JobStep } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
 import { diffText } from "../src/agent-session.ts";
 import type { ComputerInfo, ComputerLink, ComputerSpawnOptions } from "../src/computers/hub.ts";
+import { nowBlock } from "../src/now.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import type { SandboxChild } from "../src/sandbox/index.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
@@ -503,23 +504,38 @@ describe("外部编程助手任务（ACP）", () => {
     }
   });
 
-  it("start_job 参数暴露与校验：未开启无参数；开启后校验 cwd、互斥项、主动做与 Webhook", async () => {
+  it("start_job 参数暴露与校验：没开启的也列出来，填了说清原因；开启后校验 cwd、互斥项、主动做与 Webhook", async () => {
     const hob = makeHob();
     try {
       const comp = attachFakeComputer(hob, { name: "书房", enableClaude: false });
 
-      // 未开启编程助手：start_job 没有 agent 参数
-      const toolsBefore = buildRouterTools(hob.runtime, "hob");
-      const startBefore = toolsBefore.find((t) => t.name === "start_job")!;
-      expect((startBefore.parameters as { properties: Record<string, unknown> }).properties).not.toHaveProperty("agent");
+      // 没有能用的电脑：没有 agent 参数
+      await hob.runtime.computers.patch(comp.id, { assistants: ["other"] });
+      const startOf = (id = "hob") => buildRouterTools(hob.runtime, id).find((t) => t.name === "start_job")!;
+      const properties = () => (startOf().parameters as { properties: Record<string, { description?: string }> }).properties;
+      expect(properties()).not.toHaveProperty("agent");
+      await hob.runtime.computers.patch(comp.id, { assistants: null });
 
-      // 开启后：start_job 出现 agent 参数，且文案符合规范
+      // 没开启也列出来，填了就报错，说清在哪开启、先问用户
+      expect(properties().agent?.description).toContain(`claude@${comp.id}（电脑「书房」上的 Claude Code，没有开启）`);
+      const off = await startOf().execute("call-0", { title: "改代码", note: "改一下", cwd: `${comp.id}:${comp.projectDir}`, agent: `claude@${comp.id}` }, undefined, undefined, undefined as never);
+      expect((off as { isError?: boolean }).isError).toBe(true);
+      expect((off.content[0] as { text: string }).text).toMatch(/没有开启电脑「书房」上的 Claude Code，任务没有开始.*设置 → 电脑.*等他定了再动手/s);
+
+      // 离线了还列着，每轮带的状态里写明离线
+      expect(nowBlock(hob.runtime, "hob")).not.toContain("离线的电脑");
+      const { hub } = hob.runtime.computers, link = hub.link;
+      hub.link = () => undefined;
+      expect(nowBlock(hob.runtime, "hob")).toContain(`离线的电脑：${comp.id}`);
+      expect(properties()).toHaveProperty("agent");
+      hub.link = link;
+
+      // 开启后写明权限；点名没开启的那个，提到开着的可以换
       await hob.runtime.computers.patch(comp.id, { name: "书房", agents: { claude: "full" } });
-      const toolsAfter = buildRouterTools(hob.runtime, "hob");
-      const startAfter = toolsAfter.find((t) => t.name === "start_job")!;
-      const agentProp = (startAfter.parameters as { properties: Record<string, { description?: string }> }).properties.agent;
-      expect(agentProp?.description).toContain(`${comp.id}（Claude Code，电脑「书房」）`);
-      expect(agentProp?.description).toContain("用户说了要用它时才填");
+      const startAfter = startOf();
+      expect(properties().agent?.description).toContain(`claude@${comp.id}（电脑「书房」上的 Claude Code，完全访问）`);
+      const codex = await startAfter.execute("call-00", { title: "改代码", note: "改一下", cwd: `${comp.id}:${comp.projectDir}`, agent: `codex@${comp.id}` }, undefined, undefined, undefined as never);
+      expect((codex.content[0] as { text: string }).text).toContain("换成电脑「书房」上的 Claude Code");
 
       // cwd 不在那台电脑上 → 报错并说明怎么填
       const wrongCwd = await startAfter.execute("call-1", {
@@ -565,14 +581,16 @@ describe("外部编程助手任务（ACP）", () => {
 
       // 正常调用：返回里写「由电脑「书房」上的 Claude Code 来做」
       hob.faux.setResponses([text("好了")]);
+      // 漏写了电脑也认：agent 里已经说了是哪台
       const okRes = await startAfter.execute("call-5", {
         title: "改代码",
         note: "改一下",
-        cwd: `${comp.id}:${comp.projectDir}`,
+        cwd: comp.projectDir,
         agent: `claude@${comp.id}`,
       }, undefined, undefined, undefined as never);
       expect((okRes as { isError?: boolean }).isError).not.toBe(true);
       expect((okRes.content[0] as { text: string }).text).toContain("由电脑「书房」上的 Claude Code 来做");
+      expect((okRes.content[0] as { text: string }).text).not.toContain("需要批准");
       await hob.runtime.jobs.waitIdle();
       await hob.runtime.router.waitIdle("hob");
 
@@ -591,7 +609,7 @@ describe("外部编程助手任务（ACP）", () => {
         agent: `claude@${comp.id}`,
       }, undefined, undefined, undefined as never);
       expect((deniedForDev as { isError?: boolean }).isError).toBe(true);
-      expect((deniedForDev.content[0] as { text: string }).text).toContain("无法使用编程助手");
+      expect((deniedForDev.content[0] as { text: string }).text).toContain("并允许这个助手使用");
     } finally {
       hob.close();
     }

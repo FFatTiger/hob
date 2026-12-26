@@ -8,7 +8,7 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import { t } from "../../../shared/i18n.ts";
 import { DESKTOP, HOB_SIDE, parseComputerPlace, SYSTEMS, type CodingAgentAccess, type ComputerAgent, type ComputerPairing, type ComputerPlace, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
-import { codingAgentSpec, detect as detectCodingAgents, install as installCodingAgent, type CodingAgentSpec } from "./coding-agents.ts";
+import { CODING_AGENTS, codingAgentSpec, detect as detectCodingAgents, install as installCodingAgent, type CodingAgentSpec } from "./coding-agents.ts";
 import type { Bus } from "../bus.ts";
 import type { DesktopToolSession } from "../desktop-tools.ts";
 import { assistantFilesDir } from "../config.ts";
@@ -79,8 +79,8 @@ export class ComputerManager {
       const moved = Boolean(info && (info.home !== record.home || shell !== record.shell));
       if (info) Object.assign(record, { home: info.home, shell });
       this.save();
-      // 项目说明补上了，或者家目录、用哪种命令头一次知道（写在提示词里），或这台电脑开着编程助手上下线：开着的会话重开
-      if ((online && (this.unread.delete(id) || moved)) || (record.agents && Object.keys(record.agents).length > 0)) this.onToolsChanged?.();
+      // 项目说明补上了，或者家目录、用哪种命令头一次知道（写在提示词里）：开着的会话重开
+      if (online && (this.unread.delete(id) || moved)) this.onToolsChanged?.();
       if (online) this.onOnline?.(this.view(id)!);
     });
   }
@@ -109,17 +109,12 @@ export class ComputerManager {
     return record?.agents?.[agentId];
   }
 
-  /** 这个助手当前能交给任务的编程助手（电脑在线、非 Windows、用户已开启） */
-  usableAgents(assistantId: string): { computer: ComputerView; agent: CodingAgentSpec; access: CodingAgentAccess }[] {
-    const out: { computer: ComputerView; agent: CodingAgentSpec; access: CodingAgentAccess }[] = [];
-    for (const computer of this.usable(assistantId)) {
-      if (!computer.online || computer.platform === "win32") continue;
-      for (const [id, access] of Object.entries(this.allowedAgents(computer.id))) {
-        const agent = codingAgentSpec(id);
-        if (agent) out.push({ computer, agent, access });
-      }
-    }
-    return out;
+  /** 这个助手能用的电脑上，任务可以交给哪些编程助手。没开启的（没有 access）、电脑离线的也列出来：模型要知道有它、为什么用不了 */
+  codingAgents(...assistantIds: string[]): { id: string; computer: ComputerView; agent: CodingAgentSpec; access?: CodingAgentAccess }[] {
+    return this.list().filter(({ platform, assistants }) => platform !== "win32" && (!assistants || assistantIds.some((id) => assistants.includes(id)))).flatMap((computer) => {
+      const allowed = this.allowedAgents(computer.id);
+      return CODING_AGENTS.map((agent) => ({ id: `${agent.id}@${computer.id}`, computer, agent, ...(allowed[agent.id] ? { access: allowed[agent.id] } : {}) }));
+    });
   }
 
   /** 查询这台电脑上安装了哪些编程助手；仅在设置窗口打开时按需调用 */

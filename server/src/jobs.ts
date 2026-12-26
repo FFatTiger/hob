@@ -491,16 +491,12 @@ export class JobManager {
       if (input.model || input.thinking || input.desktop) {
         throw new Error("指定 agent 时不能同时填写 model、thinking 或 desktop：编程助手使用那台电脑上自己的设置和工具。");
       }
-      const match = /^([a-z0-9-]+)@([a-z0-9-]+)$/.exec(rawAgent);
-      const usableAgents = this.runtime.computers.usableAgents(assistantId);
-      const pickedAgent = match
-        ? usableAgents.find((item) => item.agent.id === match[1] && item.computer.id === match[2])
-        : undefined;
-      if (!pickedAgent) {
-        const list = usableAgents.length
-          ? `当前能填的：${usableAgents.map((item) => `${item.agent.id}@${item.computer.id}（${item.agent.name}，电脑「${item.computer.name}」）`).join("、")}。`
-          : "当前没有在线且已开启编程助手的电脑，需要先在「设置 → 电脑」中开启。";
-        throw new Error(`无法使用编程助手「${rawAgent}」。${list}`);
+      const choices = this.runtime.computers.codingAgents(assistantId);
+      const pickedAgent = choices.find(({ id }) => id === rawAgent);
+      if (!pickedAgent) throw new Error(`没有「${rawAgent}」这个编程助手。${choices.length ? `可以填：${choices.map(({ id }) => id).join("、")}。` : "没有可以用它的电脑：要先接入一台 macOS 或 Linux 电脑，并允许这个助手使用。"}`);
+      if (!pickedAgent.access) {
+        const others = choices.filter(({ access }) => access).map(({ agent, computer }) => `电脑「${computer.name}」上的 ${agent.name}`);
+        throw new Error(`用户没有开启电脑「${pickedAgent.computer.name}」上的 ${pickedAgent.agent.name}，任务没有开始。告诉用户：在「设置 → 电脑」里点开「${pickedAgent.computer.name}」，在「编程助手」中开启；再问他是开启以后交给它${others.length ? `，换成${others.join("、")}` : ""}，还是由你来做，等他定了再动手。`);
       }
       const targetCwd = explicitCwd ?? boundCwd;
       const targetPlace = parseComputerPlace(targetCwd ?? "");

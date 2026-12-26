@@ -47,6 +47,8 @@ export interface PromptSettings {
   /** 用户接进来、这个助手能用的电脑；默认在哪台执行看 defaultComputer，没有就是 Hob 这边 */
   computers?: ReadonlyArray<Pick<ComputerView, "id" | "name" | "platform" | "shell" | "home">>;
   defaultComputer?: string;
+  /** start_job 有没有 agent 这个参数 */
+  codingAgents?: boolean;
   /** 绑定的外部工作目录运行时不存在或不可访问时的告警路径 */
   workspaceWarning?: string;
   /** 任务带着技能（任何一档）：提示词里让它先读对得上的那份 */
@@ -54,6 +56,9 @@ export interface PromptSettings {
   /** 这个会话能管的应用（范围和 show_app 不填参数时一样）；没有时不出「## 应用」一节 */
   apps?: ReadonlyArray<PromptApp>;
 }
+
+/** 用户点名电脑上的编程助手时怎么办。能用哪些、权限是哪一档写在 start_job 的 agent 里 */
+const CODING_AGENTS_LINE = "用户点名要用 Claude Code、Codex 这类编程助手时，用 start_job 的 agent 交给它：那是用户自己装在电脑上的程序，用的是他的账号和额度。没点名的事，照常由你和你的任务来做。哪些能用、做事前要不要批准，是用户在「设置 → 电脑」里定的，用命令启动它会绕过这些设置。用户要的那个用不了，先告诉他原因，问他是开启以后再交给它，换一个，还是由你来做，等他定了再动手。";
 
 /**
  * 「## 在哪里执行」一节：有云桌面或接进来的电脑才有。Hob 这边、云桌面、每台电脑是同一个 computer 参数的几个选项，
@@ -461,6 +466,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     ...(english ? ["", ENGLISH_USER_LINE] : []),
     "", "## 你和任务",
     directWorkLine(settings.abilities),
+    ...(settings.codingAgents ? ["", CODING_AGENTS_LINE] : []),
     "", "任务只向你汇报，给用户看什么由你决定。结果回来后，用自己的话把结果讲给用户；用户需要的文件、截图和图片，用 send_file 发过去。",
     "", "同一件事的补充、纠正和追问，交给原来那个任务（reply_job），它记得之前的上下文和目录，结束了也能接着做。任务问你问题时，你知道答案就直接回它；需要用户拿主意的，用 ask_user 问用户，拿到答复再回它。",
     "", "任务派出去或者补充交代以后，结果会自己回到这里：它做完、受阻、或者有问题要问，你都会收到。所以该派的派完、该告诉用户的说完，就可以结束这一轮，这就是在等。等的时候不用反复查看：查看不会让任务更快，每查一次你都要把整段对话重读一遍。告诉用户的是已经安排了什么，等结果真的回来再说做完了。",

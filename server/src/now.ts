@@ -108,6 +108,9 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
   if (channel) lines.push(channel);
   const acp = acpContextLine(runtime, assistantId, current, via);
   if (acp) lines.push(acp);
+  // 上线下线随时会变，不写进系统提示词：那样每次都要重开会话
+  const offline = (runtime.computers?.usable(assistantId) ?? []).filter(({ online }) => !online);
+  if (offline.length) lines.push(`离线的电脑：${offline.map(({ id }) => id).join("、")}`);
   // 手上的这份待办：每轮都带给模型，它自己清或换；收起的（旧的那几份）不带，历史不进上下文
   const book = readTodoBook(sessionTodos(runtime.home, assistantId, current));
   if (book.items.length) {

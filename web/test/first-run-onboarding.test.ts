@@ -173,7 +173,6 @@ describe("全新安装首次配模型端到端", () => {
       await page.waitForSelector(".home-setup");
       expect(await page.locator(".home-setup-t").innerText()).toBe("添加一个模型");
       expect(await page.locator(".home-ask").count()).toBe(0);
-      expect(await page.locator(".home-sug").count()).toBe(0);
       expect(await page.locator(".hs-tiles").count()).toBe(0);
       expect(await page.locator(".push-prompt").count()).toBe(0);
 
@@ -194,13 +193,12 @@ describe("全新安装首次配模型端到端", () => {
       await expect.poll(() => modelSwitch.getAttribute("aria-pressed")).toBe("true");
       await expect.poll(() => page.locator(".provider-model").count()).toBe(1);
 
-      // 保存后自动回到首页，卡片消失、输入框与上手建议出现，此时仍未收到回复，不弹通知
+      // 保存后自动回到首页，卡片消失、输入框与灵感出现，此时仍未收到回复，不弹通知
       await page.getByRole("button", { name: "保存", exact: true }).click();
       await page.waitForSelector("main.home .home-ask");
-      await page.waitForSelector("main.home .hs-starters");
+      await page.waitForSelector("main.home .home-ideas");
       expect(await page.locator(".home-setup").count()).toBe(0);
       expect(await page.locator(".hs-tiles").count()).toBe(0);
-      expect(await page.locator(".home-sug").count()).toBe(0);
       expect(await page.locator(".push-prompt").count()).toBe(0);
 
       // 3. 在首页发第一句话 → 进对话 → 收到回复后通知弹窗才出现，且不遮挡页面标题

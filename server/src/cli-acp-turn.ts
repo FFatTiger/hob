@@ -286,8 +286,10 @@ export class AcpTurn {
   }
 
   private onBusy(busy: boolean): void {
+    // 新的一段从忙起来算起，归谁等 turn 说；忙完以后紧跟着的条目（比如失败说明）还是这一段的
+    if (busy && !this.busy) this.mine = false;
     this.busy = busy;
-    if (!busy) { this.mine = false; this.closeRouterTool("completed"); }
+    if (!busy) this.closeRouterTool("completed");
     this.check();
   }
 

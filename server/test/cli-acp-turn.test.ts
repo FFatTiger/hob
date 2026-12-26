@@ -349,9 +349,11 @@ describe("AcpTurn 状态机", () => {
   it("回复失败（含无模型说明）：说明那句转出去并结束", () => {
     const h = makeHarness({ busy: false, sentItemId: "u-nomodel" });
 
+    h.feed({ type: "assistant", assistant: makeAssistant(true) });
     h.feed({ type: "turn", assistantId: "hob", itemId: "u-nomodel" });
-    h.feed({ type: "item", assistantId: "hob", item: { kind: "note", id: "n-1", at: "", icon: "info", text: "未能回复：模型服务返回 429。" } });
     h.feed({ type: "assistant", assistant: makeAssistant(false) });
+    // 说明可能在「忙完了」之后才写进来
+    h.feed({ type: "item", assistantId: "hob", item: { kind: "note", id: "n-1", at: "", icon: "info", text: "未能回复：模型服务返回 429。" } });
 
     vi.advanceTimersByTime(200);
     expect(h.finishReason()).toBe("end_turn");

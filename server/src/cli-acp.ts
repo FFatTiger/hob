@@ -183,6 +183,10 @@ export async function runAcp(options: RunAcpOptions): Promise<number> {
       ingestBootstrap(bootstrap);
       return { conn: activeConn, bootstrap };
     } catch (error) {
+      if ((error as { status?: number }).status === undefined) {
+        const hint = activeConn.usedSavedToken ? "" : "。Hob 不在这台电脑上时，请先在终端运行 hob login <地址>";
+        throw new RpcError(RPC_INTERNAL_ERROR, `无法连接 Hob（${activeConn.url}）：${error instanceof Error ? error.message : String(error)}${hint}`);
+      }
       return throwIfAuthError(error, activeConn);
     }
   };

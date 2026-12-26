@@ -362,7 +362,7 @@ export function createCliClient(options: CliClientOptions): CliClient {
     try {
       response = await fetchImpl(target.toString(), {
         method: "POST",
-        headers: authHeaders(target.origin),
+        headers: { ...authHeaders },
         body: form,
         redirect: "manual",
         signal: AbortSignal.timeout(Math.max(timeoutMs, 30_000)),

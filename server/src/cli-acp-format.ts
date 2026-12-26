@@ -387,7 +387,6 @@ export function buildApprovalElicitation(approval: Approval): { message: string;
           title: q.title,
           ...(q.why ? { description: q.why } : {}),
           oneOf: buildChoiceEnumOptions(q.options, q.recommended),
-          ...(q.recommended ? { default: q.recommended } : {}),
         };
         properties[`${key}_custom`] = {
           type: "string",
@@ -408,7 +407,6 @@ export function buildApprovalElicitation(approval: Approval): { message: string;
       type: "string",
       title: approval.title,
       oneOf: buildChoiceEnumOptions(approval.options, approval.recommended),
-      ...(approval.recommended ? { default: approval.recommended } : {}),
     };
     properties.custom = {
       type: "string",

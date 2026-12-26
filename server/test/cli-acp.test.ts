@@ -1013,4 +1013,133 @@ describe("hob acp 端到端集成测试", () => {
       expect(await acpResume.closeAndWaitExit()).toBe(0);
     }
   }, 30_000);
+
+  it("正在回手机时编辑器发一句：两边都有回复，编辑器只收到自己的那段且 session/prompt 返回", async () => {
+    let phoneEntered!: () => void;
+    const waitPhoneEntered = new Promise<void>((resolve) => { phoneEntered = resolve; });
+    let releasePhone!: () => void;
+    const phoneGate = new Promise<void>((resolve) => { releasePhone = resolve; });
+
+    hob.faux.setResponses([
+      async () => {
+        phoneEntered();
+        await phoneGate;
+        return text("这是回给手机网页的内容。");
+      },
+      text("这是回给编辑器的内容。"),
+    ]);
+
+    const acp = spawnAcpClient({
+      args: ["--url", baseUrl],
+      homeDir: clientHome,
+      hobHome: clientHobHome,
+    });
+    try {
+      await acp.conn.agent.request("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: { name: "zed", title: "Zed", version: "1.0.0" },
+      });
+      const sess = await acp.conn.agent.request("session/new", { cwd: "/tmp/steer", mcpServers: [] }) as NewSessionResponse;
+
+      // 1. 手机端先发一条，助手进入回复中并卡在 phoneGate
+      const cookie = `hob=${signLocalCookie(hob.runtime.config.cookieSecret)}`;
+      const phoneRes = await fetch(`${baseUrl}/api/assistants/hob/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ text: "手机先发的一句" }),
+      });
+      expect(phoneRes.status).toBe(202);
+      await waitPhoneEntered;
+
+      // 2. 助手正在回手机时，编辑器发一句（会通过 steer 插进同一段）
+      const editorPrompt = acp.conn.agent.request("session/prompt", {
+        sessionId: sess.sessionId,
+        prompt: [{ type: "text", text: "编辑器中途发来的一句" }],
+      }) as Promise<PromptResponse>;
+
+      // 等编辑器的用户消息写进会话后再放行手机那段
+      await waitFor(() => hob.runtime.router.allItems("hob").some((i) => i.kind === "user" && i.text === "编辑器中途发来的一句"), 5_000);
+      await new Promise((r) => setTimeout(r, 30));
+      releasePhone();
+
+      const promptRes = await editorPrompt;
+      expect(promptRes.stopReason).toBe("end_turn");
+      await hob.runtime.router.waitIdle("hob");
+
+      // 两边都有回复
+      const allText = hob.runtime.router.allItems("hob")
+        .filter((i) => i.kind === "assistant")
+        .map((i) => i.text);
+      expect(allText.some((s) => s.includes("这是回给手机网页的内容。"))).toBe(true);
+      expect(allText.some((s) => s.includes("这是回给编辑器的内容。"))).toBe(true);
+
+      // 编辑器只收到回给自己的那段
+      const editorOut = collectAgentText(acp.updates, sess.sessionId);
+      expect(editorOut).toContain("这是回给编辑器的内容。");
+      expect(editorOut).not.toContain("这是回给手机网页的内容。");
+    } finally {
+      releasePhone();
+      expect(await acp.closeAndWaitExit()).toBe(0);
+    }
+  }, 20_000);
+
+  it("登录失效后重新登录：旧事件连接关闭并换新令牌重连，后续对话正常", async () => {
+    const reloginHome = makeTempDir("hob-acp-relogin-home-");
+    const login = async () => {
+      const res = await fetch(`${baseUrl}/api/auth/app/password`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: "test", device: { name: "relogin-editor", appVersion: "2.0.0" } }),
+      });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { token: string }).token;
+    };
+
+    const token1 = await login();
+    writeSavedLogin({ url: baseUrl, token: token1 }, { HOME: reloginHome });
+    hob.faux.setResponses([text("第一次正常回复。"), text("重登后正常回复。")]);
+
+    const acp = spawnAcpClient({
+      args: ["--url", baseUrl],
+      homeDir: reloginHome,
+      hobHome: clientHobHome,
+    });
+    try {
+      await acp.conn.agent.request("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: { name: "zed", title: "Zed", version: "1.0.0" },
+      });
+      const sess = await acp.conn.agent.request("session/new", { cwd: "/tmp/relogin", mcpServers: [] }) as NewSessionResponse;
+      const r1 = await acp.conn.agent.request("session/prompt", {
+        sessionId: sess.sessionId,
+        prompt: [{ type: "text", text: "第一句" }],
+      }) as PromptResponse;
+      expect(r1.stopReason).toBe("end_turn");
+      expect(collectAgentText(acp.updates, sess.sessionId)).toContain("第一次正常回复。");
+
+      // 模拟保存的令牌已失效
+      writeSavedLogin({ url: baseUrl, token: "invalid_expired_token" }, { HOME: reloginHome });
+      await expect(
+        acp.conn.agent.request("session/prompt", {
+          sessionId: sess.sessionId,
+          prompt: [{ type: "text", text: "失效后发一句" }],
+        }),
+      ).rejects.toMatchObject({ code: -32000 });
+
+      // 重新登录写入新令牌
+      const token2 = await login();
+      writeSavedLogin({ url: baseUrl, token: token2 }, { HOME: reloginHome });
+
+      const r2 = await acp.conn.agent.request("session/prompt", {
+        sessionId: sess.sessionId,
+        prompt: [{ type: "text", text: "重登后再发一句" }],
+      }) as PromptResponse;
+      expect(r2.stopReason).toBe("end_turn");
+      expect(collectAgentText(acp.updates, sess.sessionId)).toContain("重登后正常回复。");
+    } finally {
+      expect(await acp.closeAndWaitExit()).toBe(0);
+    }
+  }, 20_000);
 });

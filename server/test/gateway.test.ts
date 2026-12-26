@@ -242,8 +242,8 @@ it("不看登录的路只有这几条，别的接口带上用户 id 也进不去
 });
 
 describe("停下和再起来", () => {
-  // 默认开着的巡查和动态随时可能到点，先关掉，只看这里安排的事
-  beforeAll(async () => { for (const who of [a, b]) await change(who, { general: { proactive: { enabled: false }, feed: { enabled: false } } }); });
+  // 默认开着的巡查、动态和灵感随时可能到点，先关掉，只看这里安排的事
+  beforeAll(async () => { for (const who of [a, b]) await change(who, { general: { proactive: { enabled: false }, feed: { enabled: false }, background: { ideas: false } } }); });
 
   it("没人用时停掉，再来时加载回来，数据都在；开着页面的不停；主人一直在", async () => {
     const page = events(b.cookie);

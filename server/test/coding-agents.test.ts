@@ -290,39 +290,75 @@ describe("ComputerManager + routes for coding agents", () => {
     expect(listJson.computers).toHaveLength(1);
     expect("agents" in listJson.computers[0]!).toBe(false);
 
-    // POST /api/computers/:id/agents 返回检测到的编程助手
+    // POST /api/computers/:id/agents 返回检测到的编程助手（未开启时没有 access）
     const detectRes = await app.request(`/api/computers/${paired.id}/agents`, { method: "POST" });
     expect(detectRes.status).toBe(200);
-    const detected = await detectRes.json() as { id: string; allowed: boolean }[];
-    expect(detected).toEqual([{ id: "claude", name: "Claude Code", version: "2.1.354", allowed: false }]);
+    const detected = await detectRes.json() as { id: string; access?: string }[];
+    expect(detected).toEqual([{ id: "claude", name: "Claude Code", version: "2.1.354" }]);
+
+    // PATCH 不认旧格式（数组）、未知编号、非法权限值
+    toolsChanged.mockClear();
+    for (const invalidAgents of [
+      ["claude"],
+      null,
+      { claude: "auto" },
+      { claude: true },
+      { unknown: "full" },
+      { claude: "full", unknown: "ask" },
+    ]) {
+      const badRes = await app.request(`/api/computers/${paired.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ agents: invalidAgents }),
+      });
+      expect(badRes.status).toBe(400);
+      expect(computers.allowedAgents(paired.id)).toEqual({});
+    }
+    expect(toolsChanged).not.toHaveBeenCalled();
 
     // PATCH 安装失败时不打开，返回原因
     toolsChanged.mockClear();
     const failPatch = await app.request(`/api/computers/${paired.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agents: ["claude", "unknown-agent"] }),
+      body: JSON.stringify({ agents: { claude: "full" } }),
     });
     expect(failPatch.status).toBe(400);
     const failBody = await failPatch.json() as { error: string };
     expect(failBody.error).toContain("network timeout");
-    expect(computers.allowedAgents(paired.id)).toEqual([]);
+    expect(computers.allowedAgents(paired.id)).toEqual({});
     expect(toolsChanged).not.toHaveBeenCalled();
 
-    // 安装成功后打开，且只认表里的编号
+    // 安装成功后打开，记录对应权限
     installShouldFail = false;
     const okPatch = await app.request(`/api/computers/${paired.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agents: ["claude", "unknown-agent"] }),
+      body: JSON.stringify({ agents: { claude: "full" } }),
     });
     expect(okPatch.status).toBe(200);
-    expect(computers.allowedAgents(paired.id)).toEqual(["claude"]);
+    expect(computers.allowedAgents(paired.id)).toEqual({ claude: "full" });
+    expect(computers.agentAccess(paired.id, "claude")).toBe("full");
     expect(toolsChanged).toHaveBeenCalledTimes(1);
 
-    // 再查一次 POST /agents，allowed 变为 true
+    // 再查一次 POST /agents，返回 access: "full"
     const detectAfter = await app.request(`/api/computers/${paired.id}/agents`, { method: "POST" });
-    expect(await detectAfter.json()).toEqual([{ id: "claude", name: "Claude Code", version: "2.1.354", allowed: true }]);
+    expect(await detectAfter.json()).toEqual([{ id: "claude", name: "Claude Code", version: "2.1.354", access: "full" }]);
+
+    // 切换权限为 ask
+    const askPatch = await app.request(`/api/computers/${paired.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agents: { claude: "ask" } }),
+    });
+    expect(askPatch.status).toBe(200);
+    expect(computers.agentAccess(paired.id, "claude")).toBe("ask");
+    const detectAsk = await app.request(`/api/computers/${paired.id}/agents`, { method: "POST" });
+    expect(await detectAsk.json()).toEqual([{ id: "claude", name: "Claude Code", version: "2.1.354", access: "ask" }]);
+
+    // 核对表里的模式编号
+    expect(CODING_AGENTS.find((a) => a.id === "claude")?.modes).toEqual({ full: "bypassPermissions", ask: "default" });
+    expect(CODING_AGENTS.find((a) => a.id === "codex")?.modes).toEqual({ full: "agent-full-access", ask: "read-only" });
 
     computers.close();
   });

@@ -1,5 +1,6 @@
 // 电脑上装着的编程助手（Claude Code / Codex）：检测、安装官方 ACP 适配器、给出启动命令。
 // 所有检测与安装都通过 link.spawn 在那台电脑上执行，不在连上时自动跑，也不存或打印登录命令的原始输出。
+import type { CodingAgentAccess } from "../../../shared/computers.ts";
 import { t } from "../../../shared/i18n.ts";
 import { redactSensitiveText } from "../../../shared/redact.ts";
 import { codexWithChatGpt as defaultCodexWithChatGpt } from "../../../shared/service.ts";
@@ -15,6 +16,7 @@ export interface CodingAgentSpec {
   readonly extraEnv?: Readonly<Record<string, string>>;
   readonly minVersion: string;
   readonly authArgs: readonly string[];
+  readonly modes: Readonly<Record<CodingAgentAccess, string>>;
 }
 
 export const CODING_AGENTS: readonly CodingAgentSpec[] = [
@@ -27,6 +29,7 @@ export const CODING_AGENTS: readonly CodingAgentSpec[] = [
     envVar: "CLAUDE_CODE_EXECUTABLE",
     minVersion: "2.1.300",
     authArgs: ["auth", "status"],
+    modes: { full: "bypassPermissions", ask: "default" },
   },
   {
     id: "codex",
@@ -38,6 +41,7 @@ export const CODING_AGENTS: readonly CodingAgentSpec[] = [
     extraEnv: { NO_BROWSER: "1" },
     minVersion: "0.166.0",
     authArgs: ["login", "status"],
+    modes: { full: "agent-full-access", ask: "read-only" },
   },
 ];
 

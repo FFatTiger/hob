@@ -31,9 +31,8 @@ export function mockComputers(emit: (event: HobEvent) => void, some: boolean): P
   ] : [];
   const agentsByComputer: Record<string, ComputerAgent[]> = some ? {
     studio: [
-      { id: "claude", name: "Claude Code", version: "2.1.354", allowed: true },
-      { id: "codex", name: "Codex", version: "0.166.0", allowed: false },
-      { id: "gemini", name: "Gemini CLI", problem: "未登录，请先在该电脑上登录", allowed: false },
+      { id: "claude", name: "Claude Code", version: "2.1.354", access: "full" },
+      { id: "codex", name: "Codex", version: "0.166.0" },
     ],
   } : {};
   let missingFolders = some ? 12 : 0;
@@ -58,8 +57,12 @@ export function mockComputers(emit: (event: HobEvent) => void, some: boolean): P
     },
     patchComputer: async (id, body) => {
       if (body.agents !== undefined && agentsByComputer[id]) {
-        const next = new Set(body.agents);
-        agentsByComputer[id] = agentsByComputer[id]!.map((item) => ({ ...item, allowed: !item.problem && next.has(item.id) }));
+        const next = body.agents;
+        agentsByComputer[id] = agentsByComputer[id]!.map((item) => {
+          const { access: _drop, ...rest } = item;
+          const access = !item.problem ? next[item.id] : undefined;
+          return access ? { ...rest, access } : rest;
+        });
       }
       list = list.map((item) => {
         if (item.id !== id) return item;

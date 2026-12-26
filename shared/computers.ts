@@ -24,7 +24,16 @@ export interface ComputerView {
   version?: string;
 }
 
-export interface ComputerAgent { id: string; name: string; version?: string; problem?: string; allowed: boolean }
+export type CodingAgentAccess = "full" | "ask";
+
+export interface ComputerAgent {
+  id: string;
+  name: string;
+  version?: string;
+  problem?: string;
+  /** 没有就是没打开 */
+  access?: CodingAgentAccess;
+}
 
 /** GET /api/computers */
 export interface ComputersView {

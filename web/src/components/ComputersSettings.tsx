@@ -1,7 +1,7 @@
 // 设置 → 电脑：接入自己的电脑，和每台允许哪些助手使用。电脑那一头运行 `hob connect`。
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { shownPath, SYSTEMS, type ComputerAgent, type ComputerPairing, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
+import { shownPath, SYSTEMS, type CodingAgentAccess, type ComputerAgent, type ComputerPairing, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
 import { hasAccount } from "../account.ts";
 import { Icon } from "../icons.tsx";
 import { AgentIcon } from "../brand-icons.tsx";
@@ -140,7 +140,7 @@ function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => vo
   const canProbeAgents = computer.online && computer.platform !== "win32";
   const [agents, setAgents] = useState<ComputerAgent[] | null>(canProbeAgents ? null : []);
   const [agentsError, setAgentsError] = useState<string | null>(null);
-  const [allowed, setAllowed] = useState<string[]>([]);
+  const [agentAccess, setAgentAccess] = useState<Record<string, CodingAgentAccess>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -151,7 +151,11 @@ function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => vo
     computerAgents(computer.id).then((found) => {
       if (left) return;
       setAgents(found);
-      setAllowed(found.filter((agent) => agent.allowed).map((agent) => agent.id));
+      const next: Record<string, CodingAgentAccess> = {};
+      for (const agent of found) {
+        if (agent.access) next[agent.id] = agent.access;
+      }
+      setAgentAccess(next);
     }, (caught) => {
       if (left) return;
       setAgents([]);
@@ -170,7 +174,7 @@ function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => vo
         void run(() => patchComputer(computer.id, {
           name: name.trim(),
           assistants: some ? picked : null,
-          ...(agents?.length ? { agents: allowed } : {}),
+          ...(agents?.length ? { agents: agentAccess } : {}),
         }));
       }}
       actions={<><button type="button" className="hob-btn" disabled={busy} onClick={onClose}>{t("取消")}</button><button type="submit" className="hob-btn hob-btn-primary" disabled={busy || !name.trim()}>{busy ? t("正在保存…") : t("保存")}</button></>}>
@@ -204,13 +208,45 @@ function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => vo
           <span>{t("编程助手")}</span>
           <div className="hob-group">
             {agents.map((agent) => {
-              const on = allowed.includes(agent.id);
+              const access = agentAccess[agent.id];
+              const on = access !== undefined;
+              const accessLabelId = `cp-agent-access-${agent.id}`;
               return (
-                <div className="hob-row" key={agent.id}>
-                  <AgentIcon id={agent.id} size={30} />
-                  <span className="cp-text"><strong>{agent.name}</strong><small>{agent.problem ?? t("已登录")}</small></span>
-                  <button type="button" className={`tog${on ? "" : " off"}`} aria-label={t("允许使用 {name}", { name: agent.name })} aria-pressed={on} disabled={busy || Boolean(agent.problem)}
-                    onClick={() => setAllowed(on ? allowed.filter((id) => id !== agent.id) : [...allowed, agent.id])} />
+                <div className="cp-agent-item" key={agent.id}>
+                  <div className="hob-row">
+                    <AgentIcon id={agent.id} size={30} />
+                    <span className="cp-text"><strong>{agent.name}</strong><small>{agent.problem ?? (agent.version ? t("版本 {version}", { version: agent.version }) : "")}</small></span>
+                    <button type="button" className={`tog${on ? "" : " off"}`} aria-label={t("允许使用 {name}", { name: agent.name })} aria-pressed={on} disabled={busy || Boolean(agent.problem)}
+                      onClick={() => setAgentAccess((prev) => {
+                        if (prev[agent.id]) {
+                          const { [agent.id]: _, ...rest } = prev;
+                          return rest;
+                        }
+                        return { ...prev, [agent.id]: "full" };
+                      })} />
+                  </div>
+                  {on ? (
+                    <div className="cp-agent-access">
+                      <div className="cp-agent-access-row">
+                        <span id={accessLabelId}>{t("权限")}</span>
+                        <Seg<CodingAgentAccess>
+                          ariaLabelledBy={accessLabelId}
+                          items={[
+                            { key: "full", label: t("完全访问") },
+                            { key: "ask", label: t("需要批准") },
+                          ]}
+                          value={access}
+                          disabled={busy}
+                          onChange={(next) => setAgentAccess((prev) => ({ ...prev, [agent.id]: next }))}
+                        />
+                      </div>
+                      <p className="note">
+                        {access === "full"
+                          ? t("运行命令和修改文件时不再询问。")
+                          : t("运行命令和修改文件前，先在对话中征得你的同意。")}
+                      </p>
+                    </div>
+                  ) : null}
                 </div>
               );
             })}

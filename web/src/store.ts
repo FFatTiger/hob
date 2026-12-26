@@ -1,5 +1,5 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
-import type { AdoptedFolders, ComputerView } from "../../shared/computers.ts";
+import type { AdoptedFolders, CodingAgentAccess, ComputerView } from "../../shared/computers.ts";
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
 import { openDesktopFullscreen } from "./ui-state.ts";
@@ -5524,7 +5524,7 @@ export async function loadComputers(): Promise<void> {
   set({ computers, missingFolders });
 }
 export const pairComputer = (address?: string) => api.pairComputer(address);
-export const patchComputer = (id: string, body: { name?: string; assistants?: string[] | null; agents?: string[] }) => api.patchComputer(id, body).then(loadComputers);
+export const patchComputer = (id: string, body: { name?: string; assistants?: string[] | null; agents?: Record<string, CodingAgentAccess> }) => api.patchComputer(id, body).then(loadComputers);
 export const computerAgents = (id: string) => api.computerAgents(id);
 /** 工作目录变了，助手、群、话题要重新拉 */
 export const adoptFolders = async (id: string): Promise<AdoptedFolders> => { const result = await api.adoptFolders(id); await Promise.all([loadComputers(), loadBootstrap()]); return result; };

@@ -2,14 +2,15 @@
 // 供 JobManager 复用状态流转、步骤推导、看门狗、停止和续做，同时把过程按 pi 格式写入会话日志。
 import { readFileSync } from "node:fs";
 import type { AgentSession, AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
-import { shownPath } from "../../shared/computers.ts";
+import { shownPath, type CodingAgentAccess } from "../../shared/computers.ts";
 import { t } from "../../shared/i18n.ts";
 import { redactSensitiveText } from "../../shared/redact.ts";
-import type { ApprovalOption } from "../../shared/types.ts";
+import type { ApprovalOption, JobStep } from "../../shared/types.ts";
 import { RPC_AUTH_REQUIRED, RpcError, startRpcTransport, type RpcTransport } from "./cli-acp-rpc.ts";
 import type { CodingAgentCommand } from "./computers/coding-agents.ts";
 import type { ComputerLink } from "./computers/hub.ts";
 import type { SandboxChild } from "./sandbox/index.ts";
+import { JOB_NOTE_TYPE } from "./transcript.ts";
 
 /** JobManager.workers 使用的会话最小接口，pi AgentSession 和外部 ACP 会话共同满足。 */
 export type WorkerSession = Pick<
@@ -49,6 +50,8 @@ export interface AgentPermissionCardInput {
 export interface OpenCodingAgentSessionOptions {
   link: ComputerLink;
   command: CodingAgentCommand;
+  /** 该编程助手在这台电脑上配置的权限（决定开会话后设哪个 ACP 模式） */
+  access: CodingAgentAccess;
   /** 那台电脑上的项目目录（不含「电脑 id:」前缀） */
   cwd: string;
   computer: { id: string; name: string };
@@ -58,6 +61,8 @@ export interface OpenCodingAgentSessionOptions {
   /** session/resume 找不到会话时，开新会话补带的上下文 */
   fallbackContext?: { instruction: string; previousSummary?: string };
   onSessionId: (sessionId: string) => void;
+  /** 过程里记下系统说明时推给前端（例如不允许完全访问时退回询问模式） */
+  onNote?: (step: JobStep) => void;
   /** 收到 session/request_permission 时交给用户确认，返回用户点的选项 key；空串或非选项视为取消 */
   onPermission: (card: AgentPermissionCardInput, signal: AbortSignal) => Promise<string>;
 }
@@ -244,6 +249,29 @@ function extractToolOutput(tc: ToolCallState): string {
   return "";
 }
 
+const DIFF_LINES = 60;
+
+/** 批准卡上给用户看的改动：两头没变的行只当上下文；太长只给开头 */
+export function diffText(diffs: readonly AcpDiffItem[]): string {
+  const split = (text?: string | null) => (text ? text.replace(/\n$/, "").split("\n") : []);
+  const lines = diffs.flatMap((diff) => {
+    const before = split(diff.oldText), after = split(diff.newText);
+    let head = 0, tail = 0;
+    while (head < before.length && head < after.length && before[head] === after[head]) head += 1;
+    while (tail < Math.min(before.length, after.length) - head && before.at(-1 - tail) === after.at(-1 - tail)) tail += 1;
+    return [
+      ...before.slice(Math.max(0, head - 3), head).map((line) => `  ${line}`),
+      ...before.slice(head, before.length - tail).map((line) => `- ${line}`),
+      ...after.slice(head, after.length - tail).map((line) => `+ ${line}`),
+      ...after.slice(after.length - tail).slice(0, 3).map((line) => `  ${line}`),
+    ];
+  });
+  if (!lines.length) return "";
+  const shown = lines.length > DIFF_LINES ? [...lines.slice(0, DIFF_LINES), `… (+${lines.length - DIFF_LINES})`] : lines;
+  const fence = "`".repeat(Math.max(3, ...[...shown.join("\n").matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  return `${fence}diff\n${shown.join("\n")}\n${fence}`;
+}
+
 function permissionOptionLabel(kind: string, fallbackName: string): string {
   switch (kind) {
     case "allow_once": return t("允许一次");
@@ -262,7 +290,7 @@ function isAuthError(error: unknown): boolean {
 
 /** 打开一个连到用户电脑上 ACP 适配器的外部助手会话。 */
 export async function openCodingAgentSession(options: OpenCodingAgentSessionOptions): Promise<WorkerSession> {
-  const { link, command, cwd, computer, manager, onSessionId, onPermission } = options;
+  const { link, command, access, cwd, computer, manager, onSessionId, onNote, onPermission } = options;
   const agentName = command.agent.name;
   const agentId = command.agent.id;
 
@@ -307,21 +335,21 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     }
   };
 
-  const authMessage = () => `${agentName} 在电脑「${computer.name}」上没有登录，请在那台电脑上登录后重试`;
+  const authMessage = () => t("{name} 在电脑「{computer}」上没有登录，请在那台电脑上登录后重试", { name: agentName, computer: computer.name });
 
   const failureDetail = (fallback?: string): string => {
-    if (child.lost) return `电脑「${computer.name}」断开了连接`;
+    if (child.lost) return t("电脑「{computer}」断开了连接", { computer: computer.name });
     const cleanStderr = redactSensitiveText(stderrTail.trim(), undefined, true);
     if (spawnError) {
-      const base = `${agentName} 启动失败：${redactSensitiveText(spawnError.message, undefined, true)}`;
+      const base = t("{name} 启动失败：{reason}", { name: agentName, reason: redactSensitiveText(spawnError.message, undefined, true) });
       return cleanStderr ? `${base}\n${cleanStderr}` : base;
     }
     if (childExited) {
-      const why = exitCode !== null ? `退出码 ${exitCode}` : exitSignal ? `信号 ${exitSignal}` : "进程已退出";
-      const base = `${agentName} 意外退出（${why}）`;
-      return cleanStderr ? `${base}：${cleanStderr}` : base;
+      const why = exitCode ?? exitSignal ?? "?";
+      const base = t("{name} 意外退出（{code}）", { name: agentName, code: String(why) });
+      return cleanStderr ? `${base}\n${cleanStderr}` : base;
     }
-    return fallback ?? `${agentName} 出错`;
+    return fallback ?? t("{name} 出错", { name: agentName });
   };
 
   const listeners = new Set<(event: AgentSessionEvent) => void>();
@@ -586,15 +614,11 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     } else {
       const targetPath = tc ? extractPath(tc) : "";
       if (targetPath) detailParts.push(`\`${shownPath(targetPath)}\``);
+      const changes = tc ? diffText(tc.diffs) : "";
+      if (changes) detailParts.push(changes);
+      else if (tc?.title && tc.title !== targetPath) detailParts.push(tc.title);
     }
     detailParts.push(t("在电脑「{computer}」的 `{dir}`", { computer: computer.name, dir: shownPath(cwd) }));
-    if (tc?.title) {
-      const cmdText = kind === "execute" ? extractCommand(tc.rawInput, tc.title) : "";
-      const targetPath = extractPath(tc);
-      if (tc.title !== cmdText && tc.title !== targetPath) {
-        detailParts.push(tc.title);
-      }
-    }
 
     const controller = new AbortController();
     pendingPermissionControllers.add(controller);
@@ -657,7 +681,7 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     }
   };
 
-  // 握手：initialize + session/new 或 session/resume
+  // 握手：initialize + session/new 或 session/resume + session/set_mode
   try {
     const initResult = await transport.sendRequest<Record<string, unknown>>("initialize", {
       protocolVersion: 1,
@@ -669,16 +693,18 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     const caps = asRecord(initResult?.agentCapabilities);
     const sessionCaps = asRecord(caps?.sessionCapabilities);
     const canResume = Boolean(sessionCaps?.resume && options.resumeSessionId);
+    let sessionSetupResult: Record<string, unknown> | undefined;
 
     if (canResume && options.resumeSessionId) {
       try {
-        await transport.sendRequest("session/resume", {
+        const resumed = await transport.sendRequest<Record<string, unknown>>("session/resume", {
           sessionId: options.resumeSessionId,
           cwd,
           mcpServers: [],
         }).promise;
         sessionId = options.resumeSessionId;
         resumedExisting = true;
+        sessionSetupResult = asRecord(resumed);
       } catch (error) {
         if (isAuthError(error)) {
           throw new Error(authMessage());
@@ -689,15 +715,47 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     }
 
     if (!sessionId) {
-      const created = await transport.sendRequest<{ sessionId?: unknown }>("session/new", {
+      const created = await transport.sendRequest<Record<string, unknown>>("session/new", {
         cwd,
         mcpServers: [],
       }).promise;
       if (typeof created?.sessionId !== "string" || !created.sessionId) {
-        throw new Error(`${agentName} 没有返回有效的会话编号`);
+        throw new Error(t("{name} 没有返回有效的会话编号", { name: agentName }));
       }
       sessionId = created.sessionId;
+      sessionSetupResult = asRecord(created);
       onSessionId(sessionId);
+    }
+
+    // 按权限设一次模式；完全访问用不了时不自动同意，退回询问模式并在任务过程里留一行说明
+    const modesState = asRecord(sessionSetupResult?.modes);
+    const availableModes = Array.isArray(modesState?.availableModes)
+      ? new Set(
+          modesState.availableModes
+            .map((item) => asRecord(item)?.id)
+            .filter((id): id is string => typeof id === "string" && id.length > 0),
+        )
+      : undefined;
+    const setMode = async (modeId: string): Promise<boolean> => {
+      if (!availableModes?.has(modeId)) return false;
+      try {
+        await transport.sendRequest("session/set_mode", { sessionId, modeId }).promise;
+        return true;
+      } catch (error) {
+        if (isAuthError(error) || child.lost || childExited || spawnError) throw error;
+        return false;
+      }
+    };
+    const { full, ask } = command.agent.modes;
+    if (access === "full" && !(await setMode(full))) {
+      await setMode(ask);
+      const text = t("这台电脑上的 {name} 不允许完全访问，需要批准的步骤会询问你。", { name: agentName });
+      const entryId = manager.appendCustomEntry(JOB_NOTE_TYPE, { text });
+      const at = manager.getEntry(entryId)?.timestamp ?? new Date().toISOString();
+      onNote?.({ id: `n${entryId}`, kind: "text", at, from: "hob", text });
+    } else if (access === "ask" && !(await setMode(ask))) {
+      // 切不过去就按那台电脑自己的设置跑，可能根本不问：宁可不开始
+      throw new Error(t("{name} 无法切换到需要批准的模式，任务没有开始。可以在「设置 → 电脑」将它的权限改为完全访问。", { name: agentName }));
     }
   } catch (error) {
     await waitForChildExitIfClosed(error);
@@ -705,16 +763,16 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     if (isAuthError(error)) throw new Error(authMessage());
     if (child.lost || spawnError || childExited) throw new Error(failureDetail());
     const msg = error instanceof Error ? error.message : String(error);
-    throw new Error(msg.includes(agentName) ? msg : `${agentName} 初始化失败：${redactSensitiveText(msg, undefined, true)}`);
+    throw new Error(msg.includes(agentName) ? msg : t("{name} 启动失败：{reason}", { name: agentName, reason: redactSensitiveText(msg, undefined, true) }));
   }
 
   const formatStopError = (stopReason: string): string => {
     switch (stopReason) {
       case "auth_required": return authMessage();
-      case "refusal": return `${agentName} 拒绝继续执行该请求`;
-      case "max_tokens": return `${agentName} 达到单轮最大输出长度上限`;
-      case "max_turn_requests": return `${agentName} 达到单轮最大请求次数上限`;
-      default: return `${agentName} 异常结束（${stopReason}）`;
+      case "refusal": return t("{name} 拒绝继续执行该请求", { name: agentName });
+      case "max_tokens": return t("{name} 达到单轮最大输出长度上限", { name: agentName });
+      case "max_turn_requests": return t("{name} 达到单轮最大请求次数上限", { name: agentName });
+      default: return t("{name} 异常结束（{reason}）", { name: agentName, reason: stopReason });
     }
   };
 
@@ -773,7 +831,7 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
           reason = failureDetail();
         } else {
           const msg = error instanceof Error ? error.message : String(error);
-          reason = `${agentName} 执行出错：${redactSensitiveText(msg, undefined, true)}`;
+          reason = t("{name} 执行出错：{reason}", { name: agentName, reason: redactSensitiveText(msg, undefined, true) });
         }
         appendAndEmitAssistant(tailBlocks, "error", reason);
       } else if (tailBlocks.length) {

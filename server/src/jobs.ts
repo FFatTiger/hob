@@ -1070,6 +1070,8 @@ export class JobManager {
     const place = parseComputerPlace(job.cwd ?? "");
     if (!place) throw new Error("编程助手任务缺少电脑上的工作目录。");
     const link = this.runtime.computers.use(job.assistantId, place.computer, true);
+    const access = this.runtime.computers.agentAccess(place.computer, agent.id);
+    if (!access) throw new Error(t("{name} 在「设置 → 电脑」里已经关闭，开启后才能继续。", { name: agent.name }));
     const resolvedCmd = await codingAgentCommand(link, agent.id);
     const inputPaths: string[] = [];
     if (!isFollowUp && job.inputs?.length) {
@@ -1092,6 +1094,7 @@ export class JobManager {
     const session = await openCodingAgentSession({
       link,
       command: resolvedCmd,
+      access,
       cwd: place.path,
       computer: { id: place.computer, name: agent.computer ?? place.computer },
       manager,
@@ -1105,6 +1108,9 @@ export class JobManager {
         const worker = this.workers.get(job.id);
         if (worker) worker.job = updated;
         this.bus.emit({ type: "job", job: updated });
+      },
+      onNote: (step) => {
+        if (this.store.job(job.id)?.status === "running") this.emitStep(job.id, step);
       },
       onPermission: (card, signal) => this.askAgentPermission(job.id, card, signal),
     });

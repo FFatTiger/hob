@@ -5,6 +5,29 @@ import { AgentApp, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 
 const mode = process.env.FAKE_AGENT_MODE ?? "basic";
 const stateFile = process.env.FAKE_AGENT_STATE ?? "";
+const agentKind = process.env.CODEX_PATH ? "codex" : "claude";
+const noFull = process.env.FAKE_AGENT_NO_FULL === "1";
+
+function availableModesFor() {
+  if (mode === "no_modes") return [];
+  if (agentKind === "codex") {
+    return [
+      { id: "read-only", name: "Read Only" },
+      { id: "auto", name: "Auto" },
+      ...(noFull ? [] : [{ id: "agent-full-access", name: "Full Access" }]),
+    ];
+  }
+  return [
+    { id: "default", name: "Default" },
+    { id: "acceptEdits", name: "Accept Edits" },
+    { id: "plan", name: "Plan" },
+    ...(noFull ? [] : [{ id: "bypassPermissions", name: "Bypass Permissions" }]),
+  ];
+}
+
+function defaultModeIdFor() {
+  return agentKind === "codex" ? "read-only" : "default";
+}
 
 function logEvent(entry) {
   if (!stateFile) return;
@@ -48,14 +71,21 @@ app.onRequest("session/new", ({ params }) => {
   }
   const sessions = readSessions();
   const sessionId = `sess-${Object.keys(sessions).length + 1}`;
-  sessions[sessionId] = { cwd: params.cwd, prompts: [] };
+  const currentModeId = defaultModeIdFor();
+  sessions[sessionId] = { cwd: params.cwd, prompts: [], modeId: currentModeId };
   saveSessions(sessions);
-  logEvent({ type: "session/new", sessionId, cwd: params.cwd, envExec: process.env.CLAUDE_CODE_EXECUTABLE ?? process.env.CODEX_PATH });
-  return { sessionId };
+  logEvent({ type: "session/new", sessionId, cwd: params.cwd, envExec: process.env.CLAUDE_CODE_EXECUTABLE ?? process.env.CODEX_PATH, agentKind });
+  return {
+    sessionId,
+    modes: {
+      currentModeId,
+      availableModes: availableModesFor(),
+    },
+  };
 });
 
 app.onRequest("session/resume", ({ params }) => {
-  logEvent({ type: "session/resume", sessionId: params.sessionId, cwd: params.cwd });
+  logEvent({ type: "session/resume", sessionId: params.sessionId, cwd: params.cwd, agentKind });
   if (mode === "resume_missing") {
     throw new RequestError(-32002, "Session not found");
   }
@@ -63,6 +93,26 @@ app.onRequest("session/resume", ({ params }) => {
   if (!sessions[params.sessionId]) {
     throw new RequestError(-32002, "Session not found");
   }
+  const currentModeId = sessions[params.sessionId].modeId ?? defaultModeIdFor();
+  return {
+    modes: {
+      currentModeId,
+      availableModes: availableModesFor(),
+    },
+  };
+});
+
+app.onRequest("session/set_mode", ({ params }) => {
+  const available = availableModesFor();
+  if (!available.some((item) => item.id === params.modeId)) {
+    throw new RequestError(-32602, `Unsupported mode: ${params.modeId}`);
+  }
+  const sessions = readSessions();
+  if (sessions[params.sessionId]) {
+    sessions[params.sessionId].modeId = params.modeId;
+    saveSessions(sessions);
+  }
+  logEvent({ type: "session/set_mode", sessionId: params.sessionId, modeId: params.modeId, agentKind });
   return {};
 });
 

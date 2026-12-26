@@ -9,6 +9,7 @@ import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Job, JobFilesView, JobStatus, JobStep } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
+import { AgentIcon } from "../brand-icons.tsx";
 import { isPreviewImage } from "../image-group.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Avatar } from "../sprites.tsx";
@@ -355,7 +356,8 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const sedimentSteps = part.steps && sedimentIndex >= 0 ? part.steps.slice(sedimentIndex + 1) : undefined;
   const rows = useMemo(() => procRows(mainSteps, startedAt, running), [mainSteps, startedAt, running]);
   const ctx = useAppSelect((s) => s.jobContext?.[job.id]);
-  const model = useModelName(job.model);
+  const model = useModelName(job.agent ? undefined : job.model);
+  const agent = job.agent ? <span className="jagent"><AgentIcon id={job.agent.id} size={13} plain />{[job.agent.name, job.agent.computer].filter(Boolean).join(" · ")}</span> : undefined;
   const process = useProcess(false);
   const [open, setOpen] = useState<{ report?: boolean; brief?: boolean }>({});
   useEffect(() => {
@@ -380,7 +382,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
     return (
       <>
         {running ? (
-          <Summary head={<NowHead label={now_.label} obj={now_.obj} mono={now_.mono} />} time={fmtClock(elapsedMs)} count={tool} model={model} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)}>
+          <Summary head={<NowHead label={now_.label} obj={now_.obj} mono={now_.mono} />} time={fmtClock(elapsedMs)} count={tool} model={model} agent={agent} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)}>
             {bars}
           </Summary>
         ) : (
@@ -404,6 +406,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
         noteTone={job.status === "failed" ? "bad" : undefined}
         count={tool}
         model={model}
+        agent={agent}
         contextPercent={job.contextPercent}
       >
         {bars}

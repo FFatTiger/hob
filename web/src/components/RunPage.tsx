@@ -82,13 +82,15 @@ export function StageHead({ assistantId, sprite, name, when, title, rounds }: {
 }
 
 /** 最上面一块：左上是现在的状态，右上是用时，中间柱子，左下步数和模型，右下上下文。note 是状态下面一行（失败原因、停住的提醒）。 */
-export function Summary({ head, time, note, noteTone, count, model, contextPercent, compacting, children }: {
+export function Summary({ head, time, note, noteTone, count, model, agent, contextPercent, compacting, children }: {
   head: ReactNode;
   time?: string;
   note?: string;
   noteTone?: "bad" | "warn";
   count?: number;
   model?: string;
+  /** 交给编程助手做的：图标放在它的名字前面 */
+  agent?: ReactNode;
   contextPercent?: number;
   compacting?: boolean;
   children?: ReactNode;
@@ -103,7 +105,7 @@ export function Summary({ head, time, note, noteTone, count, model, contextPerce
       {children}
       {count || model || contextPercent !== undefined || compacting ? (
         <div className="run-sum-row run-sum-foot">
-          <span className="run-sum-meta">{[count ? t("{n} 步", { n: count }) : "", model ?? ""].filter(Boolean).join(" · ")}</span>
+          <span className="run-sum-meta">{[count ? t("{n} 步", { n: count }) : "", agent ? "" : model ?? ""].filter(Boolean).join(" · ")}{agent ? <>{count ? " · " : null}{agent}</> : null}</span>
           <ContextMeter percent={contextPercent} compacting={compacting} />
         </div>
       ) : null}

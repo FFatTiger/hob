@@ -4,6 +4,7 @@ import { t } from "../../../shared/i18n.ts";
 import { shownPath, SYSTEMS, type ComputerPairing, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
 import { hasAccount } from "../account.ts";
 import { Icon } from "../icons.tsx";
+import { AgentIcon } from "../brand-icons.tsx";
 import { adoptFolders, deleteComputer, loadComputers, openSettingsSection, pairComputer, patchComputer, useApp, useAppSelect } from "../store.ts";
 import { fmtWhen } from "../util.ts";
 import { Confirm } from "./AccountSettings.tsx";
@@ -136,6 +137,7 @@ function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => vo
   const [name, setName] = useState(computer.name);
   const [some, setSome] = useState(Boolean(computer.assistants));
   const [picked, setPicked] = useState<string[]>(computer.assistants ?? []);
+  const [allowed, setAllowed] = useState((computer.agents ?? []).filter((agent) => agent.allowed).map((agent) => agent.id));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = async (work: () => Promise<unknown>) => {
@@ -165,6 +167,25 @@ function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => vo
               </div>
             );
           })}
+        </div>
+      ) : null}
+      {computer.agents?.length ? (
+        <div className="gcreate-field">
+          <span>{t("编程助手")}</span>
+          <div className="hob-group">
+            {computer.agents.map((agent) => {
+              const on = allowed.includes(agent.id);
+              return (
+                <div className="hob-row" key={agent.id}>
+                  <AgentIcon id={agent.id} size={30} />
+                  <span className="cp-text"><strong>{agent.name}</strong><small>{agent.signedIn ? t("已登录") : t("未登录，请先在该电脑上登录")}</small></span>
+                  <button type="button" className={`tog${on ? "" : " off"}`} aria-label={t("允许使用 {name}", { name: agent.name })} aria-pressed={on} disabled={!agent.signedIn}
+                    onClick={() => setAllowed(on ? allowed.filter((id) => id !== agent.id) : [...allowed, agent.id])} />
+                </div>
+              );
+            })}
+          </div>
+          <p className="note">{t("开启后，助手可以将编程任务交给它们，使用该电脑上已登录的账号。")}</p>
         </div>
       ) : null}
       {computer.folders?.length ? <p className="note">{t("这台电脑将文件读写限定在：{folders}", { folders: computer.folders.map(shownPath).join(t("、")) })}</p> : null}

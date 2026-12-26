@@ -19,6 +19,7 @@ import { HOLD_MS } from "./hold-menu.ts";
 import { StopJobButton } from "./StopJobButton.tsx";
 import { Avatar } from "../sprites.tsx";
 import { Icon, type IconName } from "../icons.tsx";
+import { AgentIcon } from "../brand-icons.tsx";
 import { ChannelBadge } from "../channel-icons.tsx";
 import { VirtualList, type VirtualRow, type VirtualViewportProps } from "./VirtualList.tsx";
 import { fileIcon } from "../file-icons.ts";
@@ -401,6 +402,7 @@ const JobCard = memo(function JobCard({ job: current, round, fresh, itemId, join
           <span className="stline">
             <StatusTag meta={jobStatusMeta(job, waitJobs)} card animated swapped={swapped}>
               {running ? ` · ${fmtElapsed(job.startedAt ?? job.createdAt)}` : took(job) ? ` · ${t("用时 {duration}", { duration: took(job)! })}` : null}
+              {job.agent ? <> · <span className="jagent"><AgentIcon id={job.agent.id} size={13} plain />{job.agent.name}</span></> : null}
               {/* 在跑的任务正在做哪一步，和右栏「正在做」同一句 */}
               {step ? <span className="jstep"> · {step}</span> : null}
             </StatusTag>

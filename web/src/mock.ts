@@ -212,7 +212,7 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen" | RunSceneId
+export type SceneId = "job-agent" | "job-agent-ask" | "job-agent-dark" | "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen" | RunSceneId
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
@@ -322,6 +322,9 @@ export const SCENE_UI: Record<
   "card-showcase-qwen-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "job-agent": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "job-agent-ask": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "job-agent-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-cards-multi": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-cards-multi-answered": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -3044,6 +3047,44 @@ cp now.txt "$seen"`,
         '<item icon="clock" title="旧厂房" sub="周末档期待确认" badge="待回复" tone="warning" />',
         "</card>", "", "河畔展厅最合适。布展时间需要你定一下。", "", venueForm,
       ].join("\n") },
+    ];
+  }
+
+  if (scene.startsWith("job-agent")) {
+    // 任务交给电脑上的编程助手做：卡片和详情都是原来的，只多写一句是谁在做
+    const asking = scene === "job-agent-ask";
+    const hobEntry = assistants.find((a) => a.id === "hob");
+    if (hobEntry) { hobEntry.busy = false; hobEntry.activity = undefined; }
+    const agent = { id: "claude", name: "Claude Code", computer: "studio" };
+    const lazy: Job = {
+      id: "t-agent-lazy", assistantId: "hob", title: "文章图片改成懒加载", instruction: "把博客文章里的图片改成懒加载，首屏那张除外。改完跑一遍测试和构建，不要提交。",
+      status: asking ? "waiting" : "running", createdAt: minsAgo(5), startedAt: minsAgo(4), stats: { reads: 3, commands: 2, edits: 2 }, cwd: "studio:/home/me/code/blog", agent,
+      activity: [{ at: minsAgo(1), verb: "改", text: "src/components/Figure.tsx" }],
+    };
+    const feed: Job = {
+      id: "t-agent-feed", assistantId: "hob", title: "修复订阅源里的时区", instruction: "订阅源里的发布时间差了八小时，查一下并修好。",
+      status: "done", createdAt: minsAgo(52), startedAt: minsAgo(52), endedAt: minsAgo(44), durationMs: 8 * 60_000, stats: { reads: 6, commands: 3, edits: 1 }, cwd: "studio:/home/me/code/blog", agent,
+      summary: "发布时间漏了时区，按服务器的 UTC 输出了。已改为带时区的写法，并补了一个测试。", activity: [],
+    };
+    for (const job of [lazy, feed]) jobs[job.id] = job;
+    runSteps["t-agent-lazy"] = [
+      { id: "ag-1", kind: "text", at: minsAgo(4), from: "assistant", text: "先看文章页的图片是在哪里渲染的。" },
+      { id: "ag-2", kind: "tool", at: minsAgo(4), name: "grep", title: "搜 `<img`", args: { pattern: "<img", path: "src" }, output: "src/components/Figure.tsx:12:  return <img src={src} alt={alt} />;\nsrc/pages/post.tsx:31:      <img src={post.cover} alt=\"\" />", durationMs: 160 },
+      { id: "ag-3", kind: "tool", at: minsAgo(3), name: "read", title: "读 `src/components/Figure.tsx`", args: { path: "src/components/Figure.tsx" }, output: "export function Figure({ src, alt }: Props) {\n  return <img src={src} alt={alt} />;\n}", durationMs: 90 },
+      { id: "ag-4", kind: "tool", at: minsAgo(2), name: "edit", title: "改 `src/components/Figure.tsx`", args: { path: "src/components/Figure.tsx", edits: [{ oldText: "  return <img src={src} alt={alt} />;", newText: "  return <img src={src} alt={alt} loading={first ? undefined : \"lazy\"} decoding=\"async\" />;" }] }, output: "已修改", durationMs: 120 },
+      { id: "ag-5", kind: "tool", at: minsAgo(1), name: "bash", title: "跑 `npm test`", args: { command: "npm test" }, output: "Test Files  12 passed (12)\n     Tests  48 passed (48)", durationMs: 9400, ...(asking ? {} : { running: true, output: "" }) },
+    ];
+    if (asking) approvals["ap-agent"] = {
+      id: "ap-agent", assistantId: "hob", title: "允许 Claude Code 运行这条命令？", detail: "`npm install sharp`\n\n在 studio 的 `/home/me/code/blog`，用于生成不同尺寸的图片。",
+      options: [{ key: "A", label: "允许一次" }, { key: "B", label: "这个任务里都允许" }, { key: "C", label: "不允许" }], status: "pending", source: "job", jobId: lazy.id, createdAt: minsAgo(1),
+    };
+    items.hob = [
+      { kind: "user", id: "ag-u1", at: minsAgo(53), text: "博客订阅源里的时间不对，让 Claude Code 去修一下。" },
+      { kind: "job", id: "ag-c1", at: minsAgo(52), jobId: feed.id },
+      asst("ag-a1", minsAgo(43), "修好了：发布时间漏了时区，已补上，并加了一个测试。改动还没提交，在 studio 的 `code/blog` 里。"),
+      { kind: "user", id: "ag-u2", at: minsAgo(5), text: "再让它把文章里的图片改成懒加载，首屏那张不要动。" },
+      { kind: "job", id: "ag-c2", at: minsAgo(4), jobId: lazy.id },
+      ...(asking ? [{ kind: "question", id: "ag-q", at: minsAgo(1), approvalId: "ap-agent" } as Item] : []),
     ];
   }
 
@@ -5870,7 +5911,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene === "job-cards" || scene === "setup-cards" || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("job-agent") || scene === "job-cards" || scene === "setup-cards" || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;

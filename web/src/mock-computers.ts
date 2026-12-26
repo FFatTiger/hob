@@ -26,7 +26,7 @@ export const demoCommands = demoCommandsFor(demoAddresses[0]!.url);
 export function mockComputers(emit: (event: HobEvent) => void, some: boolean): Pick<HobApi, "computers" | "pairComputer" | "patchComputer" | "adoptFolders" | "deleteComputer"> {
   const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
   let list: ComputerView[] = some ? [
-    { id: "studio", name: "studio", hostname: "studio", platform: "linux", user: "me", home: "/home/me", online: true, createdAt: ago(200), lastSeenAt: ago(5), version: "2.0.0" },
+    { id: "studio", name: "studio", hostname: "studio", platform: "linux", user: "me", home: "/home/me", online: true, createdAt: ago(200), lastSeenAt: ago(5), version: "2.0.0", agents: [{ id: "claude", name: "Claude Code", signedIn: true, allowed: true }, { id: "codex", name: "Codex", signedIn: true, allowed: false }, { id: "copilot", name: "GitHub Copilot", signedIn: true, allowed: false }, { id: "opencode", name: "OpenCode", signedIn: true, allowed: false }, { id: "gemini", name: "Gemini CLI", signedIn: false, allowed: false }] },
     { id: "macbook", name: "MacBook", hostname: "macbook.local", platform: "darwin", home: "/Users/me", online: false, createdAt: ago(90), lastSeenAt: ago(20), assistants: ["planner"] },
   ] : [];
   let missingFolders = some ? 12 : 0;

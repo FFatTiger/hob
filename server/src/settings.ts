@@ -35,6 +35,7 @@ import { checkPrice } from "./usage-prices.ts";
 import { currentUserContext, runInUserContext } from "./user-context.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
 import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets, normalizeProxyPresetId } from "./desktop-proxy.ts";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import { PROACTIVE_ACTION_LIMITS, DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import {
@@ -408,7 +409,19 @@ function normalize(raw: unknown, base: Settings): Settings {
     cleanup: normalizeCleanup(input.cleanup, cleanupSettings(base)),
     ...(Object.keys(prices).length ? { usage: { prices } } : {}),
     backup: normalizeBackupSettings(input.backup, base.backup ?? DEFAULT_BACKUP_SETTINGS),
-    ...(input.tailscale === "serve" || input.tailscale === "funnel" ? { tailscale: input.tailscale } : {}),
+    ...(() => {
+      if (input.tailscale === "serve" || input.tailscale === "funnel") {
+        return { tailscale: input.tailscale };
+      }
+      if (input.tailscale === "manual") {
+        try {
+          return { tailscale: "manual" as const, remoteAccessUrl: normalizeRemoteAccessUrl(input.remoteAccessUrl) };
+        } catch {
+          return {};
+        }
+      }
+      return {};
+    })(),
   };
 }
 
@@ -694,17 +707,26 @@ export class SettingsStore {
         usage: current.usage,
         backup: current.backup,
         tailscale: current.tailscale,
+        remoteAccessUrl: current.remoteAccessUrl,
       },
       current,
     ));
     return this.commit({ revision: this.file.revision + 1, settings: merged });
   }
 
-  /** 保存远程访问模式（off 时移除字段，保持默认为空）。 */
-  setTailscale(mode: RemoteAccessMode): SettingsFile {
+  /** 保存远程访问模式（off 时移除字段，保持默认为空；manual 同时校验并保存地址）。 */
+  setTailscale(mode: RemoteAccessMode, url?: string): SettingsFile {
     const next = { ...this.own };
-    if (mode === "serve" || mode === "funnel") next.tailscale = mode;
-    else delete next.tailscale;
+    if (mode === "manual") {
+      next.tailscale = "manual";
+      next.remoteAccessUrl = normalizeRemoteAccessUrl(url);
+    } else if (mode === "serve" || mode === "funnel") {
+      next.tailscale = mode;
+      delete next.remoteAccessUrl;
+    } else {
+      delete next.tailscale;
+      delete next.remoteAccessUrl;
+    }
     return this.commit({ revision: this.file.revision + 1, settings: next });
   }
 

@@ -622,7 +622,7 @@ export interface HobApi {
   deleteComputer(id: string): Promise<{ ok: true }>;
   adoptFolders(id: string): Promise<AdoptedFolders>;
   remoteAccess(): Promise<RemoteAccessView>;
-  setRemoteAccess(mode: RemoteAccessMode): Promise<RemoteAccessView>;
+  setRemoteAccess(mode: RemoteAccessMode, url?: string): Promise<RemoteAccessView>;
   channels(): Promise<ChannelsView>;
   testChannel(body: { platform: string; values: Record<string, string> }): Promise<ChannelTestResult>;
   createChannel(body: { platform: string; values: Record<string, string>; botName?: string; card?: string }): Promise<{ line: ChannelLineView }>;
@@ -1153,7 +1153,7 @@ export const realApi: HobApi = {
   adoptFolders: (id) => req<AdoptedFolders>(`api/computers/${encodeURIComponent(id)}/folders`, { method: "POST" }),
   deleteComputer: (id) => req<{ ok: true }>(`api/computers/${encodeURIComponent(id)}`, { method: "DELETE" }),
   remoteAccess: () => req<RemoteAccessView>("api/remote-access"),
-  setRemoteAccess: (mode) => req<RemoteAccessView>("api/remote-access", json({ mode }, "PUT")),
+  setRemoteAccess: (mode, url) => req<RemoteAccessView>("api/remote-access", json(url !== undefined ? { mode, url } : { mode }, "PUT")),
   channels: () => req<ChannelsView>("api/channels"),
   testChannel: (body) => req<ChannelTestResult>("api/channels/test", json(body)),
   createChannel: (body) => req<{ line: ChannelLineView }>("api/channels", json(body)),

@@ -174,8 +174,21 @@ it("配对码不对、没配过、参数写错：说清楚，不留文件", asyn
 }, 60_000);
 
 it("只连加密的地址；不加密的只许本机、内网和 Tailscale", () => {
-  for (const good of ["https://hob.example.com/", "https://hob.example.com/u/3", "http://localhost:3000", "http://192.168.1.4:30148", "http://[::1]:80", "http://100.64.1.2", "http://nas.tail1234.ts.net"]) expect(checkAddress(good)).toBe(good.replace(/(:80)?\/?$/, ""));
+  for (const good of [
+    "https://hob.example.com/",
+    "https://hob.example.com:8443/u/abc",
+    "https://hob.example.com/u/3",
+    "http://localhost:3000",
+    "http://192.168.1.4:30148",
+    "http://[::1]:80",
+    "https://[fd00::1]:30148/u/abc",
+    "http://100.64.1.2",
+    "http://nas.tail1234.ts.net",
+  ]) expect(checkAddress(good)).toBe(good.replace(/(:80)?\/?$/, ""));
   for (const bad of ["http://hob.example.com", "http://8.8.8.8", "http://ts.net.example.com", "http://192.168.1.4.example.com", "http://nas", "ftp://192.168.1.4", "https://a:b@hob.example.com", "https://hob.example.com/?x=1", "hob.example.com"]) expect(() => checkAddress(bad), bad).toThrow();
+  for (const unsafe of ["https://$(id).example.com", "https://hob.example.com/$(id)"]) {
+    expect(() => checkAddress(unsafe), unsafe).toThrow("地址中包含不能使用的字符。");
+  }
 });
 
 it("日志满了换一份，只留一份旧的；很长的命令也很快写完", () => {

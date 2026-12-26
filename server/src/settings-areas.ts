@@ -93,6 +93,7 @@ import { readSecrets, writeSecret } from "./secrets.ts";
 import { sameNode, type OwnerNode } from "./ownership.ts";
 import { nodeById, type ConfirmAsk } from "./setup-cards.ts";
 import { generalSkillsDir, skillViews } from "./skills.ts";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import { THINKING_LEVELS } from "../../shared/thinking.ts";
 
 export type SettingsAreaId =
@@ -1364,16 +1365,18 @@ const CHANNELS_AREA: SettingsArea = {
 const REMOTE_ACCESS_AREA: SettingsArea = {
   id: "remote-access",
   name: "远程访问",
-  summary: "通过 Tailscale 在其他网络中打开 Hob：查看状态、开启（仅 Tailscale 网络或公网）或关闭。",
+  summary: "通过 Tailscale 在其他网络中打开 Hob，或手动填写自己的 VPN / 反向代理地址：查看状态、开启或关闭。",
   where: "设置 → 远程访问",
   editable: true,
-  settingsKeys: ["tailscale"],
+  settingsKeys: ["tailscale", "remoteAccessUrl"],
   fields: [
-    { name: "mode", label: "模式", type: "enum", options: ["off", "serve", "funnel"], description: "off（关闭）、serve（仅 Tailscale 网络）或 funnel（公网）" },
+    { name: "mode", label: "模式", type: "enum", options: ["off", "serve", "funnel", "manual"], description: "off（关闭）、serve（仅 Tailscale 网络）、funnel（公网）或 manual（手动填写地址）" },
+    { name: "url", label: "手动地址", type: "string", description: "manual 必填：从其他网络打开 Hob 的完整地址，http:// 或 https://，不带账号密码、? 和 #" },
   ],
   notes: [
     "仅单用户模式可用；多用户服务器上的地址由管理员在启动配置里定死。",
-    "切换为 serve 会直接生效；切换为 funnel 或 off 会先出一张确认卡请用户同意。",
+    "serve 直接生效；funnel、manual 和 off 会先出一张确认卡请用户同意。",
+    "manual 只保存地址，网络和 HTTPS 证书由用户自己的 VPN 或反向代理提供。",
   ],
   read: async ({ runtime }) => {
     if (runtime.config.multiUser) {
@@ -1388,8 +1391,8 @@ const REMOTE_ACCESS_AREA: SettingsArea = {
     }
     checkAllowedKeys(REMOTE_ACCESS_AREA, changes);
     const mode = changes.mode;
-    if (mode !== "off" && mode !== "serve" && mode !== "funnel") {
-      throw new SettingsActionError("mode 必须填 off、serve 或 funnel。", 400);
+    if (mode !== "off" && mode !== "serve" && mode !== "funnel" && mode !== "manual") {
+      throw new SettingsActionError("mode 必须填 off、serve、funnel 或 manual。", 400);
     }
     if (mode === "funnel") {
       return {
@@ -1417,6 +1420,35 @@ const REMOTE_ACCESS_AREA: SettingsArea = {
           lines: [t("关闭后，通过该地址打开的 Hob 会断开。")],
           button: t("关闭"),
           danger: true,
+        },
+      };
+    }
+    if (mode === "manual") {
+      let url: string;
+      try {
+        url = normalizeRemoteAccessUrl(changes.url);
+      } catch (error) {
+        throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400);
+      }
+      const closingTailscale = runtime.tailscale.mode === "serve" || runtime.tailscale.mode === "funnel";
+      const lines = [t("地址：{url}", { url })];
+      if (url.startsWith("http://")) {
+        lines.push(t("http 地址不加密，请只在可信的局域网或 VPN 中使用。"));
+      }
+      if (closingTailscale) {
+        lines.push(t("当前的 Tailscale 远程访问会关闭，通过它打开的 Hob 会断开。"));
+      }
+      return {
+        changed: [],
+        details: [],
+        effectiveNote: "",
+        confirm: {
+          action: "remote-access.set",
+          args: { mode: "manual", url },
+          title: t("修改远程访问地址"),
+          lines,
+          button: t("保存"),
+          ...(closingTailscale ? { danger: true } : {}),
         },
       };
     }

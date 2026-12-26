@@ -106,7 +106,7 @@ function sectionKeywords(id: SettingsSection): string {
     case "channels":
       return [t("渠道"), t("线路"), t("添加线路"), t("配对"), t("Hob 地址"), "channels line telegram feishu lark discord bot pairing"].join(" ");
     case "remote-access":
-      return [t("远程访问"), t("仅 Tailscale 网络"), t("公网"), "tailscale serve funnel remote https"].join(" ");
+      return [t("远程访问"), t("仅 Tailscale 网络"), t("公网"), t("手动填写地址"), "tailscale serve funnel manual url custom remote http https"].join(" ");
     case "push":
       return [t("本机推送"), t("已订阅的设备"), t("推送服务联系邮箱（选填）"), t("主动联系"), t("安静时段"), "push notification proactive quiet hours"].join(" ");
     case "providers":

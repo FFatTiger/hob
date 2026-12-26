@@ -5528,7 +5528,7 @@ export const patchComputer = (id: string, body: { name?: string; assistants?: st
 export const adoptFolders = async (id: string): Promise<AdoptedFolders> => { const result = await api.adoptFolders(id); await Promise.all([loadComputers(), loadBootstrap()]); return result; };
 export const deleteComputer = (id: string) => api.deleteComputer(id).then(loadComputers);
 export const loadRemoteAccess = (): Promise<RemoteAccessView> => api.remoteAccess();
-export const setRemoteAccess = (mode: RemoteAccessMode): Promise<RemoteAccessView> => api.setRemoteAccess(mode);
+export const setRemoteAccess = (mode: RemoteAccessMode, url?: string): Promise<RemoteAccessView> => api.setRemoteAccess(mode, url);
 
 export async function loadChannels(): Promise<void> {
   try {

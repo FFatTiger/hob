@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { userInfo } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { t } from "../../shared/i18n.ts";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import type { RemoteAccessMode, RemoteAccessProblem, RemoteAccessView } from "../../shared/types.ts";
 import { sanitizeErrorSummary } from "./text.ts";
 
@@ -45,8 +46,10 @@ export interface TailscaleHost {
   appsPort(): number | false;
   /** 当前保存的模式（没有就是 off） */
   savedMode(): RemoteAccessMode;
-  /** 保存模式到设置（只在开/关成功时调用） */
-  saveMode(mode: RemoteAccessMode): void;
+  /** 当前保存的手动地址（仅 manual 模式有意义） */
+  savedUrl?(): string | undefined;
+  /** 保存模式到设置（只在开/关或切换成功时调用） */
+  saveMode(mode: RemoteAccessMode, url?: string): void;
 }
 
 export interface TailscaleOptions {
@@ -174,10 +177,10 @@ export class Tailscale {
     this.onLog = options.onLog ?? ((msg) => console.error(msg));
   }
 
-  /** 当前已开启且已知主机名时的主机名（不含端口和结尾点） */
+  /** 当前已开启且已知主机名时的主机名（不含端口和结尾点）；manual 模式返回 undefined */
   get hostname(): string | undefined {
     const mode = this.host.savedMode();
-    return mode !== "off" && this.active && this.knownDnsName ? this.knownDnsName : undefined;
+    return (mode === "serve" || mode === "funnel") && this.active && this.knownDnsName ? this.knownDnsName : undefined;
   }
 
   /** 当前开启的模式（设置里的状态） */
@@ -185,8 +188,19 @@ export class Tailscale {
     return this.host.savedMode();
   }
 
-  /** 开启着且可用时 Hob 的 HTTPS 地址（不含末尾斜杠） */
+  /** manual 模式时保存的自定义地址（不含末尾斜杠） */
+  private manualUrl(): string | undefined {
+    if (this.host.savedMode() !== "manual") return undefined;
+    try {
+      return normalizeRemoteAccessUrl(this.host.savedUrl?.());
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 开启着且可用时 Hob 的访问地址（不含末尾斜杠） */
   get url(): string | undefined {
+    if (this.host.savedMode() === "manual") return this.manualUrl();
     const host = this.hostname;
     return host ? `https://${host}` : undefined;
   }
@@ -219,23 +233,32 @@ export class Tailscale {
     return commands;
   }
 
-  /** 每次都现查 tailscale status --json，拼出页面用的视图 */
+  /** 每次都现查 tailscale status --json，拼出页面用的视图；manual 模式不调用 tailscale CLI */
   async view(): Promise<RemoteAccessView> {
+    if (this.host.savedMode() === "manual") {
+      const url = this.manualUrl();
+      const view: RemoteAccessView = {
+        state: "ready",
+        mode: "manual",
+      };
+      if (url) view.url = url;
+      return view;
+    }
     const probe = await this.probe();
     return this.buildView(probe);
   }
 
   /** 切换模式（串行执行）；失败时不改设置，返回原状态和原因 */
-  setMode(mode: RemoteAccessMode): Promise<RemoteAccessView> {
+  setMode(mode: RemoteAccessMode, url?: string): Promise<RemoteAccessView> {
     // 手动操作优先，停掉启动时的后台等待
     this.stop();
-    return this.serialize(() => this.applyMode(mode, false));
+    return this.serialize(() => this.applyMode(mode, false, url));
   }
 
   /** Hob 启动后在后台按设置恢复（端口确定以后调用），不阻塞启动 */
   start(): void {
     const wanted = this.host.savedMode();
-    if (wanted === "off") return;
+    if (wanted === "off" || wanted === "manual") return;
     this.stop();
     const controller = new AbortController();
     this.startupAbort = controller;
@@ -296,7 +319,10 @@ export class Tailscale {
       state: probe.state,
       mode,
     };
-    if (probe.state === "ready" && mode !== "off") {
+    if (mode === "manual") {
+      const url = this.manualUrl();
+      if (url) view.url = url;
+    } else if (probe.state === "ready" && mode !== "off") {
       view.url = `https://${probe.dnsName}`;
     }
     if (this.lastProblem) {
@@ -347,7 +373,29 @@ export class Tailscale {
     return (trimmed ? JSON.parse(trimmed) ?? {} : {}) as ServeStatusJson;
   }
 
-  private async applyMode(mode: RemoteAccessMode, isStartup: boolean): Promise<RemoteAccessView> {
+  private async applyMode(mode: RemoteAccessMode, isStartup: boolean, manualUrlInput?: string): Promise<RemoteAccessView> {
+    if (mode === "manual") {
+      const normalizedUrl = normalizeRemoteAccessUrl(manualUrlInput);
+      const prevMode = this.host.savedMode();
+      if (prevMode === "serve" || prevMode === "funnel") {
+        const closed = await this.applyMode("off", false);
+        if (closed.problem) return closed;
+      }
+      this.host.saveMode("manual", normalizedUrl);
+      this.active = false;
+      this.lastProblem = undefined;
+      this.lastAppsError = undefined;
+      return this.view();
+    }
+
+    if (mode === "off" && this.host.savedMode() === "manual") {
+      if (!isStartup) this.host.saveMode("off");
+      this.active = false;
+      this.lastProblem = undefined;
+      this.lastAppsError = undefined;
+      return this.view();
+    }
+
     const probe = await this.probe();
     if (probe.state !== "ready") {
       if (mode === "off") {

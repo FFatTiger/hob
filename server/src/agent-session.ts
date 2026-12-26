@@ -134,6 +134,8 @@ function extractPath(tc: ToolCallState): string {
 
 function extractCommand(rawInput: unknown, fallback: string): string {
   const raw = asRecord(rawInput);
+  // Codex 的命令外面包着一层 /bin/bash -lc '…'，标题里是去掉这一层的原文
+  if (typeof raw?.command === "string" && fallback && /^\S*\b(?:ba|z)?sh -l?c /.test(raw.command)) return fallback;
   if (typeof raw?.command === "string" && raw.command.trim()) return raw.command;
   if (Array.isArray(raw?.command) && raw.command.length) return raw.command.map(String).join(" ");
   if (typeof raw?.cmd === "string" && raw.cmd.trim()) return raw.cmd;
@@ -368,7 +370,8 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
   const takeBufferedBlocks = (): Record<string, unknown>[] => {
     const blocks: Record<string, unknown>[] = [];
     if (thoughtBuf.trim()) blocks.push({ type: "thinking", thinking: thoughtBuf });
-    if (textBuf.trim()) blocks.push({ type: "text", text: textBuf });
+    // 指向那台电脑上文件的链接在 Hob 里打不开，只留文件名
+    if (textBuf.trim()) blocks.push({ type: "text", text: textBuf.replace(/!?\[([^\]\n]+)\]\((?:file:\/\/)?\/[^)\n]*\)/g, "$1") });
     thoughtBuf = "";
     textBuf = "";
     return blocks;
@@ -586,7 +589,7 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     }
     detailParts.push(t("在电脑「{computer}」的 `{dir}`", { computer: computer.name, dir: shownPath(cwd) }));
     if (tc?.title) {
-      const cmdText = kind === "execute" ? extractCommand(tc.rawInput, "") : "";
+      const cmdText = kind === "execute" ? extractCommand(tc.rawInput, tc.title) : "";
       const targetPath = extractPath(tc);
       if (tc.title !== cmdText && tc.title !== targetPath) {
         detailParts.push(tc.title);

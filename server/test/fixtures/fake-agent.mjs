@@ -272,10 +272,10 @@ app.onRequest("session/prompt", async ({ params, client }) => {
   await sendUpdate({
     sessionUpdate: "tool_call",
     toolCallId: "tc-exec",
-    title: "Run tests",
+    title: "npm test",
     kind: "execute",
     status: "in_progress",
-    rawInput: { command: "npm test" },
+    rawInput: { command: "/bin/bash -lc 'npm test'" },
     content: [{ type: "content", content: { type: "text", text: "Run the tests" } }],
   });
   for (const data of ["all tests ", "passed"]) {
@@ -297,7 +297,7 @@ app.onRequest("session/prompt", async ({ params, client }) => {
 
   await sendUpdate({
     sessionUpdate: "agent_message_chunk",
-    content: { type: "text", text: "已经把 src/app.ts 改好，新建了 note.txt，测试全部通过。" },
+    content: { type: "text", text: `已经把 [src/app.ts](${sess.cwd}/src/app.ts) 改好，新建了 note.txt，测试全部通过。` },
   });
 
   return { stopReason: "end_turn" };

@@ -224,6 +224,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     },
   });
   runtime.assistantLook.autoWrite = options.assistantLook === true;
+  runtime.computers.here = false;
   return {
     runtime,
     home,
@@ -237,6 +238,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
       runtime.cleanup.stop();
       runtime.jobs.disposeAll();
       runtime.router.disposeAll();
+      runtime.computers.close();
       void runtime.memory.close(100);
       void runtime.apps.close();
       // 上面几样还在收尾，可能正往里写最后几个文件

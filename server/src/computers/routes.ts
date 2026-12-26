@@ -5,6 +5,8 @@ import { forwardedPrefix, requestOrigin } from "../apps.ts";
 import { AttemptLimit } from "../auth/attempt-limit.ts";
 import { pickHobAddress } from "../hob-address.ts";
 import type { HobRuntime } from "../runtime.ts";
+import { isRunningInContainer } from "../tailscale.ts";
+import { isHostHome } from "../user-context.ts";
 import { userError } from "../user-facing.ts";
 import { adoptFolders, missingFolders } from "./adopt.ts";
 
@@ -17,7 +19,16 @@ export function registerComputerRoutes(app: Hono, runtime: HobRuntime): void {
   const missing = (c: Context) => c.json({ error: t("没有这台电脑。") }, 404);
   const body = async (c: Context) => (await c.req.json().catch(() => null) ?? {}) as Record<string, unknown>;
 
-  app.get("/api/computers", (c) => c.json({ computers: computers.list(), missingFolders: missingFolders(runtime) }));
+  app.get("/api/computers", (c) => {
+    const here = computers.hereView();
+    const container = !here && isRunningInContainer() && isHostHome(runtime.home);
+    return c.json({
+      computers: computers.list(),
+      ...(here ? { here } : {}),
+      ...(container ? { container: true as const } : {}),
+      missingFolders: missingFolders(runtime),
+    });
+  });
   app.post("/api/computers/pairings", async (c) => {
     try {
       const data = await body(c);

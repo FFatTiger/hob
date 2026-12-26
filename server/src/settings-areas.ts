@@ -1483,16 +1483,21 @@ const COMPUTERS_AREA: SettingsArea = {
     { name: "remove", label: "移除", type: "boolean", description: "写 true：把这台电脑从 Hob 移除，会先出一张卡请用户确认；电脑上的文件不受影响" },
   ],
   notes: ["接入新的电脑用 connect_computer 工具。", "编程助手的开启和权限由用户本人定，这里只能看。用户要用还没开启的，照常用 start_job 的 agent 点名，Hob 会发卡片请他开启；改权限、关掉，请他到「设置 → 电脑」里操作。"],
-  read: async (ctx) => ({ values: {
-    computers: ctx.runtime.computers.list().map(({ id, name, platform, online, lastSeenAt, assistants, folders }) => {
+  read: async (ctx) => {
+    const codingAgentsOf = (id: string) => {
       const access = ctx.runtime.computers.allowedAgents(id);
-      return {
+      return Object.fromEntries(CODING_AGENTS.map((agent) => [agent.name, access[agent.id] ? CODING_AGENT_ACCESS[access[agent.id]!] : "没有开启"]));
+    };
+    const here = ctx.runtime.computers.hereView();
+    return { values: {
+      ...(here ? { hobMachine: { id: here.id, name: here.name, platform: here.platform, codingAgents: codingAgentsOf(here.id) } } : {}),
+      computers: ctx.runtime.computers.list().map(({ id, name, platform, online, lastSeenAt, assistants, folders }) => ({
         id, name, platform, online, lastSeenAt, assistants: assistants ?? "全部", folders,
-        ...(platform === "win32" ? {} : { codingAgents: Object.fromEntries(CODING_AGENTS.map((agent) => [agent.name, access[agent.id] ? CODING_AGENT_ACCESS[access[agent.id]!] : "没有开启"])) }),
-      };
-    }),
-    missingFolders: missingFolders(ctx.runtime),
-  } }),
+        ...(platform === "win32" ? {} : { codingAgents: codingAgentsOf(id) }),
+      })),
+      missingFolders: missingFolders(ctx.runtime),
+    } };
+  },
   update: async ({ runtime }, changes) => {
     checkAllowedKeys(COMPUTERS_AREA, changes);
     const before = runtime.computers.list().find(({ id }) => id === changes.id);

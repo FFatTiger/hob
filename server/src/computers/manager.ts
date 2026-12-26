@@ -3,19 +3,24 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
+import { homedir, hostname, userInfo } from "node:os";
 import { join, posix } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import { t } from "../../../shared/i18n.ts";
-import { CODING_AGENT_ACCESS, DESKTOP, HOB_SIDE, parseComputerPlace, SYSTEMS, type CodingAgentAccess, type ComputerAgent, type ComputerPairing, type ComputerPlace, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
+import { CODING_AGENT_ACCESS, DESKTOP, HOB_SIDE, parseComputerPlace, slashPath, SYSTEMS, type CodingAgentAccess, type ComputerAgent, type ComputerPairing, type ComputerPlace, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
 import { CODING_AGENTS, codingAgentSpec, detect as detectCodingAgents, install as installCodingAgent, type CodingAgentSpec } from "./coding-agents.ts";
 import type { Bus } from "../bus.ts";
 import type { DesktopToolSession } from "../desktop-tools.ts";
 import { assistantFilesDir } from "../config.ts";
 import { dataDoc } from "../db.ts";
 import { checkSensitivePath } from "../files.ts";
+import { sandboxFor } from "../sandbox/index.ts";
+import { isRunningInContainer } from "../tailscale.ts";
+import { isHostHome } from "../user-context.ts";
 import { trimAgentsFile } from "../workspace.ts";
 import { connectCommands } from "./commands.ts";
+import { openHere, type HereLink } from "./here.ts";
 import { ComputerHub, MAX_MESSAGE, type ComputerLink } from "./hub.ts";
 import type { SessionComputers } from "./session-tools.ts";
 
@@ -66,13 +71,24 @@ export class CodingAgentOff extends Error {
   }
 }
 
+interface ComputersDoc {
+  computers: ComputerRecord[];
+  here?: { agents?: Record<string, CodingAgentAccess> };
+}
+
 export class ComputerManager {
   private records: ComputerRecord[];
+  private hereAgents: Record<string, CodingAgentAccess>;
   private readonly doc;
   /** card 是带着这个码的接入卡 */
   private readonly pairings = new Map<string, { until: number; card?: string }>();
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE, perMessageDeflate: false });
   readonly hub: ComputerHub;
+  /** 这台跑着 Hob 的机器自己也能用编程助手（非 Windows、机器主人、无容器沙箱、不在容器里） */
+  here: boolean;
+  private hereCurrent?: HereLink;
+  private hereOpening?: Promise<HereLink>;
+  private closed = false;
   /** 能用的电脑变了（接入、移除、改名、改了谁能用），开着的会话要换工具说明 */
   onToolsChanged?: () => void;
   /** 用了哪张接入卡上的码、哪台连上来了：对话里的卡跟着变（setup-cards.ts） */
@@ -82,8 +98,11 @@ export class ComputerManager {
   private readonly unread = new Set<string>();
 
   constructor(private readonly home: string, private readonly bus: Bus, private readonly nameOf: (assistantId: string) => string) {
+    this.here = process.platform !== "win32" && isHostHome(home) && sandboxFor(home).kind === "local" && !isRunningInContainer();
     this.doc = dataDoc(home, "system/computers.json");
-    this.records = this.doc.read<{ computers: ComputerRecord[] }>({ computers: [] }).computers;
+    const stored = this.doc.read<ComputersDoc>({ computers: [] });
+    this.records = stored.computers ?? [];
+    this.hereAgents = stored.here?.agents ? { ...stored.here.agents } : {};
     this.hub = new ComputerHub((id, online) => {
       const record = this.records.find((item) => item.id === id);
       if (!record) return;
@@ -99,7 +118,10 @@ export class ComputerManager {
   }
 
   private save(): void {
-    this.doc.write({ computers: this.records });
+    this.doc.write({
+      computers: this.records,
+      ...(Object.keys(this.hereAgents).length ? { here: { agents: this.hereAgents } } : {}),
+    });
     this.bus.emit({ type: "computers" });
   }
 
@@ -110,21 +132,81 @@ export class ComputerManager {
     });
   }
 
+  /** 运行 Hob 的这台机器自己；不进 list() 和 usable() */
+  hereView(): ComputerView | undefined {
+    if (!this.here) return undefined;
+    const host = hostname();
+    let user: string | undefined;
+    try { user = userInfo().username; } catch { user = process.env.USER; }
+    return {
+      id: HOB_SIDE,
+      name: host.replace(/\.(local|lan|home)$/, "") || host,
+      hostname: host,
+      platform: process.platform === "darwin" ? "darwin" : "linux",
+      ...(user ? { user } : {}),
+      home: slashPath(homedir()),
+      online: true,
+      createdAt: "",
+    };
+  }
+
+  /** 第一次用时打开本机连接，之后一直用同一条；失败了下次重新开 */
+  async openHere(): Promise<HereLink> {
+    if (this.closed) throw new ComputerError("Hob 正在关闭。");
+    if (this.hereCurrent && !this.hereCurrent.closed) return this.hereCurrent;
+    if (!this.hereOpening) {
+      const opening = openHere({ home: this.home }).then((link) => {
+        if (this.closed) { link.close(); throw new ComputerError("Hob 正在关闭。"); }
+        this.hereCurrent = link;
+        return link;
+      }).finally(() => {
+        if (this.hereOpening === opening) this.hereOpening = undefined;
+      });
+      this.hereOpening = opening;
+    }
+    const link = await this.hereOpening;
+    if (link.closed) {
+      if (this.hereCurrent === link) this.hereCurrent = undefined;
+      return this.openHere();
+    }
+    return link;
+  }
+
+  /** 拿到一条连接：hob 用这台机器自己的，别的电脑走 use()（没传 assistantId 时直接取在线连接）。 */
+  async linkFor(id: string, assistantId: string, log?: boolean): Promise<ComputerLink>;
+  async linkFor(id: string): Promise<ComputerLink | undefined>;
+  async linkFor(id: string, assistantId?: string, log = false): Promise<ComputerLink | undefined> {
+    if (id === HOB_SIDE) {
+      if (!this.here) throw new ComputerError("这台机器上的编程助手当前不可用。");
+      return this.openHere();
+    }
+    return assistantId ? this.use(assistantId, id, log) : this.hub.link(id);
+  }
+
+  private agentsOf(id: string): Record<string, CodingAgentAccess> | undefined {
+    if (id === HOB_SIDE) return this.here ? this.hereAgents : undefined;
+    return this.records.find((item) => item.id === id)?.agents;
+  }
+
   /** 这台电脑上允许使用的编程助手及权限 */
   allowedAgents(id: string): Record<string, CodingAgentAccess> {
-    const record = this.records.find((item) => item.id === id);
-    return record?.agents ? { ...record.agents } : {};
+    const agents = this.agentsOf(id);
+    return agents ? { ...agents } : {};
   }
 
   /** 这台电脑上指定编程助手的权限；未开启返回 undefined */
   agentAccess(id: string, agentId: string): CodingAgentAccess | undefined {
-    const record = this.records.find((item) => item.id === id);
-    return record?.agents?.[agentId];
+    return this.agentsOf(id)?.[agentId];
   }
 
   /** 这个助手能用的电脑上，任务可以交给哪些编程助手。没开启的（没有 access）、电脑离线的也列出来：点名了要能说清为什么用不了 */
   codingAgents(...assistantIds: string[]): { id: string; computer: ComputerView; agent: CodingAgentSpec; access?: CodingAgentAccess }[] {
-    return this.list().filter(({ platform, assistants }) => platform !== "win32" && (!assistants || assistantIds.some((id) => assistants.includes(id)))).flatMap((computer) => {
+    const here = this.hereView();
+    const targets = [
+      ...(here ? [here] : []),
+      ...this.list().filter(({ platform, assistants }) => platform !== "win32" && (!assistants || assistantIds.some((id) => assistants.includes(id)))),
+    ];
+    return targets.flatMap((computer) => {
       const allowed = this.allowedAgents(computer.id);
       return CODING_AGENTS.map((agent) => ({ id: `${agent.id}@${computer.id}`, computer, agent, ...(allowed[agent.id] ? { access: allowed[agent.id] } : {}) }));
     });
@@ -132,13 +214,16 @@ export class ComputerManager {
 
   /** 查询这台电脑上安装了哪些编程助手；只在设置窗口打开、或者用户点名的还没开启时按需调用 */
   async detectAgents(id: string, detector = detectCodingAgents): Promise<ComputerAgent[] | undefined> {
-    const record = this.records.find((item) => item.id === id);
-    if (!record) return undefined;
-    if (record.platform === "win32") return [];
-    const link = this.hub.link(id);
+    const isHere = id === HOB_SIDE;
+    const record = isHere ? undefined : this.records.find((item) => item.id === id);
+    if (isHere ? !this.here : !record) return undefined;
+    if (record?.platform === "win32") return [];
+    const existed = isHere && Boolean(this.hereCurrent && !this.hereCurrent.closed);
+    const link = await this.linkFor(id);
     if (!link) throw new Error(t("电脑当前离线，无法查看编程助手。"));
+    if (existed && "refreshEnv" in link) await (link as HereLink).refreshEnv();
     const found = await detector(link);
-    const agents = record.agents ?? {};
+    const agents = this.allowedAgents(id);
     return found.map((item) => {
       const access = !item.problem ? agents[item.id] : undefined;
       return {
@@ -219,9 +304,10 @@ export class ComputerManager {
     patch: { name?: unknown; assistants?: unknown; agents?: unknown },
     installer = installCodingAgent,
   ): Promise<ComputerView | undefined> {
-    const record = this.records.find((item) => item.id === id);
-    if (!record) return undefined;
-    const validated = this.validatePatch(patch);
+    const isHere = id === HOB_SIDE;
+    const record = isHere ? undefined : this.records.find((item) => item.id === id);
+    if (isHere ? !this.here : !record) return undefined;
+    const validated = isHere ? {} : this.validatePatch(patch);
     let nextAgents: Record<string, CodingAgentAccess> | undefined;
     if (patch.agents !== undefined) {
       if (!patch.agents || typeof patch.agents !== "object" || Array.isArray(patch.agents)) {
@@ -235,27 +321,31 @@ export class ComputerManager {
         parsed[agentId] = value;
       }
       nextAgents = parsed;
-      const prev = record.agents ?? {};
+      const prev = this.allowedAgents(id);
       const added = Object.keys(nextAgents).filter((agentId) => !(agentId in prev));
       if (added.length) {
-        if (record.platform === "win32") throw new Error(t("暂不支持在 Windows 电脑上使用编程助手。"));
-        const link = this.hub.link(id);
+        if (record?.platform === "win32") throw new Error(t("暂不支持在 Windows 电脑上使用编程助手。"));
+        const link = await this.linkFor(id);
         if (!link) throw new Error(t("电脑当前离线，无法开启编程助手。"));
         for (const agentId of added) {
           await installer(link, agentId);
         }
       }
     }
-    if (validated.name !== undefined) record.name = validated.name;
-    if (validated.assistants === null) delete record.assistants;
-    else if (validated.assistants !== undefined) record.assistants = validated.assistants;
-    if (nextAgents !== undefined) {
-      if (Object.keys(nextAgents).length) record.agents = nextAgents;
-      else delete record.agents;
+    if (record) {
+      if (validated.name !== undefined) record.name = validated.name;
+      if (validated.assistants === null) delete record.assistants;
+      else if (validated.assistants !== undefined) record.assistants = validated.assistants;
+      if (nextAgents !== undefined) {
+        if (Object.keys(nextAgents).length) record.agents = nextAgents;
+        else delete record.agents;
+      }
+    } else if (nextAgents !== undefined) {
+      this.hereAgents = nextAgents;
     }
     this.save();
     this.onToolsChanged?.();
-    return this.view(id);
+    return isHere ? this.hereView() : this.view(id);
   }
 
   private validatePatch(patch: { name?: unknown; assistants?: unknown }): { name?: string; assistants?: string[] | null } {
@@ -298,6 +388,10 @@ export class ComputerManager {
   }
 
   close(): void {
+    this.closed = true;
+    this.hereCurrent?.close();
+    this.hereCurrent = undefined;
+    this.hereOpening = undefined;
     this.hub.close();
     this.wss.close();
   }

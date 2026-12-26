@@ -70,7 +70,7 @@ function mergeEnv(first: NodeJS.ProcessEnv, last: NodeJS.ProcessEnv): NodeJS.Pro
 }
 
 /** 一条和 Hob 的连接上，这台电脑能做的事。embedded 是在云桌面里：标准输出就是那条连接 */
-function serveComputer({ folders, env, engineDir, dataDir, version, program, onHob, log }: ConnectOptions, embedded = false) {
+export function serveComputer({ folders, env, engineDir, dataDir, version, program, onHob, log }: ConnectOptions, embedded = false) {
   const shell = windows ? windowsShell() : undefined;
   shell?.catch(() => {});
   const allowed = async (said: unknown): Promise<string> => {

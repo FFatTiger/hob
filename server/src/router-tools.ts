@@ -55,7 +55,7 @@ import { handOffTodos, readTodos, sessionTodos, updateTodosTool } from "./todos.
 import { searchHistory } from "./history.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { lockedByParent, resolveCwd } from "./ownership.ts";
-import { computerPlace, parseComputerPlace } from "../../shared/computers.ts";
+import { computerPlace, HOB_SIDE, parseComputerPlace } from "../../shared/computers.ts";
 import { CODING_AGENTS } from "./computers/coding-agents.ts";
 import { CodingAgentOff } from "./computers/manager.ts";
 import { askCodingAgent } from "./setup-cards.ts";
@@ -637,12 +637,19 @@ export function buildRouterTools(
           // 群里可以指名成员：任务以它的身份跑（提示词、技能、记忆、默认模型都算它的），结果回到这个会话
           const assignee = assigneeOf(groupId ? params.assistantId : undefined);
           if ("error" in assignee) return fail(assignee.error);
-          // 写了交给哪台上的编程助手，路径就是那台上的，漏写前缀也认
+          // 写了交给哪台上的编程助手，路径就是那台上的，漏写前缀也认；hob 这台不加前缀，写了 hob:/路径 的去掉前缀
           const agentOn = codingAgents.find(({ id }) => id === String(params.agent ?? "").trim())?.computer;
-          const agentCwd = String(params.cwd ?? "").trim().replace(/^~(?=\/|$)/, agentOn?.home ?? "~");
-          const rawCwd = normalizeWorkspaceCwdInput(agentOn && agentCwd.startsWith("/") ? computerPlace(agentOn.id, agentCwd) : params.cwd);
+          const trimmedCwd = String(params.cwd ?? "").trim();
+          const hobPlace = parseComputerPlace(trimmedCwd);
+          const strippedCwd = hobPlace?.computer === HOB_SIDE ? hobPlace.path : trimmedCwd;
+          const agentCwd = strippedCwd.replace(/^~(?=\/|$)/, agentOn?.home ?? "~");
+          const rawCwd = normalizeWorkspaceCwdInput(
+            agentOn && agentCwd.startsWith("/")
+              ? (agentOn.id === HOB_SIDE ? agentCwd : computerPlace(agentOn.id, agentCwd))
+              : hobPlace?.computer === HOB_SIDE ? hobPlace.path : params.cwd,
+          );
           const explicitCwd = !rawCwd || parseComputerPlace(rawCwd) ? rawCwd
-            : boundComputer ? computerPlace(boundComputer.computer, posix.resolve(boundComputer.path, rawCwd)) : resolve(cwd, rawCwd);
+            : boundComputer && agentOn?.id !== HOB_SIDE ? computerPlace(boundComputer.computer, posix.resolve(boundComputer.path, rawCwd)) : resolve(cwd, rawCwd);
           const origin = router.turnOrigin(assistantId, place);
           const job = await jobs.start(assignee.id, {
             title: String(params.title),

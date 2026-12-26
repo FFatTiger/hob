@@ -72,7 +72,7 @@ import { searchTools } from "./search.ts";
 import { pauseToolTimeoutForUser } from "./tool-timeout.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
-import { parseComputerPlace } from "../../shared/computers.ts";
+import { HOB_SIDE, parseComputerPlace } from "../../shared/computers.ts";
 import { hobRootsOf } from "./computers/session-tools.ts";
 import { CWD_BOUND_LOCKED, isInside, loadWorkspaceAgentsFile, localCwd, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
 import { checkDisk, limitsOf } from "./quota.ts";
@@ -502,7 +502,14 @@ export class JobManager {
       if (!pickedAgent.access) throw new CodingAgentOff(pickedAgent.computer, pickedAgent.agent);
       const targetCwd = explicitCwd ?? boundCwd;
       const targetPlace = parseComputerPlace(targetCwd ?? "");
-      if (!targetPlace || targetPlace.computer !== pickedAgent.computer.id) {
+      if (pickedAgent.computer.id === HOB_SIDE) {
+        if (!targetCwd || targetPlace) {
+          const exampleDir = `${pickedAgent.computer.home ?? "/home/user"}/project`;
+          throw new Error(
+            `交给这台机器（${pickedAgent.computer.name}）上的 ${pickedAgent.agent.name} 时，cwd 写 Hob 这边的项目目录，绝对路径（例如 ${exampleDir}）。`,
+          );
+        }
+      } else if (!targetPlace || targetPlace.computer !== pickedAgent.computer.id) {
         const exampleDir = `${pickedAgent.computer.home ?? "/home/user"}/project`;
         throw new Error(
           `交给电脑「${pickedAgent.computer.name}」上的 ${pickedAgent.agent.name} 时，cwd 必须是那台电脑上的项目目录，格式为 ${pickedAgent.computer.id}:/绝对路径（例如 ${pickedAgent.computer.id}:${exampleDir}）。`,
@@ -1085,9 +1092,11 @@ export class JobManager {
   ): Promise<{ session: WorkerSession; manager: SessionManager; mcpServers: Record<string, string>; scriptRevokes: Set<() => void>; inputPaths: string[] }> {
     const agent = job.agent!;
     const place = parseComputerPlace(job.cwd ?? "");
-    if (!place) throw new Error("编程助手任务缺少电脑上的工作目录。");
-    const link = this.runtime.computers.use(job.assistantId, place.computer, true);
-    const access = this.runtime.computers.agentAccess(place.computer, agent.id);
+    if (!place && !job.cwd) throw new Error("编程助手任务缺少电脑上的工作目录。");
+    const computerId = place?.computer ?? HOB_SIDE;
+    const workCwd = place?.path ?? job.cwd!;
+    const link = await this.runtime.computers.linkFor(computerId, job.assistantId, true);
+    const access = this.runtime.computers.agentAccess(computerId, agent.id);
     if (!access) throw new Error(t("{name} 在「设置 → 电脑」里已经关闭，开启后才能继续。", { name: agent.name }));
     const resolvedCmd = await codingAgentCommand(link, agent.id);
     const inputPaths: string[] = [];
@@ -1112,8 +1121,8 @@ export class JobManager {
       link,
       command: resolvedCmd,
       access,
-      cwd: place.path,
-      computer: { id: place.computer, name: agent.computer ?? place.computer },
+      cwd: workCwd,
+      computer: { id: computerId, name: agent.computer ?? computerId },
       manager,
       ...(agent.model ? { model: agent.model } : {}),
       ...(agent.thinking ? { thinking: agent.thinking } : {}),

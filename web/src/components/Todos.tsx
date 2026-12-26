@@ -1,7 +1,8 @@
 // 待办：会话输入框上方那一条（连同在跑的任务）和只读清单。待办只归助手，任务没有；界面只显示进度，改由模型调 update_todos。
+import { AgentTag } from "../brand-icons.tsx";
 import { t } from "../../../shared/i18n.ts";
 import { memo, useState } from "react";
-import type { TodoItem } from "../../../shared/types.ts";
+import type { Job, TodoItem } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { fmtElapsed } from "../util.ts";
 
@@ -51,7 +52,7 @@ export function TodoList({ items, className = "" }: { items: TodoItem[]; classNa
 }
 
 /** 这个会话里正在跑的任务：标题、开始时间，itemId 是对话里它那张卡，点了滚到那张卡。 */
-export type RunningJob = { id: string; itemId: string; title: string; since: string };
+export type RunningJob = { id: string; itemId: string; title: string; since: string; agent?: Job["agent"] };
 
 
 /**
@@ -88,7 +89,7 @@ export const TodoStrip = memo(function TodoStrip({ items, jobs = [], busy = fals
         {(() => {
           const now = todos ? (open ? t("待办") : (current?.text ?? summary)) : one ? one.title : summary;
           // 换到下一项时这一行淡入，不是硬切
-          return <span className="todobar-now" key={now}>{now}</span>;
+          return <span className="todobar-now" key={now}>{direct ? <AgentTag agent={direct.agent} named={false} /> : null}{now}</span>;
         })()}
         {todos ? (
           <>
@@ -110,7 +111,7 @@ export const TodoStrip = memo(function TodoStrip({ items, jobs = [], busy = fals
                 <li key={job.id}>
                   <button onClick={() => toCard?.(job)} title={t("查看任务卡")}>
                     <Icon name="spin" size={14} w={2.4} className="spin" />
-                    <span className="todo-text">{job.title}</span>
+                    <span className="todo-text"><AgentTag agent={job.agent} named={false} />{job.title}</span>
                     <small>{fmtElapsed(job.since)}</small>
                   </button>
                 </li>

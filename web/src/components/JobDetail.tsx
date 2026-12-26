@@ -9,7 +9,7 @@ import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Job, JobFilesView, JobStatus, JobStep } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
-import { AgentIcon } from "../brand-icons.tsx";
+import { AgentIcon, AgentTag } from "../brand-icons.tsx";
 import { isPreviewImage } from "../image-group.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Avatar } from "../sprites.tsx";
@@ -671,7 +671,7 @@ function WorklogPage() {
                 {owner ? <Avatar assistantId={owner.id} sprite={owner.sprite} size={26} /> : <span style={{ width: 26 }} />}
                 <span className="history-content">
                   <span className="n">{job.title}</span>
-                  <span className="tm">{fmtWhen(job.startedAt ?? job.createdAt)}{job.durationMs !== undefined ? ` · ${fmtDuration(job.durationMs)}` : active(job) ? ` · ${fmtElapsed(job.startedAt ?? job.createdAt)}` : ""}{group ? ` · ${group.name}` : ""}</span>
+                  <span className="tm">{job.agent ? <><AgentTag agent={job.agent} /> · </> : null}{fmtWhen(job.startedAt ?? job.createdAt)}{job.durationMs !== undefined ? ` · ${fmtDuration(job.durationMs)}` : active(job) ? ` · ${fmtElapsed(job.startedAt ?? job.createdAt)}` : ""}{group ? ` · ${group.name}` : ""}</span>
                 </span>
                 <StatusTag meta={jobStatusMeta(job, {})} />
               </button>

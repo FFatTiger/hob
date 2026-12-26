@@ -458,7 +458,7 @@ function runningJobs(s: Pick<State, "jobs">, items: Item[]): RunningJob[] {
   for (const item of items) if (item.kind === "job" && s.jobs[item.jobId]?.status === "running") cards.set(item.jobId, item.id);
   return [...cards].map(([id, itemId]) => {
     const job = s.jobs[id]!;
-    return { id, itemId, title: job.title, since: job.startedAt ?? job.createdAt };
+    return { id, itemId, title: job.title, since: job.startedAt ?? job.createdAt, agent: job.agent };
   });
 }
 

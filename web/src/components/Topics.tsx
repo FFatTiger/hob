@@ -1,5 +1,6 @@
 // 群的话题：桌面左栏的二级页、手机的话题列表、开话题对话框。
 // 行怎么分组、头像取谁在 ../topics.ts，左栏话题行的待办标签在 ./status-meta.tsx，这里只管画。
+import { AgentTag } from "../brand-icons.tsx";
 import { asksUser } from "../../../shared/activity-text.ts";
 import { t } from "../../../shared/i18n.ts";
 import { memo, useMemo, useState, type ReactNode } from "react";
@@ -629,7 +630,7 @@ export function PlaceJobs({ ids, where = true }: { ids: string[]; where?: boolea
             {a ? <Avatar assistantId={a.id} sprite={a.sprite} size={30} /> : null}
             <span>
               <strong>{job.title}</strong>
-              <small>{parts.join(" · ")}</small>
+              <small>{job.agent ? <><AgentTag agent={job.agent} /> · </> : null}{parts.join(" · ")}</small>
             </span>
             <Icon name="chev" size={13} />
           </button>

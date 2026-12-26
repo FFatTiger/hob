@@ -2,6 +2,7 @@
 // 手机首页（PhoneHome）和电脑首页（HomeBoard）都从这里取，样式也共用 styles.css 里的 .hs-*，
 // 两个页面只在排列和间距上分开，看起来是一家人。
 import { useEffect, useState, type ReactNode } from "react";
+import { AgentTag } from "../brand-icons.tsx";
 import { t } from "../../../shared/i18n.ts";
 import { staff } from "../../../shared/service.ts";
 import { plainText } from "../../../shared/plain-text.ts";
@@ -118,7 +119,7 @@ export function LiveRow({ job, now }: { job: Job; now: number }) {
       <Avatar assistantId={job.assistantId} sprite={owner?.sprite ?? "hob"} size={34} motion="peek" />
       <span className="hs-main">
         <span className="hs-live-top">
-          <span className="hs-t">{job.title}</span>
+          <span className="hs-t"><AgentTag agent={job.agent} named={false} />{job.title}</span>
           <span className="hs-time">{fmtElapsed(job.startedAt ?? job.createdAt, now)}</span>
         </span>
         <Step line={job.activity.at(-1)} />
@@ -171,7 +172,7 @@ export function ResumeRow({ item, assistants, now }: { item: HomeResumeItem; ass
           </span>
           <span className="hs-resume-sub">
             <span className="hs-resume-mark done" aria-hidden="true"><Icon name="check" size={12} /></span>
-            <span className="hs-resume-meta">{meta}</span>
+            <span className="hs-resume-meta">{item.kind === "job" && item.job.agent ? <><AgentTag agent={item.job.agent} /> · </> : null}{meta}</span>
           </span>
         </span>
       </button>

@@ -197,13 +197,13 @@ export function buildLocalPaletteItems(
   for (const job of candidateJobs) {
     const owner = ownerOf(job.assistantId);
     const statusText = jobStatusMeta(job, {}).text;
-    const keywords = `${owner?.name ?? ""} ${job.summary ?? ""} ${statusText} ${job.id}`;
+    const keywords = `${owner?.name ?? ""} ${job.agent?.name ?? ""} ${job.summary ?? ""} ${statusText} ${job.id}`;
     if (!matchesWords(words, job.title, keywords)) continue;
     out.push({
       id: `j:${job.id}`,
       group: jobGroup,
       label: job.title,
-      detail: [owner?.name, statusText, job.summary].filter(Boolean).join(" · "),
+      detail: [owner?.name, job.agent?.name, statusText, job.summary].filter(Boolean).join(" · "),
       keywords,
       icon: <span className="cmdk-ico"><Icon name="tasks" size={15} /></span>,
       run: () => {

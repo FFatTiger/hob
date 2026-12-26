@@ -3,6 +3,7 @@
 // 跟助手说话的入口和推荐胶囊；等你处理一张张横着滑，选项直接点；进行中一行一件；今天接下来的定时和做完的。
 // 方块、区段、行和卡都是两端共用的（HomeBits），这里只排顺序和间距。
 import { memo, useEffect, useMemo, useRef } from "react";
+import { AgentTag } from "../brand-icons.tsx";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import { canHost } from "../account.ts";
 import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeFeedPreview, homeResume, homeStarters, homeSuggestions, isHomeFeedEnabled, RESUME_LIMIT, RESUME_WITH_FEED_LIMIT, type HomeFeed, type HomeStarter } from "../home.ts";
@@ -197,7 +198,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
                 {data.done.slice(0, 5).map((job) => (
                   <button key={job.id} className="hs-row hs-done" onClick={() => openJob(job.id)}>
                     <span className="hs-ic done"><Icon name="check" size={14} /></span>
-                    <span className="hs-main"><span className="hs-t">{job.title}</span></span>
+                    <span className="hs-main"><span className="hs-t"><AgentTag agent={job.agent} named={false} />{job.title}</span></span>
                     <span className="hs-time">{clock(new Date(job.endedAt ?? job.createdAt))}</span>
                   </button>
                 ))}

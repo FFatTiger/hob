@@ -15237,6 +15237,7 @@ html .hc .hc-error-summary { color: var(--danger-text); }
 
 /* 设置 → 电脑，和新建时的工作目录 */
 .jagent { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; }
+.jagent.solo { vertical-align: -2px; margin-right: var(--sp-2); }
 .cp-row { width: 100%; text-align: left; }
 .cp-text { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .cp-text strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -3,6 +3,7 @@
 // 平时没内容的模块不出现；编辑时都摆出来，空的写一句它放什么。数据都是现有状态里的。
 // 模块标题在卡片外面，内容放在和手机首页同一套的浅灰分组卡片里（HomeBits 和 styles.css 的 .hs-*）。
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type FocusEvent, type ReactNode, type RefObject } from "react";
+import { AgentTag } from "../brand-icons.tsx";
 import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import type { AppSummary, Approval, AssistantSummary, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
@@ -265,7 +266,7 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
             {done.slice(0, 5).map((job) => (
               <button key={job.id} className="hs-row hs-done" onClick={() => openJob(job.id)}>
                 <span className="hs-ic done"><Icon name="check" size={14} /></span>
-                <span className="hs-main"><span className="hs-t">{job.title}</span></span>
+                <span className="hs-main"><span className="hs-t"><AgentTag agent={job.agent} named={false} />{job.title}</span></span>
                 <span className="hs-time">{clock(new Date(doneAt(job)))}</span>
               </button>
             ))}

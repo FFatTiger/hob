@@ -1,5 +1,5 @@
 // 演示用的电脑：加 &computers=1 有两台，一台在线一台离线，还有 12 个文件夹要改绑；点「接入电脑」几秒后多一台。
-import type { ComputerView, ConnectCommands, HobAddress } from "../../shared/computers.ts";
+import type { ComputerAgent, ComputerView, ConnectCommands, HobAddress } from "../../shared/computers.ts";
 import type { HobEvent } from "../../shared/types.ts";
 import type { HobApi } from "./api.ts";
 
@@ -23,21 +23,29 @@ export function demoCommandsFor(address: string, code = "K7QF-3MXA"): { unix: Co
 
 export const demoCommands = demoCommandsFor(demoAddresses[0]!.url);
 
-export function mockComputers(emit: (event: HobEvent) => void, some: boolean): Pick<HobApi, "computers" | "pairComputer" | "patchComputer" | "adoptFolders" | "deleteComputer"> {
+export function mockComputers(emit: (event: HobEvent) => void, some: boolean): Pick<HobApi, "computers" | "pairComputer" | "patchComputer" | "computerAgents" | "adoptFolders" | "deleteComputer"> {
   const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
   let list: ComputerView[] = some ? [
-    { id: "studio", name: "studio", hostname: "studio", platform: "linux", user: "me", home: "/home/me", online: true, createdAt: ago(200), lastSeenAt: ago(5), version: "2.0.0", agents: [{ id: "claude", name: "Claude Code", signedIn: true, allowed: true }, { id: "codex", name: "Codex", signedIn: true, allowed: false }, { id: "copilot", name: "GitHub Copilot", signedIn: true, allowed: false }, { id: "opencode", name: "OpenCode", signedIn: true, allowed: false }, { id: "gemini", name: "Gemini CLI", signedIn: false, allowed: false }] },
+    { id: "studio", name: "studio", hostname: "studio", platform: "linux", user: "me", home: "/home/me", online: true, createdAt: ago(200), lastSeenAt: ago(5), version: "2.0.0" },
     { id: "macbook", name: "MacBook", hostname: "macbook.local", platform: "darwin", home: "/Users/me", online: false, createdAt: ago(90), lastSeenAt: ago(20), assistants: ["planner"] },
   ] : [];
+  const agentsByComputer: Record<string, ComputerAgent[]> = some ? {
+    studio: [
+      { id: "claude", name: "Claude Code", version: "2.1.354", allowed: true },
+      { id: "codex", name: "Codex", version: "0.166.0", allowed: false },
+      { id: "gemini", name: "Gemini CLI", problem: "未登录，请先在该电脑上登录", allowed: false },
+    ],
+  } : {};
   let missingFolders = some ? 12 : 0;
   return {
     computers: async () => ({ computers: list, missingFolders }),
+    computerAgents: async (id) => (agentsByComputer[id] ?? []).map((item) => ({ ...item })),
     adoptFolders: async () => { await new Promise((done) => setTimeout(done, 800)); const moved = missingFolders - 2; missingFolders = 2; return { moved, left: 2 }; },
     pairComputer: async (address?: string) => {
       const picked = demoAddresses.find((item) => item.url === address)?.url ?? demoAddresses[0]!.url;
       setTimeout(() => {
         if (list.some((item) => item.id === "homelab")) return;
-        list = [...list, { id: "homelab", name: "homelab", hostname: "homelab", platform: "linux", user: "me", online: true, createdAt: ago(0), version: "2.0.0" }];
+        list = [...list, { id: "homelab", name: "homelab", hostname: "homelab", platform: "linux", user: "me", home: "/home/me", online: true, createdAt: ago(0), version: "2.0.0" }];
         emit({ type: "computers" });
       }, 6000);
       return {
@@ -49,6 +57,10 @@ export function mockComputers(emit: (event: HobEvent) => void, some: boolean): P
       };
     },
     patchComputer: async (id, body) => {
+      if (body.agents !== undefined && agentsByComputer[id]) {
+        const next = new Set(body.agents);
+        agentsByComputer[id] = agentsByComputer[id]!.map((item) => ({ ...item, allowed: !item.problem && next.has(item.id) }));
+      }
       list = list.map((item) => {
         if (item.id !== id) return item;
         const { assistants, ...rest } = item;

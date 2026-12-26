@@ -1,11 +1,11 @@
 // 设置 → 电脑：接入自己的电脑，和每台允许哪些助手使用。电脑那一头运行 `hob connect`。
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { shownPath, SYSTEMS, type ComputerPairing, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
+import { shownPath, SYSTEMS, type ComputerAgent, type ComputerPairing, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
 import { hasAccount } from "../account.ts";
 import { Icon } from "../icons.tsx";
 import { AgentIcon } from "../brand-icons.tsx";
-import { adoptFolders, deleteComputer, loadComputers, openSettingsSection, pairComputer, patchComputer, useApp, useAppSelect } from "../store.ts";
+import { adoptFolders, computerAgents, deleteComputer, loadComputers, openSettingsSection, pairComputer, patchComputer, useApp, useAppSelect } from "../store.ts";
 import { fmtWhen } from "../util.ts";
 import { Confirm } from "./AccountSettings.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -137,17 +137,43 @@ function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => vo
   const [name, setName] = useState(computer.name);
   const [some, setSome] = useState(Boolean(computer.assistants));
   const [picked, setPicked] = useState<string[]>(computer.assistants ?? []);
-  const [allowed, setAllowed] = useState((computer.agents ?? []).filter((agent) => agent.allowed).map((agent) => agent.id));
+  const canProbeAgents = computer.online && computer.platform !== "win32";
+  const [agents, setAgents] = useState<ComputerAgent[] | null>(canProbeAgents ? null : []);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [allowed, setAllowed] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!canProbeAgents) return;
+    let left = false;
+    setAgents(null);
+    setAgentsError(null);
+    computerAgents(computer.id).then((found) => {
+      if (left) return;
+      setAgents(found);
+      setAllowed(found.filter((agent) => agent.allowed).map((agent) => agent.id));
+    }, (caught) => {
+      if (left) return;
+      setAgents([]);
+      setAgentsError(errText(caught));
+    });
+    return () => { left = true; };
+  }, [computer.id, canProbeAgents]);
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true); setError(null);
     try { await work(); onClose(); } catch (caught) { setError(errText(caught)); setBusy(false); }
   };
   return (
     <DialogShell label={t("电脑设置")} title={computer.name} onClose={onClose}
-      onSubmit={(event) => { event.preventDefault(); void run(() => patchComputer(computer.id, { name: name.trim(), assistants: some ? picked : null })); }}
-      actions={<><button type="button" className="hob-btn" onClick={onClose}>{t("取消")}</button><button type="submit" className="hob-btn hob-btn-primary" disabled={busy || !name.trim()}>{t("保存")}</button></>}>
+      onSubmit={(event) => {
+        event.preventDefault();
+        void run(() => patchComputer(computer.id, {
+          name: name.trim(),
+          assistants: some ? picked : null,
+          ...(agents?.length ? { agents: allowed } : {}),
+        }));
+      }}
+      actions={<><button type="button" className="hob-btn" disabled={busy} onClick={onClose}>{t("取消")}</button><button type="submit" className="hob-btn hob-btn-primary" disabled={busy || !name.trim()}>{busy ? t("正在保存…") : t("保存")}</button></>}>
       <label className="gcreate-field"><span>{t("名称")}</span><input maxLength={40} value={name} onChange={(event) => setName(event.target.value)} /></label>
       <div className="gcreate-field">
         <span>{t("允许使用的助手")}</span>
@@ -169,23 +195,27 @@ function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => vo
           })}
         </div>
       ) : null}
-      {computer.agents?.length ? (
+      {agents === null ? (
+        <p className="note" role="status">{t("正在查看这台电脑上的编程助手…")}</p>
+      ) : agentsError ? (
+        <div className="err" role="alert">{agentsError}</div>
+      ) : agents.length ? (
         <div className="gcreate-field">
           <span>{t("编程助手")}</span>
           <div className="hob-group">
-            {computer.agents.map((agent) => {
+            {agents.map((agent) => {
               const on = allowed.includes(agent.id);
               return (
                 <div className="hob-row" key={agent.id}>
                   <AgentIcon id={agent.id} size={30} />
-                  <span className="cp-text"><strong>{agent.name}</strong><small>{agent.signedIn ? t("已登录") : t("未登录，请先在该电脑上登录")}</small></span>
-                  <button type="button" className={`tog${on ? "" : " off"}`} aria-label={t("允许使用 {name}", { name: agent.name })} aria-pressed={on} disabled={!agent.signedIn}
+                  <span className="cp-text"><strong>{agent.name}</strong><small>{agent.problem ?? t("已登录")}</small></span>
+                  <button type="button" className={`tog${on ? "" : " off"}`} aria-label={t("允许使用 {name}", { name: agent.name })} aria-pressed={on} disabled={busy || Boolean(agent.problem)}
                     onClick={() => setAllowed(on ? allowed.filter((id) => id !== agent.id) : [...allowed, agent.id])} />
                 </div>
               );
             })}
           </div>
-          <p className="note">{t("开启后，助手可以将编程任务交给它们，使用该电脑上已登录的账号。")}</p>
+          <p className="note">{t("开启后，助手可以按你的要求将任务交给它们，使用该电脑上已登录的账号。首次开启会在该电脑上安装连接组件（约 90 MB）。")}</p>
         </div>
       ) : null}
       {computer.folders?.length ? <p className="note">{t("这台电脑将文件读写限定在：{folders}", { folders: computer.folders.map(shownPath).join(t("、")) })}</p> : null}

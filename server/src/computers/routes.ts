@@ -34,8 +34,14 @@ export function registerComputerRoutes(app: Hono, runtime: HobRuntime): void {
   });
   app.patch("/api/computers/:id", async (c) => {
     try {
-      const view = computers.update(c.req.param("id"), await body(c));
+      const view = await computers.patch(c.req.param("id"), await body(c));
       return view ? c.json(view) : missing(c);
+    } catch (error) { return failed(c, error); }
+  });
+  app.post("/api/computers/:id/agents", async (c) => {
+    try {
+      const agents = await computers.detectAgents(c.req.param("id"));
+      return agents ? c.json(agents) : missing(c);
     } catch (error) { return failed(c, error); }
   });
   app.post("/api/computers/:id/folders", async (c) => {

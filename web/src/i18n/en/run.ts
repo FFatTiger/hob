@@ -27,5 +27,6 @@ export const runEn: Record<string, string> = {
   "询问用户": "Ask user",
   "说": "Said",
   "调用": "Call",
+  "等待批准": "Waiting for approval",
   "过程": "Process",
 };

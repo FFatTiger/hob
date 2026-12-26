@@ -22,11 +22,9 @@ export interface ComputerView {
   /** 在电脑上限定了文件工具能用的文件夹；没限定就没有 */
   folders?: string[];
   version?: string;
-  /** 这台电脑上装着的编程助手；allowed 是用户允许 Hob 把任务交给它，默认不允许 */
-  agents?: ComputerAgent[];
 }
 
-export interface ComputerAgent { id: string; name: string; version?: string; signedIn: boolean; allowed: boolean }
+export interface ComputerAgent { id: string; name: string; version?: string; problem?: string; allowed: boolean }
 
 /** GET /api/computers */
 export interface ComputersView {

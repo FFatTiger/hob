@@ -5524,7 +5524,8 @@ export async function loadComputers(): Promise<void> {
   set({ computers, missingFolders });
 }
 export const pairComputer = (address?: string) => api.pairComputer(address);
-export const patchComputer = (id: string, body: { name?: string; assistants?: string[] | null }) => api.patchComputer(id, body).then(loadComputers);
+export const patchComputer = (id: string, body: { name?: string; assistants?: string[] | null; agents?: string[] }) => api.patchComputer(id, body).then(loadComputers);
+export const computerAgents = (id: string) => api.computerAgents(id);
 /** 工作目录变了，助手、群、话题要重新拉 */
 export const adoptFolders = async (id: string): Promise<AdoptedFolders> => { const result = await api.adoptFolders(id); await Promise.all([loadComputers(), loadBootstrap()]); return result; };
 export const deleteComputer = (id: string) => api.deleteComputer(id).then(loadComputers);

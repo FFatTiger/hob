@@ -7,7 +7,8 @@ import { join, posix } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import { t } from "../../../shared/i18n.ts";
-import { DESKTOP, HOB_SIDE, parseComputerPlace, SYSTEMS, type ComputerPairing, type ComputerPlace, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
+import { DESKTOP, HOB_SIDE, parseComputerPlace, SYSTEMS, type ComputerAgent, type ComputerPairing, type ComputerPlace, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
+import { codingAgentSpec, detect as detectCodingAgents, install as installCodingAgent, type CodingAgentSpec } from "./coding-agents.ts";
 import type { Bus } from "../bus.ts";
 import type { DesktopToolSession } from "../desktop-tools.ts";
 import { assistantFilesDir } from "../config.ts";
@@ -29,6 +30,8 @@ interface ComputerRecord {
   lastSeenAt?: string;
   home?: string;
   assistants?: string[];
+  /** 用户允许在这台电脑上使用的编程助手编号（默认没有） */
+  agents?: string[];
 }
 
 const PAIRING_MINUTES = 10;
@@ -76,8 +79,8 @@ export class ComputerManager {
       const moved = Boolean(info && (info.home !== record.home || shell !== record.shell));
       if (info) Object.assign(record, { home: info.home, shell });
       this.save();
-      // 项目说明补上了，或者家目录、用哪种命令头一次知道（写在提示词里）：开着的会话重开
-      if (online && (this.unread.delete(id) || moved)) this.onToolsChanged?.();
+      // 项目说明补上了，或者家目录、用哪种命令头一次知道（写在提示词里），或这台电脑开着编程助手上下线：开着的会话重开
+      if ((online && (this.unread.delete(id) || moved)) || record.agents?.length) this.onToolsChanged?.();
       if (online) this.onOnline?.(this.view(id)!);
     });
   }
@@ -88,10 +91,47 @@ export class ComputerManager {
   }
 
   list(): ComputerView[] {
-    return this.records.map(({ tokenHash: _, ...record }) => {
+    return this.records.map(({ tokenHash: _, agents: _agents, ...record }) => {
       const info = this.hub.link(record.id)?.info;
       return { ...record, online: !!info, ...(info ? { user: info.user, version: info.version, ...(info.folders ? { folders: info.folders } : {}) } : {}) };
     });
+  }
+
+  /** 这台电脑上允许使用的编程助手编号 */
+  allowedAgents(id: string): string[] {
+    const record = this.records.find((item) => item.id === id);
+    return record?.agents ? [...record.agents] : [];
+  }
+
+  /** 这个助手当前能派活的编程助手（电脑在线、非 Windows、用户已开启） */
+  usableAgents(assistantId: string): { computer: ComputerView; agent: CodingAgentSpec }[] {
+    const out: { computer: ComputerView; agent: CodingAgentSpec }[] = [];
+    for (const computer of this.usable(assistantId)) {
+      if (!computer.online || computer.platform === "win32") continue;
+      for (const id of this.allowedAgents(computer.id)) {
+        const agent = codingAgentSpec(id);
+        if (agent) out.push({ computer, agent });
+      }
+    }
+    return out;
+  }
+
+  /** 查询这台电脑上安装了哪些编程助手；仅在设置窗口打开时按需调用 */
+  async detectAgents(id: string, detector = detectCodingAgents): Promise<ComputerAgent[] | undefined> {
+    const record = this.records.find((item) => item.id === id);
+    if (!record) return undefined;
+    if (record.platform === "win32") return [];
+    const link = this.hub.link(id);
+    if (!link) throw new Error(t("电脑当前离线，无法查看编程助手。"));
+    const found = await detector(link);
+    const allowed = new Set(record.agents ?? []);
+    return found.map((item) => ({
+      id: item.id,
+      name: item.name,
+      ...(item.version ? { version: item.version } : {}),
+      ...(item.problem ? { problem: item.problem } : {}),
+      allowed: !item.problem && allowed.has(item.id),
+    }));
   }
 
   private view(id: string): ComputerView | undefined { return this.list().find((item) => item.id === id); }
@@ -147,19 +187,66 @@ export class ComputerManager {
   update(id: string, patch: { name?: unknown; assistants?: unknown }): ComputerView | undefined {
     const record = this.records.find((item) => item.id === id);
     if (!record) return undefined;
-    if (patch.name !== undefined) {
-      const name = typeof patch.name === "string" ? patch.name.trim() : "";
-      if (!name || name.length > 40) throw new Error(t("名称须为 1–40 字。"));
-      record.name = name;
+    const validated = this.validatePatch(patch);
+    if (validated.name !== undefined) record.name = validated.name;
+    if (validated.assistants === null) delete record.assistants;
+    else if (validated.assistants !== undefined) record.assistants = validated.assistants;
+    this.save();
+    this.onToolsChanged?.();
+    return this.view(id);
+  }
+
+  /** 设置页保存：新开启的编程助手先在电脑上安装连接组件，失败则不开启并返回原因。 */
+  async patch(
+    id: string,
+    patch: { name?: unknown; assistants?: unknown; agents?: unknown },
+    installer = installCodingAgent,
+  ): Promise<ComputerView | undefined> {
+    const record = this.records.find((item) => item.id === id);
+    if (!record) return undefined;
+    const validated = this.validatePatch(patch);
+    let nextAgents: string[] | undefined;
+    if (patch.agents !== undefined) {
+      if (!Array.isArray(patch.agents) || !patch.agents.every((item) => typeof item === "string")) {
+        throw new Error(t("编程助手设置无效。"));
+      }
+      nextAgents = [...new Set((patch.agents as string[]).filter((item) => Boolean(codingAgentSpec(item))))];
+      const prev = new Set(record.agents ?? []);
+      const added = nextAgents.filter((item) => !prev.has(item));
+      if (added.length) {
+        if (record.platform === "win32") throw new Error(t("暂不支持在 Windows 电脑上使用编程助手。"));
+        const link = this.hub.link(id);
+        if (!link) throw new Error(t("电脑当前离线，无法开启编程助手。"));
+        for (const agentId of added) {
+          await installer(link, agentId);
+        }
+      }
     }
-    if (patch.assistants === null) delete record.assistants;
-    else if (patch.assistants !== undefined) {
-      if (!Array.isArray(patch.assistants) || !patch.assistants.every((item) => typeof item === "string")) throw new Error(t("请选择允许使用的助手。"));
-      record.assistants = [...new Set(patch.assistants as string[])];
+    if (validated.name !== undefined) record.name = validated.name;
+    if (validated.assistants === null) delete record.assistants;
+    else if (validated.assistants !== undefined) record.assistants = validated.assistants;
+    if (nextAgents !== undefined) {
+      if (nextAgents.length) record.agents = nextAgents;
+      else delete record.agents;
     }
     this.save();
     this.onToolsChanged?.();
     return this.view(id);
+  }
+
+  private validatePatch(patch: { name?: unknown; assistants?: unknown }): { name?: string; assistants?: string[] | null } {
+    const out: { name?: string; assistants?: string[] | null } = {};
+    if (patch.name !== undefined) {
+      const name = typeof patch.name === "string" ? patch.name.trim() : "";
+      if (!name || name.length > 40) throw new Error(t("名称须为 1–40 字。"));
+      out.name = name;
+    }
+    if (patch.assistants === null) out.assistants = null;
+    else if (patch.assistants !== undefined) {
+      if (!Array.isArray(patch.assistants) || !patch.assistants.every((item) => typeof item === "string")) throw new Error(t("请选择允许使用的助手。"));
+      out.assistants = [...new Set(patch.assistants as string[])];
+    }
+    return out;
   }
 
   remove(id: string): boolean {

@@ -15209,6 +15209,7 @@ html .hc .hc-error-summary { color: var(--danger-text); }
 .ra-busy { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--text3); font-size: var(--fs-sm); }
 .ra-desc { margin: 0; color: var(--text); font-size: var(--fs-md); line-height: 1.6; }
 .ra-note { margin: 0; }
+.ra-note.warn { color: var(--warn-text); }
 .ra-url-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-4) var(--sp-5); border-radius: var(--r-md); background: var(--bg); }
 .ra-manual-form { display: flex; flex-direction: column; gap: var(--sp-3); }
 .ra-manual-input { flex: 1; min-width: 0; }

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sanitizeErrorSummary } from "./text.ts";
 import { userError } from "./user-facing.ts";
 import { t } from "../../shared/i18n.ts";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { findReleaseAsset, readWebVersion } from "./web-release.ts";
@@ -3610,11 +3611,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: t("远程访问模式无效，请填 off、serve、funnel 或 manual。") }, 400);
     }
     if (mode === "manual") {
+      let url: string;
       try {
-        return c.json(await runtime.tailscale.setMode("manual", typeof body?.url === "string" ? body.url : undefined));
+        url = normalizeRemoteAccessUrl(body?.url);
       } catch (error) {
         return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
       }
+      return c.json(await runtime.tailscale.setMode("manual", url));
     }
     return c.json(await runtime.tailscale.setMode(mode));
   });

@@ -4,6 +4,8 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { EN } from "../../shared/i18n-en.ts";
+import { remoteAccessEn } from "../../server/src/i18n/en/remote-access.ts";
+import { settingsEn } from "../src/i18n/en/settings.ts";
 
 const root = join(process.cwd());
 // 导入时把前端和服务端各区域的词条并进 EN；每个文件都导一遍，单独并进来的也算
@@ -169,6 +171,13 @@ describe("translation completeness", () => {
   it("records later ticket files in one pending list", () => {
     expect(new Set(pendingFiles).size).toBe(pendingFiles.length);
     expect(pendingFiles.every((path) => existsSync(join(root, path)))).toBe(true);
+  });
+
+  it("shared/remote-access.ts 的每句报错在网页和服务端两份词条里都查得到", () => {
+    const keys = [...new Set(tKeyCalls(join(root, "shared/remote-access.ts")))];
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.filter((key) => !(key in settingsEn)), "missing in web/src/i18n/en/settings.ts").toEqual([]);
+    expect(keys.filter((key) => !(key in remoteAccessEn)), "missing in server/src/i18n/en/remote-access.ts").toEqual([]);
   });
 });
 

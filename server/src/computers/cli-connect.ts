@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { redactSensitiveText } from "../../../shared/redact.ts";
+import { REMOTE_ACCESS_URL_CHARS } from "../../../shared/remote-access.ts";
 import { isPublicAddress } from "../sandbox/public-address.ts";
 import { keepConnected, loginEnv } from "./agent.ts";
 import { listenForStop, windowsService } from "./windows.ts";
@@ -57,7 +58,9 @@ export function checkAddress(raw: string): string {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const near = host === "localhost" || host.endsWith(".ts.net") || host.endsWith(".local") || (isIP(host) > 0 && !isPublicAddress(host));
   if (url.protocol !== "https:" && !(url.protocol === "http:" && near)) throw new UserError("为避免令牌泄露，只能连接 https 地址；http 仅可用于本机、内网 IP 地址、.local 和 Tailscale 域名。");
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+  const result = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+  if (!REMOTE_ACCESS_URL_CHARS.test(result)) throw new UserError("地址中包含不能使用的字符。");
+  return result;
 }
 
 const serviceName = (url: string) => `hob-connect-${nameOf(url)}`;

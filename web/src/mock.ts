@@ -9,6 +9,7 @@ import { configuredBackgroundModels, mergeBackgroundModels } from "../../shared/
 import { parseComputerPlace } from "../../shared/computers.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { proactiveSettings } from "../../shared/proactive.ts";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import type {
   Approval,
   ApprovalQuestion,
@@ -7575,7 +7576,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ? { state: "ready", mode: "serve", url: remoteDemoUrl }
     : remotePreset === "funnel"
       ? { state: "ready", mode: "funnel", url: remoteDemoUrl }
-      : remotePreset === "missing"
+      : remotePreset === "manual"
+        ? { state: "ready", mode: "manual", url: "https://hob.example.com" }
+        : remotePreset === "manual-http"
+          ? { state: "ready", mode: "manual", url: "http://100.64.0.10:30148" }
+          : remotePreset === "missing"
         ? { state: "missing", mode: "off" }
         : remotePreset === "offline"
           ? { state: "offline", mode: "off" }
@@ -11222,11 +11227,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     setRemoteAccess: async (mode: RemoteAccessMode, url?: string) => {
       await new Promise((resolve) => setTimeout(resolve, 150));
       if (mode === "manual") {
-        const cleaned = (url ?? "").trim().replace(/\/+$/, "");
-        if (!/^https?:\/\/[^/?#@]+/i.test(cleaned)) {
-          throw new Error(L("远程访问地址无效，请填完整的 http:// 或 https:// 地址。", "Invalid remote access URL. Enter a full http:// or https:// address."));
-        }
-        remoteState = { state: "ready", mode: "manual", url: cleaned };
+        remoteState = { state: "ready", mode: "manual", url: normalizeRemoteAccessUrl(url) };
         return clone(remoteState);
       }
       if (remotePreset === "denied" && mode !== "off") {

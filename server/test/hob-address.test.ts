@@ -44,9 +44,11 @@ describe("hobAddresses 与接入电脑地址选择", () => {
     return hob;
   }
 
-  it("checkAddress 允许 http 的 *.local 地址", () => {
+  it("checkAddress 允许 http 的 *.local 地址并拒绝含不安全字符的地址", () => {
     expect(checkAddress("http://studio.local:30148/")).toBe("http://studio.local:30148");
     expect(() => checkAddress("http://studio.example.com:30148")).toThrow();
+    expect(() => checkAddress("https://$(id).example.com")).toThrow("地址中包含不能使用的字符。");
+    expect(() => checkAddress("https://studio.example.com/$(id)")).toThrow("地址中包含不能使用的字符。");
   });
 
   it("排序、去重、过滤网卡与类型判断（https 在前，local 在后，funnel 下 *.ts.net 为 public）", async () => {

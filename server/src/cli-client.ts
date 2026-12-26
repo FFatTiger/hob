@@ -332,7 +332,8 @@ export function createCliClient(options: CliClientOptions): CliClient {
   const requestJson = async <T>(method: "GET" | "POST", pathname: string, body?: unknown): Promise<T> => {
     // 跳转去了别的源，fetch 自己会去掉 Authorization 和 Cookie
     const reqHeaders: Record<string, string> = { ...authHeaders };
-    const init: RequestInit = { method, headers: reqHeaders, signal: AbortSignal.timeout(timeoutMs) };
+    // 刚启动的服务收第一条消息要先读对话，几秒不够：没等到确认，消息其实已经送到了
+    const init: RequestInit = { method, headers: reqHeaders, signal: AbortSignal.timeout(method === "POST" ? Math.max(timeoutMs, 30_000) : timeoutMs) };
     if (body !== undefined) {
       reqHeaders["content-type"] = "application/json";
       init.body = JSON.stringify(body);

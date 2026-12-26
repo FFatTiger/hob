@@ -208,6 +208,11 @@ export function resolveAssistant(assistants: readonly AssistantSummary[], query?
   return assistants.find((item) => item.id.toLowerCase() === needle || item.name.toLowerCase() === needle);
 }
 
+/** 等不到确认的，消息可能已经送到，不能让人以为要重发 */
+const sendFailure = (error: unknown): string => (error instanceof Error && (error.cause as Error | undefined)?.name === "TimeoutError"
+  ? "服务器没有及时确认，消息可能已经送到。请先查看对话，再决定是否重发。\n"
+  : `发送消息失败：${error instanceof Error ? error.message : String(error)}\n`);
+
 export async function runAsk(options: RunAskOptions): Promise<number> {
   const env = options.env ?? process.env;
   const isTTY = options.isTTY ?? Boolean(process.stdout.isTTY);
@@ -296,7 +301,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       options.stderr(
         isAuthError(error)
           ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
-          : `发送消息失败：${error instanceof Error ? error.message : String(error)}\n`,
+          : sendFailure(error),
       );
       return 1;
     }
@@ -465,7 +470,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
           options.stderr(
             isAuthError(error)
               ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
-              : `发送消息失败：${error instanceof Error ? error.message : String(error)}\n`,
+              : sendFailure(error),
           );
           finish(1);
         });

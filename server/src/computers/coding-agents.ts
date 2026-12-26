@@ -181,18 +181,10 @@ async function probeAgent(
     };
   }
 
-  if (auth.error || auth.timedOut || auth.code !== 0) {
-    return {
-      id: spec.id,
-      name: spec.name,
-      path: exePath,
-      ...(version ? { version } : {}),
-      problem: t("未登录，请先在该电脑上登录"),
-    };
-  }
+  // Codex 接自己的接口地址时不需要登录，这条命令仍说没登录；真没登录时开始任务会报出来，这里不拦
   const allowChatGpt = options.codexWithChatGpt ?? defaultCodexWithChatGpt;
-  const usesChatGpt = /\bchatgpt\b/i.test(`${auth.stdout}\n${auth.stderr}`);
-  if (usesChatGpt && !allowChatGpt) {
+  const mayUseChatGpt = Boolean(auth.error || auth.timedOut) || /\bchatgpt\b/i.test(`${auth.stdout}\n${auth.stderr}`);
+  if (mayUseChatGpt && !allowChatGpt) {
     return {
       id: spec.id,
       name: spec.name,

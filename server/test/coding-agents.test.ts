@@ -132,8 +132,9 @@ describe("coding-agents detect / install / command", () => {
     expect(found).toHaveLength(2);
     expect(found[0]).toMatchObject({ id: "claude", version: "2.1.299" });
     expect(found[0]!.problem).toContain("2.1.300");
+    // Codex 接自己的接口地址时也报没登录，不能据此说它用不了
     expect(found[1]).toMatchObject({ id: "codex", version: "0.166.2" });
-    expect(found[1]!.problem).toContain("未登录");
+    expect(found[1]!.problem).toBeUndefined();
 
     // claude loggedIn: false
     const { link: claudeOut } = makeFakeLink((file, args) => {

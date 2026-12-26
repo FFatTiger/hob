@@ -232,7 +232,7 @@ app.onRequest("session/prompt", async ({ params, client }) => {
     sessionUpdate: "tool_call_update",
     toolCallId: "tc-read",
     status: "completed",
-    content: [{ type: "content", content: { type: "text", text: "export const n = 1;\n" } }],
+    content: [{ type: "content", content: { type: "text", text: "```\nexport const n = 1;\n```" } }],
   });
 
   // 2. edit（带 diff）
@@ -276,12 +276,16 @@ app.onRequest("session/prompt", async ({ params, client }) => {
     kind: "execute",
     status: "in_progress",
     rawInput: { command: "npm test" },
+    content: [{ type: "content", content: { type: "text", text: "Run the tests" } }],
   });
+  for (const data of ["all tests ", "passed"]) {
+    await sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: "tc-exec", _meta: { terminal_output: { terminal_id: "tc-exec", data } } });
+  }
   await sendUpdate({
     sessionUpdate: "tool_call_update",
     toolCallId: "tc-exec",
     status: "completed",
-    content: [{ type: "content", content: { type: "text", text: "all tests passed" } }],
+    _meta: { terminal_exit: { terminal_id: "tc-exec", exit_code: 0, signal: null } },
   });
 
   await sendUpdate({

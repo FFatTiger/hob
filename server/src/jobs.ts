@@ -1216,7 +1216,7 @@ export class JobManager {
       if (event.type === "tool_execution_update") {
         worker.lastActivityAt = Date.now();
         const step = worker.steps.get(event.toolCallId);
-        if (step) this.emitStep(running.id, this.withStepOutput(running.id, step, textOfContent(event.partialResult?.content), { details: event.partialResult?.details }));
+        if (step) this.emitStep(running.id, { ...this.withStepOutput(running.id, step, textOfContent(event.partialResult?.content), { details: event.partialResult?.details }), running: true });
         return;
       }
       if (event.type === "tool_execution_end") {

@@ -182,8 +182,11 @@ describe("外部编程助手任务（ACP）", () => {
       hob.faux.setResponses([text("收到了，我来转告你。")]);
 
       const liveSteps = new Map<string, JobStep>();
+      const partials: string[] = [];
       const off = hob.runtime.bus.subscribe((ev: HobEvent) => {
-        if (ev.type === "job_step") liveSteps.set(ev.step.id, ev.step);
+        if (ev.type !== "job_step") return;
+        liveSteps.set(ev.step.id, ev.step);
+        if (ev.step.running && ev.step.output) partials.push(ev.step.output);
       });
 
       const job = await hob.runtime.jobs.start("hob", {
@@ -251,6 +254,10 @@ describe("外部编程助手任务（ACP）", () => {
       expect(tools[1]!.args).toEqual({ path: "src/app.ts", edits: [{ oldText: "export const n = 1;", newText: "export const n = 2;" }] });
       expect(tools[2]!.args).toEqual({ path: "note.txt", contentLength: 5 });
       expect(tools[3]!.args).toEqual({ command: "npm test" });
+      expect(tools[0]!.output).toBe("export const n = 1;");
+      expect(tools[3]!.output).toBe("all tests passed");
+      // 命令跑着的时候就能看到输出，这一步仍显示为进行中；命令的说明文字不当成输出
+      expect(partials).toEqual(["all tests ", "all tests passed"]);
       for (const step of tools) {
         expect(step.computer).toEqual({ id: comp.id, name: "书房" });
       }

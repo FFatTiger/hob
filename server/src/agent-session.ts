@@ -89,6 +89,8 @@ interface ToolCallState {
   startedAt: number;
   mappedName: string;
   mappedArgs: Record<string, unknown>;
+  /** 命令的输出，一段段接上 */
+  terminal: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -208,7 +210,13 @@ function mapTool(tc: ToolCallState): { name: string; args: Record<string, unknow
   }
 }
 
+function terminalChunk(raw: Record<string, unknown>): string {
+  const data = asRecord(asRecord(raw._meta)?.terminal_output)?.data;
+  return typeof data === "string" ? data : "";
+}
+
 function extractToolOutput(tc: ToolCallState): string {
+  if (tc.terminal) return tc.terminal;
   const parts: string[] = [];
   for (const item of tc.content) {
     const rec = asRecord(item);
@@ -222,7 +230,8 @@ function extractToolOutput(tc: ToolCallState): string {
       parts.push(rec.text);
     }
   }
-  if (parts.length) return parts.join("\n");
+  // 适配器给文件内容包了一层 ```，那是给渲染 Markdown 的客户端看的
+  if (parts.length) return parts.map((part) => /^(`{3,})[^\n]*\n([\s\S]*?)\n?\1\s*$/.exec(part)?.[2] ?? part).join("\n");
   if (typeof tc.rawOutput === "string") return tc.rawOutput;
   const out = asRecord(tc.rawOutput);
   if (out) {
@@ -436,6 +445,7 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
         locations: [],
         content: [],
         diffs: [],
+        terminal: "",
         started: false,
         ended: false,
         startedAt: Date.now(),
@@ -450,6 +460,7 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     if (typeof raw.status === "string" && raw.status) tc.status = raw.status;
     if (raw.rawInput !== undefined && raw.rawInput !== null) tc.rawInput = raw.rawInput;
     if (raw.rawOutput !== undefined && raw.rawOutput !== null) tc.rawOutput = raw.rawOutput;
+    tc.terminal += terminalChunk(raw);
     if (Array.isArray(raw.locations)) {
       tc.locations = raw.locations
         .map((item) => asRecord(item))
@@ -504,17 +515,15 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
         return;
       }
       if (readyToStart) {
-        const wasStarted = tc.started;
         ensureToolStarted(tc);
-        if (wasStarted) {
-          const partial = extractToolOutput(tc);
+        if (terminalChunk(update)) {
           emit({
             type: "tool_execution_update",
             toolCallId: tc.id,
             toolName: tc.mappedName,
             args: tc.mappedArgs,
             partialResult: {
-              content: partial ? [{ type: "text" as const, text: partial }] : [],
+              content: [{ type: "text" as const, text: tc.terminal }],
               details: { computer: { id: computer.id, name: computer.name } },
             },
           });
@@ -649,7 +658,8 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
   try {
     const initResult = await transport.sendRequest<Record<string, unknown>>("initialize", {
       protocolVersion: 1,
-      clientCapabilities: {},
+      // 两个适配器都认的扩展：命令的输出原样从 _meta 发来。不声明的话 Codex 的输出收不到，Claude 会拿说明文字占输出的位置
+      clientCapabilities: { _meta: { terminal_output: true } },
       clientInfo: { name: "hob", title: "Hob", version: hobVersion() },
     }).promise;
 

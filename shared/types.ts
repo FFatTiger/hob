@@ -3094,6 +3094,7 @@ export type HobEvent =
   | { type: "delegation"; delegation: Delegation }
   | { type: "job_step"; jobId: string; step: JobStep } // 新的一步，或按 id 替换（输出流式更新、跑完补结果）
   | { type: "router-activity"; assistantId: string; topicId?: string; activity: RouterActivity | null }
+  | { type: "turn"; assistantId: string; topicId?: string; itemId?: string; jobId?: string; answer?: true } // 助手开始回应一件事：itemId 是读到的用户消息，jobId 是交回情况的任务，answer 是用户答了提问或点了卡片；都没有是别的事
   | { type: "activity"; jobId: string; line: ActivityLine; stats: Job["stats"] }
   | { type: "job-context"; jobId: string; contextPercent?: number; compacting?: boolean } // 任务会话的上下文比例和压缩态：工具推进、压缩开始和结束时推
   | { type: "approval"; approval: Approval }

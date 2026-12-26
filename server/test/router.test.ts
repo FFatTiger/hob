@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync } from "node:fs";
 import { SessionLog } from "../src/session-log.ts";
-import type { Item, Job } from "../../shared/types.ts";
+import type { HobEvent, Item, Job } from "../../shared/types.ts";
 import { answerApproval, createFromDraft } from "../src/actions.ts";
 import { seedModels } from "../src/settings.ts";
 import { createRuntime } from "../src/runtime.ts";
@@ -1096,6 +1096,120 @@ describe("Router", () => {
       expect(smOpen.mock.contexts.filter((log) => fileOf(log as SessionLog) === file)).toHaveLength(1);
     } finally {
       hob.close();
+    }
+  });
+
+  it("单聊与事件按开始回应的对象发 turn 事件（普通消息、插话、任务交回、答提问、无模型）", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const log: HobEvent[] = [];
+      const off = hob.runtime.bus.subscribe((ev) => {
+        if (ev.type === "turn" || ev.type === "item" || ev.type === "delta" || (ev.type === "assistant" && ev.assistant.id === "hob")) {
+          log.push(ev);
+        }
+      });
+
+      // 1. 普通一条用户消息：turn(itemId) 在助手回复条目之前
+      hob.faux.setResponses([text("普通回复")]);
+      const sent1 = await hob.runtime.router.send("hob", { text: "先查一下进度" });
+      await hob.runtime.router.waitIdle("hob");
+      const turn1Idx = log.findIndex((e) => e.type === "turn" && e.itemId === sent1.id);
+      const reply1Idx = log.findIndex((e) => e.type === "item" && e.item.kind === "assistant" && !e.item.streaming && e.item.text === "普通回复");
+      expect(turn1Idx).toBeGreaterThanOrEqual(0);
+      expect(reply1Idx).toBeGreaterThan(turn1Idx);
+      expect(log[turn1Idx]).toEqual({ type: "turn", assistantId: "hob", itemId: sent1.id });
+
+      // 2. 正在回复时插一条（steer）：两次 turn 在各自回复之前，中间没有 busy: false
+      log.length = 0;
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+      let firstEntered!: () => void;
+      const waitFirstEntered = new Promise<void>((resolve) => { firstEntered = resolve; });
+      hob.faux.setResponses([
+        async () => {
+          firstEntered();
+          await firstGate;
+          return text("第一段回复");
+        },
+        text("第二段插话回复"),
+      ]);
+      const steer1 = await hob.runtime.router.send("hob", { text: "第一句" });
+      await waitFirstEntered;
+      const steer2 = await hob.runtime.router.send("hob", { text: "紧接着插一句" });
+      await new Promise((r) => setTimeout(r, 30));
+      releaseFirst();
+      await hob.runtime.router.waitIdle("hob");
+
+      const t1 = log.findIndex((e) => e.type === "turn" && e.itemId === steer1.id);
+      const r1 = log.findIndex((e) => e.type === "item" && e.item.kind === "assistant" && !e.item.streaming && e.item.text === "第一段回复");
+      const r1Id = r1 >= 0 && log[r1]?.type === "item" ? log[r1].item.id : "";
+      const d1 = log.findIndex((e) => e.type === "delta" && e.itemId === r1Id);
+      const t2 = log.findIndex((e) => e.type === "turn" && e.itemId === steer2.id);
+      const r2 = log.findIndex((e) => e.type === "item" && e.item.kind === "assistant" && !e.item.streaming && e.item.text === "第二段插话回复");
+      const r2Id = r2 >= 0 && log[r2]?.type === "item" ? log[r2].item.id : "";
+      const d2 = log.findIndex((e) => e.type === "delta" && e.itemId === r2Id);
+      expect(t1).toBeGreaterThanOrEqual(0);
+      expect(d1).toBeGreaterThan(t1);
+      expect(r1).toBeGreaterThan(t1);
+      expect(t2).toBeGreaterThan(d1);
+      expect(d2).toBeGreaterThan(t2);
+      expect(r2).toBeGreaterThan(t2);
+      const busyFalseBetween = log.slice(t1, d2).filter((e) => e.type === "assistant" && !e.assistant.busy);
+      expect(busyFalseBetween).toEqual([]);
+
+      // 3. 任务交回结果带 jobId；重启续跑（cont: true）不发 turn
+      log.length = 0;
+      hob.faux.setResponses([text("已收到任务结果"), text("续跑完成")]);
+      await hob.runtime.router.event("hob", "任务完成", { job: { id: "t-turn-job", round: 0, kind: "result" } });
+      await hob.runtime.router.waitIdle("hob");
+      expect(log.filter((e) => e.type === "turn")).toEqual([
+        { type: "turn", assistantId: "hob", jobId: "t-turn-job" },
+      ]);
+
+      log.length = 0;
+      await hob.runtime.router.event("hob", "重启后继续", { cont: true });
+      await hob.runtime.router.waitIdle("hob");
+      expect(log.filter((e) => e.type === "turn")).toEqual([]);
+
+      // 4. 答提问带 answer: true
+      log.length = 0;
+      hob.runtime.store.saveApproval({
+        id: "q-turn-ans",
+        assistantId: "hob",
+        title: "要继续吗？",
+        options: [{ key: "A", label: "继续" }, { key: "B", label: "取消" }],
+        status: "pending",
+        source: "router",
+        createdAt: new Date().toISOString(),
+      });
+      hob.faux.setResponses([text("好的，继续处理")]);
+      expect((await answerApproval(hob.runtime, "q-turn-ans", { key: "A" })).status).toBe(200);
+      await hob.runtime.router.waitIdle("hob");
+      expect(log.filter((e) => e.type === "turn")).toEqual([
+        { type: "turn", assistantId: "hob", answer: true },
+      ]);
+
+      off();
+    } finally {
+      hob.close();
+    }
+
+    // 5. 没配模型时（sendWithoutModel）也在说明条目之前发 turn(itemId)
+    const noModel = makeHob({}, { memory: "off", settings: { models: seedModels() } });
+    try {
+      const log: HobEvent[] = [];
+      const off = noModel.runtime.bus.subscribe((ev) => {
+        if (ev.type === "turn" || ev.type === "item") log.push(ev);
+      });
+      const sent = await noModel.runtime.router.send("hob", { text: "你好" });
+      off();
+      const turnIdx = log.findIndex((e) => e.type === "turn" && e.itemId === sent.id);
+      const noteIdx = log.findIndex((e) => e.type === "item" && e.item.kind === "note");
+      expect(turnIdx).toBeGreaterThanOrEqual(0);
+      expect(noteIdx).toBeGreaterThan(turnIdx);
+      expect(log[turnIdx]).toEqual({ type: "turn", assistantId: "hob", itemId: sent.id });
+    } finally {
+      noModel.close();
     }
   });
 });

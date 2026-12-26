@@ -1946,6 +1946,15 @@ export class RouterManager {
         this.flushMemoryTurn(state);
         state.eventTurn = true;
         state.memoryTurn = { replyParts: [], skip: true };
+        if (!details?.cont) {
+          this.bus.emit({
+            type: "turn",
+            assistantId,
+            ...(state.place.topicId ? { topicId: state.place.topicId } : {}),
+            ...(details?.job?.id ? { jobId: details.job.id } : {}),
+            ...(details?.userInitiated ? { answer: true as const } : {}),
+          });
+        }
       }
       // 群可能在目标助手还忙时就交回结论。等消息实际入会话才重新打开原委派。
       const delegationId = details?.handoverTopicId ? this.runtime.delegations.resumeForTopic(details.handoverTopicId) : details?.delegationId;
@@ -3607,6 +3616,7 @@ export class RouterManager {
     const item: Item = { kind: "user", id, at: new Date().toISOString(), ...data };
     for (const path of body.files ?? []) void this.runtime.knowledge.collect({ origin: "chat", path, assistantId, itemId: id, ...(place?.topicId ? { topicId: place.topicId } : {}) }).catch((error) => console.error("知识库收集失败：", error));
     this.emitItem(assistantId, item, place);
+    if (!place?.groupId) this.bus.emit({ type: "turn", assistantId, ...(place?.topicId ? { topicId: place.topicId } : {}), itemId: id });
     const noteId = manager.appendCustomEntry(ITEM_TYPE, { kind: "note", icon: "info", text: note });
     this.syncSessionHead(assistantId, place);
     this.emitItem(assistantId, { kind: "note", id: noteId, at: new Date().toISOString(), icon: "info", text: note }, place);
@@ -3667,7 +3677,11 @@ export class RouterManager {
     const basePrompt = `${nowBlock(this.runtime, assistantId, target, via)}\n\n${lines.filter(Boolean).join("\n")}`;
     // 模型收到这条时记下来：你的消息下面挂 👀，看得出到了
     const destination = this.runtime.channels.destinationOf(nodeOf(assistantId, target, this.store), via);
-    const received = () => { state.turnUserItem = id; state.turnDestination = destination; };
+    const received = () => {
+      state.turnUserItem = id;
+      state.turnDestination = destination;
+      if (!target.groupId) this.bus.emit({ type: "turn", assistantId, ...(target.topicId ? { topicId: target.topicId } : {}), itemId: id });
+    };
     this.setInFlight(assistantId, target, true);
     void this.deliver(state, basePrompt, {
       ...(body.files?.length ? { files: body.files } : {}),

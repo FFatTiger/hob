@@ -358,7 +358,8 @@ export function formatStatusText(summary: StatusSummary, options: {
     ]
     : [
       kv("地址", truncateDisplay(summary.url, valueWidth)),
-      kv("目录", truncateDisplay(homeDisplay, valueWidth)),
+      // 连的是登录过的服务器：它的数据目录不在这台电脑上
+      ...(summary.home ? [kv("目录", truncateDisplay(homeDisplay, valueWidth))] : []),
     ];
 
   if (summary.running && !needsLogin) {
@@ -637,7 +638,7 @@ export async function runStatus(options: RunStatusOptions): Promise<number> {
 
   const makeSummary = (): StatusSummary => (
     live
-      ? buildLiveStatusSummary({ version: options.version, url: targetUrl, home: options.home, live, assistantId: options.assistantId })
+      ? buildLiveStatusSummary({ version: options.version, url: targetUrl, home: conn.usedSavedToken ? "" : options.home, live, assistantId: options.assistantId })
       : authRequired
         ? buildAuthRequiredStatusSummary({ version: options.version, url: targetUrl, home: options.home, error: lastError! })
         : buildOfflineStatusSummary({ version: options.version, url: targetUrl, home: options.home, assistantId: options.assistantId, error: lastError })

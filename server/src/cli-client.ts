@@ -322,58 +322,26 @@ export function describeNetworkError(error: unknown): string {
   return code ? `${error.message} (${code})` : error.message;
 }
 
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const MAX_REDIRECTS = 5;
-
 export function createCliClient(options: CliClientOptions): CliClient {
   const baseUrl = options.url.replace(/\/+$/, "");
-  const baseOrigin = new URL(`${baseUrl}/`).origin;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? 5_000;
-
-  const authHeaders = (forOrigin = baseOrigin): Record<string, string> => {
-    if (forOrigin !== baseOrigin) return {};
-    if (options.token) return { authorization: `Bearer ${options.token}` };
-    if (options.cookie) return { cookie: `hob=${options.cookie}` };
-    return {};
-  };
+  const authHeaders: Record<string, string> = options.token ? { authorization: `Bearer ${options.token}` } : options.cookie ? { cookie: `hob=${options.cookie}` } : {};
 
   const requestJson = async <T>(method: "GET" | "POST", pathname: string, body?: unknown): Promise<T> => {
-    let currentUrl = new URL(`${baseUrl}${pathname}`);
-    let currentMethod: "GET" | "POST" = method;
-    let currentBody = body;
-    let response: Response | undefined;
-
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      const reqHeaders: Record<string, string> = { ...authHeaders(currentUrl.origin) };
-      const init: RequestInit = {
-        method: currentMethod,
-        headers: reqHeaders,
-        redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
-      };
-      if (currentBody !== undefined) {
-        reqHeaders["content-type"] = "application/json";
-        init.body = JSON.stringify(currentBody);
-      }
-      try {
-        response = await fetchImpl(currentUrl.toString(), init);
-      } catch (error) {
-        throw new Error(describeNetworkError(error), { cause: error });
-      }
-      if (!REDIRECT_STATUSES.has(response.status)) break;
-      const location = response.headers.get("location");
-      if (!location || hop === MAX_REDIRECTS) break;
-      const nextUrl = new URL(location, currentUrl);
-      if (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:") break;
-      if (response.status === 303 || ((response.status === 301 || response.status === 302) && currentMethod === "POST")) {
-        currentMethod = "GET";
-        currentBody = undefined;
-      }
-      currentUrl = nextUrl;
+    // 跳转去了别的源，fetch 自己会去掉 Authorization 和 Cookie
+    const reqHeaders: Record<string, string> = { ...authHeaders };
+    const init: RequestInit = { method, headers: reqHeaders, signal: AbortSignal.timeout(timeoutMs) };
+    if (body !== undefined) {
+      reqHeaders["content-type"] = "application/json";
+      init.body = JSON.stringify(body);
     }
-
-    if (!response) throw new Error("请求未收到响应");
+    let response: Response;
+    try {
+      response = await fetchImpl(`${baseUrl}${pathname}`, init);
+    } catch (error) {
+      throw new Error(describeNetworkError(error), { cause: error });
+    }
     if (!response.ok) {
       const parsed = await response.text().then((text) => JSON.parse(text, terminalSafe)).catch(() => null) as { error?: unknown } | null;
       const detail = typeof parsed?.error === "string" && parsed.error ? parsed.error : `HTTP ${response.status}`;
@@ -424,10 +392,9 @@ export function createCliClient(options: CliClientOptions): CliClient {
       if (closed) return;
       const wsUrl = new URL("/api/events/ws", `${baseUrl}/`);
       wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-      // 不传 clientId，避免干扰浏览器/移动端的 Web Push 延迟投递判断；不跟随跨源跳转。
+      // 不传 clientId，避免干扰浏览器/移动端的 Web Push 延迟投递判断。
       socket = new WebSocket(wsUrl.toString(), {
-        headers: authHeaders(baseOrigin),
-        followRedirects: false,
+        headers: authHeaders,
         perMessageDeflate: false,
       });
       socket.on("open", () => {

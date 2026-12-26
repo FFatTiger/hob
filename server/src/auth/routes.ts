@@ -337,8 +337,8 @@ export function authRoutes(host: AuthRoutesHost): Hono<AuthEnv> {
     const raw = cookieOf(c.req.raw.headers, APP_LOGIN_COOKIE);
     let pending: { challenge: string; state: string; at: number; client?: string } | undefined;
     try { pending = raw ? JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) : undefined; } catch { /* 坏了当没有 */ }
-    if (!pending || !CHALLENGE.test(pending.challenge) || Date.now() - pending.at > 15 * 60_000) return fail(c, 400, "auth.link_expired", t("登录已过期，请从 App 重新登录"));
-    const cli = pending.client === "cli";
+    const cli = pending?.client === "cli";
+    if (!pending || !CHALLENGE.test(pending.challenge) || Date.now() - pending.at > 15 * 60_000) return fail(c, 400, "auth.link_expired", cli ? t("登录已过期，请重新登录") : t("登录已过期，请从 App 重新登录"));
     const code = await accounts.createAppCode(account.id, pending.challenge, cli ? "cli" : "ios");
     c.header("set-cookie", `${APP_LOGIN_COOKIE}=; Path=/api/auth; Max-Age=0`, { append: true });
     // 为了这次登录才开的网页会话，用完就收；原来就登录着的不动

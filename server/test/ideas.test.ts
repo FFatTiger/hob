@@ -161,6 +161,25 @@ describe("随包带的例子", () => {
     ideas.dismiss(ideas.items()[0]!.id);
     expect(ideas.items()).toEqual([]);
   }));
+
+  it("用上灵感以前就聊过的：不给例子，十分钟内先整理一次；新用户说了话以后重启，例子还在", () => withHob(async (hob) => {
+    const { ideas } = hob.runtime;
+    const state = ideas as unknown as { save(patch: object): void };
+    ideas.start();
+    await say(hob, "阳台想种点香草");
+    ideas.start();
+    expect(ideas.items()).toHaveLength(6);
+
+    state.save({ startersAt: undefined, nextRunAt: undefined }); // 从没有灵感的旧版升上来
+    ideas.start();
+    expect(ideas.items()).toEqual([]);
+    expect(nextRun(hob)! - NOW.getTime()).toBeLessThanOrEqual(10 * 60_000);
+    vi.setSystemTime(after(10 * 60_000));
+    hob.faux.setResponses([call("add_idea", idea("在窗台育苗")), text("放好了")]);
+    await ideas.tick();
+    expect(ideas.items().map((item) => item.say)).toEqual(["我们试试在窗台育苗"]);
+    ideas.stop();
+  }));
 });
 
 describe("每天整理一次", () => {

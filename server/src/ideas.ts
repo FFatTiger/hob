@@ -39,6 +39,8 @@ const JITTER_MS = 4 * HOUR;
 const AFTER_QUIET_MS = [30 * 60_000, 150 * 60_000] as const;
 const SILENT_MS = 3 * DAY;
 const RETRY_MS = 2 * HOUR;
+/** 第一次用上灵感、但以前就聊过的：这么久以内先整理一次；许多账号一起升级时错开。 */
+const FIRST_RUN_MS = 10 * 60_000;
 const TRIES = 3;
 /** 定时器最早多久响：重启后错过的那一次也先让用户的请求走。 */
 const FIRST_LOOK_MS = 20_000;
@@ -70,7 +72,7 @@ interface IdeaRecord {
 interface IdeasState {
   items: Idea[];
   history: IdeaRecord[];
-  /** 放进过真的灵感：随包带的例子从此不再出现 */
+  /** 放进过真的灵感，或用上灵感以前就聊过：随包带的例子不再出现 */
   real?: boolean;
   /** 例子第一次摆出来的时间 */
   startersAt?: string;
@@ -335,16 +337,25 @@ export class IdeasService {
   reload(): void {
     this.stop();
     this.live = this.enabled();
+    if (this.live) this.planFirst();
     this.publish();
-    if (!this.live) return;
-    const state = this.state();
-    if (!state.nextRunAt) this.save({ nextRunAt: this.plan(state.lastRunAt ? Date.parse(state.lastRunAt) + GAP_MS : Date.now()) });
-    this.arm();
+    if (this.live) this.arm();
   }
 
   stop(): void {
     this.live = false;
     clearTimeout(this.timer);
+  }
+
+  /** 第一次用上灵感。例子只给还没聊过的人；聊过的人看了会觉得和自己无关，不摆例子，尽快照他说过的话整理第一批。 */
+  private planFirst(): void {
+    const state = this.state();
+    if (state.nextRunAt) return;
+    if (!state.startersAt && this.logs().length) {
+      this.save({ real: true, nextRunAt: this.afterQuiet(new Date(Date.now() + between(0, FIRST_RUN_MS))).toISOString() });
+      return;
+    }
+    this.save({ nextRunAt: this.plan(state.lastRunAt ? Date.parse(state.lastRunAt) + GAP_MS : Date.now()) });
   }
 
   /** 停着的用户什么时候要为整理加载起来。 */
@@ -459,6 +470,16 @@ export class IdeasService {
     ]);
   }
 
+  /** 各助手（和话题）有内容的会话记录。 */
+  private logs(): { log: SessionLog; size: number; who: string }[] {
+    const { store } = this.runtime;
+    return this.places().flatMap(({ assistant, topicId }) => {
+      const log = topicId ? store.assistantTopicLog(assistant.id, topicId) : store.routerLog(assistant.id);
+      const size = log.stat()?.size;
+      return size ? [{ log, size, who: assistant.name }] : [];
+    });
+  }
+
   /** 最近 14 天用户的原话，跨所有助手和群；每个助手（群）只留最近的一截。 */
   private async recentWords(now: Date): Promise<Said[]> {
     const { router, store } = this.runtime;
@@ -475,12 +496,8 @@ export class IdeasService {
 
   /** 更早说过的话：在各助手的会话里随机挑几个位置往后读一小段，每次不一样，不整份读进内存。 */
   private async olderWords(before: number): Promise<Said[]> {
-    const { home, store } = this.runtime;
-    const logs = this.places().flatMap(({ assistant, topicId }) => {
-      const log = topicId ? store.assistantTopicLog(assistant.id, topicId) : store.routerLog(assistant.id);
-      const size = log.stat()?.size;
-      return size ? [{ log, size, who: assistant.name }] : [];
-    });
+    const { home } = this.runtime;
+    const logs = this.logs();
     const total = logs.reduce((sum, log) => sum + log.size, 0);
     const found = new Map<string, Said>();
     let left = OLDER_TOTAL;

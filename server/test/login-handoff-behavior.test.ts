@@ -399,10 +399,10 @@ describeChrome("C 线助手接续行为与三端一致性（假模型 + 隔离�
       expect(expectedLine).toContain("原站");
       expect(expectedLine).not.toContain("填好后你点登录按钮");
 
-      const guide = readFileSync(hobBuiltinSkillFile("hob-guide").replace("SKILL.md", "references/desktop-and-login.md"), "utf8");
-      expect(guide).toContain("脱敏状态");
-      expect(guide).toContain("非登录表单");
-      expect(guide).toContain("验证器动态口令");
+      const guide = readFileSync(hobBuiltinSkillFile("hob-login"), "utf8");
+      expect(guide).toContain("只看这一页的结构");
+      expect(guide).toContain("有些表单不会填");
+      expect(guide).toContain("验证器应用里的动态口令");
 
       // 3. 纯扫码页直接出本人操作卡；用户另发其他消息时旧卡自动过期
       await withFakeContext(async (context) => {

@@ -81,7 +81,7 @@ export function loginParameters(credentials: boolean) {
     form: ref, usernameField: ref, codeField: ref, submitter: ref, submit: Type.Optional(Type.Boolean()),
   } : {}) });
 }
-export const LOGIN_DESCRIPTION = "登录已打开的云桌面网站。site 填目标网址，reason 写用途，account 可指定账号。action 默认 inspect 只看脱敏结构，password 填账号或密码，totp 填验证器码，password_totp 同页填两者，passkey 挂通行密钥，self 请本人操作。多表单填 form，多按钮填 submitter，无标记账号或验证码框填 usernameField 或 codeField，均用本次快照中的 ref。submit 默认对原生安全 POST 表单按批准范围提交，现代 SPA / 无 <form> 等非原生提交表单仅安全填写（由你点击登录按钮），false 仅填写。详见 Hob 使用手册。";
+export const LOGIN_DESCRIPTION = "登录已打开的云桌面网站。site 填目标网址，reason 写用途，account 可指定账号。action 默认 inspect 只看脱敏结构，password 填账号或密码，totp 填验证器码，password_totp 同页填两者，passkey 挂通行密钥，self 请本人操作。多表单填 form，多按钮填 submitter，无标记账号或验证码框填 usernameField 或 codeField，均用本次快照中的 ref。submit 默认对原生安全 POST 表单按批准范围提交，现代 SPA / 无 <form> 等非原生提交表单仅安全填写（由你点击登录按钮），false 仅填写。做法见技能「登录网站」（hob-login）。";
 /** 没有凭据插件时的说明：只请用户自己登录。 */
 export const LOGIN_DESCRIPTION_PLAIN = "请用户在云桌面里登录一个网站：会出一张卡，用户登录完会告诉你；共享登录屏幕之间共用登录态，独立登录屏幕各自单独保存。site 写哪个网站，reason 一句话写为什么要登录。";
 

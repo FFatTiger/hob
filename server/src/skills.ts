@@ -99,7 +99,7 @@ function builtinSkill(dir: string, file: string): VisibleSkill[] {
 }
 
 /**
- * 自带技能：Hob 自己的那几份，其中 browser 只在云桌面开着且允许执行命令时有，hob-coding-agents 只在有能装编程助手的电脑时有。
+ * 自带技能：Hob 自己的那几份，其中 browser 只在云桌面开着且允许执行命令时有，hob-login 只在云桌面开着时有，hob-coding-agents 只在有能装编程助手的电脑时有。
  * 技能讲的事要某项能力才做得了时，frontmatter 的 metadata.requires 写那项能力（exec、write、image，和助手设置里的一样）：
  * 助手没开这项能力，这份就不列。
  */
@@ -108,6 +108,7 @@ function builtinSkills(desktop: boolean, codingAgents: boolean, abilities: Parti
   const root = hobBuiltinSkillsDir();
   for (const name of listSubdirs(root).sort((a, b) => a.localeCompare(b))) {
     if (name === "browser" && !(desktop && abilities.exec !== false)) continue;
+    if (name === "hob-login" && !desktop) continue;
     if (name === "hob-coding-agents" && !codingAgents) continue;
     const file = join(root, name, "SKILL.md");
     if (!isFilePath(file)) continue;

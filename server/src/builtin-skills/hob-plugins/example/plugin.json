@@ -1,0 +1,11 @@
+{
+  "name": "my-weather",
+  "displayName": "我的天气",
+  "version": "1.0.0",
+  "description": "查一个城市现在的天气。",
+  "userConfig": {
+    "API_KEY": { "type": "string", "title": "访问密钥", "description": "在天气服务的 [控制台](https://weather.example/keys) 里新建。", "required": true, "sensitive": true },
+    "UNIT": { "type": "string", "title": "温度单位", "options": ["celsius", "fahrenheit"], "default": "celsius" }
+  },
+  "extensions": { "com.hob.plugins": { "icon": "icon.svg", "categories": ["other"], "permissions": ["network"] } }
+}

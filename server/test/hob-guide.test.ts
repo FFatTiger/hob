@@ -18,7 +18,10 @@ import { READ_TOOL_OUTPUT_TOOL_NAME } from "../src/compaction/index.ts";
 import { DesktopToolSession } from "../src/desktop-tools.ts";
 import { searchTools } from "../src/search.ts";
 import { hobBuiltinSkillFile, hobBuiltinSkillsDir, visibleSkills } from "../src/skills.ts";
-import { makeHob } from "./helpers.ts";
+import { installPluginZip } from "../src/avatar-series-plugin.ts";
+import { pluginToolsForAssistant } from "../src/plugin-host.ts";
+import { buildZip } from "../src/zip.ts";
+import { makeHob, waitFor } from "./helpers.ts";
 
 const GUIDE_DIR = join(hobBuiltinSkillsDir(), "hob-guide");
 const REFERENCES_DIR = join(GUIDE_DIR, "references");
@@ -309,8 +312,22 @@ describe("自带技能 hob-guide", () => {
     expect(/^## (\d+\.\d+(?:\.\d+)?)$/m.exec(text)?.[1]).toBe(version);
   });
 
-  it("plugin-hooks.md 里的时机和清单字段与代码一致", () => {
-    const text = readFileSync(join(REFERENCES_DIR, "plugin-hooks.md"), "utf8");
+  it("「写插件」附的例子照着打包就能装上、连得上；钩子的时机和清单字段与代码一致", async () => {
+    const dir = join(hobBuiltinSkillsDir(), "hob-plugins"), example = join(dir, "example");
+    const hob = makeHob({}, { memory: "off" }), { plugins } = hob.runtime;
+    try {
+      installPluginZip(plugins.store, buildZip(readdirSync(example).map((name) => ({ name, data: readFileSync(join(example, name)) }))));
+      await plugins.start();
+      expect(plugins.states("my-weather")[0]).toMatchObject({ status: "pending_config", missing: ["API_KEY"] });
+      plugins.store.saveConfig("my-weather", { API_KEY: "test" });
+      await plugins.reload("my-weather");
+      await waitFor(() => plugins.states("my-weather")[0]?.status === "connected");
+      expect(pluginToolsForAssistant(plugins, "hob").map(({ name }) => name)).toEqual(["my-weather_current"]);
+    } finally {
+      await plugins.close();
+      hob.close();
+    }
+    const text = readFileSync(join(dir, "references/hooks.md"), "utf8");
     const rows = (heading: string) => [...text.split(`### ${heading}`)[1]!.split("\n### ")[0]!.matchAll(/^\| (`[^|]+) \|/gm)].flatMap((row) => [...row[1]!.matchAll(/`([^`]+)`/g)].map((name) => name[1]!));
     expect(rows("时机")).toEqual([...PLUGIN_HOOK_EVENTS]);
     expect(rows("清单").sort()).toEqual([...PLUGIN_HOOK_FIELDS].sort());

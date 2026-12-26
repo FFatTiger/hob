@@ -3,27 +3,7 @@ name: hob-routine-check
 description: 给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。
 metadata:
   title: 写检查脚本
-  # 2026-12-14 核过：routines.ts 仅基于 buildRouterTools 过滤 scriptToolList，检查脚本不含任何云桌面工具（含 desktop_browser_ui 及 browserHandoff）或浏览器环境，不为定时检查开云桌面权限
-  # 434 核过：登录仍只供对话和任务使用，例行检查脚本不提供云桌面工具。
-  # 441 核过：router-tools.ts 只把建话题时的工作目录锁换成归属树判断，和检查脚本无关。
-  # 2026-12-16 核过：router-tools.ts 挂载 search_market_apps，不进入 scriptToolList，检查脚本工具集合无变化。
-  # 499 二审：检查排队与处理中暂不进入主动事实；整轮结束才记送达，失败恢复可重试；脚本接口不变。
-  # 2026-12-18 核过：router-tools.ts 只给 searchTools 多传「设置 → 通用」里的代理（WebRouter 子进程用），web_search、web_fetch 的名字和参数不变，检查脚本不受影响。
-  # 2026-12-21 核过：router-tools.ts 仅移除 show_page 注册，不影响 scriptToolList，检查脚本工具集合无变化。
-  # 2026-12-22 核过：router-tools.ts 仅调整群转交（message_assistant）、同群/同助手话题互转（open_topic）与 report_back，不进入 scriptToolList，检查脚本工具集合无变化。
-  # 2026-12-22 核过：router-tools.ts 只把出卡逻辑挪进 router.ts，scriptToolList 不变。
-  # 2026-12-22 核过：定时任务记录改存数据库，检查脚本的状态文件、接口和输出规则不变。
-  # 2026-12-22 核过：检查脚本改从执行接口起进程，目录、可用工具和脚本接口不变。
-  # 2026-12-22 核过：检查脚本里调用工具时，插件的钩子也会先过一遍，拦下的照普通工具报错返回；脚本接口不变。
-  # 2026-12-22 核过：script-tools.ts 只改了工具服务没起来时下次再试，tools 的用法不变。
-  # 2026-12-23 核过：定时的说法改用 shared/cron-text.ts，只影响界面文字，检查脚本不变。
-  # 2026-12-23 核过：router-tools.ts 仅改 report_back 和 open_topic 对转交状态的判断，都不进入 scriptToolList，检查脚本不受影响。
-  # 2026-12-23 核过：router-tools.ts 只改成只读还没答的审批，scriptToolList 和检查脚本不变。
-  # 2026-12-24 核过：router-tools.ts 只改主助手记完规则后的返回说明，不进入 scriptToolList，检查脚本不受影响。
-  # 2026-12-25 核过：定时工具加了 around 参数、主助手加了 notify_user，都不进入 scriptToolList，检查脚本不变。
-  # 2026-12-26 核过：router-tools.ts 为 start_job 新增可选 agent 参数，不进入 scriptToolList，检查脚本接口与工具集合不变。
-  # 2026-12-26 核过：start_job 的 agent 改了说明和报错，不进入 scriptToolList，检查脚本不变。
-  checked: 2026-12-26 12:41
+  checked: 2026-12-27 07:30
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

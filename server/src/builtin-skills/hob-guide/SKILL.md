@@ -41,8 +41,9 @@ metadata:
   # 2026-12-26 核过：灵感的例子只给还没聊过的人，聊过的升级后先整理第一批（动态与主动联系一篇已改）
   # 2026-12-26 核过：应用默认不进搜索引擎（应用一篇已改）
   # 2026-12-26 核过：新增 hob login / hob logout（复用 PKCE 浏览器确认流程连接多用户服务器，设备列表显示命令行设备），通用设置与多用户两篇已改
-  checked: 2026-12-26 08:55
-  sources: server/src/router.ts server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/feed-watch.ts server/src/ideas.ts server/src/jobs.ts shared/proactive.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/auth/multi-user.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/passwords.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/relocate.ts server/src/db-remote.ts server/src/file-mirror.ts server/src/storage-files.ts server/src/storage-cli.ts server/src/desktop-tools.ts server/src/desktop-agent-glow.ts server/src/desktop-browser-activity.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/desktop-browser-observe.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts shared/plugin-hooks.ts server/src/plugin-hooks.ts server/src/channels/ server/src/computers/ server/src/tailscale.ts server/src/hob-address.ts shared/remote-access.ts desktop/ server/src/plugin-sources.ts server/src/plugin-store.ts server/src/quota.ts server/src/search-plugins.ts
+  # 2026-12-26 核过：新增 hob acp（通过 ACP 协议把 Hob 接入 Zed、T3 Code 等编辑器，router / nowBlock 带入客户端上下文），新增接入编辑器一篇
+  checked: 2026-12-26 17:35
+  sources: server/src/router.ts server/src/now.ts server/src/cli-acp.ts server/src/cli-acp-format.ts server/src/cli-acp-rpc.ts server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/feed-watch.ts server/src/ideas.ts server/src/jobs.ts shared/proactive.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/auth/multi-user.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/passwords.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/relocate.ts server/src/db-remote.ts server/src/file-mirror.ts server/src/storage-files.ts server/src/storage-cli.ts server/src/desktop-tools.ts server/src/desktop-agent-glow.ts server/src/desktop-browser-activity.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/desktop-browser-observe.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts shared/plugin-hooks.ts server/src/plugin-hooks.ts server/src/channels/ server/src/computers/ server/src/tailscale.ts server/src/hob-address.ts shared/remote-access.ts desktop/ server/src/plugin-sources.ts server/src/plugin-store.ts server/src/quota.ts server/src/search-plugins.ts
 ---
 
 应用、卡片、技能、脚本另读专门技能。
@@ -61,6 +62,7 @@ metadata:
 - 搜索与生图：联网搜索、抓取、生图 `references/search-and-image.md`
 - 云桌面与登录：多屏、代理、文件、登录 `references/desktop-and-login.md`
 - 接入自己的电脑：在对话里接入、从一台去接另外几台、绑定文件夹 `references/computers.md`
+- 接入编辑器（ACP）：通过 `hob acp` 在 Zed、T3 Code 等编辑器里使用 Hob `references/editors-acp.md`
 - 插件与市场：安装、MCP、服务商、市场源 `references/plugins-and-market.md`
 - 插件自动运行：给插件写钩子、清单、返回、调试 `references/plugin-hooks.md`
 - 应用：长期服务、网页、环境变量、市场 `references/apps.md`

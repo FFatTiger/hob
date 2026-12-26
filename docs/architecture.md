@@ -1187,6 +1187,15 @@ Hob 首次启动会安装自带的「密码库」（来源 `BUILTIN_SOURCE`）�
   - 部署脚本在应用外面等线上空闲（没有进行中的对话轮和任务），再向进程发 `SIGTERM`（进程 PID 可从 `HOB_HOME/system/hob.lock` 读取），由 pm2 拉起新代码。
 - **正常关机（`SIGINT` / `SIGTERM`）**：立即停止调度与任务、将进行中的对话回合写入 `HOB_HOME/system/interrupted-turns.json`、正在跑的任务标成失败，重启后自动续上被打断的对话轮（悬空工具调用补失败结果）或标出中断。
 
+## 编辑器接入（ACP，`server/src/cli-acp*.ts`）
+
+`hob acp` 以 Agent Client Protocol（v1，stdio 每行一条 JSON-RPC 2.0，零运行时依赖；`@agentclientprotocol/sdk` 仅作为 `devDependencies` 用于类型和测试）把 Hob 接入 Zed、JetBrains、T3 Code 等外部编辑器：
+
+- **认证与连接**：复用 `cli-client.ts` 的 `resolveCliConnection`（`hob login` 保存的令牌或本机 Cookie）；支持 `auth.terminal` 的编辑器获得 `type: "terminal"`、`args: ["--login"]` 的登录方式（`hob acp --login` 直接跑 `runLogin`）。未登录或令牌失效时 `session/new`、`session/load`、`session/resume`、`session/prompt` 回 `-32000` 并给出 `hob login <地址>` 命令。
+- **会话与恢复**：`session/new` 不在 Hob 里提前建话题，通过 `configOptions`（`category: "model"`）选择未归档助手；首条 `session/prompt` 锁定助手，多话题助手自动建话题、单会话助手直接发进主对话。会话映射以 0700/0600 权限存在 `~/.hob-acp/<会话编号>.json`（会话编号按固定格式校验），供新进程 `session/load`（重放最近 50 条用户/助手文字）和 `session/resume`（不重放）找回。`stdin` 关闭时仅断开本地连接并退出，不停止 Hob 里的对话与后台任务。
+- **上下文与翻译**：发消息接口（`/messages`、建话题带首条消息）接收清洗后的可选 `client: { name, cwd?, computer? }`，在条目上标 `via: "acp"`、在对话 `state` 中保存 `client`，回复留在 Hob 不转往聊天渠道，网页也不显示渠道图标；`nowBlock` 在 ACP 回合及后续事件触发回合里向助手说明客户端限制及项目目录所在电脑是否可用。回复流式去重与 `cli-ask.ts` 共用 `createReplyStreamTracker`；路由工具活动、后台任务及任务步骤（含 `edit` 的 `diff`）映射为 `tool_call` / `tool_call_update`；一轮等到读到该消息的回合、派出的任务以及任务完成后的汇报回合都结束才回 `end_turn`（汇报超时 20 秒），单会话里别处用户消息引起的回合不转述。
+- **提问与批准**：一律不使用 `session/request_permission`（避免编辑器的自动放行误批真实操作）。普通选择/填空/多问题卡在对方支持 `elicitation.form` 时发表单，不支持时写成文字结束本轮并在下一句按选项或自由文本提交；带 `login` / `browserHandoff` / `app` / `appRelease` / `desktopScreenDelete` / `browserUi` 附带内容的审批只发 Hob 链接并继续等待；别处先答时发 `$/cancel_request` 作废表单。
+
 ## 不做（v1）
 
 多用户、邮件触发、表情回应、助手之间群聊、终端命令硬拦截（审批靠规矩 + ask_user）。

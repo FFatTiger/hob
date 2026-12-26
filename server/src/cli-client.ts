@@ -298,6 +298,7 @@ export interface CliClient {
   url: string;
   getJson: <T>(pathname: string) => Promise<T>;
   postJson: <T>(pathname: string, body?: unknown) => Promise<T>;
+  postForm?: <T>(pathname: string, form: FormData) => Promise<T>;
   ping: () => Promise<{ ok: true } | { ok: false; status?: number; error: string }>;
   fetchLiveStatus: () => Promise<LiveStatusData>;
   subscribeEvents: (handlers: {
@@ -354,6 +355,30 @@ export function createCliClient(options: CliClientOptions): CliClient {
 
   const getJson = async <T>(pathname: string): Promise<T> => requestJson<T>("GET", pathname);
   const postJson = async <T>(pathname: string, body?: unknown): Promise<T> => requestJson<T>("POST", pathname, body);
+
+  const postForm = async <T>(pathname: string, form: FormData): Promise<T> => {
+    const target = new URL(`${baseUrl}${pathname}`);
+    let response: Response;
+    try {
+      response = await fetchImpl(target.toString(), {
+        method: "POST",
+        headers: authHeaders(target.origin),
+        body: form,
+        redirect: "manual",
+        signal: AbortSignal.timeout(Math.max(timeoutMs, 30_000)),
+      });
+    } catch (error) {
+      throw new Error(describeNetworkError(error), { cause: error });
+    }
+    if (!response.ok) {
+      const parsed = await response.text().then((text) => JSON.parse(text, terminalSafe)).catch(() => null) as { error?: unknown } | null;
+      const detail = typeof parsed?.error === "string" && parsed.error ? parsed.error : `HTTP ${response.status}`;
+      const error = new Error(detail) as Error & { status?: number };
+      error.status = response.status;
+      throw error;
+    }
+    return JSON.parse(await response.text(), terminalSafe) as T;
+  };
 
   const ping = async (): Promise<{ ok: true } | { ok: false; status?: number; error: string }> => {
     try {
@@ -425,10 +450,13 @@ export function createCliClient(options: CliClientOptions): CliClient {
     return () => {
       closed = true;
       if (timer) clearTimeout(timer);
-      try { socket?.close(); } catch { /* 忽略已断开的连接 */ }
+      try {
+        if (socket?.readyState === WebSocket.CONNECTING) socket.terminate();
+        else socket?.close();
+      } catch { /* 忽略已断开的连接 */ }
       socket = undefined;
     };
   };
 
-  return { url: baseUrl, getJson, postJson, ping, fetchLiveStatus, subscribeEvents };
+  return { url: baseUrl, getJson, postJson, postForm, ping, fetchLiveStatus, subscribeEvents };
 }

@@ -78,6 +78,7 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
     "@electric-sql/pglite": "^0.6.4",
     "@grammyjs/types": "5.2.0",
     "@types/katex": "^0.16.8",

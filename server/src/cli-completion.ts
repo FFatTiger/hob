@@ -93,6 +93,17 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
     ],
   },
   {
+    name: "acp",
+    desc: "以 ACP 协议把 Hob 接入编辑器",
+    flags: [
+      { long: "url", desc: "指定 Hob 服务地址", kind: "string" },
+      { long: "home", desc: "指定 Hob 数据目录", kind: "dir" },
+      { long: "assistant", short: "a", desc: "指定默认助手", kind: "string" },
+      { long: "login", desc: "运行交互式登录", kind: "none" },
+      { long: "help", short: "h", desc: "显示帮助信息", kind: "none" },
+    ],
+  },
+  {
     name: "doctor",
     desc: "检查本机运行环境与数据目录",
     flags: [

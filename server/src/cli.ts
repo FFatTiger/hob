@@ -1,6 +1,7 @@
 // hob 命令行子命令入口：仅在执行 CLI 子命令或帮助选项时动态加载，不启动服务和模型引擎。
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { runAcp } from "./cli-acp.ts";
 import { runApps, type AppsAction } from "./cli-apps.ts";
 import { runApprove } from "./cli-approve.ts";
 import { runAsk } from "./cli-ask.ts";
@@ -51,6 +52,7 @@ export function formatMainHelp(version: string): string {
     "  hob ask [选项] [消息...]            在终端与助手对话（支持标准输入管道）",
     "  hob approve [选项] [id] [选项键]    查看或回复待确认审批",
     "  hob apps [list|start|stop|restart|logs]  管理运行中的应用与查看日志",
+    "  hob acp [选项]                      以 ACP 协议把 Hob 接入编辑器（Zed、T3 Code 等）",
     "  hob doctor [选项]                   检查本机运行环境与数据目录",
     "  hob layout [--dry-run | --restore]  检查或恢复数据目录布局",
     "  hob restore <备份文件或 URL> [选项]  从备份归档恢复数据（hob restore --help 查看参数）",
@@ -203,6 +205,23 @@ function formatAppsHelp(): string {
     "      --home <目录>            指定 Hob 数据目录",
     "      --url <地址>             指定 Hob 服务地址",
     "      --no-color               禁用终端 ANSI 颜色",
+    "  -h, --help                   显示本帮助",
+    "",
+  ].join("\n");
+}
+
+function formatAcpHelp(): string {
+  return [
+    "用法：hob acp [选项]",
+    "",
+    "通过 Agent Client Protocol（stdio JSON-RPC 2.0）把 Hob 接入编辑器或外部客户端。",
+    "常规使用时由编辑器启动，请先在终端运行 hob login 登录 Hob。",
+    "",
+    "选项：",
+    "  -a, --assistant <id>         默认助手（默认主助手 hob，可填 id 或名称）",
+    "      --url <地址>             指定 Hob 服务地址",
+    "      --home <目录>            指定 Hob 数据目录",
+    "      --login                  运行交互式登录（等同 hob login，供编辑器终端登录调用）",
     "  -h, --help                   显示本帮助",
     "",
   ].join("\n");
@@ -628,6 +647,77 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
       color: parseColorFlag(values["no-color"]),
       env,
       isTTY: io.isTTY,
+      stdout,
+      stderr,
+      fetchImpl: io.fetchImpl,
+      clientFactory: io.clientFactory,
+    });
+  }
+
+  if (command === "acp") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        strict: true,
+        allowPositionals: false,
+        options: {
+          url: { type: "string" },
+          home: { type: "string" },
+          assistant: { type: "string", short: "a" },
+          login: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      stderr(`参数无效：${error instanceof Error ? error.message : String(error)}\n运行 hob acp --help 查看用法。\n`);
+      return 1;
+    }
+
+    const values = parsed.values as {
+      url?: string;
+      home?: string;
+      assistant?: string;
+      login?: boolean;
+      help?: boolean;
+    };
+
+    if (values.help) {
+      stdout(formatAcpHelp());
+      return 0;
+    }
+
+    if (values.url !== undefined && !values.login) {
+      const urlError = validateServiceUrl(values.url);
+      if (urlError) {
+        stderr(`参数无效：${urlError}\n`);
+        return 1;
+      }
+    }
+
+    if (values.login) {
+      return await runLogin({
+        home: resolveTargetHome(values.home, env),
+        version,
+        address: values.url,
+        env,
+        stdinIsTTY: io.stdinIsTTY,
+        stdinText: io.stdinText,
+        stdout,
+        stderr,
+        promptLine: io.promptLine,
+        promptSecret: io.promptSecret,
+        fetchImpl: io.fetchImpl,
+      });
+    }
+
+    return await runAcp({
+      home: resolveTargetHome(values.home, env),
+      homeExplicit: values.home !== undefined,
+      url: values.url,
+      assistant: values.assistant,
+      version,
+      env,
       stdout,
       stderr,
       fetchImpl: io.fetchImpl,

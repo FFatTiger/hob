@@ -47,7 +47,7 @@ export interface RunAskOptions {
 }
 
 /** 按 UTF-16 码元上限截断字符串，避免切开代理对留下孤立的高位代理码元。 */
-function sliceSafeUtf16(text: string, maxChars: number): string {
+export function sliceSafeUtf16(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   let end = maxChars;
   if (end > 0) {
@@ -57,6 +57,57 @@ function sliceSafeUtf16(text: string, maxChars: number): string {
     }
   }
   return text.slice(0, end);
+}
+
+/** 流式回复与最终条目合并去重（cli-ask 与 cli-acp 共用）。 */
+export interface ReplyStreamTracker {
+  reset(): void;
+  hasSeen(itemId: string): boolean;
+  onStreaming(itemId: string): void;
+  onDelta(itemId: string, text: string): string;
+  onFinal(itemId: string, text: string): string;
+  text(): string;
+}
+
+export function createReplyStreamTracker(): ReplyStreamTracker {
+  const seenStreamingIds = new Set<string>();
+  const deltaByItem = new Map<string, string>();
+  let streamedText = "";
+
+  return {
+    reset() {
+      deltaByItem.clear();
+    },
+    hasSeen(itemId: string) {
+      return seenStreamingIds.has(itemId);
+    },
+    onStreaming(itemId: string) {
+      seenStreamingIds.add(itemId);
+    },
+    onDelta(itemId: string, text: string) {
+      seenStreamingIds.add(itemId);
+      if (!text) return "";
+      deltaByItem.set(itemId, (deltaByItem.get(itemId) ?? "") + text);
+      streamedText += text;
+      return text;
+    },
+    onFinal(itemId: string, text: string) {
+      const already = deltaByItem.get(itemId) ?? "";
+      deltaByItem.delete(itemId);
+      if (!text) return "";
+      let chunk = "";
+      if (already && text.startsWith(already)) {
+        chunk = text.slice(already.length);
+      } else if (text !== already && !streamedText.endsWith(text)) {
+        chunk = streamedText ? `\n${text}` : text;
+      }
+      if (chunk) streamedText += chunk;
+      return chunk;
+    },
+    text() {
+      return streamedText;
+    },
+  };
 }
 
 /** 合并命令行消息与管道输入；仅有管道输入时直接发送管道文本，两者皆有时以代码块附上上下文。 */
@@ -149,7 +200,7 @@ export async function readDefaultStdin(stream: Readable = process.stdin): Promis
   });
 }
 
-function resolveAssistant(assistants: readonly AssistantSummary[], query?: string): AssistantSummary | undefined {
+export function resolveAssistant(assistants: readonly AssistantSummary[], query?: string): AssistantSummary | undefined {
   if (!query?.trim()) {
     return assistants.find((item) => item.id === "hob") ?? assistants[0];
   }
@@ -258,9 +309,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
     let sentItemAt = "";
     let turnStarted = false;
     let sawTurnActivity = false;
-    const seenStreamingIds = new Set<string>();
-    let currentDeltaText = "";
-    let streamedText = "";
+    const replyTracker = createReplyStreamTracker();
     let printedHeader = false;
     const jobs: string[] = [];
     const approvals: string[] = [];
@@ -271,13 +320,10 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       options.stdout(`${s.bold(assistant.name)} ${s.dim("·")} `);
     };
 
-    const appendReply = (chunk: string) => {
-      if (!chunk) return;
-      streamedText += chunk;
-      if (!options.json) {
-        printHeaderOnce();
-        options.stdout(chunk);
-      }
+    const writeChunk = (chunk: string) => {
+      if (!chunk || options.json) return;
+      printHeaderOnce();
+      options.stdout(chunk);
     };
 
     let sent = false;
@@ -293,6 +339,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       process.off("SIGTERM", onInterrupt);
       options.signal?.removeEventListener("abort", onAbort);
 
+      const streamedText = replyTracker.text();
       if (options.json) {
         const result: AskResult = {
           assistantId: assistant.id,
@@ -334,7 +381,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
         if ((sentItemId && event.item.id === sentItemId) || event.item.text === composed.text) {
           turnStarted = true;
           sentItemAt = event.item.at;
-          currentDeltaText = "";
+          replyTracker.reset();
         }
         return;
       }
@@ -354,9 +401,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       if (event.type === "delta" && event.assistantId === assistant.id && !event.topicId) {
         if (existingItemIds.has(event.itemId)) return;
         sawTurnActivity = true;
-        seenStreamingIds.add(event.itemId);
-        currentDeltaText += event.text;
-        appendReply(event.text);
+        writeChunk(replyTracker.onDelta(event.itemId, event.text));
         return;
       }
 
@@ -366,20 +411,13 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
         if (item.kind === "assistant") {
           if (item.streaming) {
             sawTurnActivity = true;
-            seenStreamingIds.add(item.id);
+            replyTracker.onStreaming(item.id);
             // 流式占位条目的正文通过后续 delta 增量送达，避免重复输出。
             return;
           }
-          if (!seenStreamingIds.has(item.id) && sentItemAt && item.at < sentItemAt) return;
+          if (!replyTracker.hasSeen(item.id) && sentItemAt && item.at < sentItemAt) return;
           sawTurnActivity = true;
-          if (item.text) {
-            if (currentDeltaText && item.text.startsWith(currentDeltaText)) {
-              appendReply(item.text.slice(currentDeltaText.length));
-            } else if (item.text !== currentDeltaText && !streamedText.endsWith(item.text)) {
-              appendReply(streamedText ? `\n${item.text}` : item.text);
-            }
-          }
-          currentDeltaText = "";
+          if (item.text) writeChunk(replyTracker.onFinal(item.id, item.text));
           return;
         }
         if (item.kind === "job") {

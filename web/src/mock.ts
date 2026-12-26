@@ -2015,7 +2015,8 @@ cp now.txt "$seen"`,
     },
   ];
 
-  if (new URLSearchParams(globalThis.location?.search).has("computers")) {
+  const computersParam = new URLSearchParams(globalThis.location?.search).get("computers");
+  if (computersParam !== null && computersParam !== "here") {
     routines.unshift({
       id: "r-new-chapter",
       assistantId: "hob",
@@ -5871,8 +5872,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
   const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
-  const withComputers = new URLSearchParams(globalThis.location?.search).has("computers");
-  if (withComputers) appList.unshift(...demoComputerApps(at, L));
+  const computersParam = new URLSearchParams(globalThis.location?.search).get("computers");
+  const computersMode = computersParam === "here" ? "here" : computersParam !== null ? "all" : "none";
+  if (computersMode === "all") appList.unshift(...demoComputerApps(at, L));
   /** 上传应用 zip 后的演示预览：和真后端同一个形状（票 490 截图用） */
   const mockAppUploadPreview = (filename: string): AppUploadPreview => ({
     id: "demo-upload",
@@ -7629,7 +7631,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const listeners = new Set<(ev: HobEvent) => void>();
   const emit = (ev: HobEvent) => listeners.forEach((l) => l(ev));
   const channelMock = mockChannels({ db, emit, L, scene });
-  const computerMock = mockComputers(emit, withComputers);
+  const computerMock = mockComputers(emit, computersMode);
   const remotePreset = new URLSearchParams(globalThis.location?.search ?? "").get("remote") ?? "ready";
   const remoteDemoUrl = "https://hob-box.tail9a21.ts.net";
   let remoteState: RemoteAccessView = remotePreset === "on"

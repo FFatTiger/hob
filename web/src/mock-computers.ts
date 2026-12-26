@@ -1,5 +1,5 @@
-// 演示用的电脑：加 &computers=1 有两台，一台在线一台离线，还有 12 个文件夹要改绑；点「接入电脑」几秒后多一台。
-import type { ComputerAgent, ComputerView, ConnectCommands, HobAddress } from "../../shared/computers.ts";
+// 演示用的电脑：加 &computers=1 有本机和两台接入电脑（一台在线一台离线，还有 12 个文件夹要改绑）；加 &computers=here 只有运行 Hob 的这台。
+import { HOB_SIDE, type ComputerAgent, type ComputerView, type ConnectCommands, type HobAddress } from "../../shared/computers.ts";
 import type { HobEvent } from "../../shared/types.ts";
 import type { HobApi } from "./api.ts";
 
@@ -23,21 +23,42 @@ export function demoCommandsFor(address: string, code = "K7QF-3MXA"): { unix: Co
 
 export const demoCommands = demoCommandsFor(demoAddresses[0]!.url);
 
-export function mockComputers(emit: (event: HobEvent) => void, some: boolean): Pick<HobApi, "computers" | "pairComputer" | "patchComputer" | "computerAgents" | "adoptFolders" | "deleteComputer"> {
+export type MockComputersMode = "none" | "here" | "all";
+
+export function mockComputers(emit: (event: HobEvent) => void, mode: MockComputersMode | boolean): Pick<HobApi, "computers" | "pairComputer" | "patchComputer" | "computerAgents" | "adoptFolders" | "deleteComputer"> {
+  const resolved: MockComputersMode = typeof mode === "boolean" ? (mode ? "all" : "none") : mode;
   const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
-  let list: ComputerView[] = some ? [
+  const here: ComputerView | undefined = resolved === "none" ? undefined : {
+    id: HOB_SIDE,
+    name: "homeserver",
+    hostname: "homeserver",
+    platform: "linux",
+    user: "me",
+    home: "/home/me",
+    online: true,
+    createdAt: "",
+  };
+  let list: ComputerView[] = resolved === "all" ? [
     { id: "studio", name: "studio", hostname: "studio", platform: "linux", user: "me", home: "/home/me", online: true, createdAt: ago(200), lastSeenAt: ago(5), version: "2.0.0" },
     { id: "macbook", name: "MacBook", hostname: "macbook.local", platform: "darwin", home: "/Users/me", online: false, createdAt: ago(90), lastSeenAt: ago(20), assistants: ["planner"] },
   ] : [];
-  const agentsByComputer: Record<string, ComputerAgent[]> = some ? {
-    studio: [
-      { id: "claude", name: "Claude Code", version: "2.1.354", access: "full" },
-      { id: "codex", name: "Codex", version: "0.166.0" },
-    ],
-  } : {};
-  let missingFolders = some ? 12 : 0;
+  const agentsByComputer: Record<string, ComputerAgent[]> = {
+    ...(here ? {
+      [HOB_SIDE]: [
+        { id: "claude", name: "Claude Code", version: "2.1.354", access: "full" },
+        { id: "pi", name: "pi", version: "1.10.0" },
+      ],
+    } : {}),
+    ...(resolved === "all" ? {
+      studio: [
+        { id: "claude", name: "Claude Code", version: "2.1.354", access: "full" },
+        { id: "codex", name: "Codex", version: "0.166.0" },
+      ],
+    } : {}),
+  };
+  let missingFolders = resolved === "all" ? 12 : 0;
   return {
-    computers: async () => ({ computers: list, missingFolders }),
+    computers: async () => ({ computers: list, ...(here ? { here } : {}), missingFolders }),
     computerAgents: async (id) => (agentsByComputer[id] ?? []).map((item) => ({ ...item })),
     adoptFolders: async () => { await new Promise((done) => setTimeout(done, 800)); const moved = missingFolders - 2; missingFolders = 2; return { moved, left: 2 }; },
     pairComputer: async (address?: string) => {
@@ -64,6 +85,7 @@ export function mockComputers(emit: (event: HobEvent) => void, some: boolean): P
           return access ? { ...rest, access } : rest;
         });
       }
+      if (id === HOB_SIDE && here) return here;
       list = list.map((item) => {
         if (item.id !== id) return item;
         const { assistants, ...rest } = item;

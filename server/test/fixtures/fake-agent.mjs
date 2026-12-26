@@ -48,6 +48,21 @@ function saveSessions(sessions) {
   writeFileSync(stateFile, JSON.stringify(sessions));
 }
 
+/** mode 是 options 时照规范给会话选项：权限、模型（分两组）、思考强度；换成 small 以后没有 max 这一档 */
+const picked = { mode: defaultModeIdFor(), model: "default", effort: "medium" };
+function configOptions() {
+  if (mode !== "options") return undefined;
+  const select = (id, category, options) => ({ id, name: id, category, type: "select", currentValue: picked[id], options });
+  return [
+    select("mode", "mode", availableModesFor().map(({ id, name }) => ({ value: id, name }))),
+    select("model", "model", [
+      { group: "main", name: "Main", options: [{ value: "default", name: "Default" }, { value: "big-5", name: "Big 5" }] },
+      { group: "more", name: "More", options: [{ value: "small-5", name: "Small 5" }, { value: "small-4", name: "Small 4" }] },
+    ]),
+    select("effort", "thought_level", ["low", "medium", "high", ...(picked.model.startsWith("small") ? [] : ["max"])].map((value) => ({ value, name: value }))),
+  ];
+}
+
 let activeCancel = null;
 
 const app = new AgentApp({ name: "fake-agent" });
@@ -81,6 +96,7 @@ app.onRequest("session/new", ({ params }) => {
       currentModeId,
       availableModes: availableModesFor(),
     },
+    ...(configOptions() ? { configOptions: configOptions() } : {}),
   };
 });
 
@@ -99,6 +115,7 @@ app.onRequest("session/resume", ({ params }) => {
       currentModeId,
       availableModes: availableModesFor(),
     },
+    ...(configOptions() ? { configOptions: configOptions() } : {}),
   };
 });
 
@@ -114,6 +131,12 @@ app.onRequest("session/set_mode", ({ params }) => {
   }
   logEvent({ type: "session/set_mode", sessionId: params.sessionId, modeId: params.modeId, agentKind });
   return {};
+});
+
+app.onRequest("session/set_config_option", ({ params }) => {
+  picked[params.configId] = params.value;
+  logEvent({ type: "session/set_config_option", configId: params.configId, value: params.value });
+  return { configOptions: configOptions() };
 });
 
 app.onNotification("session/cancel", ({ params }) => {

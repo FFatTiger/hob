@@ -140,7 +140,7 @@ export async function askCodingAgent(runtime: HobRuntime, assistantId: string, p
       "",
       t("- **完全访问**：运行命令、修改文件时不再询问。\n- **需要批准**：运行命令、修改文件前，先在对话中询问。"),
       "",
-      t("使用该电脑上已登录的账号和额度。首次开启会在该电脑上安装连接组件（约 90 MB）。"),
+      agent.adapter ? t("使用该电脑上已登录的账号和额度。首次开启会在该电脑上安装连接组件（约 90 MB）。") : t("使用该电脑上已有的账号、模型和额度。"),
     ],
     button: t("开启，完全访问"),
     other: { text: t("开启，需要批准"), value: { access: "ask" } },

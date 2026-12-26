@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSy
 import { basename, dirname, extname, join, posix, resolve } from "node:path";
 import { userDb } from "./db.ts";
 import { SessionLog } from "./session-log.ts";
-import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { commandSummary } from "../../shared/command.ts";
 import { t } from "../../shared/i18n.ts";
@@ -329,6 +329,9 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
 }
 
 /** 后台任务：一个 Job = 一个隔离的 Worker 会话，结束必须 report。 */
+/** 开始任务前问编程助手有哪些模型，最多等这么久 */
+const AGENT_ASK_MS = 60_000;
+
 export class JobManager {
   private workers = new Map<string, WorkerState>();
   private active = new Map<string, Job>();
@@ -484,14 +487,12 @@ export class JobManager {
     const explicitCwd = normalizeWorkspaceCwdInput(input.cwd);
     const boundCwd = resolveWorkspaceCwd(this.store, this.runtime.home, assistantId, place).bound;
     const rawAgent = typeof input.agent === "string" ? input.agent.trim() : "";
-    let agentChoice: { id: string; name: string; computer: string } | undefined;
+    let agentChoice: Job["agent"];
     if (rawAgent) {
       if (input.origin === "proactive" || input.externalDriven || input.webhookId) {
         throw new Error("主动执行或外部触发（如 Webhook）的任务不能交给用户电脑上的编程助手，必须由用户明确要求时才能使用。");
       }
-      if (input.model || input.thinking || input.desktop) {
-        throw new Error("指定 agent 时不能同时填写 model、thinking 或 desktop：编程助手使用那台电脑上自己的设置和工具。");
-      }
+      if (input.desktop) throw new Error("指定 agent 时不能同时填写 desktop：编程助手使用那台电脑上自己的工具。");
       const choices = this.runtime.computers.codingAgents(assistantId);
       const pickedAgent = choices.find(({ id }) => id === rawAgent);
       if (!pickedAgent) {
@@ -548,6 +549,7 @@ export class JobManager {
         ...(hasImageFiles(input.files) ? { hasImages: true } : {}),
       });
     } else {
+      if (input.model || input.thinking) Object.assign(agentChoice, await this.pickAgentModel(assistantId, validatedCwd!, agentChoice.id, input));
       signal?.throwIfAborted();
     }
     const id = this.nextJobId();
@@ -1060,6 +1062,23 @@ export class JobManager {
     }
   }
 
+  /** 用户指定了编程助手的模型或思考强度：开一个会话问它认哪些，对得上才建任务，对不上把能选的告诉助手 */
+  private async pickAgentModel(assistantId: string, cwd: string, agentId: string, { model, thinking }: Pick<StartJobInput, "model" | "thinking">): Promise<Pick<NonNullable<Job["agent"]>, "model" | "modelName" | "thinking">> {
+    const place = parseComputerPlace(cwd)!;
+    const link = this.runtime.computers.use(assistantId, place.computer);
+    const command = await codingAgentCommand(link, agentId);
+    const opening = openCodingAgentSession({
+      link, command, access: this.runtime.computers.agentAccess(place.computer, agentId)!, cwd: place.path, computer: { id: place.computer, name: place.computer }, manager: SessionManager.inMemory(),
+      ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), onSessionId: () => {}, onPermission: async () => "",
+    });
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error(`${command.agent.name} 超过 ${AGENT_ASK_MS / 1000} 秒没有回应，没有确认到能用哪些模型，任务没有开始。`)), AGENT_ASK_MS); });
+    try {
+      const { picked } = await Promise.race([opening, late]);
+      return { ...(picked?.model ? { model: picked.model.value, modelName: picked.model.name } : {}), ...(picked?.thinking ? { thinking: picked.thinking.value } : {}) };
+    } finally { clearTimeout(timer); void opening.then((session) => session.dispose(), () => {}); }
+  }
+
   private async openAgentWorkerSession(
     job: Job,
     isFollowUp: boolean,
@@ -1096,6 +1115,8 @@ export class JobManager {
       cwd: place.path,
       computer: { id: place.computer, name: agent.computer ?? place.computer },
       manager,
+      ...(agent.model ? { model: agent.model } : {}),
+      ...(agent.thinking ? { thinking: agent.thinking } : {}),
       ...(isFollowUp && agent.session ? { resumeSessionId: agent.session } : {}),
       ...(isFollowUp ? { fallbackContext: { instruction: job.instruction, previousSummary: job.rounds?.at(-1)?.summary } } : {}),
       onSessionId: (sessionId) => {

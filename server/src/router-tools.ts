@@ -428,7 +428,7 @@ export function buildRouterTools(
 
   const codingAgents = runtime.computers.codingAgents(...(groupId ? store.group(groupId)?.members ?? [assistantId] : [assistantId]));
   const codingAgentDescription = codingAgents.length
-    ? `可选。用户点名要用哪个编程助手才填，写成 ${CODING_AGENTS.map(({ id, name }) => `${id}@电脑 id（${name}）`).join("、")}；cwd 填那台电脑上的项目目录。怎么交接、怎么验收，先读技能 ${hobBuiltinSkillFile("hob-coding-agents")}`
+    ? `可选。用户点名要用哪个编程助手才填，写成 ${CODING_AGENTS.map(({ id, name }) => `${id}@电脑 id（${name}）`).join("、")}；cwd 填那台电脑上的项目目录。用户还说了用它的哪个模型、想得多深，就照他的说法填 model、thinking，比如 sonnet、high；没说就不填，用它自己的设置。怎么交接、怎么验收，先读技能 ${hobBuiltinSkillFile("hob-coding-agents")}`
     : undefined;
 
   const checkFile = (path: string) => {
@@ -666,7 +666,7 @@ export function buildRouterTools(
           if (job.status === "failed") return fail(`任务启动失败：${job.statusReason ?? "原因不明"}`);
           const desktopNote = formatStartJobDesktopNote(runtime, job);
           const usedModel = job.agent
-            ? `由电脑「${job.agent.computer ?? ""}」上的 ${job.agent.name} 来做。${codingAgents.find(({ id }) => id === String(params.agent).trim())?.access === "ask" ? "它的权限是「需要批准」：运行命令、修改文件之前会在对话里发卡片，用户本人点了才继续，没点就停在那里。把这一点告诉用户。" : ""}`
+            ? `由电脑「${job.agent.computer ?? ""}」上的 ${job.agent.name} 来做${[job.agent.modelName && `模型 ${job.agent.modelName}`, job.agent.thinking && `思考强度 ${job.agent.thinking}`].filter(Boolean).map((item) => `，${item}`).join("")}。${codingAgents.find(({ id }) => id === String(params.agent).trim())?.access === "ask" ? "它的权限是「需要批准」：运行命令、修改文件之前会在对话里发卡片，用户本人点了才继续，没点就停在那里。把这一点告诉用户。" : ""}`
             : job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
           if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}${desktopNote}结果会回到这里。`);
           if (job.after?.length) {

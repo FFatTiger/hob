@@ -59,7 +59,7 @@ export interface PromptSettings {
 }
 
 /** 用户点名电脑上的编程助手时怎么办。开着哪几个写在这里，不写在工具说明里：工具一多，有的模型线路会把参数说明截短 */
-const codingAgentsLine = (agents: NonNullable<PromptSettings["codingAgents"]>) => `用户点名要用 Claude Code、Codex 这类编程助手时，用 start_job 的 agent 交给它：那是用户自己装在电脑上的程序，用的是他的账号和额度。没点名的事，照常由你和你的任务来做。交给它之前，先读技能「把任务交给编程助手」（hob-coding-agents）。${codingAgentsOn(agents)}用户点名的那个还没开启，也照样填，Hob 会发卡片请他本人开启。哪些能用、做事前要不要批准，由用户定，用命令启动它会绕过这些设置。用户要的那个用不了，先告诉他原因，问他是处理好以后再交给它，换一个，还是由你来做，等他定了再动手。`;
+const codingAgentsLine = (agents: NonNullable<PromptSettings["codingAgents"]>) => `用户点名要用 Claude Code、Codex、Antigravity CLI（agy）、pi 这类编程助手时，用 start_job 的 agent 交给它：那是用户自己装在电脑上的程序，用的是他的账号和额度。没点名的事，照常由你和你的任务来做。交给它之前，先读技能「把任务交给编程助手」（hob-coding-agents）。${codingAgentsOn(agents)}用户点名的那个还没开启，也照样填，Hob 会发卡片请他本人开启。哪些能用、做事前要不要批准，由用户定，用命令启动它会绕过这些设置。用户要的那个用不了，先告诉他原因，问他是处理好以后再交给它，换一个，还是由你来做，等他定了再动手。`;
 
 /**
  * 「## 在哪里执行」一节：有云桌面或接进来的电脑才有。Hob 这边、云桌面、每台电脑是同一个 computer 参数的几个选项，

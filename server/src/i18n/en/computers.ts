@@ -17,6 +17,7 @@ export const computersEn: Record<string, TranslationEntry> = {
   "在「{computer}」上开启 {agent}": "Enable {agent} on {computer}",
   "要交给它的任务：{title}": "Task to hand over: {title}",
   "- **完全访问**：运行命令、修改文件时不再询问。\n- **需要批准**：运行命令、修改文件前，先在对话中询问。": "- **Full access**: runs commands and edits files without asking.\n- **Ask first**: asks in the chat before running commands or changing files.",
+  "使用该电脑上已有的账号、模型和额度。": "Uses the account, models and usage limits already set up on that computer.",
   "使用该电脑上已登录的账号和额度。首次开启会在该电脑上安装连接组件（约 90 MB）。": "Uses the account signed in on that computer. Enabling it for the first time installs a connector there (about 90 MB).",
   "开启，完全访问": "Enable with full access",
   "开启，需要批准": "Enable, ask first",

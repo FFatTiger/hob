@@ -611,17 +611,6 @@ describe("外部编程助手任务（ACP）", () => {
       expect((wrongCwd as { isError?: boolean }).isError).toBe(true);
       expect((wrongCwd.content[0] as { text: string }).text).toContain(`${comp.id}:/绝对路径`);
 
-      // 不能和 model / thinking / desktop 一起填
-      const withModel = await startAfter.execute("call-2", {
-        title: "改代码",
-        note: "改一下",
-        cwd: `${comp.id}:${comp.projectDir}`,
-        agent: `claude@${comp.id}`,
-        model: "faux/main",
-      }, undefined, undefined, undefined as never);
-      expect((withModel as { isError?: boolean }).isError).toBe(true);
-      expect((withModel.content[0] as { text: string }).text).toContain("不能同时填写");
-
       // 主动做时不许用
       vi.spyOn(hob.runtime.proactive as unknown as { isQuiet(): boolean }, "isQuiet").mockReturnValue(false);
       vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValueOnce({ proactive: true, externalDriven: false });
@@ -679,6 +668,41 @@ describe("外部编程助手任务（ACP）", () => {
     } finally {
       hob.close();
     }
+  });
+
+  it("用户指定模型和思考强度：对得上才派、每一轮都设，对不上当场告诉助手能选哪些；权限也走会话选项", async () => {
+    const hob = makeHob();
+    try {
+      const comp = attachFakeComputer(hob, { name: "书房", mode: "options", enableClaude: false });
+      await hob.runtime.computers.patch(comp.id, { name: "书房", agents: { claude: "full" } });
+      const start = buildRouterTools(hob.runtime, "hob").find((t) => t.name === "start_job")!;
+      const call = async (more: Record<string, string>) => {
+        const result = await start.execute("call", { title: "改代码", note: "改一下", cwd: comp.projectDir, agent: `claude@${comp.id}`, ...more }, undefined, undefined, undefined as never);
+        return (result.content[0] as { text: string }).text;
+      };
+      const options = () => comp.readAgentEvents().filter((e) => e.type === "session/set_config_option").map((e) => `${e.configId}=${e.value}`);
+
+      expect(await call({ model: "medium" })).toBe("Claude Code 的模型里没有「medium」。能选的：default、big-5、small-5、small-4。");
+      expect(await call({ model: "small" })).toBe("Claude Code 的模型里，「small」对得上的不止一个。能选的：small-5、small-4。");
+      expect(await call({ model: "small 5", thinking: "max" })).toBe("Claude Code 的思考强度里没有「max」。能选的：low、medium、high。");
+      expect(hob.runtime.store.jobs()).toHaveLength(0);
+
+      hob.faux.setResponses([text("知道了。"), text("知道了。")]);
+      let before = options().length;
+      expect(await call({ model: "Big", thinking: "high" })).toContain("由电脑「书房」上的 Claude Code 来做，模型 Big 5，思考强度 high。");
+      await hob.runtime.jobs.waitIdle();
+      const [job] = hob.runtime.store.jobs();
+      expect(job).toMatchObject({ status: "done", agent: { id: "claude", model: "big-5", modelName: "Big 5", thinking: "high" } });
+      expect(job).not.toHaveProperty("model");
+      const once = ["mode=bypassPermissions", "model=big-5", "effort=high"];
+      expect(options().slice(before)).toEqual([...once, ...once]);
+      expect(comp.readAgentEvents().some((e) => e.type === "session/set_mode")).toBe(false);
+
+      before = options().length;
+      await hob.runtime.jobs.reply(job!.id, "再看一眼", "user");
+      await hob.runtime.jobs.waitIdle();
+      expect(options().slice(before)).toEqual(once);
+    } finally { hob.close(); }
   });
 
   it("权限模式：Claude Code 和 Codex 两档（full / ask）在 session/new 与 session/resume 后都设对模式", async () => {

@@ -357,7 +357,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const rows = useMemo(() => procRows(mainSteps, startedAt, running), [mainSteps, startedAt, running]);
   const ctx = useAppSelect((s) => s.jobContext?.[job.id]);
   const model = useModelName(job.agent ? undefined : job.model);
-  const agent = job.agent ? <span className="jagent"><AgentIcon id={job.agent.id} size={13} plain />{[job.agent.name, job.agent.computer].filter(Boolean).join(" · ")}</span> : undefined;
+  const agent = job.agent ? <span className="jagent"><AgentIcon id={job.agent.id} size={13} plain />{[job.agent.name, job.agent.modelName, job.agent.thinking, job.agent.computer].filter(Boolean).join(" · ")}</span> : undefined;
   const process = useProcess(false);
   const [open, setOpen] = useState<{ report?: boolean; brief?: boolean }>({});
   useEffect(() => {

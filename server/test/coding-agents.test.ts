@@ -384,4 +384,71 @@ describe("ComputerManager + routes for coding agents", () => {
 
     computers.close();
   });
+
+  it("本机（hob）：here 开关决定 codingAgents/hereView，始终不进 list()，patch 持久化，DELETE 与 /folders 返回 404", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-coding-agents-here-"));
+    cleanupDirs.push(home);
+    const bus = new Bus();
+    const computers = new ComputerManager(home, bus, (id) => id);
+
+    const pairing = computers.startPairing("http://127.0.0.1:30148");
+    const paired = computers.pair({ code: pairing.code, hostname: "studio", platform: "linux" })!;
+
+    const app = new Hono();
+    registerComputerRoutes(app, {
+      computers,
+      home,
+      store: { assistants: () => [], groups: () => [], assistantTopics: () => [] },
+      settings: { settings: {} },
+    } as unknown as HobRuntime);
+
+    // here 关闭时：codingAgents、hereView、GET /api/computers 都没有它；list() 也没有
+    computers.here = false;
+    expect(computers.hereView()).toBeUndefined();
+    expect(computers.list().some((item) => item.id === "hob")).toBe(false);
+    expect(computers.codingAgents("hob").some((item) => item.computer.id === "hob")).toBe(false);
+    const offList = await (await app.request("/api/computers")).json() as { here?: unknown; computers: { id: string }[] };
+    expect(offList.here).toBeUndefined();
+    expect(offList.computers.map((item) => item.id)).toEqual([paired.id]);
+    expect((await app.request("/api/computers/hob", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ agents: { pi: "full" } }) })).status).toBe(404);
+    expect((await app.request("/api/computers/hob/agents", { method: "POST" })).status).toBe(404);
+
+    // here 打开时：codingAgents 排在最前、所有助手都能用；list() 和 usable() 始终没有它
+    computers.here = true;
+    const hereView = computers.hereView();
+    expect(hereView).toMatchObject({ id: "hob", online: true });
+    expect(hereView?.name).not.toMatch(/\.(local|lan|home)$/);
+    expect(hereView?.home).toBeTruthy();
+    expect(computers.list().some((item) => item.id === "hob")).toBe(false);
+    expect(computers.usable("hob").some((item) => item.id === "hob")).toBe(false);
+
+    const allAgents = computers.codingAgents("any-assistant");
+    expect(allAgents.slice(0, CODING_AGENTS.length).every((item) => item.computer.id === "hob")).toBe(true);
+    expect(allAgents.slice(CODING_AGENTS.length).every((item) => item.computer.id === paired.id)).toBe(true);
+
+    const onList = await (await app.request("/api/computers")).json() as { here?: { id: string; online: boolean }; computers: { id: string }[] };
+    expect(onList.here).toMatchObject({ id: "hob", online: true });
+    expect(onList.computers.map((item) => item.id)).toEqual([paired.id]);
+
+    // patch("hob") 只认 agents、忽略 name/assistants，存得下，重新打开还在
+    const patched = await computers.patch("hob", { name: "", assistants: "invalid", agents: { claude: "ask", pi: "full" } }, async () => undefined);
+    expect(patched).toMatchObject({ id: "hob", online: true });
+    expect(computers.allowedAgents("hob")).toEqual({ claude: "ask", pi: "full" });
+    expect(computers.agentAccess("hob", "claude")).toBe("ask");
+
+    // DELETE 和 /folders 不认 hob
+    expect((await app.request("/api/computers/hob", { method: "DELETE" })).status).toBe(404);
+    expect((await app.request("/api/computers/hob/folders", { method: "POST" })).status).toBe(404);
+
+    computers.close();
+
+    // 重新打开 ComputerManager，配置仍在
+    const reopened = new ComputerManager(home, new Bus(), (id) => id);
+    reopened.here = true;
+    expect(reopened.allowedAgents("hob")).toEqual({ claude: "ask", pi: "full" });
+    expect(reopened.agentAccess("hob", "pi")).toBe("full");
+    expect(reopened.codingAgents("hob").find((item) => item.id === "claude@hob")?.access).toBe("ask");
+    expect(reopened.list().some((item) => item.id === "hob")).toBe(false);
+    reopened.close();
+  }, 20_000);
 });

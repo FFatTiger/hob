@@ -59,7 +59,7 @@ export function CliCodeStep({ code }: { code: string }) {
         <div className="field mu-link"><input readOnly className="mono" value={code} aria-label={t("将代码粘贴到终端")} onFocus={(e) => e.currentTarget.select()} /></div>
         <button type="button" className="hob-btn" onClick={() => void copyText(code).then(setCopied)}>{copied ? t("已复制") : t("复制")}</button>
       </div>
-      <p className="ds">{t("代码 10 分钟内有效，请勿发给他人。")}</p>
+      <p className="ds">{t("代码 10 分钟内有效，请勿转发。")}</p>
     </LoginFrame>
   );
 }
@@ -141,7 +141,7 @@ export function AccountLogin({ auth }: { auth: AuthInfo }) {
   return (
     <LoginFrame>
       <h1 className="nm">{title}</h1>
-      {view === "app" ? <p className="ds">{cli ? t("终端中的 hob 命令将以 {email} 登录，可以代你对话、批准操作和管理应用。如非本人发起，请关闭此页面。", { email }) : t("Hob App 将以 {email} 登录。如非本人在手机上发起，请关闭此页面。", { email })}</p> : null}
+      {view === "app" ? <p className="ds">{cli ? t("终端中的 hob 命令将以 {email} 登录，可以使用此账号对话、批准操作和管理应用。如非本人发起，请关闭此页面。", { email }) : t("Hob App 将以 {email} 登录。如非本人在手机上发起，请关闭此页面。", { email })}</p> : null}
       {view === "forgot" && !auth.canResetPassword ? <p className="ds">{t("此服务器未配置邮件发送，请联系{admin}获取重设密码链接。", { admin: staff() })}</p> : null}
       {view === "signUp" && more?.note ? <p className="ds">{more.note}</p> : null}
       {notice ? <p className="login-notice" role="status">{notice}</p> : null}

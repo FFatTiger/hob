@@ -52,7 +52,7 @@ describe("AccountLogin 命令行登录", () => {
     mocks.entry = { app: "cli", failed: false };
     const cliHtml = renderToStaticMarkup(<AccountLogin auth={auth} />);
     expect(cliHtml).toContain("登录命令行");
-    expect(cliHtml).toContain("终端中的 hob 命令将以 robin@example.com 登录，可以代你对话、批准操作和管理应用。如非本人发起，请关闭此页面。");
+    expect(cliHtml).toContain("终端中的 hob 命令将以 robin@example.com 登录，可以使用此账号对话、批准操作和管理应用。如非本人发起，请关闭此页面。");
     expect(cliHtml).toContain("继续");
     expect(cliHtml).not.toContain("登录 Hob App");
 
@@ -70,6 +70,6 @@ describe("AccountLogin 命令行登录", () => {
     expect(html).toMatch(/readonly/i);
     expect(html).toContain('class="mono"');
     expect(html).toContain(">复制<");
-    expect(html).toContain("代码 10 分钟内有效，请勿发给他人。");
+    expect(html).toContain("代码 10 分钟内有效，请勿转发。");
   });
 });

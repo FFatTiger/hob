@@ -109,7 +109,7 @@ export class ComputerManager {
     return record?.agents?.[agentId];
   }
 
-  /** 这个助手当前能派活的编程助手（电脑在线、非 Windows、用户已开启） */
+  /** 这个助手当前能交给任务的编程助手（电脑在线、非 Windows、用户已开启） */
   usableAgents(assistantId: string): { computer: ComputerView; agent: CodingAgentSpec; access: CodingAgentAccess }[] {
     const out: { computer: ComputerView; agent: CodingAgentSpec; access: CodingAgentAccess }[] = [];
     for (const computer of this.usable(assistantId)) {

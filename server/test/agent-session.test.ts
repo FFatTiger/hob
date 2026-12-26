@@ -1,0 +1,564 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HobEvent, JobStep } from "../../shared/types.ts";
+import { answerApproval } from "../src/actions.ts";
+import type { ComputerInfo, ComputerLink, ComputerSpawnOptions } from "../src/computers/hub.ts";
+import { buildRouterTools } from "../src/router-tools.ts";
+import type { SandboxChild } from "../src/sandbox/index.ts";
+import { makeHob, text, waitFor } from "./helpers.ts";
+import { fileOf, readFileSync as readStoredFile } from "./stored-files.ts";
+
+const FAKE_AGENT_PATH = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeStaticChild(reply: { code?: number; stdout?: string; stderr?: string }): SandboxChild {
+  const child = new EventEmitter() as unknown as SandboxChild & EventEmitter;
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  Object.assign(child, { pid: 9999, stdin: null, stdout, stderr, exitCode: null, signalCode: null, kill: () => true });
+  queueMicrotask(() => {
+    if (reply.stdout) stdout.write(reply.stdout);
+    if (reply.stderr) stderr.write(reply.stderr);
+    stdout.end();
+    stderr.end();
+    const code = reply.code ?? 0;
+    (child as { exitCode: number | null }).exitCode = code;
+    child.emit("exit", code, null);
+    child.emit("close", code, null);
+  });
+  return child;
+}
+
+interface FakeComputerHarness {
+  id: string;
+  projectDir: string;
+  dataDir: string;
+  stateFile: string;
+  link: ComputerLink;
+  writtenFiles: Map<string, Buffer>;
+  spawnedChildren: SandboxChild[];
+  setMode: (mode: string) => void;
+  readAgentEvents: () => Record<string, unknown>[];
+  disconnectActiveChild: () => void;
+}
+
+function attachFakeComputer(
+  hob: ReturnType<typeof makeHob>,
+  options: { name?: string; mode?: string; enableClaude?: boolean; online?: boolean } = {},
+): FakeComputerHarness {
+  const root = mkdtempSync(join(tmpdir(), "hob-fake-computer-"));
+  tempDirs.push(root);
+  const projectDir = join(root, "project");
+  const dataDir = join(root, "data");
+  const stateFile = join(root, "agent-state.json");
+  mkdirSync(projectDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  let mode = options.mode ?? "basic";
+  const writtenFiles = new Map<string, Buffer>();
+  const spawnedChildren: SandboxChild[] = [];
+  let activeAgentChild: SandboxChild | undefined;
+
+  const info: ComputerInfo = {
+    hostname: options.name ?? "studio",
+    platform: "linux",
+    shell: "bash",
+    user: "tester",
+    home: root,
+    version: "2.0.0",
+    data: dataDir,
+  };
+
+  const link: ComputerLink = {
+    info,
+    spawn(file: string, args: readonly string[], spawnOpts: ComputerSpawnOptions): SandboxChild {
+      if (file === "sh" && args[1] === "command -v claude") return makeStaticChild({ stdout: "/usr/local/bin/claude\n" });
+      if (file === "/usr/local/bin/claude" && args[0] === "--version") return makeStaticChild({ stdout: "2.1.354 (Claude Code)\n" });
+      if (file === "/usr/local/bin/claude" && args[0] === "auth") return makeStaticChild({ stdout: JSON.stringify({ loggedIn: true }) });
+      if (file === "node" && args[0] === "-e") {
+        return makeStaticChild({ stdout: JSON.stringify({ nodeVersion: "22.14.0", major: 22, entry: FAKE_AGENT_PATH }) });
+      }
+      if (file === "node" && args[0] === FAKE_AGENT_PATH) {
+        const real = spawn(process.execPath, [FAKE_AGENT_PATH], {
+          cwd: spawnOpts.cwd || projectDir,
+          env: {
+            ...process.env,
+            ...spawnOpts.env,
+            FAKE_AGENT_MODE: mode,
+            FAKE_AGENT_STATE: stateFile,
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        }) as unknown as SandboxChild;
+        spawnedChildren.push(real);
+        activeAgentChild = real;
+        return real;
+      }
+      return makeStaticChild({ code: 1, stderr: `unexpected command: ${file} ${args.join(" ")}` });
+    },
+    tool: async () => ({}),
+    stat: async (path: string) => {
+      if (path === projectDir || existsSync(path)) return { kind: "dir", real: path };
+      return { kind: "none" };
+    },
+    readFile: async () => Buffer.alloc(0),
+    writeFile: async (path: string, data: Buffer | Readable) => {
+      const buf = Buffer.isBuffer(data) ? data : Buffer.concat(await Array.fromAsync(data as AsyncIterable<Buffer>));
+      writtenFiles.set(path, buf);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, buf);
+    },
+    connect: async () => { throw new Error("unused"); },
+    expose: async () => 0,
+    freePort: async () => 0,
+  };
+
+  const pairing = hob.runtime.computers.startPairing("http://127.0.0.1:30148");
+  const paired = hob.runtime.computers.pair({ code: pairing.code, hostname: options.name ?? "studio", platform: "linux" })!;
+  const isOnline = options.online !== false;
+  vi.spyOn(hob.runtime.computers.hub, "link").mockImplementation((id) => (id === paired.id && isOnline ? link : undefined));
+
+  if (options.enableClaude !== false) {
+    // 直接通过 patch 开启 claude（fake link 已标记安装好）
+    void hob.runtime.computers.patch(paired.id, { name: options.name ?? "书房", agents: ["claude"] });
+  }
+
+  return {
+    id: paired.id,
+    projectDir,
+    dataDir,
+    stateFile,
+    link,
+    writtenFiles,
+    spawnedChildren,
+    setMode: (next) => { mode = next; },
+    readAgentEvents: () => {
+      const file = `${stateFile}.events.jsonl`;
+      if (!existsSync(file)) return [];
+      return readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+    },
+    disconnectActiveChild: () => {
+      if (!activeAgentChild) return;
+      activeAgentChild.lost = true;
+      activeAgentChild.kill("SIGKILL");
+    },
+  };
+}
+
+function routerEvents(hob: ReturnType<typeof makeHob>, assistantId: string): string[] {
+  const raw = readStoredFile(fileOf(hob.runtime.store.routerLog(assistantId)), "utf8");
+  return raw
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      const entry = JSON.parse(line) as { type?: string; customType?: string; content?: unknown };
+      if (entry.type !== "custom_message" || entry.customType !== "hob.event" || typeof entry.content !== "string") return [];
+      const at = entry.content.indexOf("[hob-event] ");
+      return at < 0 ? [] : [entry.content.slice(at + "[hob-event] ".length)];
+    });
+}
+
+describe("外部编程助手任务（ACP）", () => {
+  it("端到端执行：两句话、读改写跑命令、步骤与日志推导一致、结果事件与附件、禁用回顾", async () => {
+    const hob = makeHob();
+    try {
+      const comp = attachFakeComputer(hob, { name: "书房", mode: "basic" });
+      await hob.runtime.computers.patch(comp.id, { name: "书房", agents: ["claude"] });
+
+      // 准备一个 Hob 侧附件
+      const localAttach = join(hob.home, "assistants", "hob", "work", "spec.txt");
+      mkdirSync(dirname(localAttach), { recursive: true });
+      writeFileSync(localAttach, "参考规格说明");
+
+      hob.faux.setResponses([text("收到了，我来转告你。")]);
+
+      const liveSteps = new Map<string, JobStep>();
+      const off = hob.runtime.bus.subscribe((ev: HobEvent) => {
+        if (ev.type === "job_step") liveSteps.set(ev.step.id, ev.step);
+      });
+
+      const job = await hob.runtime.jobs.start("hob", {
+        title: "修改应用代码",
+        instruction: "把 src/app.ts 里的 n 改成 2 并跑测试。",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        files: [localAttach],
+        agent: `claude@${comp.id}`,
+      });
+
+      expect(job.agent).toEqual({ id: "claude", name: "Claude Code", computer: "书房" });
+      expect(job.model).toBeUndefined();
+      expect(job.thinking).toBeUndefined();
+
+      await hob.runtime.jobs.waitIdle();
+      await hob.runtime.router.waitIdle("hob");
+      off();
+
+      const ended = hob.runtime.store.job(job.id)!;
+      expect(ended.status).toBe("done");
+      expect(ended.summary).toBe("已经把 src/app.ts 改好，新建了 note.txt，测试全部通过。");
+      expect(ended.agent?.session).toBe("sess-1");
+      expect(ended.contextPercent).toBe(20);
+      // 外部账号用量不计入 Hob
+      expect(ended.usage).toBeUndefined();
+
+      // 附带文件已送到远端电脑并写进发给它的第一句话
+      const expectedRemote = `${comp.dataDir}/agents/files/${job.id}/spec.txt`;
+      expect(comp.writtenFiles.get(expectedRemote)?.toString("utf8")).toBe("参考规格说明");
+      const promptEvent = comp.readAgentEvents().find((e) => e.type === "session/prompt");
+      expect(String(promptEvent?.text)).toContain(expectedRemote);
+      expect(String(promptEvent?.text)).toContain("你在后台做这件事，用户不在旁边，看不到你的过程");
+
+      // 握手参数不声明 fs / terminal / elicitation，env 带 CLAUDE_CODE_EXECUTABLE
+      const initEv = comp.readAgentEvents().find((e) => e.type === "initialize");
+      expect(initEv?.clientInfo).toMatchObject({ name: "hob", title: "Hob" });
+      const caps = initEv?.clientCapabilities as { fs?: { readTextFile?: boolean; writeTextFile?: boolean }; terminal?: boolean; elicitation?: unknown };
+      expect(Boolean(caps?.fs?.readTextFile)).toBe(false);
+      expect(Boolean(caps?.fs?.writeTextFile)).toBe(false);
+      expect(Boolean(caps?.terminal)).toBe(false);
+      expect(caps?.elicitation).toBeUndefined();
+      const newEv = comp.readAgentEvents().find((e) => e.type === "session/new");
+      expect(newEv?.envExec).toBe("/usr/local/bin/claude");
+
+      // 重新从日志推导出的步骤与实时步骤一致（名字、参数、电脑归属）
+      const derived = hob.runtime.jobs.transcript(job.id);
+      const simplify = (steps: JobStep[]) =>
+        steps.map((s) => ({
+          kind: s.kind,
+          from: s.from,
+          name: s.name,
+          args: s.args,
+          text: s.text,
+          output: s.output,
+          computer: s.computer,
+          isError: Boolean(s.isError),
+        }));
+
+      const liveArr = [...liveSteps.values()];
+      expect(simplify(derived)).toEqual(simplify(liveArr));
+
+      const tools = derived.filter((s) => s.kind === "tool");
+      expect(tools.map((s) => s.name)).toEqual(["read", "edit", "write", "bash"]);
+      expect(tools[0]!.args).toEqual({ path: "src/app.ts" });
+      expect(tools[1]!.args).toEqual({ path: "src/app.ts", edits: [{ oldText: "export const n = 1;", newText: "export const n = 2;" }] });
+      expect(tools[2]!.args).toEqual({ path: "note.txt", contentLength: 5 });
+      expect(tools[3]!.args).toEqual({ command: "npm test" });
+      for (const step of tools) {
+        expect(step.computer).toEqual({ id: comp.id, name: "书房" });
+      }
+
+      // 助手收到结果事件，开头是「「助手名」交给 Claude Code 的任务「标题」」
+      const evs = routerEvents(hob, "hob");
+      expect(evs.some((e) => e.startsWith(`「Hob」交给 Claude Code 的任务「修改应用代码」（${job.id}）已完成`))).toBe(true);
+      expect(evs.some((e) => e.includes("review_job"))).toBe(false);
+
+      // 回顾不对编程助手开放
+      expect(() => hob.runtime.jobs.startSediment(job.id)).toThrow("不支持回顾沉淀");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("批准卡直接给用户不叫助手；用户选不允许回传正确 optionId；等待中用户说话排队在轮末发送", async () => {
+    const hob = makeHob();
+    try {
+      const comp = attachFakeComputer(hob, { name: "书房", mode: "permission" });
+      await hob.runtime.computers.patch(comp.id, { name: "书房", agents: ["claude"] });
+      hob.faux.setResponses([text("已收到最终结果。")]);
+
+      const routerEventSpy = vi.spyOn(hob.runtime.router, "event");
+
+      const job = await hob.runtime.jobs.start("hob", {
+        title: "跑测试",
+        instruction: "请跑测试",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      });
+
+      // 等批准卡出现
+      await waitFor(() => hob.runtime.store.pendingApprovals().some((a) => a.jobId === job.id));
+      const approval = hob.runtime.store.pendingApprovals().find((a) => a.jobId === job.id)!;
+      expect(approval.agentAsk).toBe(true);
+      expect(approval.title).toBe("允许 Claude Code 运行这条命令？");
+      expect(approval.detail).toContain("npm test");
+      expect(approval.detail).toContain("书房");
+      expect(approval.options).toEqual([
+        { key: "A", label: "允许一次" },
+        { key: "B", label: "这个任务里都允许" },
+        { key: "C", label: "不允许" },
+      ]);
+      expect(hob.runtime.store.job(job.id)?.status).toBe("waiting");
+      // 助手没有被叫起来
+      expect(routerEventSpy).not.toHaveBeenCalled();
+
+      // 等待批准期间用户给任务发一句话：不算批准，排着在第一轮结束后交给它
+      await hob.runtime.jobs.reply(job.id, "顺便看看 README", "user");
+      expect(hob.runtime.store.approval(approval.id)?.status).toBe("pending");
+
+      // 用户点击「不允许」（C）
+      const answered = await answerApproval(hob.runtime, approval.id, { key: "C" });
+      expect(answered.status).toBe(200);
+
+      await hob.runtime.jobs.waitIdle();
+      await hob.runtime.router.waitIdle("hob");
+
+      const events = comp.readAgentEvents();
+      const permEv = events.find((e) => e.type === "permission_result");
+      expect(permEv?.outcome).toEqual({ outcome: "selected", optionId: "opt-reject-once" });
+
+      // 排队的那句话在第一轮结束后作为第二轮发给了它
+      const prompts = events.filter((e) => e.type === "session/prompt");
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]!.text).toBe("顺便看看 README");
+
+      const ended = hob.runtime.store.job(job.id)!;
+      expect(ended.status).toBe("done");
+      expect(ended.summary).toBe("收到补充：顺便看看 README");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("停止任务：对方收到 session/cancel、进程结束、待答批准卡过期", async () => {
+    const hob = makeHob();
+    try {
+      const comp = attachFakeComputer(hob, { name: "书房", mode: "cancel_wait" });
+      await hob.runtime.computers.patch(comp.id, { name: "书房", agents: ["claude"] });
+      hob.faux.setResponses([text("已停止。")]);
+
+      const job = await hob.runtime.jobs.start("hob", {
+        title: "部署",
+        instruction: "跑部署脚本",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      });
+
+      await waitFor(() => hob.runtime.store.pendingApprovals().some((a) => a.jobId === job.id));
+      const approval = hob.runtime.store.pendingApprovals().find((a) => a.jobId === job.id)!;
+      const child = comp.spawnedChildren[0]!;
+
+      await hob.runtime.jobs.stop(job.id, "用户停止了");
+      await hob.runtime.jobs.waitIdle();
+
+      expect(hob.runtime.store.job(job.id)?.status).toBe("stopped");
+      expect(hob.runtime.store.approval(approval.id)?.status).toBe("expired");
+      const events = comp.readAgentEvents();
+      expect(events.some((e) => e.type === "session/cancel")).toBe(true);
+      await waitFor(() => child.exitCode !== null || child.signalCode !== null);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("做完再补一句：新进程 session/resume；找不到会话时开新会话并补带原说明与上一轮结果", async () => {
+    const hob = makeHob();
+    try {
+      const comp = attachFakeComputer(hob, { name: "书房", mode: "resume_ok" });
+      await hob.runtime.computers.patch(comp.id, { name: "书房", agents: ["claude"] });
+      hob.faux.setResponses([text("第一轮好了。"), text("第二轮好了。"), text("第三轮好了。")]);
+
+      const job = await hob.runtime.jobs.start("hob", {
+        title: "续做测试",
+        instruction: "原始任务说明内容",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      });
+      await hob.runtime.jobs.waitIdle();
+      const firstSessionId = hob.runtime.store.job(job.id)!.agent!.session!;
+      expect(firstSessionId).toBe("sess-1");
+
+      // 第二轮：新进程通过 session/resume 恢复
+      await hob.runtime.jobs.reply(job.id, "接着补个测试", "user");
+      await hob.runtime.jobs.waitIdle();
+      expect(comp.spawnedChildren).toHaveLength(2);
+      const afterResume = comp.readAgentEvents();
+      expect(afterResume.some((e) => e.type === "session/resume" && e.sessionId === firstSessionId)).toBe(true);
+      const secondJob = hob.runtime.store.job(job.id)!;
+      expect(secondJob.status).toBe("done");
+      expect(secondJob.summary).toContain("回声(sess-1):");
+      expect(secondJob.summary).toContain("接着补个测试");
+
+      // 第三轮：对方说找不到会话，开新会话并带上原说明、上一轮结果和这句话
+      comp.setMode("resume_missing");
+      await hob.runtime.jobs.reply(job.id, "再改一下文档", "user");
+      await hob.runtime.jobs.waitIdle();
+      expect(comp.spawnedChildren).toHaveLength(3);
+      const thirdJob = hob.runtime.store.job(job.id)!;
+      expect(thirdJob.status).toBe("done");
+      expect(thirdJob.agent?.session).toBe("sess-2");
+      expect(thirdJob.summary).toContain("原始任务说明内容");
+      expect(thirdJob.summary).toContain("接着补个测试");
+      expect(thirdJob.summary).toContain("再改一下文档");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("异常场景：没登录、程序中途退出（stderr 脱敏）、电脑断线、一个字没说", async () => {
+    const hob = makeHob();
+    try {
+      const comp = attachFakeComputer(hob, { name: "书房", mode: "auth_required" });
+      await hob.runtime.computers.patch(comp.id, { name: "书房", agents: ["claude"] });
+      hob.faux.setResponses([text("知道了"), text("知道了"), text("知道了"), text("知道了")]);
+
+      // 1. 没登录
+      const jAuth = await hob.runtime.jobs.start("hob", {
+        title: "认证失败",
+        instruction: "做点事",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      });
+      await hob.runtime.jobs.waitIdle();
+      expect(hob.runtime.store.job(jAuth.id)).toMatchObject({
+        status: "failed",
+        statusReason: "Claude Code 在电脑「书房」上没有登录，请在那台电脑上登录后重试",
+      });
+
+      // 2. 程序中途退出（stderr 经 redact 放进原因）
+      comp.setMode("crash");
+      const jCrash = await hob.runtime.jobs.start("hob", {
+        title: "崩溃测试",
+        instruction: "做点事",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      });
+      await hob.runtime.jobs.waitIdle();
+      const crashed = hob.runtime.store.job(jCrash.id)!;
+      expect(crashed.status).toBe("failed");
+      expect(crashed.statusReason).toContain("退出码 2");
+      expect(crashed.statusReason).toContain("crashed badly");
+      expect(crashed.statusReason).not.toContain("sk-secret-1234567890abcdef");
+
+      // 3. 一个字没说 → stuck
+      comp.setMode("silent");
+      const jSilent = await hob.runtime.jobs.start("hob", {
+        title: "静默结束",
+        instruction: "做点事",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      });
+      await hob.runtime.jobs.waitIdle();
+      expect(hob.runtime.store.job(jSilent.id)?.status).toBe("stuck");
+
+      // 4. 电脑断线 → 失败原因「电脑「书房」断开了连接」
+      comp.setMode("cancel_wait");
+      const jLost = await hob.runtime.jobs.start("hob", {
+        title: "断线测试",
+        instruction: "做点事",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      });
+      await waitFor(() => hob.runtime.store.pendingApprovals().find((a) => a.jobId === jLost.id));
+      comp.disconnectActiveChild();
+      await hob.runtime.jobs.waitIdle();
+      expect(hob.runtime.store.job(jLost.id)).toMatchObject({
+        status: "failed",
+        statusReason: "电脑「书房」断开了连接",
+      });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("start_job 参数暴露与校验：未开启无参数；开启后校验 cwd、互斥项、主动做与 Webhook", async () => {
+    const hob = makeHob();
+    try {
+      const comp = attachFakeComputer(hob, { name: "书房", enableClaude: false });
+
+      // 未开启编程助手：start_job 没有 agent 参数
+      const toolsBefore = buildRouterTools(hob.runtime, "hob");
+      const startBefore = toolsBefore.find((t) => t.name === "start_job")!;
+      expect((startBefore.parameters as { properties: Record<string, unknown> }).properties).not.toHaveProperty("agent");
+
+      // 开启后：start_job 出现 agent 参数，且文案符合规范
+      await hob.runtime.computers.patch(comp.id, { name: "书房", agents: ["claude"] });
+      const toolsAfter = buildRouterTools(hob.runtime, "hob");
+      const startAfter = toolsAfter.find((t) => t.name === "start_job")!;
+      const agentProp = (startAfter.parameters as { properties: Record<string, { description?: string }> }).properties.agent;
+      expect(agentProp?.description).toContain(`${comp.id}（Claude Code，电脑「书房」）`);
+      expect(agentProp?.description).toContain("用户说了要用它时才填");
+
+      // cwd 不在那台电脑上 → 报错并说明怎么填
+      const wrongCwd = await startAfter.execute("call-1", {
+        title: "改代码",
+        note: "改一下",
+        agent: `claude@${comp.id}`,
+      }, undefined, undefined, undefined as never);
+      expect((wrongCwd as { isError?: boolean }).isError).toBe(true);
+      expect((wrongCwd.content[0] as { text: string }).text).toContain(`${comp.id}:/绝对路径`);
+
+      // 不能和 model / thinking / desktop 一起填
+      const withModel = await startAfter.execute("call-2", {
+        title: "改代码",
+        note: "改一下",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+        model: "faux/main",
+      }, undefined, undefined, undefined as never);
+      expect((withModel as { isError?: boolean }).isError).toBe(true);
+      expect((withModel.content[0] as { text: string }).text).toContain("不能同时填写");
+
+      // 主动做时不许用
+      vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValueOnce({ proactive: true, externalDriven: false });
+      const proactiveRes = await startAfter.execute("call-3", {
+        title: "改代码",
+        note: "改一下",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      }, undefined, undefined, undefined as never);
+      expect((proactiveRes as { isError?: boolean }).isError).toBe(true);
+      expect((proactiveRes.content[0] as { text: string }).text).toContain("由用户明确要求");
+
+      // Webhook / externalDriven 时不许用
+      vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValueOnce({ proactive: false, externalDriven: true });
+      const webhookRes = await startAfter.execute("call-4", {
+        title: "改代码",
+        note: "改一下",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      }, undefined, undefined, undefined as never);
+      expect((webhookRes as { isError?: boolean }).isError).toBe(true);
+      expect((webhookRes.content[0] as { text: string }).text).toContain("由用户明确要求");
+
+      // 正常调用：返回里写「由电脑「书房」上的 Claude Code 来做」
+      hob.faux.setResponses([text("好了")]);
+      const okRes = await startAfter.execute("call-5", {
+        title: "改代码",
+        note: "改一下",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      }, undefined, undefined, undefined as never);
+      expect((okRes as { isError?: boolean }).isError).not.toBe(true);
+      expect((okRes.content[0] as { text: string }).text).toContain("由电脑「书房」上的 Claude Code 来做");
+      await hob.runtime.jobs.waitIdle();
+      await hob.runtime.router.waitIdle("hob");
+
+      // 群里派给别人：按接活那位能用的电脑算
+      hob.runtime.store.saveAssistant({ ...hob.runtime.store.assistant("hob")!, id: "dev", name: "开发", primary: false });
+      const group = hob.runtime.groups.create({ name: "研发群", purpose: "开发", ownerId: "hob", members: ["hob", "dev"] });
+      // 只允许 hob 用这台电脑，dev 不能用
+      await hob.runtime.computers.patch(comp.id, { assistants: ["hob"] });
+      const groupTools = buildRouterTools(hob.runtime, "hob", { groupId: group.id });
+      const groupStart = groupTools.find((t) => t.name === "start_job")!;
+      const deniedForDev = await groupStart.execute("call-6", {
+        title: "改代码",
+        note: "改一下",
+        assistantId: "dev",
+        cwd: `${comp.id}:${comp.projectDir}`,
+        agent: `claude@${comp.id}`,
+      }, undefined, undefined, undefined as never);
+      expect((deniedForDev as { isError?: boolean }).isError).toBe(true);
+      expect((deniedForDev.content[0] as { text: string }).text).toContain("无法使用编程助手");
+    } finally {
+      hob.close();
+    }
+  });
+});

@@ -344,9 +344,9 @@ export function jobScope(job: Job): HookScope {
   return { assistantId: job.assistantId, place: placeOf(job), job: { id: job.id, title: job.title } };
 }
 
-/** 任务里的提问先交给助手；登录、浏览器里的确认、发布确认才是直接等用户。 */
+/** 任务里的提问先交给助手；登录、浏览器里的确认、发布确认和外部编程助手批准才是直接等用户。 */
 function asksUser(approval: Approval): boolean {
-  return approval.source === "router" || Boolean(approval.login ?? approval.browserUi ?? approval.browserHandoff ?? approval.appRelease);
+  return approval.source === "router" || Boolean(approval.login ?? approval.browserUi ?? approval.browserHandoff ?? approval.appRelease ?? approval.agentAsk);
 }
 
 function plain(content: unknown): string {

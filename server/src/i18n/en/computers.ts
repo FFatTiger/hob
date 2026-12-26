@@ -49,4 +49,13 @@ export const computersEn: Record<string, TranslationEntry> = {
   "电脑当前离线，无法查看编程助手。": "This computer is offline, so Hob can't check coding agents.",
   "编程助手设置无效。": "Invalid coding agent setting.",
   "电脑当前离线，无法开启编程助手。": "This computer is offline, so coding agents can't be enabled.",
+  "允许一次": "Allow once",
+  "这个任务里都允许": "Allow for this job",
+  "不允许": "Don't allow",
+  "这个任务里都不允许": "Don't allow for this job",
+  "允许 {name} 运行这条命令？": "Allow {name} to run this command?",
+  "允许 {name} 修改这个文件？": "Allow {name} to edit this file?",
+  "允许 {name} 执行这一步？": "Allow {name} to perform this step?",
+  "在电脑「{computer}」的 `{dir}`": "On “{computer}” in `{dir}`",
+  "交给编程助手的任务不支持回顾沉淀。": "Jobs handed to a coding agent can't be reviewed to save skills.",
 };

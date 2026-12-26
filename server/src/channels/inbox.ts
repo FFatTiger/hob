@@ -178,7 +178,7 @@ export class ChannelInbox {
     const token = matchReply(card, text);
     if (token) { await this.press(live, event.chat, post, token); return true; }
     const approval = runtime.store.approval(cardId);
-    if (!approval || card.login || (approval.questions?.length ?? 1) > 1 || approval.app || approval.appRelease || approval.desktopScreenDelete) return false;
+    if (!approval || card.login || (approval.questions?.length ?? 1) > 1 || approval.app || approval.appRelease || approval.agentAsk || approval.desktopScreenDelete) return false;
     this.toHere(live, event.chat, post);
     const failed = problem(await answerApproval(runtime, cardId, (approval.questions ? { answers: [{ text }] } : { text }) as AnswerApprovalBody));
     if (failed) await this.channels.say(line.id, event.chat, failed);

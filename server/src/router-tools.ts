@@ -423,6 +423,24 @@ export function buildRouterTools(
     }).join("\n")
     : "";
 
+  const availableCodingAgents = (() => {
+    const members = groupId ? (store.group(groupId)?.members ?? [assistantId]) : [assistantId];
+    const seen = new Set<string>();
+    const out: ReturnType<typeof runtime.computers.usableAgents> = [];
+    for (const memberId of members) {
+      for (const entry of runtime.computers.usableAgents(memberId)) {
+        const key = `${entry.agent.id}@${entry.computer.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(entry);
+      }
+    }
+    return out;
+  })();
+  const codingAgentDescription = availableCodingAgents.length
+    ? `可选。交给用户电脑上的编程助手来做，它用自己的账号、设置和工具，你只收到它最后写的结果。用户说了要用它时才填，比如「让 Claude Code 改」；用户没提就由你自己的任务来做。填了以后 cwd 要写成那台电脑上的项目目录。能填的：\n${availableCodingAgents.map(({ computer, agent }) => `${agent.id}@${computer.id}（${agent.name}，电脑「${computer.name}」）`).join("\n")}`
+    : undefined;
+
   const checkFile = (path: string) => {
     try {
       const root = realpathSync(bundledPlaywrightSkillDir());
@@ -615,6 +633,7 @@ export function buildRouterTools(
         ...(modelSettings.thinkingChoice === "fixed" ? {} : {
           thinking: Type.Optional(Type.String({ description: "可选：思考档以可分派模型列表里每个模型标的为准。不填用模型的默认思考档。" })),
         }),
+        ...(codingAgentDescription ? { agent: Type.Optional(Type.String({ description: codingAgentDescription })) } : {}),
         ...(desktopEnabled ? { desktop: START_JOB_DESKTOP_SCHEMA } : {}),
       }),
       execute: async (_id, params: any, signal) => {
@@ -644,6 +663,7 @@ export function buildRouterTools(
             ...(files.length ? { files } : {}),
             ...(params.model ? { model: String(params.model) } : {}),
             ...(params.thinking ? { thinking: String(params.thinking) } : {}),
+            ...(params.agent ? { agent: String(params.agent).trim() } : {}),
             ...(parsedDesktop.config ? { desktop: parsedDesktop.config } : {}),
             ...(router.currentDelegation(assistantId, place) ? { delegationId: router.currentDelegation(assistantId, place) } : {}),
             ...(router.currentRoutineId(assistantId, place) ? { routineId: router.currentRoutineId(assistantId, place) } : {}),
@@ -652,14 +672,16 @@ export function buildRouterTools(
           }, signal);
           if (job.status === "failed") return fail(`任务启动失败：${job.statusReason ?? "原因不明"}`);
           const desktopNote = formatStartJobDesktopNote(runtime, job);
-          const usedModel = job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
+          const usedModel = job.agent
+            ? `由电脑「${job.agent.computer ?? ""}」上的 ${job.agent.name} 来做。`
+            : job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
           if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}${desktopNote}结果会回到这里。`);
           if (job.after?.length) {
             const titles = job.after.map((id) => `「${store.job(id)?.title ?? id}」`).join("、");
-            return ok(`任务「${job.title}」（${job.id}）已排上，等${titles}做完就开始。${desktopNote}`);
+            return ok(`任务「${job.title}」（${job.id}）已排上，等${titles}做完就开始。${job.agent ? usedModel : ""}${desktopNote}`);
           }
           return ok(
-            `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。${desktopNote}`,
+            `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。${job.agent ? usedModel : ""}${desktopNote}`,
           );
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));

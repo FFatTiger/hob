@@ -1461,7 +1461,7 @@ export interface Job {
   files?: string[]; // 产出文件（绝对路径）
   cwd?: string; // 工作目录（缺省为 HOB_HOME/jobs/<id>/work）
   model?: string; // 这个任务用的模型（"provider/id"）
-  agent?: { id: string; name: string; computer?: string }; // 交给电脑上的编程助手做的：是哪一个、在哪台电脑（名字）；没有就是助手自己做
+  agent?: { id: string; name: string; computer?: string; session?: string }; // 交给电脑上的编程助手做的：是哪一个、在哪台电脑（名字）、ACP 会话编号；没有就是助手自己做
   thinking?: ThinkingLevel; // 这个任务的思考档
   modelReason?: string; // 换了模型的原因，如「需要看图，换成了 X」
   inputs?: string[]; // 交给任务的附件（绝对路径）
@@ -1504,7 +1504,7 @@ export interface JobRound {
 }
 
 export interface ApprovalOption {
-  key: "A" | "B" | "C";
+  key: "A" | "B" | "C" | "D";
   label: string; // 如 "以后同类内容直接发布，无需确认"
   always?: boolean; // 选中后写一条 allow 规则
 }
@@ -1931,6 +1931,7 @@ export interface Approval {
   login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture; flow?: LoginFlowState }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡、抓到的登录，或单次登录流程状态
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
+  agentAsk?: true; // 电脑上的编程助手发起的批准卡：只能由用户答复，助手不能代答
   desktopScreenDelete?: DesktopScreenDeleteApproval; // 删除长期云桌面屏幕确认卡：选 A 确认删除，选 B 保留
   browserUi?: BrowserNativeUiApproval; // 浏览器原生界面批准卡（FedCM / 权限 / HTTP 认证）
   browserHandoff?: BrowserHandoffApproval; // 通用「在浏览器打开」交接卡（过验证、选账号、点允许、确认付款页、原生弹窗自处理等）

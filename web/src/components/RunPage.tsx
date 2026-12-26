@@ -103,7 +103,7 @@ export function Summary({ head, time, note, noteTone, count, model, agent, conte
       </div>
       {note ? <div className={`run-sum-note${noteTone ? ` ${noteTone}` : ""}`}>{note}</div> : null}
       {children}
-      {count || model || contextPercent !== undefined || compacting ? (
+      {count || model || agent || contextPercent !== undefined || compacting ? (
         <div className="run-sum-row run-sum-foot">
           <span className="run-sum-meta">{[count ? t("{n} 步", { n: count }) : "", agent ? "" : model ?? ""].filter(Boolean).join(" · ")}{agent ? <>{count ? " · " : null}{agent}</> : null}</span>
           <ContextMeter percent={contextPercent} compacting={compacting} />

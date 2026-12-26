@@ -294,7 +294,7 @@ export const replyChoices = (view: ExpandedCard): CardActionNode[] => viewAction
 /** 助手的提问 → 一张同样内容的卡片。 */
 export function approvalCard(approval: Approval, draft?: Record<string, unknown>): ChatCard {
   const { questions, options, detail, status } = approval;
-  const fixed = Boolean(approval.app || approval.appRelease || approval.desktopScreenDelete);
+  const fixed = Boolean(approval.app || approval.appRelease || approval.agentAsk || approval.desktopScreenDelete);
   const choices = (items: ApprovalOption[], recommended?: string) => items.map((option) => ({ value: option.key, text: `${option.label}${option.key === recommended ? t("（推荐）") : ""}` }));
   const body: CardElement[] = detail ? [{ tag: "markdown", content: detail }] : [];
   const single = questions?.length === 1 && !questions[0]!.input ? questions[0] : undefined;

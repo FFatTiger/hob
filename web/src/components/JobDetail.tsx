@@ -497,7 +497,7 @@ function RunMenu({ job, info }: { job: Job; info: string[] }) {
               <button type="button" className={`tog${job.keepWork ? "" : " off"}`} aria-label={t("保留工作目录")} aria-pressed={Boolean(job.keepWork)} disabled={busy} onClick={() => void toggleKeep()} />
             </div>
           )}
-          {job.status === "done" ? (
+          {job.status === "done" && !job.agent ? (
             <button type="button" className="run-menu-item" role="menuitem" disabled={job.sediment?.status === "running"} onClick={() => { setOpen(false); void sedimentJob(job.id); }}>
               <Icon name="book" size={14} />
               {job.sediment?.status === "running" ? t("正在沉淀…") : t("沉淀成技能")}

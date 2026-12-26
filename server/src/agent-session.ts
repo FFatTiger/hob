@@ -1,0 +1,860 @@
+// 外部编程助手会话（ACP v1 客户端）：对外提供与 pi AgentSession 相同的最小接口，
+// 供 JobManager 复用状态流转、步骤推导、看门狗、停止和续做，同时把过程按 pi 格式写入会话日志。
+import { readFileSync } from "node:fs";
+import type { AgentSession, AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
+import { shownPath } from "../../shared/computers.ts";
+import { t } from "../../shared/i18n.ts";
+import { redactSensitiveText } from "../../shared/redact.ts";
+import type { ApprovalOption } from "../../shared/types.ts";
+import { RPC_AUTH_REQUIRED, RpcError, startRpcTransport, type RpcTransport } from "./cli-acp-rpc.ts";
+import type { CodingAgentCommand } from "./computers/coding-agents.ts";
+import type { ComputerLink } from "./computers/hub.ts";
+import type { SandboxChild } from "./sandbox/index.ts";
+
+/** JobManager.workers 使用的会话最小接口，pi AgentSession 和外部 ACP 会话共同满足。 */
+export type WorkerSession = Pick<
+  AgentSession,
+  "prompt" | "abort" | "subscribe" | "isStreaming" | "getContextUsage" | "dispose" | "model"
+> & {
+  steer(text: string): Promise<unknown>;
+};
+
+/** 交给外部编程助手的第一句话末尾附带的说明（原文照抄）。 */
+export const AGENT_BACKGROUND_NOTE =
+  "你在后台做这件事，用户不在旁边，看不到你的过程，只会看到你最后写的那段话。做完后写清楚：做了什么、改了哪些文件、怎么确认是对的。没有做成，或者有要用户决定的事，也写在最后那段话里。";
+
+const CANCEL_WAIT_MS = 5_000;
+const STDERR_TAIL_MAX = 2048;
+const OPTION_KEYS: readonly ApprovalOption["key"][] = ["A", "B", "C", "D"];
+
+let cachedVersion: string | undefined;
+function hobVersion(): string {
+  if (!cachedVersion) {
+    try {
+      const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: unknown };
+      cachedVersion = typeof pkg.version === "string" && pkg.version ? pkg.version : "0.0.0";
+    } catch {
+      cachedVersion = "0.0.0";
+    }
+  }
+  return cachedVersion;
+}
+
+export interface AgentPermissionCardInput {
+  title: string;
+  detail: string;
+  options: ApprovalOption[];
+}
+
+export interface OpenCodingAgentSessionOptions {
+  link: ComputerLink;
+  command: CodingAgentCommand;
+  /** 那台电脑上的项目目录（不含「电脑 id:」前缀） */
+  cwd: string;
+  computer: { id: string; name: string };
+  manager: SessionManager;
+  /** 续做时传入上一轮保存的 ACP 会话编号 */
+  resumeSessionId?: string;
+  /** session/resume 找不到会话时，开新会话补带的上下文 */
+  fallbackContext?: { instruction: string; previousSummary?: string };
+  onSessionId: (sessionId: string) => void;
+  /** 收到 session/request_permission 时交给用户确认，返回用户点的选项 key；空串或非选项视为取消 */
+  onPermission: (card: AgentPermissionCardInput, signal: AbortSignal) => Promise<string>;
+}
+
+interface AcpDiffItem {
+  path?: string;
+  oldText?: string | null;
+  newText?: string;
+}
+
+interface AcpLocation {
+  path?: string;
+  line?: number | null;
+}
+
+interface ToolCallState {
+  id: string;
+  name?: string;
+  title: string;
+  kind: string;
+  status: string;
+  rawInput: unknown;
+  rawOutput: unknown;
+  locations: AcpLocation[];
+  content: unknown[];
+  diffs: AcpDiffItem[];
+  started: boolean;
+  ended: boolean;
+  startedAt: number;
+  mappedName: string;
+  mappedArgs: Record<string, unknown>;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function hasNonEmptyRawInput(rawInput: unknown): boolean {
+  if (rawInput === undefined || rawInput === null) return false;
+  if (typeof rawInput === "string") return rawInput.trim().length > 0;
+  if (Array.isArray(rawInput)) return rawInput.length > 0;
+  if (typeof rawInput === "object") return Object.keys(rawInput as Record<string, unknown>).length > 0;
+  return true;
+}
+
+function extractDiffs(content: unknown[]): AcpDiffItem[] {
+  const diffs: AcpDiffItem[] = [];
+  for (const item of content) {
+    const rec = asRecord(item);
+    if (rec?.type === "diff") {
+      diffs.push({
+        ...(typeof rec.path === "string" ? { path: rec.path } : {}),
+        ...(typeof rec.oldText === "string" || rec.oldText === null ? { oldText: rec.oldText } : {}),
+        ...(typeof rec.newText === "string" ? { newText: rec.newText } : {}),
+      });
+    }
+  }
+  return diffs;
+}
+
+function extractPath(tc: ToolCallState): string {
+  const locPath = tc.locations.find((loc) => typeof loc.path === "string" && loc.path)?.path;
+  if (locPath) return locPath;
+  const diffPath = tc.diffs.find((diff) => typeof diff.path === "string" && diff.path)?.path;
+  if (diffPath) return diffPath;
+  const raw = asRecord(tc.rawInput);
+  for (const key of ["path", "file_path", "filePath", "target_file", "filename"]) {
+    if (typeof raw?.[key] === "string" && raw[key]) return raw[key] as string;
+  }
+  return "";
+}
+
+function extractCommand(rawInput: unknown, fallback: string): string {
+  const raw = asRecord(rawInput);
+  if (typeof raw?.command === "string" && raw.command.trim()) return raw.command;
+  if (Array.isArray(raw?.command) && raw.command.length) return raw.command.map(String).join(" ");
+  if (typeof raw?.cmd === "string" && raw.cmd.trim()) return raw.cmd;
+  if (typeof rawInput === "string" && rawInput.trim()) return rawInput;
+  return fallback;
+}
+
+function mapTool(tc: ToolCallState): { name: string; args: Record<string, unknown> } {
+  const raw = asRecord(tc.rawInput);
+  const path = extractPath(tc);
+  switch (tc.kind) {
+    case "execute":
+      return { name: "bash", args: { command: extractCommand(tc.rawInput, tc.title) } };
+    case "read":
+      return {
+        name: "read",
+        args: {
+          path: path || tc.title,
+          ...(typeof raw?.offset === "number" ? { offset: raw.offset } : {}),
+          ...(typeof raw?.limit === "number" ? { limit: raw.limit } : {}),
+        },
+      };
+    case "edit": {
+      if (tc.diffs.length) {
+        const allNew = tc.diffs.every((d) => !d.oldText);
+        if (allNew) {
+          return {
+            name: "write",
+            args: { path: path || tc.title, content: tc.diffs.map((d) => d.newText ?? "").join("\n") },
+          };
+        }
+        return {
+          name: "edit",
+          args: {
+            path: path || tc.title,
+            edits: tc.diffs.map((d) => ({ oldText: d.oldText ?? "", newText: d.newText ?? "" })),
+          },
+        };
+      }
+      if (raw && (typeof raw.old_string === "string" || typeof raw.new_string === "string")) {
+        const oldText = typeof raw.old_string === "string" ? raw.old_string : "";
+        const newText = typeof raw.new_string === "string" ? raw.new_string : "";
+        if (!oldText) return { name: "write", args: { path: path || tc.title, content: newText } };
+        return { name: "edit", args: { path: path || tc.title, edits: [{ oldText, newText }] } };
+      }
+      if (raw && typeof raw.content === "string") {
+        return { name: "write", args: { path: path || tc.title, content: raw.content } };
+      }
+      if (raw && Array.isArray(raw.edits)) {
+        return { name: "edit", args: { path: path || tc.title, edits: raw.edits } };
+      }
+      return { name: "edit", args: { path: path || tc.title, edits: [] } };
+    }
+    case "search": {
+      const pattern =
+        (typeof raw?.pattern === "string" && raw.pattern) ||
+        (typeof raw?.query === "string" && raw.query) ||
+        (typeof raw?.glob === "string" && raw.glob) ||
+        tc.title;
+      return { name: "grep", args: { pattern, ...(path ? { path } : {}) } };
+    }
+    case "fetch": {
+      const url =
+        (typeof raw?.url === "string" && raw.url) ||
+        (typeof raw?.uri === "string" && raw.uri) ||
+        tc.title;
+      return { name: "web_fetch", args: { url } };
+    }
+    default: {
+      const name = tc.name || tc.title || tc.kind || "tool";
+      const args = raw ? { ...raw } : tc.rawInput !== undefined && tc.rawInput !== null ? { input: tc.rawInput } : {};
+      return { name, args };
+    }
+  }
+}
+
+function extractToolOutput(tc: ToolCallState): string {
+  const parts: string[] = [];
+  for (const item of tc.content) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    if (rec.type === "content") {
+      const inner = asRecord(rec.content);
+      if (inner?.type === "text" && typeof inner.text === "string" && inner.text) {
+        parts.push(inner.text);
+      }
+    } else if (rec.type === "text" && typeof rec.text === "string" && rec.text) {
+      parts.push(rec.text);
+    }
+  }
+  if (parts.length) return parts.join("\n");
+  if (typeof tc.rawOutput === "string") return tc.rawOutput;
+  const out = asRecord(tc.rawOutput);
+  if (out) {
+    const lines = [out.stdout, out.output, out.text, out.stderr]
+      .filter((v): v is string => typeof v === "string" && v.length > 0);
+    if (lines.length) return lines.join("\n");
+  }
+  return "";
+}
+
+function permissionOptionLabel(kind: string, fallbackName: string): string {
+  switch (kind) {
+    case "allow_once": return t("允许一次");
+    case "allow_always": return t("这个任务里都允许");
+    case "reject_once": return t("不允许");
+    case "reject_always": return t("这个任务里都不允许");
+    default: return fallbackName || kind;
+  }
+}
+
+function isAuthError(error: unknown): boolean {
+  if (error instanceof RpcError && error.code === RPC_AUTH_REQUIRED) return true;
+  const msg = error instanceof Error ? error.message : String(error);
+  return /\bauth_required\b/i.test(msg);
+}
+
+/** 打开一个连到用户电脑上 ACP 适配器的外部助手会话。 */
+export async function openCodingAgentSession(options: OpenCodingAgentSessionOptions): Promise<WorkerSession> {
+  const { link, command, cwd, computer, manager, onSessionId, onPermission } = options;
+  const agentName = command.agent.name;
+  const agentId = command.agent.id;
+
+  const child: SandboxChild = link.spawn("node", [command.file], {
+    cwd,
+    env: command.env,
+    stdin: "pipe",
+  });
+
+  let stderrTail = "";
+  let childExited = false;
+  let exitCode: number | null = null;
+  let exitSignal: NodeJS.Signals | null = null;
+  let spawnError: Error | undefined;
+  let resolveChildClosed!: () => void;
+  const childClosed = new Promise<void>((resolve) => { resolveChildClosed = resolve; });
+
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-STDERR_TAIL_MAX);
+  });
+  child.once("error", (error: Error) => {
+    spawnError = error;
+    childExited = true;
+    resolveChildClosed();
+  });
+  child.once("close", (code, signal) => {
+    exitCode = code;
+    exitSignal = signal;
+    childExited = true;
+    resolveChildClosed();
+  });
+
+  const waitForChildExitIfClosed = async (error: unknown) => {
+    if (childExited || aborted) return;
+    if (error instanceof Error && error.message === "connection closed") {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        childClosed,
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, 500); timer.unref?.(); }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const authMessage = () => `${agentName} 在电脑「${computer.name}」上没有登录，请在那台电脑上登录后重试`;
+
+  const failureDetail = (fallback?: string): string => {
+    if (child.lost) return `电脑「${computer.name}」断开了连接`;
+    const cleanStderr = redactSensitiveText(stderrTail.trim(), undefined, true);
+    if (spawnError) {
+      const base = `${agentName} 启动失败：${redactSensitiveText(spawnError.message, undefined, true)}`;
+      return cleanStderr ? `${base}\n${cleanStderr}` : base;
+    }
+    if (childExited) {
+      const why = exitCode !== null ? `退出码 ${exitCode}` : exitSignal ? `信号 ${exitSignal}` : "进程已退出";
+      const base = `${agentName} 意外退出（${why}）`;
+      return cleanStderr ? `${base}：${cleanStderr}` : base;
+    }
+    return fallback ?? `${agentName} 出错`;
+  };
+
+  const listeners = new Set<(event: AgentSessionEvent) => void>();
+  const emit = (event: unknown) => {
+    for (const listener of [...listeners]) {
+      try { listener(event as AgentSessionEvent); } catch { /* 单监听器异常不影响其余 */ }
+    }
+  };
+
+  let sessionId = "";
+  let resumedExisting = false;
+  let streaming = false;
+  let aborted = false;
+  let disposed = false;
+  const pendingSteers: string[] = [];
+  let contextUsage: { tokens: number; contextWindow: number; percent: number } | undefined;
+
+  // 当前轮次缓冲
+  let thoughtBuf = "";
+  let textBuf = "";
+  const toolCalls = new Map<string, ToolCallState>();
+  const pendingPermissionControllers = new Set<AbortController>();
+  let activePromptDone: Promise<void> | undefined;
+
+  const appendAndEmitAssistant = (
+    blocks: Record<string, unknown>[],
+    stopReason: string,
+    errorMessage?: string,
+  ) => {
+    if (!blocks.length && !errorMessage) return;
+    const message = {
+      role: "assistant" as const,
+      content: blocks,
+      api: "acp",
+      provider: agentId,
+      model: agentId,
+      stopReason,
+      ...(errorMessage ? { errorMessage } : {}),
+      timestamp: Date.now(),
+    };
+    manager.appendMessage(message as never);
+    emit({ type: "message_start", message });
+    emit({ type: "message_end", message });
+  };
+
+  const takeBufferedBlocks = (): Record<string, unknown>[] => {
+    const blocks: Record<string, unknown>[] = [];
+    if (thoughtBuf.trim()) blocks.push({ type: "thinking", thinking: thoughtBuf });
+    if (textBuf.trim()) blocks.push({ type: "text", text: textBuf });
+    thoughtBuf = "";
+    textBuf = "";
+    return blocks;
+  };
+
+  const ensureToolStarted = (tc: ToolCallState) => {
+    if (tc.started) return;
+    tc.started = true;
+    tc.startedAt = Date.now();
+    const mapped = mapTool(tc);
+    tc.mappedName = mapped.name;
+    tc.mappedArgs = mapped.args;
+
+    const blocks = takeBufferedBlocks();
+    blocks.push({
+      type: "toolCall",
+      id: tc.id,
+      name: tc.mappedName,
+      arguments: tc.mappedArgs,
+    });
+    appendAndEmitAssistant(blocks, "toolUse");
+    emit({
+      type: "tool_execution_start",
+      toolCallId: tc.id,
+      toolName: tc.mappedName,
+      args: tc.mappedArgs,
+    });
+  };
+
+  const finishTool = (tc: ToolCallState, isError: boolean, overrideOutput?: string) => {
+    if (tc.ended) return;
+    ensureToolStarted(tc);
+    tc.ended = true;
+    const output = overrideOutput ?? extractToolOutput(tc);
+    const durationMs = Math.max(0, Date.now() - tc.startedAt);
+    const details = { computer: { id: computer.id, name: computer.name } };
+    const result = {
+      content: output ? [{ type: "text" as const, text: output }] : [],
+      details,
+    };
+    const toolResultMessage = {
+      role: "toolResult" as const,
+      toolCallId: tc.id,
+      toolName: tc.mappedName,
+      content: result.content,
+      details,
+      isError,
+      durationMs,
+      timestamp: Date.now(),
+    };
+    manager.appendMessage(toolResultMessage as never);
+    emit({
+      type: "tool_execution_end",
+      toolCallId: tc.id,
+      toolName: tc.mappedName,
+      result,
+      isError,
+      durationMs,
+    });
+  };
+
+  const upsertToolCall = (raw: Record<string, unknown>): ToolCallState | undefined => {
+    const id = typeof raw.toolCallId === "string" ? raw.toolCallId : "";
+    if (!id) return undefined;
+    let tc = toolCalls.get(id);
+    if (!tc) {
+      tc = {
+        id,
+        title: typeof raw.title === "string" ? raw.title : "",
+        kind: typeof raw.kind === "string" ? raw.kind : "other",
+        status: typeof raw.status === "string" ? raw.status : "pending",
+        rawInput: undefined,
+        rawOutput: undefined,
+        locations: [],
+        content: [],
+        diffs: [],
+        started: false,
+        ended: false,
+        startedAt: Date.now(),
+        mappedName: "",
+        mappedArgs: {},
+      };
+      toolCalls.set(id, tc);
+    }
+    if (typeof raw.name === "string" && raw.name) tc.name = raw.name;
+    if (typeof raw.title === "string" && raw.title) tc.title = raw.title;
+    if (typeof raw.kind === "string" && raw.kind) tc.kind = raw.kind;
+    if (typeof raw.status === "string" && raw.status) tc.status = raw.status;
+    if (raw.rawInput !== undefined && raw.rawInput !== null) tc.rawInput = raw.rawInput;
+    if (raw.rawOutput !== undefined && raw.rawOutput !== null) tc.rawOutput = raw.rawOutput;
+    if (Array.isArray(raw.locations)) {
+      tc.locations = raw.locations
+        .map((item) => asRecord(item))
+        .filter((item): item is Record<string, unknown> => Boolean(item))
+        .map((item) => ({
+          ...(typeof item.path === "string" ? { path: item.path } : {}),
+          ...(typeof item.line === "number" ? { line: item.line } : {}),
+        }));
+    }
+    if (Array.isArray(raw.content)) {
+      tc.content = raw.content;
+      const diffs = extractDiffs(raw.content);
+      if (diffs.length) tc.diffs = diffs;
+    }
+    return tc;
+  };
+
+  const handleSessionUpdate = (params: unknown) => {
+    const rec = asRecord(params);
+    const update = asRecord(rec?.update);
+    if (!update) return;
+    const kind = update.sessionUpdate;
+
+    if (kind === "agent_message_chunk") {
+      const content = asRecord(update.content);
+      if (content?.type === "text" && typeof content.text === "string") {
+        textBuf += content.text;
+      }
+      return;
+    }
+
+    if (kind === "agent_thought_chunk") {
+      const content = asRecord(update.content);
+      if (content?.type === "text" && typeof content.text === "string") {
+        thoughtBuf += content.text;
+      }
+      return;
+    }
+
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const tc = upsertToolCall(update);
+      if (!tc) return;
+      const terminal = tc.status === "completed" || tc.status === "failed";
+      const readyToStart =
+        hasNonEmptyRawInput(tc.rawInput) ||
+        tc.diffs.length > 0 ||
+        tc.status === "in_progress" ||
+        terminal;
+
+      if (terminal) {
+        finishTool(tc, tc.status === "failed");
+        return;
+      }
+      if (readyToStart) {
+        const wasStarted = tc.started;
+        ensureToolStarted(tc);
+        if (wasStarted) {
+          const partial = extractToolOutput(tc);
+          emit({
+            type: "tool_execution_update",
+            toolCallId: tc.id,
+            toolName: tc.mappedName,
+            args: tc.mappedArgs,
+            partialResult: {
+              content: partial ? [{ type: "text" as const, text: partial }] : [],
+              details: { computer: { id: computer.id, name: computer.name } },
+            },
+          });
+        }
+      }
+      return;
+    }
+
+    if (kind === "usage_update") {
+      const used = typeof update.used === "number" && Number.isFinite(update.used) ? update.used : undefined;
+      const size = typeof update.size === "number" && Number.isFinite(update.size) && update.size > 0 ? update.size : undefined;
+      if (used !== undefined && size !== undefined) {
+        contextUsage = {
+          tokens: used,
+          contextWindow: size,
+          percent: Math.max(0, Math.min(100, (used / size) * 100)),
+        };
+      }
+    }
+  };
+
+  const handlePermissionRequest = async (params: unknown): Promise<{ outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }> => {
+    if (aborted || disposed) return { outcome: { outcome: "cancelled" } };
+    const rec = asRecord(params);
+    const toolRaw = asRecord(rec?.toolCall);
+    const tc = toolRaw ? upsertToolCall(toolRaw) : undefined;
+    if (tc) ensureToolStarted(tc);
+
+    const rawOptions = Array.isArray(rec?.options) ? rec.options : [];
+    const optionsList: ApprovalOption[] = [];
+    const keyToOptionId = new Map<string, string>();
+    for (const item of rawOptions) {
+      if (optionsList.length >= OPTION_KEYS.length) break;
+      const opt = asRecord(item);
+      const optionId = typeof opt?.optionId === "string" ? opt.optionId : "";
+      if (!optionId) continue;
+      const optKind = typeof opt?.kind === "string" ? opt.kind : "";
+      const optName = typeof opt?.name === "string" ? opt.name : optionId;
+      const key = OPTION_KEYS[optionsList.length]!;
+      optionsList.push({ key, label: permissionOptionLabel(optKind, optName) });
+      keyToOptionId.set(key, optionId);
+    }
+
+    if (!optionsList.length) return { outcome: { outcome: "cancelled" } };
+
+    const kind = tc?.kind ?? "other";
+    const title = kind === "execute"
+      ? t("允许 {name} 运行这条命令？", { name: agentName })
+      : kind === "edit"
+        ? t("允许 {name} 修改这个文件？", { name: agentName })
+        : t("允许 {name} 执行这一步？", { name: agentName });
+
+    const detailParts: string[] = [];
+    if (kind === "execute") {
+      const cmdText = tc ? extractCommand(tc.rawInput, tc.title) : "";
+      if (cmdText) detailParts.push(`\`\`\`sh\n${cmdText}\n\`\`\``);
+    } else {
+      const targetPath = tc ? extractPath(tc) : "";
+      if (targetPath) detailParts.push(`\`${shownPath(targetPath)}\``);
+    }
+    detailParts.push(t("在电脑「{computer}」的 `{dir}`", { computer: computer.name, dir: shownPath(cwd) }));
+    if (tc?.title) {
+      const cmdText = kind === "execute" ? extractCommand(tc.rawInput, "") : "";
+      const targetPath = extractPath(tc);
+      if (tc.title !== cmdText && tc.title !== targetPath) {
+        detailParts.push(tc.title);
+      }
+    }
+
+    const controller = new AbortController();
+    pendingPermissionControllers.add(controller);
+    try {
+      const chosenKey = await onPermission({ title, detail: detailParts.join("\n\n"), options: optionsList }, controller.signal);
+      if (aborted || disposed || controller.signal.aborted) {
+        return { outcome: { outcome: "cancelled" } };
+      }
+      const optionId = keyToOptionId.get(chosenKey);
+      if (!optionId) return { outcome: { outcome: "cancelled" } };
+      return { outcome: { outcome: "selected", optionId } };
+    } catch {
+      return { outcome: { outcome: "cancelled" } };
+    } finally {
+      pendingPermissionControllers.delete(controller);
+    }
+  };
+
+  let transport: RpcTransport;
+  const abortPendingPermissions = () => {
+    for (const controller of [...pendingPermissionControllers]) controller.abort();
+    pendingPermissionControllers.clear();
+  };
+
+  transport = startRpcTransport({
+    input: child.stdout!,
+    writeLine: (line) => {
+      if (!child.stdin || child.stdin.destroyed || child.stdin.writableEnded) return;
+      child.stdin.write(line);
+    },
+    logError: () => {},
+    redact: (text) => redactSensitiveText(text, undefined, true),
+    handlers: {
+      onNotification: (method, params) => {
+        if (method === "session/update") handleSessionUpdate(params);
+      },
+      onRequest: async (method, params) => {
+        if (method === "session/request_permission") {
+          return await handlePermissionRequest(params);
+        }
+        throw new RpcError(-32601, `Method not supported: ${method}`);
+      },
+      onClose: () => {
+        abortPendingPermissions();
+      },
+    },
+  });
+
+  const killProcess = () => {
+    abortPendingPermissions();
+    transport.close();
+    if (!childExited) {
+      try { child.kill("SIGTERM"); } catch { /* 已退出 */ }
+      const force = setTimeout(() => {
+        if (!childExited) {
+          try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+        }
+      }, 1500);
+      force.unref?.();
+    }
+  };
+
+  // 握手：initialize + session/new 或 session/resume
+  try {
+    const initResult = await transport.sendRequest<Record<string, unknown>>("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: "hob", title: "Hob", version: hobVersion() },
+    }).promise;
+
+    const caps = asRecord(initResult?.agentCapabilities);
+    const sessionCaps = asRecord(caps?.sessionCapabilities);
+    const canResume = Boolean(sessionCaps?.resume && options.resumeSessionId);
+
+    if (canResume && options.resumeSessionId) {
+      try {
+        await transport.sendRequest("session/resume", {
+          sessionId: options.resumeSessionId,
+          cwd,
+          mcpServers: [],
+        }).promise;
+        sessionId = options.resumeSessionId;
+        resumedExisting = true;
+      } catch (error) {
+        if (isAuthError(error)) {
+          throw new Error(authMessage());
+        }
+        // 对方找不到旧会话（或不支持恢复）：改开新会话，第一条补带上下文
+        resumedExisting = false;
+      }
+    }
+
+    if (!sessionId) {
+      const created = await transport.sendRequest<{ sessionId?: unknown }>("session/new", {
+        cwd,
+        mcpServers: [],
+      }).promise;
+      if (typeof created?.sessionId !== "string" || !created.sessionId) {
+        throw new Error(`${agentName} 没有返回有效的会话编号`);
+      }
+      sessionId = created.sessionId;
+      onSessionId(sessionId);
+    }
+  } catch (error) {
+    await waitForChildExitIfClosed(error);
+    killProcess();
+    if (isAuthError(error)) throw new Error(authMessage());
+    if (child.lost || spawnError || childExited) throw new Error(failureDetail());
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(msg.includes(agentName) ? msg : `${agentName} 初始化失败：${redactSensitiveText(msg, undefined, true)}`);
+  }
+
+  const formatStopError = (stopReason: string): string => {
+    switch (stopReason) {
+      case "auth_required": return authMessage();
+      case "refusal": return `${agentName} 拒绝继续执行该请求`;
+      case "max_tokens": return `${agentName} 达到单轮最大输出长度上限`;
+      case "max_turn_requests": return `${agentName} 达到单轮最大请求次数上限`;
+      default: return `${agentName} 异常结束（${stopReason}）`;
+    }
+  };
+
+  const runTurn = async (displayText: string, acpText: string): Promise<boolean> => {
+    thoughtBuf = "";
+    textBuf = "";
+    toolCalls.clear();
+
+    const userMessage = {
+      role: "user" as const,
+      content: [{ type: "text" as const, text: displayText }],
+      timestamp: Date.now(),
+    };
+    manager.appendMessage(userMessage as never);
+    emit({ type: "message_start", message: userMessage });
+    emit({ type: "message_end", message: userMessage });
+
+    let errored = false;
+    try {
+      const res = await transport.sendRequest<{ stopReason?: unknown }>("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: acpText }],
+      }).promise;
+
+      const stopReason = typeof res?.stopReason === "string" ? res.stopReason : "end_turn";
+      // 未收尾的工具调用补上结束，免得过程里一直转圈
+      for (const tc of toolCalls.values()) {
+        if (tc.started && !tc.ended) {
+          finishTool(tc, true, aborted ? "已取消" : "");
+        }
+      }
+
+      const tailBlocks = takeBufferedBlocks();
+      if (stopReason === "end_turn") {
+        if (tailBlocks.length) appendAndEmitAssistant(tailBlocks, "stop");
+      } else if (stopReason === "cancelled" && aborted) {
+        if (tailBlocks.length) appendAndEmitAssistant(tailBlocks, "aborted");
+      } else {
+        errored = true;
+        appendAndEmitAssistant(tailBlocks, "error", formatStopError(stopReason));
+      }
+    } catch (error) {
+      await waitForChildExitIfClosed(error);
+      for (const tc of toolCalls.values()) {
+        if (tc.started && !tc.ended) {
+          finishTool(tc, true, aborted ? "已取消" : "");
+        }
+      }
+      const tailBlocks = takeBufferedBlocks();
+      if (!aborted) {
+        errored = true;
+        let reason: string;
+        if (isAuthError(error)) {
+          reason = authMessage();
+        } else if (child.lost || childExited || spawnError) {
+          reason = failureDetail();
+        } else {
+          const msg = error instanceof Error ? error.message : String(error);
+          reason = `${agentName} 执行出错：${redactSensitiveText(msg, undefined, true)}`;
+        }
+        appendAndEmitAssistant(tailBlocks, "error", reason);
+      } else if (tailBlocks.length) {
+        appendAndEmitAssistant(tailBlocks, "aborted");
+      }
+    }
+    return !errored;
+  };
+
+  let firstTurn = true;
+  const session: WorkerSession = {
+    model: undefined,
+    get isStreaming() {
+      return streaming;
+    },
+    getContextUsage() {
+      return contextUsage ? { ...contextUsage } : undefined;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    async prompt(text: string) {
+      if (aborted || disposed) return;
+      streaming = true;
+      emit({ type: "agent_start" });
+
+      let resolveDone!: () => void;
+      activePromptDone = new Promise<void>((resolve) => { resolveDone = resolve; });
+
+      try {
+        let acpText = text;
+        if (firstTurn && !resumedExisting && options.fallbackContext) {
+          const parts = [
+            `原始任务说明：\n${options.fallbackContext.instruction}`,
+            options.fallbackContext.previousSummary ? `上一轮的结果：\n${options.fallbackContext.previousSummary}` : "",
+            `新的补充：\n${text}`,
+            AGENT_BACKGROUND_NOTE,
+          ].filter(Boolean);
+          acpText = parts.join("\n\n");
+        }
+        firstTurn = false;
+
+        let ok = await runTurn(text, acpText);
+        while (ok && !aborted && !disposed && pendingSteers.length > 0) {
+          const next = pendingSteers.shift()!;
+          ok = await runTurn(next, next);
+        }
+      } finally {
+        streaming = false;
+        resolveDone();
+        activePromptDone = undefined;
+        emit({ type: "agent_end", messages: [] });
+        emit({ type: "agent_settled" });
+      }
+    },
+    async steer(text: string) {
+      if (aborted || disposed) throw new Error("会话已结束");
+      if (streaming) {
+        pendingSteers.push(text);
+        return;
+      }
+      await session.prompt(text);
+    },
+    async abort() {
+      if (aborted) return;
+      aborted = true;
+      abortPendingPermissions();
+      if (sessionId && streaming) {
+        try {
+          transport.sendNotification("session/cancel", { sessionId });
+        } catch { /* 通道可能已关 */ }
+        if (activePromptDone) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            activePromptDone,
+            transport.closed,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, CANCEL_WAIT_MS);
+              timer.unref?.();
+            }),
+          ]);
+          if (timer) clearTimeout(timer);
+        }
+      }
+      killProcess();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      aborted = true;
+      killProcess();
+    },
+  };
+
+  return session;
+}

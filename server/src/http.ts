@@ -77,6 +77,7 @@ import {
   type DesktopFileUploadResult,
 } from "./desktop-files.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES, saveUploadBuffer } from "./files.ts";
+import { parseClientContext } from "./now.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, localCwd, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
@@ -2634,15 +2635,18 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       text?: string;
       quote?: { itemId: string; text: string };
       files?: string[];
+      client?: unknown;
     };
     const text = (body.text ?? "").trim();
     // 和 Telegram 一样，只发图片 / 文件不写字也行
     if (!text && !body.files?.length) return c.json({ error: "消息内容为空" }, 400);
+    const client = parseClientContext(body.client);
     runtime.channels.onWeb({ kind: "assistant", assistantId: id });
     const item = await router.send(id, {
       text,
       ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
+      ...(client ? { client, via: "acp" } : {}),
     });
     return c.json({ item }, 202);
   });
@@ -2719,12 +2723,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       text?: unknown;
       quote?: unknown;
       files?: unknown;
+      client?: unknown;
     };
     try {
       const aid = c.req.param("id");
+      const client = parseClientContext(body.client);
       const result = await runtime.assistantTopics.create(aid, {
         ...body,
-        via: undefined,
+        ...(client ? { client, via: "acp" } : { via: undefined }),
         beforeSend: (topicId) => runtime.channels.onWeb({ kind: "assistantTopic", assistantId: aid, topicId }),
       });
       return c.json(result, 201);
@@ -2798,7 +2804,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const tid = c.req.param("tid");
     try {
       runtime.assistantTopics.requireTopic(id, tid);
-      const body = (await c.req.json().catch(() => ({}))) as { text?: unknown; quote?: unknown; files?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as { text?: unknown; quote?: unknown; files?: unknown; client?: unknown };
       const text = typeof body.text === "string" ? body.text.trim() : "";
       const files = Array.isArray(body.files) ? body.files.filter((path): path is string => typeof path === "string" && !!path) : [];
       if (!text && !files.length) return c.json({ error: "消息内容为空" }, 400);
@@ -2806,6 +2812,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (quote !== undefined && (typeof quote?.itemId !== "string" || typeof quote?.text !== "string")) {
         return c.json({ error: "引用的消息无效：要 itemId 和 text" }, 400);
       }
+      const client = parseClientContext(body.client);
       runtime.channels.onWeb({ kind: "assistantTopic", assistantId: id, topicId: tid });
       const item = await router.send(
         id,
@@ -2813,6 +2820,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
           text,
           ...(quote ? { quote: { itemId: quote.itemId as string, text: quote.text as string } } : {}),
           ...(files.length ? { files } : {}),
+          ...(client ? { client, via: "acp" } : {}),
         },
         { topicId: tid },
       );

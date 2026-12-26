@@ -26,6 +26,7 @@ import type {
   Assistant,
   AssistantTopic,
   CardRecord,
+  ClientContext,
   Delegation,
   Draft,
   EffectiveRule,
@@ -120,6 +121,7 @@ export interface AssistantState {
   reactions?: StoredReactions;
   head?: SessionHeadInfo;
   inFlight?: boolean;
+  client?: ClientContext;
 }
 
 /** 群的本地状态：已读到哪条；每个成员上一轮给到时间线的哪一条（assistantId → 条目 id）；表情回应；尾部摘要；进行中成员。 */

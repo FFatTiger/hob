@@ -3,6 +3,7 @@ import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
 import { assistantTopicTodos } from "./config.ts";
 import { newId } from "./ids.ts";
+import { parseClientContext } from "./now.ts";
 import { isValidTopicId } from "./place.ts";
 import { allowedRefs, assistantTopicModelPick, backgroundModelPick, checkAssistantModels } from "./models.ts";
 import { backgroundSettings } from "../../shared/background.ts";
@@ -38,6 +39,7 @@ export interface CreateAssistantTopicInput {
   text?: unknown;
   quote?: unknown;
   files?: unknown;
+  client?: unknown;
   via?: string;
   createdBy?: string;
   publish?: boolean;
@@ -210,6 +212,8 @@ export class AssistantTopicManager {
 
     if (text || files.length) {
       try {
+        const client = parseClientContext(input.client);
+        const via = input.via ?? (client ? "acp" : undefined);
         input.beforeSend?.(topic.id);
         const item = await this.runtime.router.send(
           aid,
@@ -217,7 +221,8 @@ export class AssistantTopicManager {
             text,
             ...(quote ? { quote } : {}),
             ...(files.length ? { files } : {}),
-            ...(input.via ? { via: input.via } : {}),
+            ...(client ? { client } : {}),
+            ...(via ? { via } : {}),
           },
           { topicId: topic.id },
         );

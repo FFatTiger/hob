@@ -1301,7 +1301,8 @@ const ItemView = memo(function ItemView({
     },
     shallow,
   );
-  const showVia = Boolean(item.via);
+  const channelVia = item.via && item.via !== "acp" ? item.via : undefined;
+  const showVia = Boolean(channelVia);
 
   if (item.kind === "user") {
     const photos = item.files?.filter(isImagePath) ?? [];
@@ -1350,7 +1351,7 @@ const ItemView = memo(function ItemView({
           {/* 其他附件是气泡里的一行文件卡 */}
           {item.text ? <span className={`u-text${item.from ? " u-brief" : ""}`}>{item.from ? <Brief text={item.text} /> : item.text}</span> : null}
           {others.map((f) => (f.startsWith("pending/") ? <Fragment key={f}>{fileRow(f)}</Fragment> : <MediaCard key={f} path={f} name={attachmentName(f)} fallback={fileRow(f)} />))}
-          {!pend && item.via ? <ChannelBadge platform={item.via} size={10} className="message-via" /> : null}
+          {!pend && channelVia ? <ChannelBadge platform={channelVia} size={10} className="message-via" /> : null}
         </div>
         ) : null}
         {pend?.status === "failed" ? (
@@ -1361,7 +1362,7 @@ const ItemView = memo(function ItemView({
           </div>
         ) : null}
         {pend || !item.reactions?.length ? null : <Reactions itemId={item.id} reactions={item.reactions} group={Boolean(mentions)} />}
-        {!hasBubble && !pend && item.via ? <ChannelBadge platform={item.via} size={10} className="message-via message-via-media" /> : null}
+        {!hasBubble && !pend && channelVia ? <ChannelBadge platform={channelVia} size={10} className="message-via message-via-media" /> : null}
         {pend ? null : <Tools text={item.text} itemId={item.id} />}
         </div>
       </div>
@@ -1416,10 +1417,10 @@ const ItemView = memo(function ItemView({
               {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
               <Markdown text={entry.part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
-              {i === viaBubbleIndex && item.via ? <ChannelBadge platform={item.via} size={10} className="message-via" /> : null}
+              {i === viaBubbleIndex && channelVia ? <ChannelBadge platform={channelVia} size={10} className="message-via" /> : null}
             </div>
           ))}
-          {viaBubbleIndex < 0 && item.via ? <ChannelBadge platform={item.via} size={10} className="message-via message-via-card" /> : null}
+          {viaBubbleIndex < 0 && channelVia ? <ChannelBadge platform={channelVia} size={10} className="message-via message-via-card" /> : null}
           <Tools
             text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text}
             getCopyText={() => itemCopyText(item)}

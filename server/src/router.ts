@@ -55,7 +55,7 @@ import { visibleSkills } from "./skills.ts";
 import { activityLabel } from "./router-activity.ts";
 import { publicCardRecord } from "./cards.ts";
 import { imageContents } from "./jobs.ts";
-import { nowBlock } from "./now.ts";
+import { nowBlock, parseClientContext } from "./now.ts";
 import { canSearch } from "./search.ts";
 import { hobRootsOf } from "./computers/session-tools.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, localCwd, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
@@ -3596,11 +3596,12 @@ export class RouterManager {
   private sendWithoutModel(assistantId: string, body: SendMessageBody, note: string, place?: Place): Item {
     // 正开着的会话用它手里的那份：另开一份写进去，它下一轮会接着旧的写，这两句就从对话里岔出去了
     const manager = this.routers.get(sessionKey(assistantId, place))?.manager ?? this.sessionLog(assistantId, place).open(this.store.home);
+    const via = body.via ?? (body.client ? "acp" : undefined);
     const data = {
       text: body.text,
       ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
-      ...(body.via ? { via: body.via } : {}),
+      ...(via ? { via } : {}),
     };
     const id = manager.appendCustomEntry(USER_TYPE, data);
     const item: Item = { kind: "user", id, at: new Date().toISOString(), ...data };
@@ -3622,6 +3623,9 @@ export class RouterManager {
       const topic = assertAssistantTopic(this.store, assistantId, target.topicId);
       if (topic.closedAt) throw new TopicError(TOPIC_CLOSED, 400);
     }
+    const client = body.client ? parseClientContext(body.client) : undefined;
+    const via = body.via ?? (client ? "acp" : undefined);
+    if (client) this.saveStateOf(assistantId, { client }, target);
     this.advanceReadAtForSend(assistantId, target);
     this.clearSuggestions(assistantId, target);
     this.runtime.homeSuggestions.dismiss(assistantId);
@@ -3630,7 +3634,7 @@ export class RouterManager {
     const gap = await this.modelGap(assistantId, target);
     if (gap) {
       this.dropAnswer(assistantId, target, delegationId, gap);
-      return this.sendWithoutModel(assistantId, body, gap, target);
+      return this.sendWithoutModel(assistantId, { ...body, ...(client ? { client } : {}), ...(via ? { via } : {}) }, gap, target);
     }
     const state = await this.ensure(assistantId, target).catch((error: unknown) => {
       this.dropAnswer(assistantId, target, delegationId);
@@ -3640,7 +3644,7 @@ export class RouterManager {
       text: body.text,
       ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
-      ...(body.via ? { via: body.via } : {}),
+      ...(via ? { via } : {}),
     };
     const id = state.manager!.appendCustomEntry(USER_TYPE, data);
     const item: Item = {
@@ -3650,7 +3654,7 @@ export class RouterManager {
       text: body.text,
       ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
-      ...(body.via ? { via: body.via } : {}),
+      ...(via ? { via } : {}),
     };
     this.syncSessionHead(assistantId, target);
     this.emitItem(assistantId, item, target);
@@ -3660,9 +3664,9 @@ export class RouterManager {
 
     if (body.quote) lines.unshift(`（引用我之前的话：「${body.quote.text}」）`);
     if (body.files?.length) lines.push(`附件：${body.files.join("、")}`);
-    const basePrompt = `${nowBlock(this.runtime, assistantId, target, body.via)}\n\n${lines.filter(Boolean).join("\n")}`;
+    const basePrompt = `${nowBlock(this.runtime, assistantId, target, via)}\n\n${lines.filter(Boolean).join("\n")}`;
     // 模型收到这条时记下来：你的消息下面挂 👀，看得出到了
-    const destination = this.runtime.channels.destinationOf(nodeOf(assistantId, target, this.store), body.via);
+    const destination = this.runtime.channels.destinationOf(nodeOf(assistantId, target, this.store), via);
     const received = () => { state.turnUserItem = id; state.turnDestination = destination; };
     this.setInFlight(assistantId, target, true);
     void this.deliver(state, basePrompt, {

@@ -3122,11 +3122,19 @@ export type HobEvent =
   | { type: "storage"; stats: StorageStats } // 存储空间占用或定期清理结果变化
   | { type: "settings"; settings: SettingsFile }; // 设置（含主题、语言、模型、各能力配置）变化
 
+/** 通过 ACP 等外部客户端发来消息时附带的客户端信息。 */
+export interface ClientContext {
+  name: string;
+  cwd?: string;
+  computer?: string;
+}
+
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {
   text: string;
   quote?: { itemId: string; text: string };
   files?: string[]; // /api/uploads 返回的路径
+  client?: ClientContext;
   /** 服务端内部用：消息来源平台 id（HTTP 接口不接收此字段）。 */
   via?: string;
 }

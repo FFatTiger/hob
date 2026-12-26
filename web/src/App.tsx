@@ -21,6 +21,7 @@ import { Rail, Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
 import { Home } from "./components/Home.tsx";
 import { FeedPage, FeedWatchPage } from "./components/HomeBoard.tsx";
+import { IdeasPage } from "./components/Ideas.tsx";
 import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLayerMotion, useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
@@ -523,8 +524,15 @@ function AppShell() {
         </>
       ) : null}
       {s.page === "stars" ? <Stars narrow={narrow} /> : null}
+      {s.page === "ideas" ? <IdeasPage narrow={narrow} /> : null}
       {s.page === "apps" ? <Apps narrow={narrow} /> : null}
-      {s.page === "feed" ? (s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />) : null}
+      {s.page === "feed" ? (
+        <>
+          {s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />}
+          {/* 动态里「替你做了」的文件点开预览，要盖在动态页上面 */}
+          {narrow ? mobileLayers : <FilePreviewOverlay />}
+        </>
+      ) : null}
       {plugins.mounted ? <Plugins narrow={narrow} leaving={plugins.leaving} /> : null}
       {knowledge.mounted ? (
         <>

@@ -1,12 +1,14 @@
 // hob 命令行子命令入口：仅在执行 CLI 子命令或帮助选项时动态加载，不启动服务和模型引擎。
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { runAcp } from "./cli-acp.ts";
 import { runApps, type AppsAction } from "./cli-apps.ts";
 import { runApprove } from "./cli-approve.ts";
 import { runAsk } from "./cli-ask.ts";
-import { validateServiceUrl, type CliClient } from "./cli-client.ts";
+import { validateServiceUrl, type CliClient, type CliClientOptions } from "./cli-client.ts";
 import { COMPLETION_SHELLS, formatCompletionHelp, generateCompletionScript, isCompletionShell } from "./cli-completion.ts";
 import { runDoctor, type RunDoctorOptions } from "./cli-doctor.ts";
+import { runLogin, runLogout } from "./cli-login.ts";
 import { runStatus, type Notifier, type StatusFormat } from "./cli-status.ts";
 import { expandHome, resolveHome } from "./config.ts";
 
@@ -19,10 +21,11 @@ export interface CliRuntimeIo {
   stdinText?: string;
   readStdin?: () => Promise<string>;
   promptLine?: (question: string) => Promise<string>;
+  promptSecret?: (question: string) => Promise<string>;
   platform?: NodeJS.Platform;
   nodeVersion?: string;
   fetchImpl?: typeof fetch;
-  clientFactory?: (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }) => CliClient;
+  clientFactory?: (opts: CliClientOptions) => CliClient;
   notifier?: Notifier;
   hasCommand?: RunDoctorOptions["hasCommand"];
   signal?: AbortSignal;
@@ -43,10 +46,13 @@ export function formatMainHelp(version: string): string {
     "",
     "用法：",
     "  hob                                 启动 Hob 服务",
+    "  hob login [地址]                    登录 Hob 服务器（支持多用户与远程服务器）",
+    "  hob logout                          退出当前登录的 Hob 服务器",
     "  hob status [选项]                   查看运行状态与助手看板",
     "  hob ask [选项] [消息...]            在终端与助手对话（支持标准输入管道）",
     "  hob approve [选项] [id] [选项键]    查看或回复待确认审批",
     "  hob apps [list|start|stop|restart|logs]  管理运行中的应用与查看日志",
+    "  hob acp [选项]                      以 ACP 协议把 Hob 接入编辑器（Zed、T3 Code 等）",
     "  hob doctor [选项]                   检查本机运行环境与数据目录",
     "  hob layout [--dry-run | --restore]  检查或恢复数据目录布局",
     "  hob restore <备份文件或 URL> [选项]  从备份归档恢复数据（hob restore --help 查看参数）",
@@ -57,6 +63,7 @@ export function formatMainHelp(version: string): string {
     "  hob --help                          显示帮助信息",
     "",
     "示例：",
+    "  hob login https://hob.example.com",
     "  hob status --watch --notify",
     "  git diff | hob ask -a dev \"审查这段改动\"",
     "  hob approve",
@@ -79,6 +86,38 @@ export function formatMainHelp(version: string): string {
     "  HOB_PASSWORD='你的密码' hob",
     "",
     "运行 hob <子命令> --help 查看对应子命令说明。",
+    "",
+  ].join("\n");
+}
+
+function formatLoginHelp(): string {
+  return [
+    "用法：hob login [地址] [选项]",
+    "",
+    "登录 Hob 服务器（支持多用户与单用户服务器）。登录信息保存在 ~/.hob-login.json（权限 600），",
+    "之后的 hob status / ask / approve / apps 默认连接该服务器。",
+    "",
+    "省略地址时，依次使用上次登录的地址或本机配置中的地址。",
+    "",
+    "选项：",
+    "      --home <目录>            指定 Hob 数据目录（省略地址时用于读取本机配置）",
+    "  -h, --help                   显示本帮助",
+    "",
+    "示例：",
+    "  hob login https://hob.example.com",
+    "  hob login 127.0.0.1:30148",
+    "",
+  ].join("\n");
+}
+
+function formatLogoutHelp(): string {
+  return [
+    "用法：hob logout [选项]",
+    "",
+    "退出当前登录的 Hob 服务器，结束服务器上的该会话并删除本机 ~/.hob-login.json。",
+    "",
+    "选项：",
+    "  -h, --help                   显示本帮助",
     "",
   ].join("\n");
 }
@@ -171,6 +210,23 @@ function formatAppsHelp(): string {
   ].join("\n");
 }
 
+function formatAcpHelp(): string {
+  return [
+    "用法：hob acp [选项]",
+    "",
+    "通过 Agent Client Protocol（stdio JSON-RPC 2.0）把 Hob 接入编辑器或外部客户端。",
+    "常规使用时由编辑器启动，请先在终端运行 hob login 登录 Hob。",
+    "",
+    "选项：",
+    "  -a, --assistant <id>         默认助手（默认主助手 hob，可填 id 或名称）",
+    "      --url <地址>             指定 Hob 服务地址",
+    "      --home <目录>            指定 Hob 数据目录",
+    "      --login                  运行交互式登录（等同 hob login，供编辑器终端登录调用）",
+    "  -h, --help                   显示本帮助",
+    "",
+  ].join("\n");
+}
+
 function formatDoctorHelp(): string {
   return [
     "用法：hob doctor [选项]",
@@ -210,6 +266,78 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
   if (command === "version" || command === "--version" || command === "-v") {
     stdout(`hob ${version}\n`);
     return 0;
+  }
+
+  if (command === "login") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        strict: true,
+        allowPositionals: true,
+        options: {
+          home: { type: "string" },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      stderr(`参数无效：${error instanceof Error ? error.message : String(error)}\n运行 hob login --help 查看用法。\n`);
+      return 1;
+    }
+
+    const values = parsed.values as { home?: string; help?: boolean };
+    if (values.help) {
+      stdout(formatLoginHelp());
+      return 0;
+    }
+    if (parsed.positionals.length > 1) {
+      stderr("参数过多。用法：hob login [地址]\n");
+      return 1;
+    }
+
+    return await runLogin({
+      home: resolveTargetHome(values.home, env),
+      version,
+      address: parsed.positionals[0],
+      env,
+      stdinIsTTY: io.stdinIsTTY,
+      stdinText: io.stdinText,
+      stdout,
+      stderr,
+      promptLine: io.promptLine,
+      promptSecret: io.promptSecret,
+      fetchImpl: io.fetchImpl,
+    });
+  }
+
+  if (command === "logout") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        strict: true,
+        allowPositionals: false,
+        options: {
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      stderr(`参数无效：${error instanceof Error ? error.message : String(error)}\n运行 hob logout --help 查看用法。\n`);
+      return 1;
+    }
+
+    const values = parsed.values as { help?: boolean };
+    if (values.help) {
+      stdout(formatLogoutHelp());
+      return 0;
+    }
+
+    return await runLogout({
+      env,
+      stdout,
+      stderr,
+      fetchImpl: io.fetchImpl,
+    });
   }
 
   if (command === "status") {
@@ -276,6 +404,7 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
     const watch = Boolean(values.watch) || notify;
     return await runStatus({
       home: resolveTargetHome(values.home, env),
+      homeExplicit: values.home !== undefined,
       version,
       url: values.url,
       assistantId: values.assistant,
@@ -356,6 +485,7 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
 
     return await runAsk({
       home: resolveTargetHome(values.home, env),
+      homeExplicit: values.home !== undefined,
       url: values.url,
       assistant: values.assistant,
       message: parsed.positionals.join(" "),
@@ -427,6 +557,7 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
 
     return await runApprove({
       home: resolveTargetHome(values.home, env),
+      homeExplicit: values.home !== undefined,
       url: values.url,
       approvalId: parsed.positionals[0],
       choiceKey: parsed.positionals[1],
@@ -507,6 +638,7 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
 
     return await runApps({
       home: resolveTargetHome(values.home, env),
+      homeExplicit: values.home !== undefined,
       url: values.url,
       action: rawAction as AppsAction,
       appId: parsed.positionals[1],
@@ -515,6 +647,77 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
       color: parseColorFlag(values["no-color"]),
       env,
       isTTY: io.isTTY,
+      stdout,
+      stderr,
+      fetchImpl: io.fetchImpl,
+      clientFactory: io.clientFactory,
+    });
+  }
+
+  if (command === "acp") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        strict: true,
+        allowPositionals: false,
+        options: {
+          url: { type: "string" },
+          home: { type: "string" },
+          assistant: { type: "string", short: "a" },
+          login: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      stderr(`参数无效：${error instanceof Error ? error.message : String(error)}\n运行 hob acp --help 查看用法。\n`);
+      return 1;
+    }
+
+    const values = parsed.values as {
+      url?: string;
+      home?: string;
+      assistant?: string;
+      login?: boolean;
+      help?: boolean;
+    };
+
+    if (values.help) {
+      stdout(formatAcpHelp());
+      return 0;
+    }
+
+    if (values.url !== undefined && !values.login) {
+      const urlError = validateServiceUrl(values.url);
+      if (urlError) {
+        stderr(`参数无效：${urlError}\n`);
+        return 1;
+      }
+    }
+
+    if (values.login) {
+      return await runLogin({
+        home: resolveTargetHome(values.home, env),
+        version,
+        address: values.url,
+        env,
+        stdinIsTTY: io.stdinIsTTY,
+        stdinText: io.stdinText,
+        stdout,
+        stderr,
+        promptLine: io.promptLine,
+        promptSecret: io.promptSecret,
+        fetchImpl: io.fetchImpl,
+      });
+    }
+
+    return await runAcp({
+      home: resolveTargetHome(values.home, env),
+      homeExplicit: values.home !== undefined,
+      url: values.url,
+      assistant: values.assistant,
+      version,
+      env,
       stdout,
       stderr,
       fetchImpl: io.fetchImpl,

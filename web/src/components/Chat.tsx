@@ -458,7 +458,7 @@ function runningJobs(s: Pick<State, "jobs">, items: Item[]): RunningJob[] {
   for (const item of items) if (item.kind === "job" && s.jobs[item.jobId]?.status === "running") cards.set(item.jobId, item.id);
   return [...cards].map(([id, itemId]) => {
     const job = s.jobs[id]!;
-    return { id, itemId, title: job.title, since: job.startedAt ?? job.createdAt };
+    return { id, itemId, title: job.title, since: job.startedAt ?? job.createdAt, agent: job.agent };
   });
 }
 
@@ -569,7 +569,7 @@ export function examples(host: boolean): string[] {
  * 还没有任何消息时：说明这个助手做什么。还没配模型就先引导去设置，否则发出去只会得到一行报错。
  */
 function EmptyChat({ a }: { a: AssistantSummary }) {
-  const ready = useAppSelect((s) => hasConfiguredChatModel(s.settings?.settings?.models));
+  const ready = useAppSelect((s) => hasConfiguredChatModel(s.settings?.settings?.models, s.me));
   const host = useAppSelect((s) => canHost(s.me));
   return (
     <div className="hello">
@@ -775,7 +775,7 @@ const ConversationBody = memo(function ConversationBody({
   const suggestions = hasMoreAfter || think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
   const needAssistants = Boolean(g?.parentId || topic || suggestions?.length);
   const assistants = useAppSelect((s) => (needAssistants ? s.assistants : EMPTY_ASSISTANTS));
-  const ready = useAppSelect((s) => hasConfiguredChatModel(s.settings?.settings?.models));
+  const ready = useAppSelect((s) => hasConfiguredChatModel(s.settings?.settings?.models, s.me));
   const failed = Boolean(!loaded && error);
   const colRef = useRef<HTMLDivElement>(null);
   // 推荐问消失时暂用之前列高兜底，自然高度够了或换会话再清，避免贴底气泡往下跳。

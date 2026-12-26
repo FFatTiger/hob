@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "main": {
+      "command": "node",
+      "args": ["${hob.plugin_root}/server.mjs"],
+      "env": { "API_KEY": "${user_config.API_KEY}", "UNIT": "${user_config.UNIT}", "DATA_DIR": "${hob.plugin_data}" }
+    }
+  }
+}

@@ -34,6 +34,7 @@ import type { RoutineScheduler } from "./routines.ts";
 import type { ProactiveService } from "./proactive.ts";
 import type { FeedService } from "./feed.ts";
 import type { HomeSuggestionsService } from "./home-suggestions.ts";
+import type { IdeasService } from "./ideas.ts";
 import { sandboxFor } from "./sandbox/index.ts";
 import type { LegacyModels } from "./settings.ts";
 import type { SettingsStore } from "./settings.ts";
@@ -55,6 +56,7 @@ import { deliverWebhook } from "./webhook-delivery.ts";
 import { ProactiveService as ProactiveServiceImpl } from "./proactive.ts";
 import { FeedService as FeedServiceImpl } from "./feed.ts";
 import { HomeSuggestionsService as HomeSuggestionsServiceImpl } from "./home-suggestions.ts";
+import { IdeasService as IdeasServiceImpl } from "./ideas.ts";
 import { SettingsStore as SettingsStoreImpl } from "./settings.ts";
 import { Store as StoreImpl } from "./store.ts";
 import { UsagePrices as UsagePricesImpl } from "./usage-prices.ts";
@@ -144,6 +146,8 @@ export interface HobRuntime {
   feed: FeedService;
   /** 首页推荐：从手上正在发生的事里想，后台生成、落盘 */
   homeSuggestions: HomeSuggestionsService;
+  /** 灵感：要用户点头才开始的事 */
+  ideas: IdeasService;
   /** Web Push：VAPID 密钥和订阅在 HOB_HOME/push.json，可见性只在内存里 */
   push: PushService;
   /** 停掉实时活动的计时和订阅（startRuntime 装上） */
@@ -269,6 +273,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   if (sandbox.kind === "container") sandbox.timezone = () => settings.settings.general.timezone;
   // 思考档只看 Hob 自己的设置（默认规则 + 每个模型的自定义档位），不看引擎注册表里自带的映射
   const models = new ModelCatalog(options.pi, () => settings.settings.models);
+  options.pi.defaultModel = () => settings.settings.models.conversation.ref;
   const providers = new ProviderServiceImpl({
     home: options.home,
     settings,
@@ -439,6 +444,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.proactive = new ProactiveServiceImpl(runtime);
   runtime.feed = new FeedServiceImpl(runtime);
   runtime.homeSuggestions = new HomeSuggestionsServiceImpl(runtime);
+  runtime.ideas = new IdeasServiceImpl(runtime);
   runtime.push = new PushServiceImpl({
     home: options.home,
     email: () => runtime.settings.settings.push.email,

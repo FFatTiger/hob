@@ -1,5 +1,3 @@
-<!-- covers: settings/channels -->
-
 # 写一个聊天平台的插件
 
 ## 是什么
@@ -38,7 +36,7 @@
 - `capabilities`：只有 `maxText`（一条消息最多多少字）必填，其余没写就是不会，Hob 只发平台说了会的。只写 `maxText` 也能用全部卡片，用户靠回复编号来选。
 - `pairingUrl`：平台支持「点开就带着一句话找机器人」时才写，配对时会变成二维码和按钮。
 
-常用的能力：`format: "markdown"`、`maxBlocks`（一条最多几块，里面套的、列表每一项、表格每一行都算）、`images`、`imageRatio`（图片的高最多是宽的几倍还看得清，更长的卡片拆成几张图；聊天软件把长图缩得很小才写）、`mixed`（图片能和文字放在同一条里）、`caption`（单独成条的图片和文件能带说明，最多多少字）、`files`、`maxFile`（字节）、`buttons {perRow, max, confirm}`、`fields {kinds, max, dialog, options, prefill}`（输入项；`kinds` 是会哪几种：`choice` `choices` `toggle` `text` `number` `date` `time` `datetime`，`dialog` 是点了按钮再弹窗填，`options` 是所有选项加起来最多几个，`prefill` 是输入框里最多能先填好多少字，超了 Hob 换成按钮或网页）、`blocks`（自己会画哪些块：`list` `table` `code` `quote` `details` `divider` `thumb`）、`edit`、`threads`、`silent`、`commandsMenu`、`identity`（每条消息能换名字头像）。照平台文档如实写，写多了发不出去，写少了只是样子朴素一点。
+常用的能力：`format: "markdown"`、`maxBlocks`（一条最多几块，里面套的、列表每一项、表格每一行都算）、`images`、`imageRatio`（图片的高最多是宽的几倍还看得清，更长的卡片拆成几张图；聊天软件把长图缩得很小才写）、`mixed`（图片能和文字放在同一条里）、`caption`（单独成条的图片和文件能带说明，最多多少字）、`files`、`maxFile`（字节）、`buttons {perRow, max, confirm}`、`fields {kinds, max, dialog, options, prefill}`（输入项；`kinds` 是会哪几种：`choice` `choices` `toggle` `text` `number` `date` `time` `datetime`，`dialog` 是点了按钮再弹窗填，`options` 是所有选项加起来最多几个，`prefill` 是输入框里最多能先填好多少字，超了 Hob 换成按钮或网页）、`blocks`（自己会画哪些块：`list` `table` `code` `quote` `details` `divider` `thumb`）、`edit`、`threads`、`silent`、`commandsMenu`、`identity`（每条消息能换名字头像）。写之前先查平台的官方文档，把一条消息的长度、按钮个数、能不能改消息这些限制抄准：写多了发不出去，写少了只是样子朴素一点。
 
 ### 工具
 
@@ -64,7 +62,7 @@
 
 每次调用都带 `line`：`{ id, config, secrets, state, webhookUrl? }`。插件自己不用存东西，要记的（收到哪一条了）放进返回的 `state`，下次会带回来。出错就抛错，把平台说的原因写清楚；凭据会自动遮掉。没发出去的消息不用自己重发，Hob 会隔一阵再试。平台说收下了却没给消息编号，多半没有送到，也抛错。
 
-`message`：`{ chat: { chatId, threadId? }, text, blocks, file?, buttons?, replyTo?, silent?, speaker?, draft? }`。一次 `send` 就是一条消息，长度已经拆好。平台不自己排版就发 `text`；想自己排版，照 `blocks` 写，每种块的形状见 [Hob 源码的 `types.ts`](https://github.com/FFatTiger/hob/blob/main/server/src/channels/types.ts)，`server/test/fixtures/channels/` 里有两个能跑的例子。只看的卡片到这里已经是一张图，不用找平台的卡片去对应；要操作的才用平台的按钮和输入项。`file.data` 是 base64。`buttons` 是一行行的 `{ label, token?, url?, style?, confirm? }`，把 `token` 原样放进平台的按钮里。
+`message`：`{ chat: { chatId, threadId? }, text, blocks, file?, buttons?, replyTo?, silent?, speaker?, draft? }`。一次 `send` 就是一条消息，长度已经拆好。平台不自己排版就发 `text`；想自己排版，照 `blocks` 写，每种块的形状见 [Hob 源码的 `types.ts`](https://github.com/hob-bot/hob-bot/blob/main/server/src/channels/types.ts)，`server/test/fixtures/channels/` 里有两个能跑的例子。只看的卡片到这里已经是一张图，不用找平台的卡片去对应；要操作的才用平台的按钮和输入项。`file.data` 是 base64。`buttons` 是一行行的 `{ label, token?, url?, style?, confirm? }`，把 `token` 原样放进平台的按钮里。
 
 ### 一件事从头到尾，平台要会什么
 
@@ -116,11 +114,6 @@
 4. 让助手执行一个要跑几分钟的任务、把一件事转交给别的助手，看那条消息会不会跟着变，点「停止」有没有用。
 5. 回复写到一半时停用再启用插件，看草稿有没有留下。
 6. 改了插件，先卸载旧的，再装新的 zip。线路和凭据都还在，装好自己接上。
-
-## 助手能代办什么
-
-- 能执行命令的助手可以照这一篇写出插件、打好 zip 交给用户。写之前先查平台的官方文档，把一条消息的长度、按钮个数、能不能改消息这些限制抄准。
-- 用户自己做：安装插件、在平台后台建机器人、填凭据、配对。凭据不要让用户发进对话。
 
 ## 常见情况
 

@@ -5,6 +5,7 @@ import { staff } from "../../../shared/service.ts";
 import type { AuthInfo } from "../../../shared/accounts.ts";
 import { accountApi, authEntry, clearAuthEntry } from "../account.ts";
 import { ApiError } from "../api.ts";
+import { copyText } from "../clipboard.ts";
 import { holdPage, useSignUpMore } from "../hosted.tsx";
 import { enterAfterLogin, setLocale, useApp, whoAmI } from "../store.ts";
 import { HomeScene } from "./HomeScene.tsx";
@@ -49,6 +50,20 @@ export function LoginFrame({ children }: { children: ReactNode }) {
   );
 }
 
+export function CliCodeStep({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <LoginFrame>
+      <h1 className="nm">{t("将代码粘贴到终端")}</h1>
+      <div className="ctl">
+        <div className="field mu-link"><input readOnly className="mono" value={code} aria-label={t("将代码粘贴到终端")} onFocus={(e) => e.currentTarget.select()} /></div>
+        <button type="button" className="hob-btn" onClick={() => void copyText(code).then(setCopied)}>{copied ? t("已复制") : t("复制")}</button>
+      </div>
+      <p className="ds">{t("代码 10 分钟内有效，请勿转发。")}</p>
+    </LoginFrame>
+  );
+}
+
 export function AccountLogin({ auth }: { auth: AuthInfo }) {
   const s = useApp();
   const more = useSignUpMore(auth);
@@ -56,11 +71,12 @@ export function AccountLogin({ auth }: { auth: AuthInfo }) {
   const [email, setEmail] = useState(s.me?.email ?? "");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
+  const [cliCode, setCliCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(authEntry.failed ? failure(authEntry.failed) : null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const go = (next: View) => { setView(next); setError(null); setNotice(null); setPassword(""); };
+  const go = (next: View) => { setView(next); setError(null); setNotice(null); setPassword(""); setCliCode(null); };
   const run = async (work: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -102,13 +118,19 @@ export function AccountLogin({ auth }: { auth: AuthInfo }) {
         clearAuthEntry();
         go("signIn");
         setNotice(t("密码已修改，请使用新密码登录。"));
-      } else location.assign((await accountApi.approveApp()).redirect);
+      } else {
+        const reply = await accountApi.approveApp();
+        if ("code" in reply) setCliCode(reply.code);
+        else location.assign(reply.redirect);
+      }
     });
   };
 
   if (view === "held") return holdPage(s.me!)!();
+  if (cliCode) return <CliCodeStep code={cliCode} />;
 
-  const title = { signIn: t("登录 Hob"), signUp: t("注册 Hob"), forgot: t("重设密码"), reset: t("设置新密码"), app: t("登录 Hob App") }[view];
+  const cli = authEntry.app === "cli";
+  const title = { signIn: t("登录 Hob"), signUp: t("注册 Hob"), forgot: t("重设密码"), reset: t("设置新密码"), app: cli ? t("登录命令行") : t("登录 Hob App") }[view];
   const action = { signIn: t("登录"), signUp: t("注册"), forgot: t("发送邮件"), reset: t("保存"), app: t("继续") }[view];
   const passwordField = (label: string, isNew: boolean) => (
     <Field label={label} type="password" autoComplete={isNew ? "new-password" : "current-password"} minLength={isNew ? 8 : undefined} placeholder={isNew ? t("至少 8 位") : undefined} value={password} onChange={(e) => setPassword(e.target.value)} />
@@ -119,7 +141,7 @@ export function AccountLogin({ auth }: { auth: AuthInfo }) {
   return (
     <LoginFrame>
       <h1 className="nm">{title}</h1>
-      {view === "app" ? <p className="ds">{t("Hob App 将以 {email} 登录。如非本人在手机上发起，请关闭此页面。", { email })}</p> : null}
+      {view === "app" ? <p className="ds">{cli ? t("终端中的 hob 命令将以 {email} 登录，可以使用此账号对话、批准操作和管理应用。如非本人发起，请关闭此页面。", { email }) : t("Hob App 将以 {email} 登录。如非本人在手机上发起，请关闭此页面。", { email })}</p> : null}
       {view === "forgot" && !auth.canResetPassword ? <p className="ds">{t("此服务器未配置邮件发送，请联系{admin}获取重设密码链接。", { admin: staff() })}</p> : null}
       {view === "signUp" && more?.note ? <p className="ds">{more.note}</p> : null}
       {notice ? <p className="login-notice" role="status">{notice}</p> : null}

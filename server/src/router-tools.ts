@@ -34,7 +34,7 @@ import { cronText, cronToChinese, timePointText } from "../../shared/cron-text.t
 import { newId } from "./ids.ts";
 import { isValidTopicId, placeFields, placeOf, samePlace, sessionKey } from "./place.ts";
 import { findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
-import { generateImage, imageConfigured } from "./image.ts";
+import { generateImage, imageConfigured, imageSize } from "./image.ts";
 import { updateAssistant } from "./actions.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { assistantForPlace, defaultWorkRef, jobModel, noteOf, thinkingLevelsOf, usableRefs } from "./models.ts";
@@ -55,21 +55,28 @@ import { handOffTodos, readTodos, sessionTodos, updateTodosTool } from "./todos.
 import { searchHistory } from "./history.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { lockedByParent, resolveCwd } from "./ownership.ts";
-import { computerPlace, parseComputerPlace } from "../../shared/computers.ts";
+import { computerPlace, HOB_SIDE, parseComputerPlace } from "../../shared/computers.ts";
+import { CODING_AGENTS } from "./computers/coding-agents.ts";
+import { CodingAgentOff } from "./computers/manager.ts";
+import { askCodingAgent } from "./setup-cards.ts";
 import { bringHere, computerParameter } from "./computers/session-tools.ts";
 import type { DesktopToolSession } from "./desktop-tools.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, localCwd, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
 import { sandboxFor } from "./sandbox/index.ts";
 import { readChecked } from "./sandbox/workspace.ts";
+import { roughSchedule } from "./routines.ts";
 
 type Tool = ToolDefinition<any, any>;
 
 /** 执行时间的参数说明：cron 表达式和具体时间都收。 */
-const SCHEDULES_DESCRIPTION = "一个或多个；可以是 cron 表达式，也可以是具体时间（如 2026-11-08T09:00），到执行时间只运行一次。";
+const SCHEDULES_DESCRIPTION = "一个或多个；可以是 cron 表达式，也可以是具体时间（如 2026-11-08T09:00），到执行时间只运行一次。按用户的时区算，和【现在】一样。";
 
 /** once 的参数说明。 */
 const ONCE_DESCRIPTION = "可选。为 true 时设置为仅运行一次：没有检查脚本的，运行一次后停止；有检查脚本的，第一次有输出后停止。已停止的定时任务还在，可以重新启用。";
+
+/** around 的参数说明。 */
+const AROUND_DESCRIPTION = "可选。用户没指定几点、大概那个时候就行的，填 true：Hob 在那之后一段时间里挑一个时刻，不卡在整点。用户说了几点的不填。";
 
 const ROUTINE_CHECK_SKILL = "hob-routine-check";
 const routineCheckSkillHint = () => `写法见技能 ${ROUTINE_CHECK_SKILL}：${hobBuiltinSkillFile(ROUTINE_CHECK_SKILL)}`;
@@ -164,12 +171,14 @@ function approvalFromParams(assistantId: string, place: Place | undefined, param
 }
 
 /** 工具返回里说的「每 10 分钟」这类：具体时间只说那一刻，有检查脚本的说明有新内容会怎样，开了 once 的说明会停。 */
-function routineFact(schedules: string[], check: RoutineCheck | undefined, once: boolean | undefined, group = false): string {
+function routineFact(schedules: string[], check: RoutineCheck | undefined, once: boolean | undefined, group = false, around = false): string {
   const points = schedules.map((schedule) => timePointText(schedule));
   const labels = schedules.map((schedule, index) => points[index] ?? cronToChinese(schedule));
   const facts: string[] = [];
   if (points.every(Boolean)) facts.push(`${labels.join("、")}运行一次`);
   if (check) facts.push(`${labels.join("、")}检查一次${check.then === "notify" ? `，有输出时原样发到${group ? "群里" : "对话"}，任务内容不会执行` : `，有输出时连同任务内容交给${group ? "群主" : "你"}处理`}`);
+  // around 换算过的时刻要让模型看到
+  if (around && !check && !points.every(Boolean)) facts.unshift(`实际执行时间是${labels.join("、")}`);
   if (once) facts.push(t("运行一次后停止"));
   return facts.length ? `，${facts.join("；")}` : "";
 }
@@ -236,6 +245,31 @@ function characterListOf(series: AvatarSeries, assistantId?: string): string {
   return series.characters.map((c) => `${c.id} ${avatarName(c)}`).join("、");
 }
 
+/** 搜聊天记录：对话里和整理灵感的那一轮共用。 */
+export function searchHistoryTool(runtime: HobRuntime): Tool {
+  const { store } = runtime;
+  return {
+    name: "search_history",
+    label: "搜索聊天记录",
+    description: "在所有单聊、群和话题的聊天记录里按文字找消息，也能只看用户收藏过的消息。按时间从新到旧返回，每条带对话名、说话人、时间和命中处前后的一段原文。",
+    parameters: Type.Object({
+      query: Type.Optional(Type.String({ description: "要找的文字，空格隔开的几个词都要出现，不分大小写；只看收藏时可以不填。" })),
+      starred: Type.Optional(Type.Boolean({ description: "填 true 只找用户收藏过的消息。" })),
+    }),
+    execute: async (_id, params: { query?: string; starred?: boolean }) => {
+      const query = params.query?.trim() ?? "";
+      if (!query && !params.starred) return fail("query 和 starred 至少填一个");
+      try {
+        const { results, total } = await searchHistory(store, { query, starred: params.starred, limit: 20, context: 80 });
+        if (!total) return ok(params.starred && !store.stars().length ? "用户还没有收藏过消息" : `没找到包含「${query}」的消息`);
+        const lines = results.map((item) => `${item.starred ? "★" : ""}[${item.at}] ${item.conversationName} · ${item.speakerName}：${item.snippet}`);
+        if (total > results.length) lines.push(`还有 ${total - results.length} 条没列出，换更具体的词再找`);
+        return ok(lines.join("\n"));
+      } catch (error) { return fail(error instanceof Error ? error.message : String(error)); }
+    },
+  };
+}
+
 export function buildRouterTools(
   runtime: HobRuntime,
   assistantId: string,
@@ -269,6 +303,11 @@ export function buildRouterTools(
   };
   /** 新加的检查脚本没写在哪台，就和命令一样在绑定的那台 */
   const newCheck = (given: RoutineCheck): RoutineCheck => (given.computer || !boundComputer ? given : { ...given, computer: boundComputer.computer });
+  /** 填了 around 的换算成具体时刻再存。 */
+  const schedulesOf = (params: any): string[] => {
+    const schedules = (params.schedules as string[] | undefined) ?? [];
+    return params.around ? schedules.map((schedule) => roughSchedule(schedule, runtime.proactive.random)) : schedules;
+  };
   const note = (icon: "memory" | "rule" | "routine" | "split" | "info" | "skill", text: string) =>
     router.addItem(assistantId, { kind: "note", icon, text }, place);
   const profileChanged = (target = assistantId) => bus.emit({ type: "profile", assistantId: target });
@@ -387,6 +426,11 @@ export function buildRouterTools(
     }).join("\n")
     : "";
 
+  const codingAgents = runtime.computers.codingAgents(...(groupId ? store.group(groupId)?.members ?? [assistantId] : [assistantId]));
+  const codingAgentDescription = codingAgents.length
+    ? `可选。用户点名要用哪个编程助手才填，写成 ${CODING_AGENTS.map(({ id, name }) => `${id}@电脑 id（${name}）`).join("、")}；电脑 id 是 hob 的是本机，就是 Hob 运行的地方。cwd 填那台电脑上的项目目录。用户还说了用它的哪个模型、想得多深，就照他的说法填 model、thinking，比如 sonnet、最高，对不上会返回能选哪些；没说就不填，用它自己的设置。怎么交接、怎么验收，先读技能 ${hobBuiltinSkillFile("hob-coding-agents")}`
+    : undefined;
+
   const checkFile = (path: string) => {
     try {
       const root = realpathSync(bundledPlaywrightSkillDir());
@@ -461,26 +505,9 @@ export function buildRouterTools(
         return ok(`已给用户的消息点了 ${emoji}。`);
       },
     },
-    {
-      name: "search_history",
-      label: "搜索聊天记录",
-      description: "在所有单聊、群和话题的聊天记录里按文字找消息，也能只看用户收藏过的消息。按时间从新到旧返回，每条带对话名、说话人、时间和命中处前后的一段原文。",
-      parameters: Type.Object({
-        query: Type.Optional(Type.String({ description: "要找的文字，空格隔开的几个词都要出现，不分大小写；只看收藏时可以不填。" })),
-        starred: Type.Optional(Type.Boolean({ description: "填 true 只找用户收藏过的消息。" })),
-      }),
-      execute: async (_id, params: { query?: string; starred?: boolean }) => {
-        const query = params.query?.trim() ?? "";
-        if (!query && !params.starred) return fail("query 和 starred 至少填一个");
-        try {
-          const { results, total } = await searchHistory(store, { query, starred: params.starred, limit: 20, context: 80 });
-          if (!total) return ok(params.starred && !store.stars().length ? "用户还没有收藏过消息" : `没找到包含「${query}」的消息`);
-          const lines = results.map((item) => `${item.starred ? "★" : ""}[${item.at}] ${item.conversationName} · ${item.speakerName}：${item.snippet}`);
-          if (total > results.length) lines.push(`还有 ${total - results.length} 条没列出，换更具体的词再找`);
-          return ok(lines.join("\n"));
-        } catch (error) { return fail(error instanceof Error ? error.message : String(error)); }
-      },
-    },
+    searchHistoryTool(runtime),
+    // 主助手在主对话里看一眼时，顺手把要他点头的事放进「灵感」
+    ...(assistant().primary && !groupId && !topicId ? [runtime.ideas.tool(assistantId)] : []),
     saveSkillTool(runtime, assistantId, place, cwd, undefined, [cwd, ownWorkDir]),
     searchPluginsTool(runtime.plugins, assistantId),
     searchMarketAppsTool(runtime, assistantId),
@@ -571,7 +598,7 @@ export function buildRouterTools(
       label: "创建任务",
       description: "把事情交给后台任务执行。任务只看得到你写的 note 和 files 里的文件。",
       parameters: Type.Object({
-        title: Type.String({ description: "任务标题，短，如「查磁盘占用」" }),
+        title: Type.String({ description: "任务标题，短，如「整理报名表」" }),
         note: Type.String({ description: HANDOFF_NOTE_DESCRIPTION }),
         cwd: Type.Optional(
           Type.String({
@@ -596,6 +623,7 @@ export function buildRouterTools(
         ...(modelSettings.thinkingChoice === "fixed" ? {} : {
           thinking: Type.Optional(Type.String({ description: "可选：思考档以可分派模型列表里每个模型标的为准。不填用模型的默认思考档。" })),
         }),
+        ...(codingAgentDescription ? { agent: Type.Optional(Type.String({ description: codingAgentDescription })) } : {}),
         ...(desktopEnabled ? { desktop: START_JOB_DESKTOP_SCHEMA } : {}),
       }),
       execute: async (_id, params: any, signal) => {
@@ -609,9 +637,19 @@ export function buildRouterTools(
           // 群里可以指名成员：任务以它的身份跑（提示词、技能、记忆、默认模型都算它的），结果回到这个会话
           const assignee = assigneeOf(groupId ? params.assistantId : undefined);
           if ("error" in assignee) return fail(assignee.error);
-          const rawCwd = normalizeWorkspaceCwdInput(params.cwd);
+          // 写了交给哪台上的编程助手，路径就是那台上的，漏写前缀也认；hob 这台不加前缀，写了 hob:/路径 的去掉前缀
+          const agentOn = codingAgents.find(({ id }) => id === String(params.agent ?? "").trim())?.computer;
+          const trimmedCwd = String(params.cwd ?? "").trim();
+          const hobPlace = parseComputerPlace(trimmedCwd);
+          const strippedCwd = hobPlace?.computer === HOB_SIDE ? hobPlace.path : trimmedCwd;
+          const agentCwd = strippedCwd.replace(/^~(?=\/|$)/, agentOn?.home ?? "~");
+          const rawCwd = normalizeWorkspaceCwdInput(
+            agentOn && agentCwd.startsWith("/")
+              ? (agentOn.id === HOB_SIDE ? agentCwd : computerPlace(agentOn.id, agentCwd))
+              : hobPlace?.computer === HOB_SIDE ? hobPlace.path : params.cwd,
+          );
           const explicitCwd = !rawCwd || parseComputerPlace(rawCwd) ? rawCwd
-            : boundComputer ? computerPlace(boundComputer.computer, posix.resolve(boundComputer.path, rawCwd)) : resolve(cwd, rawCwd);
+            : boundComputer && agentOn?.id !== HOB_SIDE ? computerPlace(boundComputer.computer, posix.resolve(boundComputer.path, rawCwd)) : resolve(cwd, rawCwd);
           const origin = router.turnOrigin(assistantId, place);
           const job = await jobs.start(assignee.id, {
             title: String(params.title),
@@ -625,6 +663,7 @@ export function buildRouterTools(
             ...(files.length ? { files } : {}),
             ...(params.model ? { model: String(params.model) } : {}),
             ...(params.thinking ? { thinking: String(params.thinking) } : {}),
+            ...(params.agent ? { agent: String(params.agent).trim() } : {}),
             ...(parsedDesktop.config ? { desktop: parsedDesktop.config } : {}),
             ...(router.currentDelegation(assistantId, place) ? { delegationId: router.currentDelegation(assistantId, place) } : {}),
             ...(router.currentRoutineId(assistantId, place) ? { routineId: router.currentRoutineId(assistantId, place) } : {}),
@@ -633,16 +672,24 @@ export function buildRouterTools(
           }, signal);
           if (job.status === "failed") return fail(`任务启动失败：${job.statusReason ?? "原因不明"}`);
           const desktopNote = formatStartJobDesktopNote(runtime, job);
-          const usedModel = job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
+          const usedModel = job.agent
+            ? `由电脑「${job.agent.computer ?? ""}」上的 ${job.agent.name} 来做${[job.agent.modelName && `模型 ${job.agent.modelName}`, job.agent.thinking && `思考强度 ${job.agent.thinking}`].filter(Boolean).map((item) => `，${item}`).join("")}。${codingAgents.find(({ id }) => id === String(params.agent).trim())?.access === "ask" ? "它的权限是「需要批准」：运行命令、修改文件之前会在对话里发卡片，用户本人点了才继续，没点就停在那里。把这一点告诉用户。" : ""}`
+            : job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
           if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}${desktopNote}结果会回到这里。`);
           if (job.after?.length) {
             const titles = job.after.map((id) => `「${store.job(id)?.title ?? id}」`).join("、");
-            return ok(`任务「${job.title}」（${job.id}）已排上，等${titles}做完就开始。${desktopNote}`);
+            return ok(`任务「${job.title}」（${job.id}）已排上，等${titles}做完就开始。${job.agent ? usedModel : ""}${desktopNote}`);
           }
           return ok(
-            `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。${desktopNote}`,
+            `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。${job.agent ? usedModel : ""}${desktopNote}`,
           );
         } catch (error) {
+          if (error instanceof CodingAgentOff) {
+            try {
+              await askCodingAgent(runtime, assistantId, place, { computer: error.computer, agent: error.agent, title: String(params.title) });
+              return endTurn(`用户还没有开启电脑「${error.computer.name}」上的 ${error.agent.name}，任务没有开始。已发卡片请他本人开启；这一轮先到这里，他点了以后结果会回到对话。`);
+            } catch (reason) { return fail(reason instanceof Error ? reason.message : String(reason)); }
+          }
           return fail(error instanceof Error ? error.message : String(error));
         }
       },
@@ -901,7 +948,7 @@ export function buildRouterTools(
     {
       name: "set_rule",
       label: "记录规则",
-      description: `记下用户定的一条规则。text 写成一行完整的话，照用户的原意写：要怎么做、什么情况下先问他，单独读这一行也明白该怎么做，比如「发布公众号前先问我」「BUG 修好、验证通过后直接合并 PR」。${groupId ? (isGroupTopic ? "在话题里要填 scope：topic 只在这个话题生效，group 写到整个群。" : "在群里记的，只在这个群生效。") : isAssistantTopic ? "在话题里要填 scope：topic 只在这个话题生效，assistant 写到你的规则里。" : ""}`,
+      description: `记下用户定的一条规则。text 写成一行完整的话，照用户的原意写：要怎么做、什么情况下先问他，单独读这一行也明白该怎么做，比如「发布公众号前先问我」「花钱超过 200 元先问我」。${groupId ? (isGroupTopic ? "在话题里要填 scope：topic 只在这个话题生效，group 写到整个群。" : "在群里记的，只在这个群生效。") : isAssistantTopic ? "在话题里要填 scope：topic 只在这个话题生效，assistant 写到你的规则里。" : ""}`,
       parameters: Type.Object({
         text: Type.String({ description: "规则原文，一行完整的话" }),
         ...(scopeSchema ? { scope: scopeSchema } : {}),
@@ -994,6 +1041,7 @@ export function buildRouterTools(
         name: Type.String({ description: "定时任务名称，如「每日简报」" }),
         instruction: Type.String({ description: "到执行时间要执行的内容" }),
         schedules: Type.Array(Type.String({ description: "cron 表达式或具体时间" }), { description: SCHEDULES_DESCRIPTION }),
+        around: Type.Optional(Type.Boolean({ description: AROUND_DESCRIPTION })),
         check: Type.Optional(checkParam(!!groupId, whichComputer())),
         once: Type.Optional(Type.Boolean({ description: ONCE_DESCRIPTION })),
         ...(assistant().primary && !groupId ? { assistantId: Type.Optional(Type.String({ description: "可选，改哪个助手的；不填是你自己的" })) } : {}),
@@ -1009,13 +1057,13 @@ export function buildRouterTools(
             name: String(params.name),
             instruction: String(params.instruction),
             instructionBy: assistantId,
-            schedules: (params.schedules as string[]) ?? [],
+            schedules: schedulesOf(params),
             ...(params.check ? { check: newCheck(params.check) } : {}),
             ...(params.once ? { once: true } : {}),
           });
           await note("routine", t("新增{whose}定时任务 · {name} · {schedules}", { whose: whoseRoutine(target.id), name: routine.name, schedules: routine.schedules.map((schedule) => cronText(schedule, currentLocale())).join("、") }));
           profileChanged(target.id);
-          return ok(`定时任务「${routine.name}」已创建${isGroupTopic || isAssistantTopic ? "，到执行时间会在这个话题里执行" : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。它的目录是 ${routines.checkDir(routine)}，检查脚本在这里运行；脚本要用的其他文件，可以分派任务写到这个目录。${await trialFact(routine)}`);
+          return ok(`定时任务「${routine.name}」已创建${isGroupTopic || isAssistantTopic ? "，到执行时间会在这个话题里执行" : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId, !!params.around)}。它的目录是 ${routines.checkDir(routine)}，检查脚本在这里运行；脚本要用的其他文件，可以分派任务写到这个目录。${await trialFact(routine)}`);
         } catch (error) {
           return routineFail(error);
         }
@@ -1030,6 +1078,7 @@ export function buildRouterTools(
         name: Type.Optional(Type.String()),
         instruction: Type.Optional(Type.String()),
         schedules: Type.Optional(Type.Array(Type.String({ description: "cron 表达式或具体时间" }), { description: SCHEDULES_DESCRIPTION })),
+        around: Type.Optional(Type.Boolean({ description: AROUND_DESCRIPTION })),
         active: Type.Optional(Type.Boolean()),
         check: Type.Optional(Type.Union([checkParam(!!groupId, whichComputer("还在原来的地方"), false), Type.Null()], { description: `${checkDescription()}。传 null 去掉检查。` })),
         once: Type.Optional(Type.Boolean({ description: ONCE_DESCRIPTION })),
@@ -1047,7 +1096,7 @@ export function buildRouterTools(
             ...(instruction ? { instruction } : {}),
             // 修改了内容：这份是当前助手填写的，到执行时间时写明是谁填写的
             ...(instruction && instruction !== found.instruction ? { instructionBy: assistantId } : {}),
-            ...(params.schedules ? { schedules: params.schedules as string[] } : {}),
+            ...(params.schedules ? { schedules: schedulesOf(params) } : {}),
             ...(typeof params.active === "boolean" ? { active: params.active } : {}),
             ...(params.check === null ? { check: null } : params.check ? { check: found.check ? params.check as RoutineCheck : newCheck(params.check) } : {}),
             ...(typeof params.once === "boolean" ? { once: params.once } : {}),
@@ -1055,7 +1104,7 @@ export function buildRouterTools(
           await note("routine", t("修改{whose}定时任务 · {name} · {schedules}", { whose: whoseRoutine(target.id), name: routine.name, schedules: routine.schedules.map((schedule) => cronText(schedule, currentLocale())).join("、") }));
           profileChanged(target.id);
           const where = routinePlace(routine);
-          return ok(`已修改${where ? `「${routine.name}」（${where}）` : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。目录是 ${routines.checkDir(routine)}。${params.check ? await trialFact(routine) : ""}`);
+          return ok(`已修改${where ? `「${routine.name}」（${where}）` : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId, !!params.around && !!params.schedules)}。目录是 ${routines.checkDir(routine)}。${params.check ? await trialFact(routine) : ""}`);
         } catch (error) {
           return routineFail(error);
         }
@@ -1087,6 +1136,13 @@ export function buildRouterTools(
       },
     },
     ...buildWebhookTools(runtime, assistantId, place),
+    ...(assistant().primary && !groupId && !topicId ? [{
+      name: "notify_user",
+      label: "通知用户",
+      description: "让用户的手机响一下。你主动说的话平时只留下未读，等他打开再看；晚一会儿看到就来不及的事，先调它，再把话说出来。",
+      parameters: Type.Object({}),
+      execute: async () => ok(router.notifyUser(assistantId, place) ? "这一轮的话会推送到用户的手机。" : "这一轮的回复本来就会推送。"),
+    }] : []),
     {
       name: "send_file",
       label: "发送文件",
@@ -1284,7 +1340,8 @@ export function buildRouterTools(
             ...(params.size ? { size: String(params.size) } : {}),
             ...(Array.isArray(params.refs) && params.refs.length ? { refs: params.refs.map(String) } : {}),
           });
-          await router.updateImage(assistantId, item.id, { status: "done", path }, place);
+          const real = await imageSize(path);
+          await router.updateImage(assistantId, item.id, { status: "done", path, ...(real ? { size: real } : {}) }, place);
           if (delegationId) runtime.delegations.addFile(delegationId, path);
           return ok(`图片已经显示在对话里。路径：${path}，之后修改图片可以作为参考图。`);
         } catch (error) {

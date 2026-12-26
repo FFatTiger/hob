@@ -1,9 +1,9 @@
 # Hob 云桌面（独立服务）：一条命令起一个可观看/可操作的 Linux 桌面容器。
-# 镜像 ghcr.io/ffattiger/hob-desktop（加 --build 用本目录源码构建）。
+# 镜像 ghcr.io/hob-bot/hob-desktop（加 --build 用本目录源码构建）。
 # 说明见 README.md；Hob 一侧的对接是票 56。
 services:
   hob-desktop:
-    image: ghcr.io/ffattiger/hob-desktop:latest
+    image: ghcr.io/hob-bot/hob-desktop:latest
     build: .
     restart: unless-stopped
     environment:

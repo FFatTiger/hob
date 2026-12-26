@@ -1,4 +1,5 @@
 # 发版打 tag（v*）时构建 amd64 + arm64 镜像推到 ghcr.io/<owner>/hob，标签为版本号和 latest；也可以手动触发。
+# 仓库原来在 FFatTiger 名下：每个版本同时放到旧地址，已经装好的不用改 compose 也能更新。
 name: docker
 
 on:
@@ -46,3 +47,15 @@ jobs:
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - if: github.repository == 'hob-bot/hob-bot'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: FFatTiger
+          password: ${{ secrets.GHCR_LEGACY_TOKEN }}
+      - if: github.repository == 'hob-bot/hob-bot'
+        env:
+          FROM: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
+          TO: ghcr.io/ffattiger/${{ matrix.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: docker buildx imagetools create -t "$TO:$VERSION" -t "$TO:latest" "$FROM"

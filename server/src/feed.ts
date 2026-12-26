@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Cron } from "croner";
+import { proactiveSettings } from "../../shared/proactive.ts";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Assistant, FeedLink, FeedPost, FeedSettings, FeedWatchGroup, FeedWatchItem, FeedWatchKind, FeedWatchView } from "../../shared/types.ts";
@@ -83,6 +84,9 @@ interface FeedRecord {
   image?: string;
   kind?: "done";
   jobId?: string;
+  /** 只有「替你做了」有：对话里那条消息和同一轮发的文件；旧记录没有，正文是整份任务报告 */
+  itemId?: string;
+  files?: FeedPost["files"];
   reaction?: FeedPost["reaction"];
   seen?: boolean;
   /** 用户点过「聊聊」几次 */
@@ -96,6 +100,10 @@ interface FeedState {
   rounds: Record<string, string>;
   /** 巡查今天搜了几次（按设置时区的日历日）；换了一天从 0 算 */
   searches?: { date: string; count: number };
+  /** 下一拍巡查的时刻：停下再加载还照它 */
+  nextBeatAt?: string;
+  /** 这一天安静时段结束后隔几分钟才开始判断 */
+  judgeHold?: { date: string; minutes: number };
 }
 
 /** 用户在界面上取消关注的目标（按助手、带时间），防止助手下一轮自己加回来。 */
@@ -132,6 +140,10 @@ const JUDGE_POSTS = 2;
 /** 巡查节拍：每 15 分钟一次，避开整点和半点。 */
 const WATCH_CRON = "7,22,37,52 * * * *";
 const WATCH_BEAT_MS = 15 * 60 * 1000;
+/** 每一拍比节拍晚 0～13 分钟开始，动态不挤在固定的分钟上。 */
+const WATCH_JITTER_MS = 13 * 60 * 1000;
+/** 安静时段结束后隔 20～120 分钟才发第一批判断。 */
+const JUDGE_HOLD_MINUTES = [20, 120] as const;
 /** 同一个搜索词两次之间至少隔这么久：预算多、搜索词少时也不对着同一个词连着搜。 */
 const SEARCH_MIN_MS = 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -266,7 +278,10 @@ function sameUrl(a: string, b: string): boolean {
  * 定时器全部由这里自己停（stop），设置变了调 reload。
  */
 export class FeedService {
-  private cron?: Cron;
+  private timer?: NodeJS.Timeout;
+  private beatAt?: Date;
+  /** 时刻里的随机都从这里来，测试固定它。 */
+  random: () => number = Math.random;
   /** 一次节拍还没跑完时不让下一拍叠上来（判断会话可能比 15 分钟长）。 */
   running = false;
   /** 最近取消关注的完整条目，供撤销时放回原位且保留巡查状态。 */
@@ -315,7 +330,10 @@ export class FeedService {
         id: record.id,
         assistantId: record.assistantId,
         at: record.at,
-        text: record.text,
+        // 旧的「替你做了」存的是写给助手验收的报告：只给第一行（任务标题）
+        text: record.kind === "done" && !record.itemId ? record.text.split("\n")[0]! : record.text,
+        ...(record.itemId ? { itemId: record.itemId } : {}),
+        ...(record.files?.length ? { files: record.files } : {}),
         ...(record.link ? { link: { ...record.link, ...(record.link.image ? { image: `api/feed/${encodeURIComponent(record.id)}/cover` } : {}) } } : {}),
         ...(record.image ? { image: record.image } : {}),
         ...(record.kind ? { kind: record.kind, jobId: record.jobId } : {}),
@@ -335,22 +353,24 @@ export class FeedService {
     return url ? webThumbnail(this.runtime.home, url, imageFetcher()) : null;
   }
 
-  /** 主动做的交付走独立入口，不占外部资讯的条数，也不参与网址去重。 */
-  addActionResult(job: import("../../shared/types.ts").Job): void {
-    const id = `done-${job.id}-${job.rounds?.length ?? 0}`;
+  /** 主动做的结果：助手在对话里告诉用户的那段话。走独立入口，不占外部资讯的条数，也不参与网址去重；一个任务一轮一条。 */
+  addActionResult(result: { jobId: string; round: number; assistantId: string; at: string; text: string; itemId: string; files?: FeedPost["files"] }): void {
+    const { round, files, ...rest } = result;
+    const id = `done-${result.jobId}-${round}`;
     if (this.record(id)) return;
-    const record: FeedRecord = {
-      id, kind: "done", jobId: job.id, assistantId: job.assistantId,
-      at: job.endedAt ?? new Date().toISOString(),
-      text: `${job.title}\n${job.summary ?? job.statusReason ?? "任务没有交代结果"}`,
-    };
-    this.db.append(POSTS, record);
+    this.db.append(POSTS, { ...rest, id, kind: "done", ...(files?.length ? { files } : {}) } satisfies FeedRecord);
     this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
   }
 
   actionFeedback(): string {
     const records = this.records().filter((record) => record.kind === "done" && record.reaction).slice(-30);
     return records.length ? `用户对主动做的反馈：\n${records.map((record) => `[${record.id}] ${record.text}（${this.reactionText(record, new Set())}）`).join("\n")}` : "";
+  }
+
+  /** 用户收藏过或点过「聊聊」的最近几条，灵感那一轮拿来看他喜欢什么。 */
+  engaged(limit: number): string[] {
+    const starred = new Set(this.runtime.store.stars().filter((star) => star.conversation.kind === "feed").map((star) => star.itemId));
+    return this.records().filter((record) => starred.has(record.id) || (record.chats ?? 0) > 0).slice(-limit).map((record) => record.text);
   }
 
   /** 一条动态在收藏里的样子（POST /api/stars 用）。 */
@@ -468,7 +488,13 @@ export class FeedService {
     try {
       const raw = this.db.read<Partial<FeedState>>(STATE, {});
       const searches = raw.searches && typeof raw.searches.date === "string" && Number.isFinite(raw.searches.count) ? raw.searches : undefined;
-      return { rounds: raw.rounds && typeof raw.rounds === "object" && !Array.isArray(raw.rounds) ? raw.rounds as Record<string, string> : {}, ...(searches ? { searches } : {}) };
+      const hold = raw.judgeHold && typeof raw.judgeHold.date === "string" && Number.isFinite(raw.judgeHold.minutes) ? raw.judgeHold : undefined;
+      return {
+        rounds: raw.rounds && typeof raw.rounds === "object" && !Array.isArray(raw.rounds) ? raw.rounds as Record<string, string> : {},
+        ...(searches ? { searches } : {}),
+        ...(typeof raw.nextBeatAt === "string" ? { nextBeatAt: raw.nextBeatAt } : {}),
+        ...(hold ? { judgeHold: hold } : {}),
+      };
     } catch (error) {
       console.error("读取动态状态失败：", error);
       return { rounds: {} };
@@ -780,20 +806,40 @@ export class FeedService {
   }
 
   stop(): void {
-    this.cron?.stop();
-    this.cron = undefined;
+    clearTimeout(this.timer);
+    this.timer = this.beatAt = undefined;
   }
 
-  /** 开关变了：按现在开没开重新排巡查；巡查不再借主动联系的间隔。 */
+  /** 开关变了：按现在开没开重新排巡查；巡查不再借主动联系的间隔。排着的那一拍不重排。 */
   reload(): void {
-    this.cron?.stop();
-    this.cron = undefined;
-    if (!this.settings().enabled) return;
-    this.cron = new Cron(WATCH_CRON, { timezone: this.timezone }, () => void this.look().catch((error) => console.error("动态巡查失败：", error)));
+    if (!this.settings().enabled) {
+      this.stop();
+      return;
+    }
+    if (this.timer) return;
+    const saved = Date.parse(this.state().nextBeatAt ?? "");
+    this.arm(saved > Date.now() ? saved : this.nextBeat());
+  }
+
+  /** 下一个节拍再往后错开一点。 */
+  private nextBeat(): number {
+    const tick = new Cron(WATCH_CRON, { timezone: this.timezone }).nextRun(new Date(Date.now() + 1000))!;
+    return tick.getTime() + this.random() * WATCH_JITTER_MS;
+  }
+
+  /** 错开后的时刻自己存着：按节拍触发再原地等，多用户时等的这一会儿服务会被停掉。 */
+  private arm(at: number): void {
+    this.saveState({ ...this.state(), nextBeatAt: new Date(at).toISOString() });
+    this.beatAt = new Date(at);
+    this.timer = setTimeout(() => {
+      this.arm(this.nextBeat());
+      void this.look().catch((error) => console.error("动态巡查失败：", error));
+    }, Math.max(0, at - Date.now()));
+    this.timer.unref?.();
   }
 
   nextRunAt(): Date | undefined {
-    return this.cron?.nextRun() ?? undefined;
+    return this.beatAt;
   }
 
   /** 最近 7 天和用户说过话的助手（只看直接对话：主对话和助手话题）。 */
@@ -1013,7 +1059,7 @@ export class FeedService {
   async judge(now: Date = new Date()): Promise<void> {
     if (!this.settings().enabled) return;
     if (this.runtime.proactive.isQuiet(now)) return;
-    if (this.remainingToday(now) <= 0) return;
+    if (this.remainingToday(now) <= 0 || this.heldAfterQuiet(now)) return;
     const candidates = this.candidates(now);
     const byAssistant = new Map<string, FeedCandidate[]>();
     for (const candidate of candidates) {
@@ -1030,6 +1076,22 @@ export class FeedService {
       if (!batch.length) continue;
       await this.runJudge(assistant, batch, now);
     }
+  }
+
+  /** 安静时段刚结束时先不发：当天结束后过一段才开始判断，这一段一天定一次。 */
+  private heldAfterQuiet(now: Date): boolean {
+    const { quietStart, quietEnd } = proactiveSettings(this.runtime.settings.settings.general);
+    if (quietStart === quietEnd) return false;
+    const state = this.state();
+    const date = localDate(this.timezone, now);
+    let hold = state.judgeHold;
+    if (hold?.date !== date) {
+      const [from, to] = JUDGE_HOLD_MINUTES;
+      hold = { date, minutes: Math.round(from + this.random() * (to - from)) };
+      this.saveState({ ...state, judgeHold: hold });
+    }
+    const minutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+    return (minutes(localClock(this.timezone, now)) - minutes(quietEnd) + 1440) % 1440 < hold.minutes;
   }
 
   /** 判断会话：短上下文，用后台轻量模型、低思考档；这一批判断完就从候选里删掉。 */
@@ -1122,8 +1184,8 @@ export class FeedService {
     return [JUDGE_PROMPT, "", ...this.profilePrompt(assistant, memory)].join("\n");
   }
 
-  /** 两个会话共用的一段：身份、职责、用户信息、规则、记忆。 */
-  private profilePrompt(assistant: Assistant, preloadedMemory?: string): string[] {
+  /** 后台会话（动态两种、灵感）共用的一段：身份、职责、用户信息、规则、记忆。 */
+  profilePrompt(assistant: Assistant, preloadedMemory?: string): string[] {
     const general = this.runtime.settings.settings.general;
     const lines = [`你是「${assistant.name}」，职责：${assistant.duty}。`];
     if (assistant.dutyLong?.trim()) lines.push(`详细职责：${assistant.dutyLong.trim()}`);
@@ -1140,7 +1202,7 @@ export class FeedService {
     return lines;
   }
 
-  private async loadMemoryText(): Promise<string> {
+  async loadMemoryText(): Promise<string> {
     // readPromptMemory() 返回 undefined 表示被安全策略拒绝、清洗后为空或当前提供者无记忆；
     // 绝不回退到原始文件读取，避免绕过目录边界检查与元数据/superseded 清洗。
     return (await this.runtime.memory.readPromptMemory()) ?? "";
@@ -1441,11 +1503,9 @@ export class FeedService {
     };
   }
 
-  /** 一个助手的动态这一轮：独立后台会话，用它的任务模型；不进对话、不进任务列表。关掉时根本不跑这一轮。 */
-  async runRound(assistant: Assistant, now: Date = new Date()): Promise<void> {
-    if (!this.settings().enabled) return;
-    if (this.remainingToday(now) <= 0) return;
-    const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general).map((tool) => {
+  /** 后台会话用的联网搜索和读网页，搜索算进动态的每日预算（灵感那一轮也用这份）；没配置搜索就是空的。 */
+  searchTools() {
+    return searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers, () => this.runtime.settings.settings.general).map((tool) => {
       if (tool.name !== "web_search") return tool;
       return { ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         const at = new Date();
@@ -1454,6 +1514,13 @@ export class FeedService {
         return tool.execute(...args);
       } };
     });
+  }
+
+  /** 一个助手的动态这一轮：独立后台会话，用它的任务模型；不进对话、不进任务列表。关掉时根本不跑这一轮。 */
+  async runRound(assistant: Assistant, now: Date = new Date()): Promise<void> {
+    if (!this.settings().enabled) return;
+    if (this.remainingToday(now) <= 0) return;
+    const tools = this.searchTools();
     // 没有联网搜索就没法去外面找新东西：这一轮不跑，也不占今天的次数
     if (!tools.length) {
       console.error(`动态这一轮跳过：「${assistant.name}」没有可用的联网搜索。`);

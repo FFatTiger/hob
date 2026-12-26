@@ -81,7 +81,7 @@ function Users({ view, run, search, setSearch }: { view: MultiUserView; run: Run
         </div>
       ) : <div className="note">{search ? t("没有匹配的用户。") : t("暂无其他用户。")}</div>}
       {total > users.length ? <div className="note">{t("仅显示前 {n} 位，共 {total} 位。可搜索名字或邮箱查找。", { n: users.length, total })}</div> : null}
-      <div className="note">{t("如需手动添加用户，可以接入支持 OIDC 的登录系统（如 Casdoor、Keycloak、Logto）统一管理。")} <a href="https://github.com/FFatTiger/hob/blob/main/deploy/server/README.md" target="_blank" rel="noreferrer">{t("查看说明")}</a></div>
+      <div className="note">{t("如需手动添加用户，可以接入支持 OIDC 的登录系统（如 Casdoor、Keycloak、Logto）统一管理。")} <a href="https://github.com/hob-bot/hob-bot/blob/main/deploy/server/README.md" target="_blank" rel="noreferrer">{t("查看说明")}</a></div>
     </Group>
     </>
   );

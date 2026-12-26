@@ -308,9 +308,9 @@ describe("系统提示词", () => {
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
       // 开了密码管理器，助手照样要知道网页上的事用浏览器命令做
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain("网页上的事用 browser 工具");
-      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
+      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(loginLine(false, false, "Hob"));
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
-      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
+      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true, false, "Hob"));
       expect(credentialsPrompt).not.toContain("通行密钥");
       const passkeyPrompt = loginLine(false, true);
       expect(passkeyPrompt).toContain("action=passkey");
@@ -318,7 +318,7 @@ describe("系统提示词", () => {
       expect(passkeyPrompt).toContain("「以后都允许」");
       expect(passkeyPrompt).toContain("名字填「Hob」");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
-      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
+      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(loginLine(false, true, "Hob"));
     } finally { hob.close(); }
   });
 
@@ -568,6 +568,58 @@ describe("技能按谁能用分档（票 197）", () => {
       expect(prompt).toContain("在这个群里做成的事，沉淀进本群的技能；对所有助手都用得上、和这个群管的事无关的，存成通用的。");
       expect(prompt).toContain("只对这个群的事成立的做法，另存成本群的。");
       expect(prompt).not.toContain("任务带上的通用技能");
+    } finally { hob.close(); }
+  });
+});
+
+describe("「你手里有什么」三级小标题", () => {
+  const base = { timezone: "Asia/Shanghai", aboutYou: { name: "", language: "", notes: "" }, memory: "off" as const };
+
+  it("所有能力开启时按原句顺序插入七个小标题且不重复", () => {
+    const hob = makeHob();
+    try {
+      const prompt = buildSystemPrompt(hob.runtime.store, "hob", {
+        ...base,
+        desktopEnabled: true,
+        searchEnabled: true,
+        imageEnabled: true,
+        knowledgeNames: ["项目资料"],
+      });
+      const section = prompt.slice(prompt.indexOf("## 你手里有什么"), prompt.indexOf("## 助手"));
+      const headings = ["### 卡片", "### 问用户", "### 脚本", "### 云桌面", "### 查资料和图片", "### 应用", "### 待办"];
+      let cursor = -1;
+      for (const heading of headings) {
+        const at = section.indexOf(`\n${heading}\n`);
+        expect(at, heading).toBeGreaterThan(cursor);
+        expect(section.indexOf(`\n${heading}\n`, at + 1), `${heading} 不重复`).toBe(-1);
+        cursor = at;
+      }
+      expect(section.indexOf("### 查资料和图片")).toBeLessThan(section.indexOf("用 web_search 查"));
+      expect(section.indexOf("能查的知识库：项目资料")).toBeLessThan(section.indexOf("### 应用"));
+    } finally { hob.close(); }
+  });
+
+  it("未启用对应能力时不加多余小标题；仅有知识库时也归在「查资料和图片」下", () => {
+    const hob = makeHob();
+    try {
+      const bare = buildSystemPrompt(hob.runtime.store, "hob", {
+        ...base,
+        abilities: { exec: false, write: false, image: false },
+      });
+      expect(bare).toContain("\n### 卡片\n");
+      expect(bare).toContain("\n### 问用户\n");
+      expect(bare).toContain("\n### 待办\n");
+      expect(bare).not.toContain("### 脚本");
+      expect(bare).not.toContain("### 云桌面");
+      expect(bare).not.toContain("### 查资料和图片");
+      expect(bare).not.toContain("### 应用");
+
+      const onlyKnowledge = buildSystemPrompt(hob.runtime.store, "hob", {
+        ...base,
+        knowledgeNames: ["项目资料"],
+      });
+      expect(onlyKnowledge.indexOf("### 查资料和图片")).toBeLessThan(onlyKnowledge.indexOf("### 应用"));
+      expect(onlyKnowledge).toContain("### 查资料和图片\n能查的知识库：项目资料");
     } finally { hob.close(); }
   });
 });

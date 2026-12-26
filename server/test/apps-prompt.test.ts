@@ -118,7 +118,7 @@ describe("应用（票 362）", () => {
       expect(prompt).toContain("## 应用\n- 育苗棚看板（nursery-board） · 带网页 · 已停止：记录三座育苗棚的温湿度\n- 窑炉记录（kiln-log） · 没有网页 · 运行中：一直收着窑炉温度，超过 1200 度提醒");
       // 不进一直在变的东西：运行了多久
       expect(prompt).not.toContain("小时");
-      expect(prompt.indexOf("## 定时")).toBeLessThan(prompt.indexOf("## 应用"));
+      expect(prompt.indexOf("\n## 定时\n")).toBeLessThan(prompt.indexOf("\n## 应用\n"));
     } finally { hob.close(); }
   });
 
@@ -127,7 +127,7 @@ describe("应用（票 362）", () => {
     try {
       expect(appSection(undefined)).toBeUndefined();
       expect(appSection([])).toBeUndefined();
-      expect(buildSystemPrompt(hob.runtime.store, "hob", settings)).not.toContain("## 应用");
+      expect(buildSystemPrompt(hob.runtime.store, "hob", settings)).not.toContain("\n## 应用\n");
       for (let n = 0; n < 22; n++) {
         const day = String(n + 1).padStart(2, "0");
         saveApp(hob, { id: `app-${day}`, name: `小工具 ${day}`, createdAt: `2026-11-${day}T00:00:00.000Z` });

@@ -118,6 +118,15 @@ describe("改设置", () => {
     expect((await use("update_settings", { area: "computers", changes: { id: "nope", name: "x" } })).text).toContain(id);
   });
 
+  it("看设置能看到每台电脑上的编程助手开没开启；开关不在这里改", async () => {
+    join("studio");
+    const shown = (await use("show_settings", { area: "computers" })).text;
+    expect(shown).toMatch(/"Claude Code":\s*"没有开启"/);
+    expect(shown).toContain("由用户本人定");
+    expect((await use("update_settings", { area: "computers", changes: { id: "studio", agents: { claude: "full" } } })).text).not.toContain("已立即生效");
+    expect(hob.runtime.computers.allowedAgents("studio")).toEqual({});
+  });
+
   it("移除要用户在卡上确认，确认前那台还在", async () => {
     const { id } = join("studio");
     expect((await use("update_settings", { area: "computers", changes: { id, remove: true } })).end).toBe(true);

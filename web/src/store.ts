@@ -1,5 +1,6 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
-import type { AdoptedFolders, ComputerView } from "../../shared/computers.ts";
+import { asksUser } from "../../shared/activity-text.ts";
+import type { AdoptedFolders, CodingAgentAccess, ComputerView } from "../../shared/computers.ts";
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
 import { openDesktopFullscreen } from "./ui-state.ts";
@@ -49,6 +50,7 @@ import type {
   AvatarGenView,
   Face,
   HomeSuggestion,
+  Idea,
   LookPatch,
   Bootstrap,
   ChannelLineView,
@@ -289,6 +291,10 @@ export interface State {
   /** 聊天渠道（平台、线路、Hob 的网址），设置页和各对话右栏共用 */
   /** 接进来的电脑；还没拉过是 null */
   computers: ComputerView[] | null;
+  /** 本机：Hob 自己运行的地方 */
+  hereComputer: ComputerView | null;
+  /** 本机是一个容器 */
+  computersContainer: boolean;
   /** 绑定着、Hob 所在的电脑上却没有的文件夹有几个 */
   missingFolders: number;
   channels: ChannelsView | null;
@@ -312,12 +318,14 @@ export interface State {
   approvals: Record<string, Approval>;
   drafts: Record<string, Draft>;
   homeSuggestions: HomeSuggestion[]; // 首页输入框下面的推荐，服务端后台生成
+  ideas: Idea[]; // 灵感：首页放两条，其余在灵感页；新的在前
+  ideaFocusId: string | null; // 从首页点进灵感页时要定位的那一条
   cards: Record<string, CardRecord>;
   settings: SettingsFile;
   settingsError: string | null;
   locale: Locale;
   globalRules: { rules: Rule[] | null; error: string | null; busy: boolean };
-  page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed";
+  page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed" | "ideas";
   pluginId: string | null;
   pluginPage: PluginPage;
   pluginInstall: Record<string, PluginInstallProgress>;
@@ -564,6 +572,8 @@ function initial(): State {
     approvals: {},
     drafts: {},
     homeSuggestions: [],
+    ideas: [],
+    ideaFocusId: null,
     cards: {},
     settings: { revision: 0, settings: EMPTY_SETTINGS },
     settingsError: null,
@@ -612,6 +622,8 @@ function initial(): State {
     settingsTick: 0,
     webhookTick: 0,
     computers: null,
+    hereComputer: null,
+    computersContainer: false,
     missingFolders: 0,
     channels: null,
     channelsError: null,
@@ -726,6 +738,7 @@ function initial(): State {
     state.pluginPage = bootRoute.pluginPage ?? "installed";
   }
   if (bootRoute.stars) state.page = "stars";
+  if (bootRoute.ideas) state.page = "ideas";
   if (bootRoute.knowledge) state.page = "knowledge";
   if (bootRoute.apps) {
     state.page = "apps";
@@ -1768,6 +1781,7 @@ export async function start() {
     if (scene === "boot") return;
     if (demoLogin) { if (holdPage(demoMe)) setMe(demoMe); return showLogin(); }
     setMe(await api.me());
+    if (authEntry.reset || authEntry.app) return showLogin();
     await loadBootstrap();
     if (scene === "read-receipt-chat" && params.get("play") === "1") playReceiptDemo();
     return;
@@ -1911,6 +1925,7 @@ async function loadBootstrap(reconnect = false) {
       routines: boot.routines,
       approvals: index(boot.approvals),
       homeSuggestions: boot.homeSuggestions ?? [],
+      ideas: boot.ideas ?? [],
       ...(reconnect ? {} : { cards: {} }),
       update: boot.update ?? null,
       desktop: boot.desktop ?? null,
@@ -2039,6 +2054,9 @@ function applyEventState(ev: HobEvent) {
       break;
     case "home-suggestions":
       set({ homeSuggestions: ev.items });
+      break;
+    case "ideas":
+      set({ ideas: ev.items });
       break;
     case "storage":
       set((s) => ({
@@ -2859,6 +2877,11 @@ export function applyRoute(hash: string) {
   if (route.stars) {
     set({ viewer: null, textReader: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     openStars();
+    return;
+  }
+  if (route.ideas) {
+    set({ viewer: null, textReader: null });
+    openIdeas();
     return;
   }
   if (route.knowledge) {
@@ -4058,7 +4081,7 @@ async function jumpToConversationTarget(options: {
 export async function jumpToApproval(approvalId: string) {
   const approval = state.approvals[approvalId];
   if (!approval) return;
-  if (approval.source === "job" && approval.jobId) {
+  if (!asksUser(approval) && approval.jobId) {
     await jumpToJob(approval.jobId);
     return;
   }
@@ -4075,7 +4098,7 @@ export async function jumpToApproval(approvalId: string) {
 
 export function openAssistant(id: string) {
   const approval = Object.values(state.approvals)
-    .filter((item) => item.status === "pending" && item.assistantId === id && !item.groupId && item.source !== "job")
+    .filter((item) => item.status === "pending" && item.assistantId === id && !item.groupId && asksUser(item))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
   // 点助手进的是它的对话：有等用户回答的问题卡就停在卡上。任务在等（多半是等助手回复）不算，任务从「任务」那一行进
   if (approval) return void jumpToApproval(approval.id);
@@ -4106,7 +4129,7 @@ function activeTopic(id: string): string | null {
 export function openGroup(id: string) {
   const topics = state.groups.filter((group) => group.parentId === id).map((group) => group.id);
   const approval = Object.values(state.approvals)
-    .filter((item) => item.status === "pending" && item.groupId && (item.groupId === id || topics.includes(item.groupId)) && item.source !== "job")
+    .filter((item) => item.status === "pending" && item.groupId && (item.groupId === id || topics.includes(item.groupId)) && asksUser(item))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
   if (approval) void jumpToApproval(approval.id);
   else void selectGroup(id);
@@ -5449,6 +5472,7 @@ const CLEAR_FEED_STATE = {
   feedWatchOpen: false,
   feedFromTab: false,
   feedFocusId: null,
+  ideaFocusId: null,
 } as const;
 
 let appsLoaded = false;
@@ -5503,11 +5527,12 @@ export async function patchWebhookAssistantLimit(assistantId: string, maxPending
 // ---------- 聊天渠道：设置页与各对话右栏共用同一份 channels 视图 ----------
 
 export async function loadComputers(): Promise<void> {
-  const { computers, missingFolders } = await api.computers();
-  set({ computers, missingFolders });
+  const { computers, here, container, missingFolders } = await api.computers();
+  set({ computers, hereComputer: here ?? null, computersContainer: Boolean(container), missingFolders });
 }
 export const pairComputer = (address?: string) => api.pairComputer(address);
-export const patchComputer = (id: string, body: { name?: string; assistants?: string[] | null }) => api.patchComputer(id, body).then(loadComputers);
+export const patchComputer = (id: string, body: { name?: string; assistants?: string[] | null; agents?: Record<string, CodingAgentAccess> }) => api.patchComputer(id, body).then(loadComputers);
+export const computerAgents = (id: string) => api.computerAgents(id);
 /** 工作目录变了，助手、群、话题要重新拉 */
 export const adoptFolders = async (id: string): Promise<AdoptedFolders> => { const result = await api.adoptFolders(id); await Promise.all([loadComputers(), loadBootstrap()]); return result; };
 export const deleteComputer = (id: string) => api.deleteComputer(id).then(loadComputers);
@@ -6095,6 +6120,50 @@ export function openFeed(focusId?: string) {
 
 export function clearFeedFocus() {
   if (state.feedFocusId !== null) set({ feedFocusId: null });
+}
+
+/** 灵感页（整页，两端一样，侧栏和标签栏没有入口）。传 focusId 时滚到对应那一条。 */
+export function openIdeas(focusId?: string) {
+  goHome();
+  set({ page: "ideas", ideaFocusId: focusId ?? null });
+}
+
+export function clearIdeaFocus() {
+  if (state.ideaFocusId !== null) set({ ideaFocusId: null });
+}
+
+/** 灵感的主按钮：服务端已经把那句话发出去了，这里只打开那个助手的对话。失败时这一条留着。 */
+export async function startIdea(id: string): Promise<void> {
+  try {
+    const { assistantId } = await api.startIdea(id);
+    set((s) => ({ ideas: s.ideas.filter((idea) => idea.id !== id) }));
+    await openAssistantMain(assistantId);
+  } catch (error) {
+    set({ notice: t("操作失败：{error}", { error: errText(error) }) });
+  }
+}
+
+/** 聊聊：和动态一样，打开对话、把这句放进引用，不发送，灵感还留着。 */
+export async function chatIdea(idea: Idea) {
+  await openAssistantMain(idea.assistantId);
+  setQuote({ itemId: idea.id, text: idea.text.replace(/\s+/g, " ").slice(0, 60) });
+  focusComposer();
+}
+
+/** 不需要：先从界面拿掉；没去成就放回原来的位置。 */
+export async function dismissIdea(id: string) {
+  const at = state.ideas.findIndex((idea) => idea.id === id);
+  if (at < 0) return;
+  const removed = state.ideas[at]!;
+  set((s) => ({ ideas: s.ideas.filter((idea) => idea.id !== id) }));
+  try {
+    await api.dismissIdea(id);
+  } catch (error) {
+    set((s) => ({
+      ideas: s.ideas.some((idea) => idea.id === id) ? s.ideas : [...s.ideas.slice(0, at), removed, ...s.ideas.slice(at)],
+      notice: t("操作失败：{error}", { error: errText(error) }),
+    }));
+  }
 }
 
 /** 打开动态页下面的关注清单层；手机上从底部动态标签或设置进来时都标上 feedFromTab，返回回到手机动态标签页。 */

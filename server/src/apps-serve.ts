@@ -194,6 +194,8 @@ async function serveApp(runtime: HobRuntime, id: string, rest: string, request: 
   if (!rec.command) response = serveStatic(runtime.home, rec, rest);
   else if (!apps.alive(id)) return text(503, t("应用没在运行（{status}）。在 Hob 里看它的输出，或用 show_app 看原因。", { status: statusText(rec) }));
   else response = await proxy(runtime, rec, rest, request, url);
+  // 应用的链接是发给特定的人的，默认不进搜索结果；想被搜到的应用自己写这个响应头
+  if (!response.headers.has("x-robots-tag")) response.headers.set("x-robots-tag", "noindex");
   apps.recordRequest(rec, { page, status: response.status, ...(visitor ? { visitor } : {}) });
   // 第一次来的浏览器种一个访客 cookie；应用看不到它（转发时和 hob-app-* 一起剥掉）
   return visitor && !seen ? withVisitorCookie(response, visitor, publicUrl(request).protocol === "https:") : response;

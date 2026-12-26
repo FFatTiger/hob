@@ -89,6 +89,7 @@ export interface AccountsOptions {
 const DAY = 86_400;
 const SESSION_DAYS = 30;
 const APP_CODE_MS = 60_000;
+const CLI_CODE_MS = 10 * 60_000;
 const ID_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
 
 const randomText = (length: number) => Array.from({ length }, () => ID_ALPHABET[randomInt(ID_ALPHABET.length)]).join("");
@@ -459,7 +460,7 @@ export class Accounts {
 
   async devices(userId: string, currentSession: string): Promise<DeviceView[]> {
     return (await this.sessions(userId)).filter((row) => !row.parentId).map((row) => ({
-      id: row.id, kind: row.kind === "ios" ? "ios" : "web", name: row.deviceName || row.userAgent || "", current: row.id === currentSession,
+      id: row.id, kind: row.kind === "ios" ? "ios" : row.kind === "cli" ? "cli" : "web", name: row.deviceName || row.userAgent || "", current: row.id === currentSession,
       createdAt: new Date(row.createdAt).toISOString(), lastSeenAt: new Date(row.updatedAt).toISOString(),
     }));
   }
@@ -483,24 +484,33 @@ export class Accounts {
     return { token: `${session.token}.${await makeSignature(session.token, this.ctx.secret)}`, sessionId: session.id, expiresAt: new Date(session.expiresAt) };
   }
 
-  /** 网页登录好的人点了「登录 App」：给一个一次性的码，App 拿它和自己的 verifier 来换令牌。 */
-  async createAppCode(userId: string, challenge: string): Promise<string> {
+  /** 网页登录好的人点了「继续」：给一个一次性的码，App 或命令行拿它和自己的 verifier 来换令牌。 */
+  async createAppCode(userId: string, challenge: string, kind: "ios" | "cli" = "ios"): Promise<string> {
     const code = randomBytes(32).toString("base64url");
-    await this.ctx.internalAdapter.createVerificationValue({ identifier: `app-code:${sha256(code)}`, value: JSON.stringify({ userId, challenge }), expiresAt: new Date(Date.now() + APP_CODE_MS) });
+    await this.ctx.internalAdapter.createVerificationValue({
+      identifier: `app-code:${sha256(code)}`,
+      value: JSON.stringify({ userId, challenge, ...(kind === "cli" ? { kind } : {}) }),
+      expiresAt: new Date(Date.now() + (kind === "cli" ? CLI_CODE_MS : APP_CODE_MS)),
+    });
     return code;
   }
 
   async exchangeAppCode(code: string, verifier: string, device: Device): Promise<AppLogin | undefined> {
     const stored = await this.ctx.internalAdapter.consumeVerificationValue(`app-code:${sha256(code)}`);
     if (!stored || new Date(stored.expiresAt).getTime() < Date.now()) return undefined;
-    const { userId, challenge } = JSON.parse(stored.value) as { userId: string; challenge: string };
+    const { userId, challenge, kind } = JSON.parse(stored.value) as { userId: string; challenge: string; kind?: "ios" | "cli" };
     if (createHash("sha256").update(verifier).digest("base64url") !== challenge) return undefined;
-    return this.appLogin(userId, device);
+    return this.appLogin(userId, device, kind === "cli" ? "cli" : "ios");
   }
 
-  async appLogin(userId: string, device: Device): Promise<AppLogin | undefined> {
+  async appLogin(userId: string, device: Device, kind: "ios" | "cli" = "ios"): Promise<AppLogin | undefined> {
     const account = await this.get(userId);
     if (!account || account.disabled) return undefined;
+    if (kind === "cli") {
+      const label = (device.name?.trim() || "").slice(0, 100);
+      const opened = await this.openSession(userId, { kind: "cli", deviceName: label || "命令行", userAgent: device.appVersion ? `Hob CLI ${device.appVersion.slice(0, 20)}` : "Hob CLI" });
+      return { ...opened, account };
+    }
     const label = [device.name, device.model].filter(Boolean).join(" · ").slice(0, 100);
     const opened = await this.openSession(userId, { kind: "ios", deviceName: label || "iPhone", userAgent: device.appVersion ? `Hob iOS ${device.appVersion.slice(0, 20)}` : "Hob iOS" });
     return { ...opened, account };

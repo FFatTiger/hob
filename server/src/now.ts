@@ -1,11 +1,73 @@
+import { asksUser } from "../../shared/activity-text.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { nowText } from "./time.ts";
 import { nodeOf } from "./ownership.ts";
 import { sessionOrigin } from "./origin.ts";
 import { placeOf, samePlace } from "./place.ts";
 import { openHandedOverTopics } from "./store.ts";
+import { USER_TYPE } from "./session-tail.ts";
 import { readTodoBook, sessionTodos, todoProgress, todosBlockText, todosReminderText } from "./todos.ts";
-import type { Job, Place } from "../../shared/types.ts";
+import type { ClientContext, Job, Place } from "../../shared/types.ts";
+
+const CONTROL_CHARS = /[\p{C}]/gu;
+const MAX_CLIENT_NAME = 40;
+const MAX_CLIENT_CWD = 1000;
+const MAX_CLIENT_COMPUTER = 100;
+
+function cleanText(raw: string, maxChars: number): string {
+  const cleaned = raw.replace(CONTROL_CHARS, "").trim();
+  const chars = Array.from(cleaned);
+  return chars.length > maxChars ? chars.slice(0, maxChars).join("") : cleaned;
+}
+
+/** 校验并清洗外部客户端信息；类型不对或名字为空就当没给。 */
+export function parseClientContext(raw: unknown): ClientContext | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.name !== "string") return undefined;
+  const name = cleanText(obj.name, MAX_CLIENT_NAME);
+  if (!name) return undefined;
+  const cwd = typeof obj.cwd === "string" ? cleanText(obj.cwd, MAX_CLIENT_CWD) : "";
+  const computer = typeof obj.computer === "string" ? cleanText(obj.computer, MAX_CLIENT_COMPUTER) : "";
+  return {
+    name,
+    ...(cwd ? { cwd } : {}),
+    ...(computer ? { computer } : {}),
+  };
+}
+
+function lastUserVia(runtime: HobRuntime, assistantId: string, current?: Place): string | undefined {
+  const entries = runtime.router?.sessionEntries?.(assistantId, current);
+  if (!entries?.length) return undefined;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!;
+    if (entry.type !== "custom" || entry.customType !== USER_TYPE) continue;
+    const data = entry.data as { from?: unknown; via?: unknown } | undefined;
+    if (data?.from) continue;
+    return typeof data?.via === "string" && data.via ? data.via : undefined;
+  }
+  return undefined;
+}
+
+function acpContextLine(runtime: HobRuntime, assistantId: string, current?: Place, via?: string): string | undefined {
+  if (current?.groupId) return undefined;
+  const isAcp = via === "acp" || (!via && lastUserVia(runtime, assistantId, current) === "acp");
+  if (!isAcp) return undefined;
+  const state = current?.topicId
+    ? runtime.store.assistantTopicState?.(assistantId, current.topicId)
+    : runtime.store.state?.(assistantId);
+  const client = state?.client;
+  if (!client?.name) return undefined;
+  const first = `用户在 ${client.name} 里发来这条，你的回复显示在那里。那里只显示 Markdown 文字，看不到卡片、图表、应用和图片：结果写成文字，要给他看的页面和文件附上链接。`;
+  if (!client.cwd) return first;
+  const computer = client.computer
+    ? runtime.computers?.usable(assistantId).find((item) => item.id === client.computer && item.online)
+    : undefined;
+  const second = computer
+    ? `他打开的项目在电脑「${computer.name}」（${computer.id}）的 ${client.cwd}，读写文件、运行命令在那台电脑上做。`
+    : `他打开的项目在他自己电脑的 ${client.cwd}，你现在读不到那里的文件（没有接入 Hob、没有连上，或没有允许你使用），只有他附在消息里的内容。确实需要时，请他在 设置 → 电脑 里接入那台电脑。`;
+  return `${first}${second}`;
+}
 
 /** 还没结束的状态。 */
 const ACTIVE = new Set(["running", "queued", "waiting"]);
@@ -44,6 +106,11 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
   const lines = [`【现在】${nowText(timezone, now)}`];
   const channel = runtime.channels?.contextLine(nodeOf(assistantId, current, runtime.store), via);
   if (channel) lines.push(channel);
+  const acp = acpContextLine(runtime, assistantId, current, via);
+  if (acp) lines.push(acp);
+  // 上线下线随时会变，不写进系统提示词：那样每次都要重开会话
+  const offline = (runtime.computers?.usable(assistantId) ?? []).filter(({ online }) => !online);
+  if (offline.length) lines.push(`离线的电脑：${offline.map(({ id }) => id).join("、")}`);
   // 手上的这份待办：每轮都带给模型，它自己清或换；收起的（旧的那几份）不带，历史不进上下文
   const book = readTodoBook(sessionTodos(runtime.home, assistantId, current));
   if (book.items.length) {
@@ -107,7 +174,7 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
   if (handedOver.length) lines.push(`交给群的：${handedOver.join("；")}`);
 
   const pending = runtime.store.pendingApprovals().filter((item) => {
-    if (item.status !== "pending" || item.source === "job") return false;
+    if (item.status !== "pending" || !asksUser(item)) return false;
     if (isGroup) {
       if (isGroupTopic) return item.groupId === current!.groupId;
       return runtime.store.groupMatches(current!.groupId!, item.groupId);

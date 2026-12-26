@@ -32,6 +32,8 @@ export const STEP_EVENT_LIMIT = 4 * 1024;
 const EDIT_TEXT_LIMIT = 4_000;
 
 export const JOB_REMINDER_LEAD = "已经运行 ";
+/** Hob 在任务过程中留下的系统说明（例如编程助手不允许完全访问时退回询问模式）。 */
+export const JOB_NOTE_TYPE = "hob.note";
 
 /** 送进任务会话的超时提醒：过程里记成 Hob 的提醒，不算用户或助手说的话。args 里的分钟数给界面写自己的那句。 */
 export function reminderStep(id: string, at: string, text: string): JobStep {
@@ -516,6 +518,14 @@ export function deriveStepsFromEntries(entries: readonly any[], options: DeriveO
   let seenUser = false;
 
   for (const entry of entries) {
+    if (entry?.type === "custom" && entry.customType === JOB_NOTE_TYPE) {
+      if (options.since && String(entry.timestamp ?? "") < options.since) continue;
+      const text = redactWebhookSecrets(String(entry.data?.text ?? "").trim());
+      if (text) {
+        steps.push({ id: `n${entry.id ?? entry.timestamp}`, kind: "text", at: stamp(entry.timestamp, entry.timestamp), from: "hob", text });
+      }
+      continue;
+    }
     if (entry?.type !== "message" || !entry.message) continue;
     // 抄过来的那段（沉淀会话开头是任务会话）不算，只记下任务说明已经出现过
     if (options.since && String(entry.timestamp ?? "") < options.since) {

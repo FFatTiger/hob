@@ -18,7 +18,7 @@ const wanted = number("HOB_DESKTOP_MAX", 3, 0), memoryMb = number("HOB_DESKTOP_M
 // 云桌面用哪个运行时：不写就和沙箱一样，写 runc 是管理员要它用普通容器
 const sandboxRuntime = process.env.HOB_SANDBOX_RUNTIME, desktopOci = process.env.HOB_DESKTOP_RUNTIME?.trim() || sandboxRuntime;
 const runtime = desktopRuntime(host, {
-  image: process.env.HOB_DESKTOP_IMAGE?.trim() || `ghcr.io/ffattiger/hob-desktop:${REQUIRED_DESKTOP_VERSION}`,
+  image: process.env.HOB_DESKTOP_IMAGE?.trim() || `ghcr.io/hob-bot/hob-desktop:${REQUIRED_DESKTOP_VERSION}`,
   runDir, limits: { memoryMb, cpus: number("HOB_DESKTOP_CPUS", 2), pids: 4096 },
   urls: [process.env.HOB_PUBLIC_URL, process.env.HOB_APPS_URL].flatMap((url) => url?.trim() || []),
   timezone: process.env.TZ?.trim() || "UTC", ...(process.env.DESKTOP_LANG?.trim() ? { lang: process.env.DESKTOP_LANG.trim() } : {}),

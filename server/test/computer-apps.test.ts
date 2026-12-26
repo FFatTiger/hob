@@ -136,6 +136,24 @@ describe("应用在用户的电脑上跑", () => {
     expect(event).not.toHaveBeenCalled();
   }, 40_000);
 
+  it("连上时接连来两次变化，后一次还在等配置文件、前一次已经起好：只留一个进程", async () => {
+    expect((await start(site())).failed).toBe(false);
+    await opened("site", 1);
+    await disconnect();
+    const { apps } = hob.runtime, held = apps as unknown as { copyManifest(rec: unknown): Promise<void>; computersChanged(): void };
+    await vi.waitFor(() => expect(apps.alive("site")).toBe(false));
+    const waiting: (() => void)[] = [];
+    vi.spyOn(held, "copyManifest").mockImplementation(() => new Promise<void>((done) => { waiting.push(done); }));
+    await connect();
+    await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+    held.computersChanged();
+    waiting.shift()!();
+    await opened("site", 2);
+    for (const done of waiting) done();
+    await new Promise((done) => setTimeout(done, 1500));
+    await opened("site", 2);
+  }, 40_000);
+
   it("离线时点启动也先记下，连上再起；不随 Hob 启动的断开就停；移除电脑、不让这个助手用了就停下", async () => {
     const dir = site(), { apps, computers } = hob.runtime;
     expect((await start(dir, { autostart: false })).failed).toBe(false);

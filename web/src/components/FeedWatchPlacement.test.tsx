@@ -135,6 +135,7 @@ vi.mock("../store.ts", () => ({
   loadFeedWatch: state.loadFeedWatch,
   ensureFeedWatch: () => {},
   goHome: vi.fn(),
+  clearFeedFocus: vi.fn(),
   openFeed: vi.fn(),
   openKnowledge: vi.fn(),
   openPlugins: vi.fn(),

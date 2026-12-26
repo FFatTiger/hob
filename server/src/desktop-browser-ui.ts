@@ -77,7 +77,7 @@ export const DESKTOP_BROWSER_UI_DESCRIPTION =
   "action=handoff 发出「在浏览器打开」交接卡，用 task 写一句话说明要用户做什么，可带 url 和 screen，用户在云桌面点「完成」后交回继续；" +
   "inspect 查看当前页面是否有 FedCM 弹窗、已触发的 HTTP 401 认证、权限状态与失效提示、摄像头/麦克风设备数量与通行密钥提示；" +
   "request_fedcm / dismiss_fedcm / request_permission / request_http_auth 分别用于发起批准卡或关闭 FedCM 弹窗（批准卡是让用户知情并替用户点选的入口，并非技术安全边界，browser 工具的 `run-code` 仍可直接访问 CDP；无密码库匹配条目的 HTTP 401 会直接出交接卡请用户在云桌面亲手填并核实已离开 401）。" +
-  "网站 JS 对话框和普通文件框仍用 browser 工具的 dialog-accept / upload；各原生界面与交接细节见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。";
+  "网站 JS 对话框和普通文件框仍用 browser 工具的 dialog-accept / upload；做法见技能「登录网站」（hob-login）。";
 
 export const DESKTOP_BROWSER_UI_PARAMS = Type.Object({
   action: Type.Union(

@@ -4,24 +4,22 @@
 import { createHash } from "node:crypto";
 import { Cron } from "croner";
 import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
-import type { Assistant, AssistantTopic, HomeSuggestion, Item, Job, Place } from "../../shared/types.ts";
+import type { HomeSuggestion, Job } from "../../shared/types.ts";
 import { HOME_SUGGESTIONS_MAX } from "../../shared/types.ts";
 import { userDb } from "./db.ts";
 import type { ProactiveFact } from "./proactive.ts";
 import { intervalCron } from "./proactive.ts";
 import {
-  assistantHistory,
   displayWidth,
   firstJsonArray,
   historyText,
   HOME_SUGGESTIONS_SYSTEM_PROMPT,
-  type FollowUpTurn,
 } from "./follow-up.ts";
 import { backgroundModelPick } from "./models.ts";
 import { backgroundSettings } from "../../shared/background.ts";
 import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { RECENT_TALK } from "./session-tail.ts";
+import { recentConversations, type ConversationMaterial } from "./recent-talk.ts";
 
 /** 后台多久看一次材料。和主动联系分开：首页推荐不看安静时段，也不占主动联系每天说几句话的名额。 */
 const INTERVAL_MINUTES = 30;
@@ -31,10 +29,6 @@ export const HOME_MAX_SUGGESTION_WIDTH = 34;
 
 /** 每条事实清单最多带多少条：清单平时不长，多了也挤掉最旧的。 */
 const MAX_FACTS = 30;
-/** 一个对话最多带最后几句；再早的和推荐的关系不大。 */
-const RECENT_TURNS = RECENT_TALK;
-/** 一句话最多带多少字，超出截掉。 */
-const TURN_CHARS = 240;
 /** 最近这么久没说过话的对话不带进来。 */
 const CONVERSATION_DAYS = 7;
 /** 刚加载完过这么久再看第一次：先让用户的请求走，这时显示的是上次存下的推荐。 */
@@ -72,56 +66,6 @@ function readState(home: string): HomeSuggestionsState {
   };
 }
 
-/** 助手那边的一段对话（主对话或某个话题）里最后几句：只带这阵子还说过的，句子截短。 */
-interface ConversationMaterial {
-  key: string;
-  assistantId: string;
-  label: string;
-  turns: FollowUpTurn[];
-  last: Item;
-}
-
-function conversationLabel(assistant: Assistant, topic?: AssistantTopic): string {
-  if (topic) return assistant.primary ? `你的话题「${topic.name}」` : `${assistant.name} 的话题「${topic.name}」`;
-  const main = assistant.topics ? "主对话" : "单聊";
-  return assistant.primary ? `你的${main}` : `${assistant.name} 的${main}`;
-}
-
-function shortText(text: string): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return [...clean].length > TURN_CHARS ? `${[...clean].slice(0, TURN_CHARS).join("")}…` : clean;
-}
-
-function recentConversations(runtime: HobRuntime, assistants: Assistant[], now: Date): ConversationMaterial[] {
-  const out: ConversationMaterial[] = [];
-  const oldest = now.getTime() - CONVERSATION_DAYS * 24 * 60 * 60 * 1000;
-  const collect = (assistant: Assistant, place: Place | undefined, topic?: AssistantTopic) => {
-    const items = runtime.router.recentItems(assistant.id, place, oldest);
-    const last = items.at(-1);
-    if (!last || !(Date.parse(last.at) > oldest)) return;
-    const turns = assistantHistory(items, assistant.name)
-      .slice(-RECENT_TURNS)
-      .map((turn) => ({ ...turn, text: shortText(turn.text) }))
-      .filter((turn) => turn.text);
-    if (!turns.some((turn) => turn.role === "user")) return;
-    out.push({
-      key: place?.topicId ? `topic:${assistant.id}:${place.topicId}` : `assistant:${assistant.id}`,
-      assistantId: assistant.id,
-      label: conversationLabel(assistant, topic),
-      turns,
-      last,
-    });
-  };
-  for (const assistant of assistants) {
-    collect(assistant, undefined);
-    for (const topic of runtime.store.assistantTopics(assistant.id)) {
-      if (topic.closedAt) continue;
-      collect(assistant, { topicId: topic.id }, topic);
-    }
-  }
-  return out.sort((a, b) => b.last.at.localeCompare(a.last.at)).slice(0, MAX_CONVERSATIONS);
-}
-
 /** 用户最近说过的一句话：让模型照着用户的语言写，不用猜材料里哪种话更多。 */
 function latestUserTurn(conversations: ConversationMaterial[]): string | undefined {
   for (const conversation of conversations) {
@@ -144,7 +88,7 @@ function closingRequest(latestUser: string | undefined): string {
  */
 export function homeMaterial(runtime: HobRuntime, now: Date = new Date(), jobs?: Job[]): HomeMaterial | undefined {
   const facts: ProactiveFact[] = runtime.proactive.collectFacts(now, { includeAssistantSteps: true, ...(jobs ? { jobs } : {}) });
-  const conversations = recentConversations(runtime, runtime.store.assistants(), now);
+  const conversations = recentConversations(runtime, now.getTime() - CONVERSATION_DAYS * 24 * 60 * 60 * 1000, MAX_CONVERSATIONS);
   if (!facts.length && !conversations.length) return undefined;
   const assistantIds = [...new Set([...facts.map((fact) => fact.assistantId), ...conversations.map((conversation) => conversation.assistantId)])];
   const lines: string[] = [];

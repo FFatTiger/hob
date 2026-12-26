@@ -26,6 +26,7 @@ import type {
   Assistant,
   AssistantTopic,
   CardRecord,
+  ClientContext,
   Delegation,
   Draft,
   EffectiveRule,
@@ -43,6 +44,13 @@ import type {
   StarredMessage,
   ConversationRef,
 } from "../../shared/types.ts";
+
+const DEFAULT_OVERWRITE_RULE = "删除文件、数据和备份，或者用新内容整个盖掉原来的内容之前，先问我。";
+const REPLACED_DEFAULT_RULES: Record<string, string> = {
+  "删除或覆盖文件、数据和备份之前，先问我。": DEFAULT_OVERWRITE_RULE,
+  "Ask me before deleting or overwriting files, data or backups.":
+    "Ask me before deleting files, data or backups, or replacing existing content entirely.",
+};
 
 function cleanRule(rule: Rule): Rule {
   return { id: rule.id, text: rule.text, changedAt: rule.changedAt };
@@ -113,6 +121,7 @@ export interface AssistantState {
   reactions?: StoredReactions;
   head?: SessionHeadInfo;
   inFlight?: boolean;
+  client?: ClientContext;
 }
 
 /** 群的本地状态：已读到哪条；每个成员上一轮给到时间线的哪一条（assistantId → 条目 id）；表情回应；尾部摘要；进行中成员。 */
@@ -168,7 +177,7 @@ export class Store {
     if (!locale || this.db.has("rules.json")) return;
     const changedAt = new Date().toISOString();
     const defaults = [
-      "删除或覆盖文件、数据和备份之前，先问我。",
+      DEFAULT_OVERWRITE_RULE,
       "对外发消息、发邮件、发布内容，或者付费、充值、改计费之前，先问我。",
       "停止或重启别人正在用的服务和设备之前，先问我。",
       "改网络、防火墙、登录方式这类可能让我连不上的设置之前，先问我。",
@@ -226,7 +235,16 @@ export class Store {
   globalRules(): Rule[] {
     const rules = this.db.read<unknown>("rules.json", []);
     if (!Array.isArray(rules)) throw new Error("全局规则的数据格式无效");
-    return normalizeRules(rules);
+    const normalized = normalizeRules(rules);
+    let changed = false;
+    const migrated = normalized.map((rule) => {
+      const next = REPLACED_DEFAULT_RULES[rule.text];
+      if (!next) return rule;
+      changed = true;
+      return { ...rule, text: next };
+    });
+    if (changed) this.saveGlobalRules(migrated);
+    return migrated;
   }
 
   saveGlobalRules(rules: Rule[]): void {

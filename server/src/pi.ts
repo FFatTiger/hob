@@ -34,7 +34,7 @@ import { claudeStatus } from "./claude-status.ts";
 import { currentUserContext, defaultUserContext } from "./user-context.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { isValidOAuthCredential } from "./imports.ts";
-import { noModelNote, SHARED_PROVIDER } from "./models.ts";
+import { isShared, noModelNote, SHARED_PROVIDER } from "./models.ts";
 import { ownKeysOf } from "./quota.ts";
 import { bundledPluginEntry } from "./memory/plugin-entry.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
@@ -90,6 +90,7 @@ import { sandboxFor } from "./sandbox/index.ts";
 import { sandboxBashTool, sandboxFileTools } from "./sandbox/session-tools.ts";
 import { computerTools, copyFilesTool, type SessionComputers } from "./computers/session-tools.ts";
 import { protectedFileTools } from "./write-protection.ts";
+import { guardUnreadWrite } from "./write-guard.ts";
 
 export { bundledPluginEntry };
 
@@ -274,7 +275,7 @@ const TURN_META_TOOLS = new Set([
   "fill_new_password", "close_topic", "update_todos", "set_rule", "remove_rule", "create_routine",
   "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "save_skill", "delete_skill", "review_job", "show_assistant",
   "show_group", "create_assistant", "update_assistant", "create_group", "update_group", "manage_topic",
-  "set_avatar", "overview", "search_plugins", "search_market_apps", "install_market_app", "show_app_env", "update_app_env", "request_app_secrets", "tool_search", "show_settings", "update_settings", "request_secret", "connect_computer", "connect_channel",
+  "set_avatar", "add_idea", "notify_user", "overview", "search_plugins", "search_market_apps", "install_market_app", "show_app_env", "update_app_env", "request_app_secrets", "tool_search", "show_settings", "update_settings", "request_secret", "connect_computer", "connect_channel",
 ]);
 
 function formatTurnElapsed(ms: number): string {
@@ -737,6 +738,8 @@ export class PiHost {
   readonly modelsPath: string;
   /** 引擎的凭据文件（0600）：保存导入的 OAuth 凭据，与本机 pi 隔离。 */
   readonly authPath: string;
+  /** 他选的默认对话模型，由 runtime 接上 */
+  defaultModel: () => string = () => "";
   /** 服务商套进引擎（设 Key、注册兼容接口）；引擎建好、返回之前调一次。 */
   configure?: (runtime: ModelRuntime) => Promise<void>;
   /** OAuth 刷新失败时的回调（携带结构化错误码与代际，通知 ProviderService 记录状态）。 */
@@ -1465,12 +1468,10 @@ export class PiHost {
 
   async model(ref: string): Promise<Model<any>> {
     const runtime = await this.runtime();
-    const slash = ref.indexOf("/");
-    const provider = slash === -1 ? "" : ref.slice(0, slash);
-    const id = slash === -1 ? ref : ref.slice(slash + 1);
-    // 选着的共用模型被管理员撤掉了：用现在的第一个，和 ModelCatalog.current 一样
-    const given = provider === SHARED_PROVIDER || !ownKeysOf(this.home);
-    const model = provider ? runtime.getModel(provider, id) ?? (given ? runtime.getModels(SHARED_PROVIDER)[0] : undefined) : undefined;
+    const find = (ref: string) => { const slash = ref.indexOf("/"); return slash === -1 ? undefined : runtime.getModel(ref.slice(0, slash), ref.slice(slash + 1)); };
+    // 选着的共用模型被管理员撤掉了：用现在的第一个，一个都没有就用他自己的默认模型，和 ModelCatalog.current 一样
+    const given = isShared(ref) || !ownKeysOf(this.home);
+    const model = find(ref) ?? (given ? runtime.getModels(SHARED_PROVIDER)[0] ?? find(this.defaultModel()) : undefined);
     if (!model && given) throw plainError(noModelNote(this.home));
     if (!model) throw new Error(`无法使用模型 ${ref}：该模型的服务商已删除或未配置 Key。`);
     return model;
@@ -1631,9 +1632,14 @@ export class PiHost {
       ...strictTools(options.customTools ?? []),
     ];
     const copies = Boolean(options.computers) && options.tools.includes("bash") && options.tools.includes("write");
-    const customTools = options.computers
+    const routedTools = options.computers
       ? [...computerTools(localTools, options.tools, options.cwd, options.computers), ...(copies ? [copyFilesTool(options.computers, sandbox, options.cwd, options.writeGuard)] : [])]
       : localTools;
+    const customTools = guardUnreadWrite(routedTools, options.tools, options.cwd, {
+      sandbox,
+      computers: options.computers,
+      writeGuard: options.writeGuard,
+    });
     initialToolNames = new Set<string>(customTools.map((tool) => tool.name));
     // 本轮里每个失败调用的记录（工具名 + 清理后的参数）；新的一轮从零计
     const repeatFailures: RepeatFailureLog = new Map();

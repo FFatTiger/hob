@@ -48,6 +48,7 @@ export const accountsEn: Record<string, TranslationEntry> = {
   "内容过于复杂，{seconds} 秒内未能处理完成，已中止。": "The content is too complex. Hob couldn't read it within {seconds} s and stopped.",
   "并发请求过多，请稍后再试。": "Too many requests are open at once. Try again later.",
   "模型服务暂不可用，请稍后再试。如仍无法使用，请联系{admin}。": "Models aren't available right now. Try again later. If that doesn't help, contact {admin}.",
+  "尚无可用模型。请在「设置 → 服务商」中添加自己的 API Key。": "No models yet. Add your own API key in Settings → Providers.",
   "所选模型已不可用，请在「设置 → 模型」中更换。": "The selected model is no longer available. Choose another one in Settings → Models.",
   "当前账号无法使用自己的 API Key，已改用「{now}」。": "This account can't use its own API key. This chat now uses {now}.",
   "此服务器未开放订阅账号登录，请改用 API Key。": "This server doesn't allow signing in with subscription accounts. Use an API key instead.",

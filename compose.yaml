@@ -2,7 +2,7 @@
 # 首次启动前在同目录 .env 里写 HOB_PASSWORD=...；密码会以哈希存进数据卷，之后不再需要这个变量。
 services:
   hob:
-    image: ghcr.io/ffattiger/hob:latest
+    image: ghcr.io/hob-bot/hob:latest
     build: .
     restart: unless-stopped
     environment:
@@ -36,7 +36,7 @@ services:
 
   desktop:
     profiles: [desktop]
-    image: ghcr.io/ffattiger/hob-desktop:latest
+    image: ghcr.io/hob-bot/hob-desktop:latest
     build: ./desktop
     restart: unless-stopped
     shm_size: 1gb

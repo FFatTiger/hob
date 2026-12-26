@@ -2,7 +2,7 @@
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { AssistantSummary, Bootstrap, HobEvent, Item } from "../../shared/types.ts";
-import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
+import { formatAuthRequired, isAuthError, resolveCliConnection, type CliClient, type CliClientOptions } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 
 /** 从管道读入的上下文最大字符数，避免意外灌入超大文件撑爆对话上下文。 */
@@ -25,6 +25,7 @@ export interface AskResult {
 
 export interface RunAskOptions {
   home: string;
+  homeExplicit?: boolean;
   url?: string;
   assistant?: string;
   message: string;
@@ -41,12 +42,12 @@ export interface RunAskOptions {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   fetchImpl?: typeof fetch;
-  clientFactory?: (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }) => CliClient;
+  clientFactory?: (opts: CliClientOptions) => CliClient;
   signal?: AbortSignal;
 }
 
 /** 按 UTF-16 码元上限截断字符串，避免切开代理对留下孤立的高位代理码元。 */
-function sliceSafeUtf16(text: string, maxChars: number): string {
+export function sliceSafeUtf16(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   let end = maxChars;
   if (end > 0) {
@@ -56,6 +57,57 @@ function sliceSafeUtf16(text: string, maxChars: number): string {
     }
   }
   return text.slice(0, end);
+}
+
+/** 流式回复与最终条目合并去重（cli-ask 与 cli-acp 共用）。 */
+export interface ReplyStreamTracker {
+  reset(): void;
+  hasSeen(itemId: string): boolean;
+  onStreaming(itemId: string): void;
+  onDelta(itemId: string, text: string): string;
+  onFinal(itemId: string, text: string): string;
+  text(): string;
+}
+
+export function createReplyStreamTracker(): ReplyStreamTracker {
+  const seenStreamingIds = new Set<string>();
+  const deltaByItem = new Map<string, string>();
+  let streamedText = "";
+
+  return {
+    reset() {
+      deltaByItem.clear();
+    },
+    hasSeen(itemId: string) {
+      return seenStreamingIds.has(itemId);
+    },
+    onStreaming(itemId: string) {
+      seenStreamingIds.add(itemId);
+    },
+    onDelta(itemId: string, text: string) {
+      seenStreamingIds.add(itemId);
+      if (!text) return "";
+      deltaByItem.set(itemId, (deltaByItem.get(itemId) ?? "") + text);
+      streamedText += text;
+      return text;
+    },
+    onFinal(itemId: string, text: string) {
+      const already = deltaByItem.get(itemId) ?? "";
+      deltaByItem.delete(itemId);
+      if (!text) return "";
+      let chunk = "";
+      if (already && text.startsWith(already)) {
+        chunk = text.slice(already.length);
+      } else if (text !== already && !streamedText.endsWith(text)) {
+        chunk = streamedText ? `\n${text}` : text;
+      }
+      if (chunk) streamedText += chunk;
+      return chunk;
+    },
+    text() {
+      return streamedText;
+    },
+  };
 }
 
 /** 合并命令行消息与管道输入；仅有管道输入时直接发送管道文本，两者皆有时以代码块附上上下文。 */
@@ -148,13 +200,18 @@ export async function readDefaultStdin(stream: Readable = process.stdin): Promis
   });
 }
 
-function resolveAssistant(assistants: readonly AssistantSummary[], query?: string): AssistantSummary | undefined {
+export function resolveAssistant(assistants: readonly AssistantSummary[], query?: string): AssistantSummary | undefined {
   if (!query?.trim()) {
     return assistants.find((item) => item.id === "hob") ?? assistants[0];
   }
   const needle = query.trim().toLowerCase();
   return assistants.find((item) => item.id.toLowerCase() === needle || item.name.toLowerCase() === needle);
 }
+
+/** 等不到确认的，消息可能已经送到，不能让人以为要重发 */
+const sendFailure = (error: unknown): string => (error instanceof Error && (error.cause as Error | undefined)?.name === "TimeoutError"
+  ? "服务器没有及时确认，消息可能已经送到。请先查看对话，再决定是否重发。\n"
+  : `发送消息失败：${error instanceof Error ? error.message : String(error)}\n`);
 
 export async function runAsk(options: RunAskOptions): Promise<number> {
   const env = options.env ?? process.env;
@@ -177,20 +234,26 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
     options.stderr(s.muted(`提示：管道输入超过 ${MAX_STDIN_CHARS} 字符，已自动截断。\n`));
   }
 
-  const localConfig = readLocalConfigSnapshot(options.home, env);
-  const targetUrl = (options.url ?? localConfig.url).replace(/\/+$/, "");
-  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
-  const client = (options.clientFactory ?? createCliClient)({
-    url: targetUrl,
-    cookie,
+  const conn = resolveCliConnection({
+    home: options.home,
+    homeExplicit: options.homeExplicit,
+    url: options.url,
+    env,
     fetchImpl: options.fetchImpl,
+    clientFactory: options.clientFactory,
   });
+  const targetUrl = conn.url;
+  const client = conn.client;
 
   let bootstrap: Bootstrap;
   try {
     bootstrap = await client.getJson<Bootstrap>("/api/bootstrap");
   } catch (error) {
-    options.stderr(`无法连接 Hob 服务（${targetUrl}）：${error instanceof Error ? error.message : String(error)}\n`);
+    options.stderr(
+      isAuthError(error)
+        ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
+        : `无法连接 Hob 服务（${targetUrl}）：${error instanceof Error ? error.message : String(error)}\n`,
+    );
     return 1;
   }
 
@@ -235,7 +298,11 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       }
       return 0;
     } catch (error) {
-      options.stderr(`发送消息失败：${error instanceof Error ? error.message : String(error)}\n`);
+      options.stderr(
+        isAuthError(error)
+          ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
+          : sendFailure(error),
+      );
       return 1;
     }
   }
@@ -247,9 +314,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
     let sentItemAt = "";
     let turnStarted = false;
     let sawTurnActivity = false;
-    const seenStreamingIds = new Set<string>();
-    let currentDeltaText = "";
-    let streamedText = "";
+    const replyTracker = createReplyStreamTracker();
     let printedHeader = false;
     const jobs: string[] = [];
     const approvals: string[] = [];
@@ -260,13 +325,10 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       options.stdout(`${s.bold(assistant.name)} ${s.dim("·")} `);
     };
 
-    const appendReply = (chunk: string) => {
-      if (!chunk) return;
-      streamedText += chunk;
-      if (!options.json) {
-        printHeaderOnce();
-        options.stdout(chunk);
-      }
+    const writeChunk = (chunk: string) => {
+      if (!chunk || options.json) return;
+      printHeaderOnce();
+      options.stdout(chunk);
     };
 
     let sent = false;
@@ -282,6 +344,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       process.off("SIGTERM", onInterrupt);
       options.signal?.removeEventListener("abort", onAbort);
 
+      const streamedText = replyTracker.text();
       if (options.json) {
         const result: AskResult = {
           assistantId: assistant.id,
@@ -323,7 +386,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
         if ((sentItemId && event.item.id === sentItemId) || event.item.text === composed.text) {
           turnStarted = true;
           sentItemAt = event.item.at;
-          currentDeltaText = "";
+          replyTracker.reset();
         }
         return;
       }
@@ -343,9 +406,7 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       if (event.type === "delta" && event.assistantId === assistant.id && !event.topicId) {
         if (existingItemIds.has(event.itemId)) return;
         sawTurnActivity = true;
-        seenStreamingIds.add(event.itemId);
-        currentDeltaText += event.text;
-        appendReply(event.text);
+        writeChunk(replyTracker.onDelta(event.itemId, event.text));
         return;
       }
 
@@ -355,20 +416,13 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
         if (item.kind === "assistant") {
           if (item.streaming) {
             sawTurnActivity = true;
-            seenStreamingIds.add(item.id);
+            replyTracker.onStreaming(item.id);
             // 流式占位条目的正文通过后续 delta 增量送达，避免重复输出。
             return;
           }
-          if (!seenStreamingIds.has(item.id) && sentItemAt && item.at < sentItemAt) return;
+          if (!replyTracker.hasSeen(item.id) && sentItemAt && item.at < sentItemAt) return;
           sawTurnActivity = true;
-          if (item.text) {
-            if (currentDeltaText && item.text.startsWith(currentDeltaText)) {
-              appendReply(item.text.slice(currentDeltaText.length));
-            } else if (item.text !== currentDeltaText && !streamedText.endsWith(item.text)) {
-              appendReply(streamedText ? `\n${item.text}` : item.text);
-            }
-          }
-          currentDeltaText = "";
+          if (item.text) writeChunk(replyTracker.onFinal(item.id, item.text));
           return;
         }
         if (item.kind === "job") {
@@ -413,7 +467,11 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
           turnStarted = true;
         })
         .catch((error) => {
-          options.stderr(`发送消息失败：${error instanceof Error ? error.message : String(error)}\n`);
+          options.stderr(
+            isAuthError(error)
+              ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
+              : sendFailure(error),
+          );
           finish(1);
         });
     };

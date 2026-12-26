@@ -9,12 +9,14 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); } });
 });
 
-it("网址里带进来的：重设链接、从 App 来的登录、第三方登录没成", () => {
-  expect(readAuthEntry("")).toEqual({ app: false, failed: false });
+it("网址里带进来的：重设链接、从 App 或命令行来的登录、第三方登录没成", () => {
+  expect(readAuthEntry("")).toEqual({ failed: false });
   expect(readAuthEntry("?reset=abc")).toMatchObject({ reset: "abc" });
-  expect(readAuthEntry("?app-login=1&provider=apple")).toEqual({ app: true, failed: false, provider: "apple" });
+  expect(readAuthEntry("?app-login=1&provider=apple")).toEqual({ app: "app", failed: false, provider: "apple" });
+  expect(readAuthEntry("?app-login=cli")).toEqual({ app: "cli", failed: false });
   expect(readAuthEntry("?auth-error=1").failed).toBe("failed");
-  expect(readAuthEntry("?auth-error=1&app-login=1&error=SIGN_UP_CLOSED")).toEqual({ app: true, failed: "SIGN_UP_CLOSED" });
+  expect(readAuthEntry("?auth-error=1&app-login=1&error=SIGN_UP_CLOSED")).toEqual({ app: "app", failed: "SIGN_UP_CLOSED" });
+  expect(readAuthEntry("?auth-error=1&app-login=cli&error=SIGN_UP_CLOSED")).toEqual({ app: "cli", failed: "SIGN_UP_CLOSED" });
 });
 
 it("同一个浏览器换了人登录：上一个人的界面状态清掉，主题和语言留着", () => {
@@ -35,6 +37,7 @@ it("设备名认得出浏览器和系统", () => {
   expect(web("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0")).toBe("Edge · Windows");
   expect(web("Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1")).toBe("Safari · iOS");
   expect(deviceLabel({ kind: "ios", name: "Test phone · iPhone 17" })).toBe("Test phone · iPhone 17");
+  expect(deviceLabel({ kind: "cli", name: "workstation" })).toBe("workstation");
 });
 
 it("设置里有哪几块：账号只在多用户时有；应用的地址归服务器的管理员；云桌面开通了才有", () => {

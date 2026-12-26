@@ -24,9 +24,26 @@ export interface ComputerView {
   version?: string;
 }
 
+export type CodingAgentAccess = "full" | "ask";
+/** 权限的名字，和设置里写的一样 */
+export const CODING_AGENT_ACCESS: Record<CodingAgentAccess, string> = { full: "完全访问", ask: "需要批准" };
+
+export interface ComputerAgent {
+  id: string;
+  name: string;
+  version?: string;
+  problem?: string;
+  /** 没有就是没打开 */
+  access?: CodingAgentAccess;
+}
+
 /** GET /api/computers */
 export interface ComputersView {
   computers: ComputerView[];
+  /** 本机：Hob 自己运行的地方。多人使用时只有机器主人有 */
+  here?: ComputerView;
+  /** 本机是一个容器 */
+  container?: true;
   /** 绑定在 Hob 所在的电脑、那里却没有的文件夹有几个 */
   missingFolders: number;
 }

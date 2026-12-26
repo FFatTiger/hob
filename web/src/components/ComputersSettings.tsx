@@ -1,10 +1,11 @@
 // 设置 → 电脑：接入自己的电脑，和每台允许哪些助手使用。电脑那一头运行 `hob connect`。
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { shownPath, SYSTEMS, type ComputerPairing, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
+import { shownPath, SYSTEMS, type CodingAgentAccess, type ComputerAgent, type ComputerPairing, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
 import { hasAccount } from "../account.ts";
 import { Icon } from "../icons.tsx";
-import { adoptFolders, deleteComputer, loadComputers, openSettingsSection, pairComputer, patchComputer, useApp, useAppSelect } from "../store.ts";
+import { AgentIcon } from "../brand-icons.tsx";
+import { adoptFolders, computerAgents, deleteComputer, loadComputers, openSettingsSection, pairComputer, patchComputer, useApp, useAppSelect } from "../store.ts";
 import { fmtWhen } from "../util.ts";
 import { Confirm } from "./AccountSettings.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -131,45 +132,168 @@ function Pair({ onClose }: { onClose: () => void }) {
   );
 }
 
-function Edit({ computer, onClose }: { computer: ComputerView; onClose: () => void }) {
+function CodingAgentsField({
+  agents,
+  error,
+  access,
+  busy,
+  emptyNote,
+  onChange,
+}: {
+  agents: ComputerAgent[] | null;
+  error: string | null;
+  access: Record<string, CodingAgentAccess>;
+  busy: boolean;
+  emptyNote?: string;
+  onChange: (updater: (prev: Record<string, CodingAgentAccess>) => Record<string, CodingAgentAccess>) => void;
+}) {
+  if (agents === null) return <p className="note" role="status">{t("正在查看这台电脑上的编程助手…")}</p>;
+  if (error) return <div className="err" role="alert">{error}</div>;
+  if (!agents.length) return emptyNote ? <p className="note">{emptyNote}</p> : null;
+  return (
+    <div className="gcreate-field">
+      <span>{t("编程助手")}</span>
+      <div className="hob-group">
+        {agents.map((agent) => {
+          const current = access[agent.id];
+          const on = current !== undefined;
+          const accessLabelId = `cp-agent-access-${agent.id}`;
+          return (
+            <div className="cp-agent-item" key={agent.id}>
+              <div className="hob-row">
+                <AgentIcon id={agent.id} size={30} />
+                <span className="cp-text"><strong>{agent.name}</strong><small>{agent.problem ?? (agent.version ? t("版本 {version}", { version: agent.version }) : "")}</small></span>
+                <button type="button" className={`tog${on ? "" : " off"}`} aria-label={t("允许使用 {name}", { name: agent.name })} aria-pressed={on} disabled={busy || Boolean(agent.problem)}
+                  onClick={() => onChange((prev) => {
+                    if (prev[agent.id]) {
+                      const { [agent.id]: _, ...rest } = prev;
+                      return rest;
+                    }
+                    return { ...prev, [agent.id]: "full" };
+                  })} />
+              </div>
+              {on ? (
+                <div className="cp-agent-access">
+                  <div className="cp-agent-access-row">
+                    <span id={accessLabelId}>{t("权限")}</span>
+                    <Seg<CodingAgentAccess>
+                      ariaLabelledBy={accessLabelId}
+                      items={[
+                        { key: "full", label: t("完全访问") },
+                        { key: "ask", label: t("需要批准") },
+                      ]}
+                      value={current}
+                      disabled={busy}
+                      onChange={(next) => onChange((prev) => ({ ...prev, [agent.id]: next }))}
+                    />
+                  </div>
+                  <p className="note">
+                    {current === "full"
+                      ? t("运行命令和修改文件时不再询问。")
+                      : t("运行命令和修改文件前，先在对话中征得你的同意。")}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+      <p className="note">{t("开启后，助手可以按你的要求将任务交给它们，使用该电脑上已有的账号和模型。首次开启 Claude Code 或 Codex 时，会在该电脑上安装连接组件（约 90 MB）。")}</p>
+    </div>
+  );
+}
+
+function Edit({ computer, isHere = false, onClose }: { computer: ComputerView; isHere?: boolean; onClose: () => void }) {
   const assistants = useAppSelect((s) => s.assistants);
+  const computersContainer = useAppSelect((s) => s.computersContainer);
   const [name, setName] = useState(computer.name);
   const [some, setSome] = useState(Boolean(computer.assistants));
   const [picked, setPicked] = useState<string[]>(computer.assistants ?? []);
+  const canProbeAgents = computer.online && computer.platform !== "win32";
+  const [agents, setAgents] = useState<ComputerAgent[] | null>(canProbeAgents ? null : []);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [agentAccess, setAgentAccess] = useState<Record<string, CodingAgentAccess>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!canProbeAgents) return;
+    let left = false;
+    setAgents(null);
+    setAgentsError(null);
+    computerAgents(computer.id).then((found) => {
+      if (left) return;
+      setAgents(found);
+      const next: Record<string, CodingAgentAccess> = {};
+      for (const agent of found) {
+        if (agent.access) next[agent.id] = agent.access;
+      }
+      setAgentAccess(next);
+    }, (caught) => {
+      if (left) return;
+      setAgents([]);
+      setAgentsError(errText(caught));
+    });
+    return () => { left = true; };
+  }, [computer.id, canProbeAgents]);
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true); setError(null);
     try { await work(); onClose(); } catch (caught) { setError(errText(caught)); setBusy(false); }
   };
   return (
     <DialogShell label={t("电脑设置")} title={computer.name} onClose={onClose}
-      onSubmit={(event) => { event.preventDefault(); void run(() => patchComputer(computer.id, { name: name.trim(), assistants: some ? picked : null })); }}
-      actions={<><button type="button" className="hob-btn" onClick={onClose}>{t("取消")}</button><button type="submit" className="hob-btn hob-btn-primary" disabled={busy || !name.trim()}>{t("保存")}</button></>}>
-      <label className="gcreate-field"><span>{t("名称")}</span><input maxLength={40} value={name} onChange={(event) => setName(event.target.value)} /></label>
-      <div className="gcreate-field">
-        <span>{t("允许使用的助手")}</span>
-        <Select value={some ? "some" : "all"} aria-label={t("允许使用的助手")} onChange={(value) => setSome(value === "some")} options={[{ value: "all", label: t("全部助手") }, { value: "some", label: t("指定助手") }]} />
-      </div>
-      {some ? (
-        <div className="gcreate-members cp-members" role="group" aria-label={t("允许使用的助手")}>
-          {assistants.map((assistant) => {
-            const on = picked.includes(assistant.id);
-            return (
-              <div key={assistant.id} className={`gc-row${on ? " on" : ""}`}>
-                <button type="button" className="gc-pick" aria-pressed={on} onClick={() => setPicked(on ? picked.filter((id) => id !== assistant.id) : [...picked, assistant.id])}>
-                  <span className="gc-check">{on ? <Icon name="check" size={13} w={2.4} /> : null}</span>
-                  <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={30} />
-                  <span className="gc-text"><strong>{assistant.name}</strong><small>{t(assistant.duty)}</small></span>
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-      {computer.folders?.length ? <p className="note">{t("这台电脑将文件读写限定在：{folders}", { folders: computer.folders.map(shownPath).join(t("、")) })}</p> : null}
-      <Folders computer={computer} />
-      <div className="cp-remove dev"><span className="note">{t("移除后，助手无法再使用这台电脑，电脑上的文件不受影响。")}</span><Confirm label={t("移除")} ask={t("确定移除这台电脑？")} confirm={t("移除")} onConfirm={() => run(() => deleteComputer(computer.id))} /></div>
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (isHere) {
+          void run(() => patchComputer(computer.id, { agents: agentAccess }));
+          return;
+        }
+        void run(() => patchComputer(computer.id, {
+          name: name.trim(),
+          assistants: some ? picked : null,
+          ...(agents?.length ? { agents: agentAccess } : {}),
+        }));
+      }}
+      actions={<><button type="button" className="hob-btn" disabled={busy} onClick={onClose}>{t("取消")}</button><button type="submit" className="hob-btn hob-btn-primary" disabled={busy || (isHere ? !agents?.length : !name.trim())}>{busy ? t("正在保存…") : t("保存")}</button></>}>
+      {isHere ? (
+        <CodingAgentsField
+          agents={agents}
+          error={agentsError}
+          access={agentAccess}
+          busy={busy}
+          emptyNote={computersContainer
+            ? t("运行 Hob 的容器中没有支持的编程助手（Claude Code、Codex、Antigravity CLI、pi）。要使用安装在其他电脑上的编程助手，包括容器所在的宿主机，请接入那台电脑。")
+            : t("未在这台电脑上找到支持的编程助手（Claude Code、Codex、Antigravity CLI、pi）。安装后重新打开此窗口。")}
+          onChange={setAgentAccess}
+        />
+      ) : (
+        <>
+          <label className="gcreate-field"><span>{t("名称")}</span><input maxLength={40} value={name} onChange={(event) => setName(event.target.value)} /></label>
+          <div className="gcreate-field">
+            <span>{t("允许使用的助手")}</span>
+            <Select value={some ? "some" : "all"} aria-label={t("允许使用的助手")} onChange={(value) => setSome(value === "some")} options={[{ value: "all", label: t("全部助手") }, { value: "some", label: t("指定助手") }]} />
+          </div>
+          {some ? (
+            <div className="gcreate-members cp-members" role="group" aria-label={t("允许使用的助手")}>
+              {assistants.map((assistant) => {
+                const on = picked.includes(assistant.id);
+                return (
+                  <div key={assistant.id} className={`gc-row${on ? " on" : ""}`}>
+                    <button type="button" className="gc-pick" aria-pressed={on} onClick={() => setPicked(on ? picked.filter((id) => id !== assistant.id) : [...picked, assistant.id])}>
+                      <span className="gc-check">{on ? <Icon name="check" size={13} w={2.4} /> : null}</span>
+                      <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={30} />
+                      <span className="gc-text"><strong>{assistant.name}</strong><small>{t(assistant.duty)}</small></span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+          <CodingAgentsField agents={agents} error={agentsError} access={agentAccess} busy={busy} onChange={setAgentAccess} />
+          {computer.folders?.length ? <p className="note">{t("这台电脑将文件读写限定在：{folders}", { folders: computer.folders.map(shownPath).join(t("、")) })}</p> : null}
+          <Folders computer={computer} />
+          <div className="cp-remove dev"><span className="note">{t("移除后，助手无法再使用这台电脑，电脑上的文件不受影响。")}</span><Confirm label={t("移除")} ask={t("确定移除这台电脑？")} confirm={t("移除")} onConfirm={() => run(() => deleteComputer(computer.id))} /></div>
+        </>
+      )}
       {error ? <div className="err" role="alert">{error}</div> : null}
     </DialogShell>
   );
@@ -201,18 +325,29 @@ function Folders({ computer }: { computer: ComputerView }) {
 }
 
 export function ComputersSection() {
-  const { computers, missingFolders } = useApp();
+  const { computers, hereComputer, computersContainer, missingFolders } = useApp();
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const load = () => { setError(null); loadComputers().catch((caught) => setError(errText(caught))); };
   useEffect(load, []);
-  const current = computers?.find((item) => item.id === editing);
+  const current = editing && hereComputer?.id === editing ? hereComputer : computers?.find((item) => item.id === editing);
+  const hasAny = Boolean(hereComputer || computers?.length);
   return (
     <>
       <PageHead title={t("电脑")} desc={t("接入自己的电脑后，助手可以使用其中的项目、程序和文件。")} actions={<button type="button" className="hob-btn hob-btn-primary" onClick={() => setAdding(true)}>{t("接入电脑")}</button>} />
-      {error ? <ErrorState title={t("电脑列表加载失败")} error={error} onRetry={load} /> : !computers ? <DelayedSkeleton count={3} /> : computers.length ? (
+      {error ? <ErrorState title={t("电脑列表加载失败")} error={error} onRetry={load} /> : !computers ? <DelayedSkeleton count={3} /> : hasAny ? (
         <div className="hob-group cp-list">
+          {hereComputer ? (
+            <button type="button" className="hob-row cp-row" key={hereComputer.id} onClick={() => setEditing(hereComputer.id)}>
+              <span className="hob-row-ic"><Icon name="term" size={16} /></span>
+              <span className="cp-text">
+                <strong>{hereComputer.name}</strong>
+                <small>{computersContainer ? t("运行 Hob 的容器") : `${SYSTEMS[hereComputer.platform]} · ${hereComputer.hostname}`}</small>
+              </span>
+              <Icon name="chev" size={14} />
+            </button>
+          ) : null}
           {computers.map((item) => (
             <button type="button" className="hob-row cp-row" key={item.id} onClick={() => setEditing(item.id)}>
               <span className="hob-row-ic"><Icon name="term" size={16} /></span>
@@ -229,7 +364,7 @@ export function ComputersSection() {
       {computers?.length ? <p className="note">{t("新建助手、群或话题时，可以将工作目录绑定到电脑上的文件夹。未绑定时，也可以在对话中指定电脑。")}</p> : null}
       {computers?.length && missingFolders ? <p className="note">{t("有 {n} 个工作目录在 Hob 所在的电脑上不存在。打开对应的电脑，可以改为绑定到该电脑。", { n: missingFolders })}</p> : null}
       {adding ? <Pair onClose={() => setAdding(false)} /> : null}
-      {current ? <Edit computer={current} onClose={() => setEditing(null)} /> : null}
+      {current ? <Edit computer={current} isHere={current.id === hereComputer?.id} onClose={() => setEditing(null)} /> : null}
     </>
   );
 }

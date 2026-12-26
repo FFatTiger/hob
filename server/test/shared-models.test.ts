@@ -151,11 +151,14 @@ describe("共用模型", () => {
     await share(REF);
     await models.get();
     expect(work()).toBe(SHARED);
+    expect((await ask("GET", "/api/me", { cookie: member.cookie })).body.can.sharedModels).toBe(true);
 
-    // 一个都不剩：说清找谁，不说成是他自己没配好
+    // 一个都不剩：请他添加自己的，服务商页也不再列一家空的
     await share();
     await say("有人吗", "不该有这句");
-    expect(router.items("hob").items.at(-1)).toMatchObject({ kind: "note", text: "模型服务暂不可用，请稍后再试。如仍无法使用，请联系管理员，或在「设置 → 服务商」中添加自己的 API Key。" });
+    expect(router.items("hob").items.at(-1)).toMatchObject({ kind: "note", text: "尚无可用模型。请在「设置 → 服务商」中添加自己的 API Key。" });
+    expect((await ask("GET", "/api/me", { cookie: member.cookie })).body.can.sharedModels).toBe(false);
+    expect((await ask("GET", "/api/providers", { cookie: member.cookie })).body).not.toHaveProperty("given");
     expect(await inside(() => engine.completeSimple(old, { messages: [{ role: "user", content: "在吗", timestamp: 1 }] }).catch((error: Error) => ({ stopReason: "error", errorMessage: error.message })))).toMatchObject({ stopReason: "error" });
   });
 

@@ -13,6 +13,7 @@ import { ensureHomeFeed, loadHomeLayout, openRoutine, saveHomeLayout, select, se
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
+import { HomeIdeas } from "./Ideas.tsx";
 import { SetupModelCard, HomeTiles, type HomeTile } from "./HomeBits.tsx";
 import { HomeScene } from "./HomeScene.tsx";
 import { Select } from "./Select.tsx";
@@ -30,6 +31,7 @@ const pickHomePage = (s: State) => ({
   feed: s.feed,
   query: s.query,
   homeSuggestions: s.homeSuggestions,
+  ideas: s.ideas,
   settings: s.settings,
   tick: s.tick,
 });
@@ -135,7 +137,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     [s.assistants],
   );
   const suggestions = useMemo(() => homeSuggestions(s.assistants, examples(canHost(s.me)), s.homeSuggestions), [s.assistants, s.homeSuggestions, s.me]);
-  const ready = hasConfiguredChatModel(s.settings?.settings?.models);
+  const ready = hasConfiguredChatModel(s.settings?.settings?.models, s.me);
   // 首帧即确定列数（0/1/2），让头部和输入框坐标零跳动，同时避免对 .home-in 使用 :has(.hboard)
   const hasModule: Record<HomeModuleId, boolean> = {
     asks: data.asks.length > 0,
@@ -169,8 +171,8 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
     [s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
   );
   const starters = useMemo(
-    () => (isIdle && idleSlot && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters(canHost(s.me)) : []),
-    [isIdle, idleSlot, resume.length, feedPreview.length, hasHistory, s.me],
+    () => (isIdle && idleSlot && resume.length === 0 && feedPreview.length === 0 && !hasHistory && !s.ideas.length ? homeStarters(canHost(s.me)) : []),
+    [isIdle, idleSlot, resume.length, feedPreview.length, hasHistory, s.ideas.length, s.me],
   );
   const showStarters = starters.length > 0;
   const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)
@@ -237,6 +239,7 @@ export function Home({ covered = false }: { covered?: boolean } = {}) {
             {showStarters ? null : <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />}
           </>
         ) : <SetupModelCard home />}
+        {ready ? <HomeIdeas ideas={s.ideas} assistants={s.assistants} /> : null}
         {boardReady ? (
           <HomeBoard
             editing={editing}

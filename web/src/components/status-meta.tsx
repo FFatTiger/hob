@@ -48,6 +48,8 @@ export const DELEGATION_STATUS: Record<Delegation["status"], StatusMeta> = {
 /** 排队里的任务在等前面的任务：写等谁；多个写等几个。 */
 export function jobStatusMeta(job: Job, jobs: Record<string, Job>): StatusMeta {
   const text = waitingText(job, (id) => jobs[id]?.title);
+  // 编程助手停下来只会是等用户批准，不用等助手
+  if (job.agent && job.status === "waiting") return { ...JOB_STATUS.waiting, text: t("等待批准") };
   return text ? { ...JOB_STATUS.queued, text } : JOB_STATUS[job.status];
 }
 

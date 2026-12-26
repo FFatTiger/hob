@@ -1781,6 +1781,16 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
     }
     if (approval.app) return await runtime.apps.answerAccess(approval, input.key);
     if (approval.appRelease) return await answerAppReleaseApproval(runtime, approval, input.key);
+    if (approval.agentAsk) {
+      const chosen = input.key ? approval.options.find((item) => item.key === input.key) : undefined;
+      if (!chosen) return { status: 400, body: { error: "没有这个选项" } };
+      const answered: Approval = { ...approval, status: "answered", chosen: chosen.key, answeredAt: new Date().toISOString() };
+      store.saveApproval(answered);
+      if (answered.groupId) runtime.groups.publish(answered.groupId);
+      bus.emit({ type: "approval", approval: answered });
+      jobs.resolveAsk(answered, chosen.key);
+      return { status: 200, body: { approval: answered } };
+    }
     if (approval.desktopScreenDelete) return await answerDesktopScreenDeleteApproval(runtime, approval, input);
     if (approval.browserHandoff) return await answerBrowserHandoffApproval(runtime, approval, input);
     if (approval.browserUi) return await answerBrowserUiApproval(runtime, approval, input);

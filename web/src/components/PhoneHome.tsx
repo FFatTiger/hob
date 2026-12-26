@@ -3,6 +3,7 @@
 // 跟助手说话的入口和推荐胶囊；等你处理一张张横着滑，选项直接点；进行中一行一件；今天接下来的定时和做完的。
 // 方块、区段、行和卡都是两端共用的（HomeBits），这里只排顺序和间距。
 import { memo, useEffect, useMemo, useRef } from "react";
+import { AgentTag } from "../brand-icons.tsx";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import { canHost } from "../account.ts";
 import { hasConfiguredChatModel, hasHomeHistory, homeFeed, homeFeedPreview, homeResume, homeStarters, homeSuggestions, isHomeFeedEnabled, RESUME_LIMIT, RESUME_WITH_FEED_LIMIT, type HomeFeed, type HomeStarter } from "../home.ts";
@@ -14,6 +15,7 @@ import { examples, sendName } from "./Chat.tsx";
 import { greeting } from "./Home.tsx";
 import { SetupModelCard, AskCard, HomeFeedSection, HomeSec, HomeTiles, LiveRow, ResumeSection, StarterSection, type HomeTile } from "./HomeBits.tsx";
 import { HomeScene } from "./HomeScene.tsx";
+import { HomeIdeas } from "./Ideas.tsx";
 import { HomeNotice } from "../hosted.tsx";
 
 type Part = "asks" | "live" | "today" | "resume" | "feed";
@@ -30,6 +32,7 @@ const pickPhoneHome = (s: State) => ({
   feed: s.feed,
   query: s.query,
   homeSuggestions: s.homeSuggestions,
+  ideas: s.ideas,
   settings: s.settings,
   tick: s.tick,
 });
@@ -52,7 +55,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
     () => (active ? homeSuggestions(s.assistants, examples(canHost(s.me)), s.homeSuggestions) : []),
     [active, s.assistants, s.homeSuggestions, s.me],
   );
-  const ready = hasConfiguredChatModel(s.settings?.settings?.models);
+  const ready = hasConfiguredChatModel(s.settings?.settings?.models, s.me);
   const hour = new Date(now).getHours();
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   const jump = (part: Part) => page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
@@ -105,8 +108,8 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
     [active, s.assistants, s.assistantTopics, s.groups, s.jobs, s.approvals],
   );
   const starters = useMemo(
-    () => (active && isIdle && resume.length === 0 && feedPreview.length === 0 && !hasHistory ? homeStarters(canHost(s.me)) : []),
-    [active, isIdle, resume.length, feedPreview.length, hasHistory, s.me],
+    () => (active && isIdle && resume.length === 0 && feedPreview.length === 0 && !hasHistory && !s.ideas.length ? homeStarters(canHost(s.me)) : []),
+    [active, isIdle, resume.length, feedPreview.length, hasHistory, s.ideas.length, s.me],
   );
   const showStarters = starters.length > 0;
   const summaryCalm = data.asks.length === 0 && (tiles.length > 0 || resume.length > 0 || feedPreview.length > 0)
@@ -149,6 +152,8 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
           ) : null}
         </>
       ) : <SetupModelCard home />}
+
+      {ready ? <HomeIdeas part="ideas" ideas={s.ideas} assistants={s.assistants} /> : null}
 
       {data.asks.length ? (
         <HomeSec part="asks" title={t("等你处理")} count={data.asks.length}>
@@ -193,7 +198,7 @@ export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: b
                 {data.done.slice(0, 5).map((job) => (
                   <button key={job.id} className="hs-row hs-done" onClick={() => openJob(job.id)}>
                     <span className="hs-ic done"><Icon name="check" size={14} /></span>
-                    <span className="hs-main"><span className="hs-t">{job.title}</span></span>
+                    <span className="hs-main"><span className="hs-t"><AgentTag agent={job.agent} named={false} />{job.title}</span></span>
                     <span className="hs-time">{clock(new Date(job.endedAt ?? job.createdAt))}</span>
                   </button>
                 ))}

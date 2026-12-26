@@ -7,3 +7,8 @@ export const provided = (): string => t("管理员提供");
 export const staff = (): string => t("管理员");
 /** 他提供的模型在服务商页上算哪一家 */
 export const sharedName = (): string => t("共用模型");
+/**
+ * 是否允许通过 ChatGPT 账号登录的 Codex。
+ * OpenAI 的条款不允许对外提供的商业服务接入用户用 ChatGPT 账号登录的 Codex；自己部署的 Hob 可以用。
+ */
+export const codexWithChatGpt = true;

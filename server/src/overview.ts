@@ -1,3 +1,4 @@
+import { asksUser } from "../../shared/activity-text.ts";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Job } from "../../shared/types.ts";
@@ -42,7 +43,7 @@ export function overviewText(runtime: HobRuntime, sinceHours = 24): string {
   const since = new Date(Date.now() - hours * 3600 * 1000).toISOString();
   const timezone = runtime.settings.settings.general.timezone;
   const jobs = runtime.store.jobs();
-  const pending = runtime.store.pendingApprovals().filter((approval) => approval.status === "pending" && approval.source !== "job");
+  const pending = runtime.store.pendingApprovals().filter((approval) => approval.status === "pending" && asksUser(approval));
 
   const blocks: string[] = [];
   let endedCount = 0;

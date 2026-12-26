@@ -48,7 +48,7 @@ const took = (from: string, now: number, ended?: number): string =>
 function jobFacts(store: HobRuntime["store"], job: Job, now: number): string {
   const { reads, commands, edits } = job.stats, steps = reads + commands + edits;
   return facts(
-    waitingText(job, (id) => store.job(id)?.title) ?? JOB_STATUS[job.status](),
+    waitingText(job, (id) => store.job(id)?.title) ?? (job.agent && job.status === "waiting" ? t("等待批准") : JOB_STATUS[job.status]()),
     job.status === "running" ? took(job.startedAt ?? job.createdAt, now) : !active(job) && job.durationMs !== undefined && took("", now, job.durationMs),
     steps > 0 && t("{n} 次操作", { n: steps }),
   );

@@ -175,7 +175,7 @@ describe("OpenAI 原生 Web Search", () => {
           content: [
             {
               type: "output_text",
-              text: "See [OpenAI Docs](https://platform.openai.com/docs) and [Hob Repo](https://github.com/FFatTiger/hob) for details.",
+              text: "See [OpenAI Docs](https://platform.openai.com/docs) and [Hob Repo](https://github.com/hob-bot/hob-bot) for details.",
             },
           ],
         },
@@ -184,7 +184,7 @@ describe("OpenAI 原生 Web Search", () => {
     const mdResults = parseOpenAISearchResults(mdPayload, 5);
     expect(mdResults.map((r) => r.url)).toEqual([
       "https://platform.openai.com/docs",
-      "https://github.com/FFatTiger/hob",
+      "https://github.com/hob-bot/hob-bot",
     ]);
     expect(mdResults[0].title).toBe("OpenAI Docs");
 

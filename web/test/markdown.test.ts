@@ -141,6 +141,15 @@ describe("renderMarkdown", () => {
     expect(renderMarkdown("[x](/api/files?path=a)")).toContain('target="_blank"');
   });
 
+  it("file:// 写法和直接写绝对路径一样，点开能解码出原路径", () => {
+    expect(renderMarkdown("[清单](file:///srv/data/list.csv)")).toContain('<a class="file-link" href="/srv/data/list.csv">清单</a>');
+    expect(renderMarkdown("[清单](file://localhost/srv/data/list.csv)")).toContain('href="/srv/data/list.csv"');
+    const spaced = renderMarkdown("[纪要](file:///srv/data/my%20notes/%E7%BA%AA%E8%A6%81.md)");
+    expect(decodeURIComponent(/href="([^"]+)"/.exec(spaced)![1]!)).toBe("/srv/data/my notes/纪要.md");
+    // 指向别的主机的不是本机文件
+    expect(renderMarkdown("[x](file://nas/share/a.txt)")).toContain("<a>x</a>");
+  });
+
   it("javascript: 这类链接不生成可点的地址", () => {
     for (const bad of ["[x](javascript:alert(1))", "[x](  JaVaScRiPt:alert(1))", "[x](data:text/html,hi)"]) {
       const html = renderMarkdown(bad);

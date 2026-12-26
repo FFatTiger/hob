@@ -346,7 +346,7 @@ describe("助手说明", () => {
     const assistant = { id: "hob", name: "Hob", duty: "主助手", primary: true };
     const store = { assistant: () => assistant, rules: () => [], globalRules: () => [], routines: () => [], assistants: () => [assistant], groups: () => [] } as unknown as Store;
     const prompt = buildSystemPrompt(store, "hob", { timezone: "UTC", aboutYou: { name: "", language: "", notes: "" }, memory: "off" });
-    expect(createHash("sha256").update(prompt).digest("hex")).toBe("4827f853d1aecd376a126f070c2484821a05a9cd51c6c1e86408e93e4f89dc0e");
+    expect(createHash("sha256").update(prompt).digest("hex")).toBe("75ba58bc6fe7cbaf6f83ad0ca5dd5347e399a91506bb063f5738639e4116a1f4");
   });
   it("创建、查看、替换和清空说明，长文本在重启迁移后保留", async () => {
     const { hob } = setup();
@@ -757,7 +757,7 @@ describe("七个老工具带 assistantId", () => {
       expect(setRuleTool.parameters.properties).not.toHaveProperty("mode");
       expect(setRuleTool.parameters.properties.text.description).toBe("规则原文，一行完整的话");
       expect(setRuleTool.description).toBe(
-        "记下用户定的一条规则。text 写成一行完整的话，照用户的原意写：要怎么做、什么情况下先问他，单独读这一行也明白该怎么做，比如「发布公众号前先问我」「BUG 修好、验证通过后直接合并 PR」。",
+        "记下用户定的一条规则。text 写成一行完整的话，照用户的原意写：要怎么做、什么情况下先问他，单独读这一行也明白该怎么做，比如「发布公众号前先问我」「花钱超过 200 元先问我」。",
       );
 
       await run(hob, "hob", "create_routine", { name: "周报", instruction: "写周报", schedules: ["0 17 * * 5"], assistantId: "write" });

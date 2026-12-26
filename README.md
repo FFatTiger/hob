@@ -2,18 +2,18 @@
 
 <img src="web/public/icons/icon-192.png" width="88" alt="Hob's pixel flame icon">
 
-# Hob
+# Hob Bot
 
 A self-hosted personal assistant. Tell it what you need: it handles small things on the spot,<br>
 hands longer work to background jobs, and checks with you when your rules say a decision is yours.
 
 [![npm version](https://img.shields.io/npm/v/hob-bot?color=e8590c)](https://www.npmjs.com/package/hob-bot)
-[![Docker image](https://img.shields.io/badge/docker-ghcr.io%2Fffattiger%2Fhob-2496ed)](https://github.com/FFatTiger/hob/pkgs/container/hob)
+[![Docker image](https://img.shields.io/badge/docker-ghcr.io%2Fhob--bot%2Fhob-2496ed)](https://github.com/hob-bot/hob-bot/pkgs/container/hob)
 ![Requires Node.js 22 or newer](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
 [![One-click demo on CNB](https://img.shields.io/badge/CNB-30s%20demo-e8590c)](https://cnb.cool/hob-bot/hob)
 [![Hob Community License](https://img.shields.io/badge/license-Hob%20Community-blue)](LICENSE)
 
-[Website](https://hob-bot.com) · [WeChat Group](https://github.com/FFatTiger/hob/issues/69) · [中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
+[Hob Bot Website](https://hob-bot.com) · [WeChat Group](https://github.com/hob-bot/hob-bot/issues/69) · [中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
 
 </div>
 
@@ -82,7 +82,7 @@ Hob works in a mobile browser and can be added to the home screen as an app. It 
 
 ## Plugin marketplace
 
-Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gmail, an IMAP/SMTP mailbox and Bitwarden—to give assistants and jobs new tools. Each plugin gets its own settings page, sign-in when needed, per-tool switches and a choice of which assistants may use it. The marketplace also carries community provider plugins (Copilot, ChatGPT, the GLM Coding Plan, Antigravity and OpenCode Zen Free; compatible with OpenCode provider plugins, unofficial integrations) so you can use subscriptions or accounts you already have. Any MCP server can be added as a custom plugin; to host your own source or submit a plugin to the official marketplace, see [hob-plugins](https://github.com/FFatTiger/hob-plugins) and its [contributing guide](https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.md).
+Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gmail, an IMAP/SMTP mailbox and Bitwarden—to give assistants and jobs new tools. Each plugin gets its own settings page, sign-in when needed, per-tool switches and a choice of which assistants may use it. The marketplace also carries community provider plugins (Copilot, ChatGPT, the GLM Coding Plan, Antigravity and OpenCode Zen Free; compatible with OpenCode provider plugins, unofficial integrations) so you can use subscriptions or accounts you already have. Any MCP server can be added as a custom plugin; to host your own source or submit a plugin to the official marketplace, see [hob-plugins](https://github.com/hob-bot/hob-plugins) and its [contributing guide](https://github.com/hob-bot/hob-plugins/blob/main/CONTRIBUTING.md).
 
 ![Plugin marketplace: installed tool and provider plugins on the left, category filters and installable plugins on the right](docs/screenshots/en/plugins.png)
 
@@ -140,7 +140,7 @@ HOB_PASSWORD='choose-a-password' hob
 To try it without installing, run `HOB_PASSWORD='choose-a-password' npx hob-bot`. With Docker instead (no Node.js needed):
 
 ```bash
-curl -O https://raw.githubusercontent.com/FFatTiger/hob/main/compose.yaml
+curl -O https://raw.githubusercontent.com/hob-bot/hob-bot/main/compose.yaml
 cat <<'EOF' > .env
 HOB_PASSWORD=choose-a-password
 # Optional: timezone for schedules (defaults to UTC)
@@ -163,7 +163,7 @@ Hob is a single Node process, and all of its data lives in `HOB_HOME` (`~/.hob` 
 
 - **Keep it running** with any process manager, for example `pm2 start hob --name hob` (from a source checkout: `npm run build`, then `pm2 start deploy/pm2.config.cjs`), or use the Linux `systemd --user` unit template at [deploy/hob.service](deploy/hob.service). Put a reverse proxy with TLS in front; push notifications and adding to the home screen both need HTTPS. Allow WebSocket upgrades on `/api/events/ws` (and `/api/desktop/vnc` if cloud desktop is enabled); if `/api/events/ws` is not upgraded, live events automatically fall back to SSE.
 - **Command-line tools**: run `hob status` in a terminal or over SSH to inspect assistants, active jobs, pending approvals and apps (supports `-a <assistant>`, `--json`, `--format waybar`, `--watch`, and `--notify` via `notify-send` on Linux), `hob ask` to stream replies (with stdin pipe support), `hob approve` to answer pending approvals, `hob apps` to manage apps and logs, `hob doctor` to check the environment and permissions, and `hob completion bash|zsh|fish` to generate Tab completion scripts.
-- **Docker**: the image is `ghcr.io/ffattiger/hob` (amd64 and arm64) and data lives in the `hob-data` volume; in a source checkout, add `--build` to build the image locally. The port is bound to localhost; for direct LAN access change it to `"30148:30148"` in `compose.yaml`. Jobs and local-command plugin servers run inside the container, which includes git, curl, python3, ripgrep, fd, node and npx. To let jobs work on projects on the host, create `workspace/` (the container runs as uid 1000) and uncomment the `./workspace:/workspace` mount. The image has no uv: to use the keyless WebRouter web search, run `python3 -m pip install --user uv` once inside the Hob container; it lands in `/data/local/bin`, which is on `PATH` and kept in the volume.
+- **Docker**: the image is `ghcr.io/hob-bot/hob` (amd64 and arm64) and data lives in the `hob-data` volume; in a source checkout, add `--build` to build the image locally. The port is bound to localhost; for direct LAN access change it to `"30148:30148"` in `compose.yaml`. Jobs and local-command plugin servers run inside the container, which includes git, curl, python3, ripgrep, fd, node and npx. To let jobs work on projects on the host, create `workspace/` (the container runs as uid 1000) and uncomment the `./workspace:/workspace` mount. The image has no uv: to use the keyless WebRouter web search, run `python3 -m pip install --user uv` once inside the Hob container; it lands in `/data/local/bin`, which is on `PATH` and kept in the volume.
 - **Cloud desktop**: `docker compose --profile desktop up -d` starts Hob and the desktop together with the token already wired up. For a separate deployment, reverse-proxy settings and resource usage, see the [desktop guide](desktop/README.md).
 - **Where apps are served**: apps are programs the assistant keeps running, and some of them have web pages. By default they are served on a second port (Hob's port + 1), so page scripts in an app can't act as you in Hob. Choose the mode in `HOB_HOME/system/config.json` (the `HOB_APPS_*` environment variables win over the file) and restart Hob. **Settings → Apps** shows the current mode, the address and whether the browser can reach it. With Docker, publish the app port too: `compose.yaml` already maps `127.0.0.1:30149:30149`.
   - **Separate port** (default): `"apps": { "port": 30149 }`. Allow that port through your firewall when you connect from other machines.
@@ -178,7 +178,7 @@ Hob is a single Node process, and all of its data lives in `HOB_HOME` (`~/.hob` 
   # Authenticated WebDAV URL (reads HOB_WEBDAV_PASSWORD or prompts) and optional pinned self-signed cert:
   HOB_WEBDAV_PASSWORD='...' hob restore https://alice@cloud.example.com/dav/hob-backup.tar.gz.enc --cert-fingerprint <sha256>
   ```
-  Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/FFatTiger/hob/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
+  Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/hob-bot/hob-bot/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
 - **Command line**: `hob status` shows what your assistants are doing, pending approvals and apps (`--watch` keeps it live, `--format waybar` feeds a status bar, `--notify` sends desktop notifications on Linux); `hob doctor` checks Node, the data directory and local tools. `hob --help` lists every command and the common environment variables. A systemd user unit template is in `deploy/hob.service`.
 
 ### Serve Hob under a reverse proxy subpath
@@ -228,8 +228,8 @@ Startup options are environment variables (`host`, `port` and an initial `passwo
 ## Development
 
 ```bash
-git clone https://github.com/FFatTiger/hob.git
-cd hob
+git clone https://github.com/hob-bot/hob-bot.git
+cd hob-bot
 npm install
 npm run build && npm start   # run from source, same as the hob command
 npm run dev:server   # API server with reload, port 30148
@@ -245,7 +245,7 @@ Stack: Node 22 + TypeScript, Hono with WebSocket live events (SSE fallback), Vit
 
 ### Writing and contributing plugins
 
-Official tool plugins (MCP) and OpenCode-compatible provider plugins live in [FFatTiger/hob-plugins](https://github.com/FFatTiger/hob-plugins). To contribute one, fork that repository, add your plugin directory (`plugin.json` plus `mcp.json` or pinned `providers` with `package.json` and `bun.lock`), run `node scripts/build-index.mjs`, test it in Hob as a custom plugin source, and open a pull request. Full schema details and security review rules are in the [plugin contributing guide](https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.md).
+Official tool plugins (MCP) and OpenCode-compatible provider plugins live in [hob-bot/hob-plugins](https://github.com/hob-bot/hob-plugins). To contribute one, fork that repository, add your plugin directory (`plugin.json` plus `mcp.json` or pinned `providers` with `package.json` and `bun.lock`), run `node scripts/build-index.mjs`, test it in Hob as a custom plugin source, and open a pull request. Full schema details and security review rules are in the [plugin contributing guide](https://github.com/hob-bot/hob-plugins/blob/main/CONTRIBUTING.md).
 
 ## License
 
@@ -259,4 +259,4 @@ Versions already released under the MIT License remain under it. The [license te
 
 This project is linked with and endorses the [LINUX DO community](https://linux.do).
 
-Join the [WeChat community group](https://github.com/FFatTiger/hob/issues/69) for discussions, feedback, and plugin sharing.
+Join the [WeChat community group](https://github.com/hob-bot/hob-bot/issues/69) for discussions, feedback, and plugin sharing.

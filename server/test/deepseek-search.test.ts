@@ -186,7 +186,7 @@ describe("DeepSeek 联网搜索与网页抓取", () => {
     const hob = makeHob();
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({
-        results: [{ title: "Hob", url: "https://github.com/FFatTiger/hob", snippet: "s", summary: "Hob 摘要" }],
+        results: [{ title: "Hob", url: "https://github.com/hob-bot/hob-bot", snippet: "s", summary: "Hob 摘要" }],
       }), { status: 200, headers: { "content-type": "application/json" } }),
     );
     try {

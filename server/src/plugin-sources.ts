@@ -16,7 +16,7 @@ import { readZip } from "./zip.ts";
 
 export const OFFICIAL_SOURCE = "official";
 export const OFFICIAL_SOURCE_URL = "https://hob-bot.com/market/index.json";
-export const OFFICIAL_FALLBACK_GIT_URL = "https://github.com/FFatTiger/hob-plugins";
+export const OFFICIAL_FALLBACK_GIT_URL = "https://github.com/hob-bot/hob-plugins";
 /** 官方市场索引的验签公钥（Ed25519，SPKI）。两把都认：第二把备用，哪天第一把要换，已经装出去的版本照样能读。 */
 export const OFFICIAL_MARKET_KEYS: readonly string[] = [
   "MCowBQYDK2VwAyEAjKQDJhAjGdK/9cyzk/qk1I+At4Dj1moggjHrGsewXlI=",
@@ -590,6 +590,9 @@ async function pullSource(ctx: PullContext): Promise<{ subtitle?: string; update
   }
 }
 
+/** Node 会一直留着被中止的 AbortSignal.any 信号和它的原因。在方法里新建错误的话，调用栈带着整个实例，停掉的用户就回收不了。 */
+const STOPPING = new Error("Hob 正在停止");
+
 /**
  * 官方插件市场共享缓存（多人服务器上整台机器共用一份索引、图标和插件包，不按用户各拉一份也不进沙箱）。
  */
@@ -716,7 +719,7 @@ export class OfficialMarketCache {
   }
 
   async close(): Promise<void> {
-    this.stopped.abort(new Error("Hob 正在停止"));
+    this.stopped.abort(STOPPING);
     await Promise.allSettled([
       ...(this.pending ? [this.pending] : []),
       ...this.packagePending.values(),
@@ -951,7 +954,7 @@ export class PluginSources {
   /** 停掉这个用户时调：只停他自己的源并解绑共享官方源监听；多人服务器上不会替大家把共享拉取停掉。 */
   async close(): Promise<void> {
     this.official.listeners.delete(this.onOfficialChanged);
-    this.stopped.abort(new Error("Hob 正在停止"));
+    this.stopped.abort(STOPPING);
     if (this.ownsOfficial) await this.official.close();
     await Promise.allSettled([...this.pending.values(), ...this.packagePending.values()]);
   }

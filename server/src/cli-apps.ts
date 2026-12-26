@@ -1,12 +1,13 @@
 // hob apps：在终端查看、启停、重启应用与阅读最近日志。
 import type { AppLogLine, AppSummary } from "../../shared/types.ts";
-import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
+import { formatAuthRequired, isAuthError, resolveCliConnection, type CliClient, type CliClientOptions } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 
 export type AppsAction = "list" | "start" | "stop" | "restart" | "logs";
 
 export interface RunAppsOptions {
   home: string;
+  homeExplicit?: boolean;
   url?: string;
   action: AppsAction;
   appId?: string;
@@ -18,7 +19,7 @@ export interface RunAppsOptions {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   fetchImpl?: typeof fetch;
-  clientFactory?: (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }) => CliClient;
+  clientFactory?: (opts: CliClientOptions) => CliClient;
 }
 
 function statusLabel(status: AppSummary["status"], color: boolean): string {
@@ -70,14 +71,20 @@ export async function runApps(options: RunAppsOptions): Promise<number> {
   const color = options.color ?? supportsColor(env, isTTY);
   const s = createStyler(color);
 
-  const localConfig = readLocalConfigSnapshot(options.home, env);
-  const targetUrl = (options.url ?? localConfig.url).replace(/\/+$/, "");
-  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
-  const client = (options.clientFactory ?? createCliClient)({
-    url: targetUrl,
-    cookie,
+  const conn = resolveCliConnection({
+    home: options.home,
+    homeExplicit: options.homeExplicit,
+    url: options.url,
+    env,
     fetchImpl: options.fetchImpl,
+    clientFactory: options.clientFactory,
   });
+  const client = conn.client;
+  const failMsg = (error: unknown, fallback: string) => (
+    isAuthError(error)
+      ? `${formatAuthRequired(conn.url, conn.usedSavedToken)}\n`
+      : `${fallback}：${error instanceof Error ? error.message : String(error)}\n`
+  );
 
   if (options.action === "list") {
     try {
@@ -87,7 +94,7 @@ export async function runApps(options: RunAppsOptions): Promise<number> {
       else options.stdout(formatAppsList(apps, color));
       return 0;
     } catch (error) {
-      options.stderr(`获取应用列表失败：${error instanceof Error ? error.message : String(error)}\n`);
+      options.stderr(failMsg(error, "获取应用列表失败"));
       return 1;
     }
   }
@@ -106,7 +113,7 @@ export async function runApps(options: RunAppsOptions): Promise<number> {
       else options.stdout(formatAppLogs(id, lines, options.tail, color));
       return 0;
     } catch (error) {
-      options.stderr(`读取应用日志失败：${error instanceof Error ? error.message : String(error)}\n`);
+      options.stderr(failMsg(error, "读取应用日志失败"));
       return 1;
     }
   }
@@ -121,7 +128,7 @@ export async function runApps(options: RunAppsOptions): Promise<number> {
     }
     return 0;
   } catch (error) {
-    options.stderr(`${verb}应用失败：${error instanceof Error ? error.message : String(error)}\n`);
+    options.stderr(failMsg(error, `${verb}应用失败`));
     return 1;
   }
 }

@@ -54,7 +54,7 @@ export const pluginsEn = {
   "确认移除": "Confirm removal",
   "移除「{name}」？已经装上的插件不受影响。": "Remove “{name}”? Installed plugins won't be affected.",
   "仓库地址或索引 JSON 地址": "Repository or index JSON URL",
-  "fork 官方仓库 FFatTiger/hob-plugins 就能建自己的源。": "Fork the official FFatTiger/hob-plugins repository to create your own source.",
+  "fork 官方仓库 hob-bot/hob-plugins 就能建自己的源。": "Fork the official hob-bot/hob-plugins repository to create your own source.",
   "{time} 更新": "Updated {time}",
   "「{name}」没有更新：{error}（上次更新 {time}）": "“{name}” was not updated: {error} (last updated {time})",
   "「{name}」读取失败：{error}": "Could not read “{name}”: {error}",

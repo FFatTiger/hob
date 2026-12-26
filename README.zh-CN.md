@@ -2,18 +2,18 @@
 
 <img src="web/public/icons/icon-192.png" width="88" alt="Hob 的像素小火苗图标">
 
-# Hob
+# Hob Bot
 
 自己部署的私人助手。你交代事情，它当场办，或者交给后台任务去做；<br>
 按你定的规则，该你拍板的才来问你。
 
 [![npm 版本](https://img.shields.io/npm/v/hob-bot?color=e8590c)](https://www.npmjs.com/package/hob-bot)
-[![Docker 镜像](https://img.shields.io/badge/docker-ghcr.io%2Fffattiger%2Fhob-2496ed)](https://github.com/FFatTiger/hob/pkgs/container/hob)
+[![Docker 镜像](https://img.shields.io/badge/docker-ghcr.io%2Fhob--bot%2Fhob-2496ed)](https://github.com/hob-bot/hob-bot/pkgs/container/hob)
 ![需要 Node.js 22 或更高版本](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
 [![CNB 一键体验](https://img.shields.io/badge/CNB-30s%20%E4%BD%93%E9%AA%8C-e8590c)](https://cnb.cool/hob-bot/hob)
 [![Hob 社区许可证](https://img.shields.io/badge/license-Hob%20Community-blue)](LICENSE)
 
-[官网](https://hob-bot.com) · [微信交流群](https://github.com/FFatTiger/hob/issues/69) · [English](README.md) · [快速开始](#快速开始) · [部署](#部署) · [架构说明](docs/architecture.md)
+[Hob Bot 官网](https://hob-bot.com) · [微信交流群](https://github.com/hob-bot/hob-bot/issues/69) · [English](README.md) · [快速开始](#快速开始) · [部署](#部署) · [架构说明](docs/architecture.md)
 
 </div>
 
@@ -82,7 +82,7 @@
 
 ## 插件市场
 
-从插件市场安装工具插件（目前有 GitHub、Cloudflare、Gmail、支持 IMAP/SMTP 的邮箱和 Bitwarden），助手和任务就多了一批趁手的工具。每个插件有自己的配置页，需要登录的服务可以直接登录，工具能逐个开关，也能指定给哪些助手用。市场里还有社区维护的供应商插件（Copilot、ChatGPT 订阅、GLM 编程套餐、Antigravity、OpenCode Zen Free，兼容 OpenCode 供应商插件，属于非官方接入），能直接复用你已有的订阅或账号。任意 MCP 服务都能作为自定义插件加进来；自建插件源或向官方市场提交新插件，见 [hob-plugins](https://github.com/FFatTiger/hob-plugins) 及[插件贡献指南](https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.zh-CN.md)。
+从插件市场安装工具插件（目前有 GitHub、Cloudflare、Gmail、支持 IMAP/SMTP 的邮箱和 Bitwarden），助手和任务就多了一批趁手的工具。每个插件有自己的配置页，需要登录的服务可以直接登录，工具能逐个开关，也能指定给哪些助手用。市场里还有社区维护的供应商插件（Copilot、ChatGPT 订阅、GLM 编程套餐、Antigravity、OpenCode Zen Free，兼容 OpenCode 供应商插件，属于非官方接入），能直接复用你已有的订阅或账号。任意 MCP 服务都能作为自定义插件加进来；自建插件源或向官方市场提交新插件，见 [hob-plugins](https://github.com/hob-bot/hob-plugins) 及[插件贡献指南](https://github.com/hob-bot/hob-plugins/blob/main/CONTRIBUTING.zh-CN.md)。
 
 ![插件市场：左栏是已安装的工具和供应商插件，右侧可按分类浏览和一键安装](docs/screenshots/plugins.png)
 
@@ -140,7 +140,7 @@ HOB_PASSWORD='设一个密码' hob
 不想全局安装，可以直接运行 `HOB_PASSWORD='设一个密码' npx hob-bot`。也可以用 Docker，不需要 Node.js：
 
 ```bash
-curl -O https://raw.githubusercontent.com/FFatTiger/hob/main/compose.yaml
+curl -O https://raw.githubusercontent.com/hob-bot/hob-bot/main/compose.yaml
 cat <<'EOF' > .env
 HOB_PASSWORD=设一个密码
 # 可选：定时任务使用的时区（默认为 UTC）
@@ -163,7 +163,7 @@ Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
 
 - **长期运行**：用任意进程管理器跑，比如 `pm2 start hob --name hob`（源码目录里先 `npm run build`，再 `pm2 start deploy/pm2.config.cjs`），或 Linux 下使用用户级 systemd 模板 [deploy/hob.service](deploy/hob.service)。前面加一层带 TLS 的反向代理；推送通知和添加到主屏幕都需要 HTTPS。建议在反代里为 `/api/events/ws`（以及启用云桌面时的 `/api/desktop/vnc`）开启 WebSocket 升级；未开启时实时事件会自动退回 SSE。
 - **命令行工具**：在终端或 SSH 里可用 `hob status` 查看服务、助手、任务和待确认审批（支持 `-a <助手>`、`--json`、`--format waybar`、`--watch` 与 Linux 桌面 `--notify` 提醒），用 `hob ask` 直接流式对话（支持标准输入管道）、`hob approve` 回复待确认审批、`hob apps` 管理应用与日志、`hob doctor` 检查运行环境与权限，以及 `hob completion bash|zsh|fish` 生成 Tab 自动补全脚本。
-- **Docker**：镜像是 `ghcr.io/ffattiger/hob`（amd64、arm64），数据在 `hob-data` 卷里；源码目录里加 `--build` 就用本地源码构建镜像。端口默认只绑本机，要局域网直连，把 `compose.yaml` 里的端口改成 `"30148:30148"`。任务和本地命令类的插件服务都在容器里运行，镜像里有 git、curl、python3、ripgrep、fd、node 和 npx。要让任务处理宿主机上的项目，先建好 `workspace/` 目录（容器以 uid 1000 运行），再打开 `compose.yaml` 里 `./workspace:/workspace` 那行挂载。镜像里没有 uv：要用免 Key 的 WebRouter 联网搜索，在 Hob 容器里运行一次 `python3 -m pip install --user uv`，它会装进已在 `PATH` 上、随卷保存的 `/data/local/bin`。
+- **Docker**：镜像是 `ghcr.io/hob-bot/hob`（amd64、arm64），数据在 `hob-data` 卷里；源码目录里加 `--build` 就用本地源码构建镜像。端口默认只绑本机，要局域网直连，把 `compose.yaml` 里的端口改成 `"30148:30148"`。任务和本地命令类的插件服务都在容器里运行，镜像里有 git、curl、python3、ripgrep、fd、node 和 npx。要让任务处理宿主机上的项目，先建好 `workspace/` 目录（容器以 uid 1000 运行），再打开 `compose.yaml` 里 `./workspace:/workspace` 那行挂载。镜像里没有 uv：要用免 Key 的 WebRouter 联网搜索，在 Hob 容器里运行一次 `python3 -m pip install --user uv`，它会装进已在 `PATH` 上、随卷保存的 `/data/local/bin`。
 - **云桌面**：`docker compose --profile desktop up -d` 同时启动 Hob 和云桌面，令牌自动对上。单独部署、反向代理和资源占用见[云桌面说明](desktop/README.md)。
 - **应用的地址**：应用是助手替你一直挂着的程序，有的带网页。默认放在另一个端口上（Hob 端口 + 1），这样应用网页里的脚本不能以你的身份用 Hob。在 `HOB_HOME/system/config.json` 里选方式（`HOB_APPS_*` 环境变量优先于文件），改完重启 Hob。**设置 → 应用**会显示现在的方式、地址和浏览器能不能连上。用 Docker 时要把应用端口也映射出来，`compose.yaml` 里已经有 `127.0.0.1:30149:30149`。
   - **独立端口**（默认）：`"apps": { "port": 30149 }`。从别的机器打开时，防火墙要放行这个端口。
@@ -176,7 +176,7 @@ Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
   ```bash
   hob restore <备份文件或 URL> [--only conversations,knowledge,avatars,skills,apps,settings]
   ```
-  从 1.5 之前的版本升级会自动迁移数据目录并留一份完整备份，细节和回退方法见 [1.5.0 发版说明](https://github.com/FFatTiger/hob/releases/tag/v1.5.0)；Docker 里回退用 `docker compose run --rm hob node bin/hob.mjs layout --restore`（先停掉 Hob）。
+  从 1.5 之前的版本升级会自动迁移数据目录并留一份完整备份，细节和回退方法见 [1.5.0 发版说明](https://github.com/hob-bot/hob-bot/releases/tag/v1.5.0)；Docker 里回退用 `docker compose run --rm hob node bin/hob.mjs layout --restore`（先停掉 Hob）。
 - **命令行**：`hob status` 看各个助手在做什么、待你确认的事和应用状态（`--watch` 持续刷新，`--format waybar` 给状态栏用，`--notify` 在 Linux 上弹桌面通知）；`hob doctor` 检查 Node、数据目录和本机工具。`hob --help` 列出所有命令和常用环境变量。systemd 用户级服务模板在 `deploy/hob.service`。
 
 ### 通过反向代理部署到子路径
@@ -226,8 +226,8 @@ location ^~ /hob/ {
 ## 开发
 
 ```bash
-git clone https://github.com/FFatTiger/hob.git
-cd hob
+git clone https://github.com/hob-bot/hob-bot.git
+cd hob-bot
 npm install
 npm run build && npm start   # 从源码运行，等同于 hob 命令
 npm run dev:server   # 后端，改动自动重载，端口 30148
@@ -243,7 +243,7 @@ npm run typecheck
 
 ### 编写和贡献插件
 
-官方工具插件（MCP）和兼容 OpenCode 的供应商插件统一维护在 [FFatTiger/hob-plugins](https://github.com/FFatTiger/hob-plugins)。贡献插件时，fork 该仓库并新建插件目录（`plugin.json` 配 `mcp.json`，或配锁死依赖的 `providers`、`package.json` 与 `bun.lock`），运行 `node scripts/build-index.mjs` 更新索引，在 Hob 里添加为自定义插件源实测通过后提 PR。完整字段规范和安全审核要求见[插件贡献指南](https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.zh-CN.md)。
+官方工具插件（MCP）和兼容 OpenCode 的供应商插件统一维护在 [hob-bot/hob-plugins](https://github.com/hob-bot/hob-plugins)。贡献插件时，fork 该仓库并新建插件目录（`plugin.json` 配 `mcp.json`，或配锁死依赖的 `providers`、`package.json` 与 `bun.lock`），运行 `node scripts/build-index.mjs` 更新索引，在 Hob 里添加为自定义插件源实测通过后提 PR。完整字段规范和安全审核要求见[插件贡献指南](https://github.com/hob-bot/hob-plugins/blob/main/CONTRIBUTING.zh-CN.md)。
 
 ## 许可证
 
@@ -257,4 +257,4 @@ npm run typecheck
 
 本项目已链接并认可 [LINUX DO 社区](https://linux.do)。
 
-欢迎加入[微信交流群](https://github.com/FFatTiger/hob/issues/69)一起交流使用经验、反馈问题或分享插件。
+欢迎加入[微信交流群](https://github.com/hob-bot/hob-bot/issues/69)一起交流使用经验、反馈问题或分享插件。

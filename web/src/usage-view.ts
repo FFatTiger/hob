@@ -27,6 +27,7 @@ export const USAGE_SOURCES: UsageSource[] = [
   "routine",
   "compaction",
   "feed",
+  "ideas",
   "proactive",
   "follow-up",
   "home",
@@ -43,6 +44,7 @@ export function usageSourceLabel(source: UsageSource): string {
     case "routine": return t("定时任务");
     case "compaction": return t("会话压缩");
     case "feed": return t("动态");
+    case "ideas": return t("灵感");
     case "proactive": return t("主动联系");
     case "follow-up": return t("推荐提问");
     case "home": return t("首页推荐");

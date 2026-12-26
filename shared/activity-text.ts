@@ -1,7 +1,7 @@
 // 「在做什么、做了多久」写成给人看的字，网页和聊天软件共用。
 import { commandSummary } from "./command.ts";
 import { t, type Locale } from "./i18n.ts";
-import type { ActivityLine, Item, Job } from "./types.ts";
+import type { ActivityLine, Approval, Item, Job } from "./types.ts";
 
 /** 已经用掉的时间："12 秒" / "1 分 20 秒" / "2 小时 5 分钟"。 */
 export function fmtDuration(ms: number, locale?: Locale): string {
@@ -32,6 +32,10 @@ export function waitingText({ status, after }: Pick<Job, "status" | "after">, ti
   const title = titleOf(after[0]!);
   return title ? t("等「{title}」", { title }) : t("等前面的任务");
 }
+
+/** 这张卡要用户亲自答复。任务里的提问一般先交给助手，只有发布应用和编程助手请求批准是直接问用户的。 */
+export const asksUser = (approval: Pick<Approval, "source" | "appRelease" | "agentAsk">): boolean =>
+  approval.source !== "job" || Boolean(approval.appRelease ?? approval.agentAsk);
 
 /** 灰色提示行要不要给用户看：记忆写入、技能沉淀和改版这类记录只给模型和设置页。 */
 export const noteShown = (item: Extract<Item, { kind: "note" }>): boolean => item.icon !== "memory" && !(item.icon === "skill" && item.path);

@@ -760,7 +760,7 @@ export interface ProvidersView {
   providers: ProviderView[];
   /** 来自插件的模型服务商（不在 settings.providers 中编辑） */
   pluginProviders?: PluginProviderSummary[];
-  /** 服务方提供的那一家，普通用户才有：只读，没有地址和 Key，模型在 models["hob-shared"]，一个都没有就是暂不可用 */
+  /** 服务方提供的那一家，给着模型的普通用户才有：只读，没有地址和 Key，模型在 models["hob-shared"]，一个都没有就是暂不可用 */
   given?: { name: string };
   builtin: { id: string; name: string; supportsApiKey?: boolean; supportsOAuth?: boolean }[];
   settings: SettingsFile;
@@ -1461,6 +1461,9 @@ export interface Job {
   files?: string[]; // 产出文件（绝对路径）
   cwd?: string; // 工作目录（缺省为 HOB_HOME/jobs/<id>/work）
   model?: string; // 这个任务用的模型（"provider/id"）
+  // 交给电脑上的编程助手做的：是哪一个、在哪台电脑（名字）、它那边的会话编号；没有就是助手自己做。
+  // model、thinking 只在用户指定了的时候有：model 是它认的写法，modelName 是给人看的名字
+  agent?: { id: string; name: string; computer?: string; session?: string; model?: string; modelName?: string; thinking?: string };
   thinking?: ThinkingLevel; // 这个任务的思考档
   modelReason?: string; // 换了模型的原因，如「需要看图，换成了 X」
   inputs?: string[]; // 交给任务的附件（绝对路径）
@@ -1503,7 +1506,7 @@ export interface JobRound {
 }
 
 export interface ApprovalOption {
-  key: "A" | "B" | "C";
+  key: "A" | "B" | "C" | "D";
   label: string; // 如 "以后同类内容直接发布，无需确认"
   always?: boolean; // 选中后写一条 allow 规则
 }
@@ -1930,6 +1933,7 @@ export interface Approval {
   login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture; flow?: LoginFlowState }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡、抓到的登录，或单次登录流程状态
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
+  agentAsk?: true; // 电脑上的编程助手发起的批准卡：只能由用户答复，助手不能代答
   desktopScreenDelete?: DesktopScreenDeleteApproval; // 删除长期云桌面屏幕确认卡：选 A 确认删除，选 B 保留
   browserUi?: BrowserNativeUiApproval; // 浏览器原生界面批准卡（FedCM / 权限 / HTTP 认证）
   browserHandoff?: BrowserHandoffApproval; // 通用「在浏览器打开」交接卡（过验证、选账号、点允许、确认付款页、原生弹窗自处理等）
@@ -1969,7 +1973,7 @@ export type Item = (
   | { kind: "job"; id: string; at: Iso; jobId: string; round?: number } // 第几轮（续做一次 +1），缺省是第 0 轮
   | { kind: "delegation"; id: string; at: Iso; delegationId: string }
   | { kind: "draft"; id: string; at: Iso; draftId: string }
-  | { kind: "image"; id: string; at: Iso; prompt: string; size?: string; startedAt: Iso; status: "pending" | "done" | "failed"; path?: string; error?: string }
+  | { kind: "image"; id: string; at: Iso; prompt: string; size?: string; startedAt: Iso; status: "pending" | "done" | "failed"; path?: string; error?: string } // size：先是要的尺寸，画好后是图的实际尺寸
   | { kind: "file"; id: string; at: Iso; path: string; name: string; meta?: string } // meta 如 "3200 字 · 4 张图"
   | { kind: "topic"; id: string; at: Iso; topicId: string } // 综合时间线里的话题卡：开了话题、立事项开的话题
   | { kind: "card"; id: string; at: Iso; cardId: string } // 通用卡片，卡片正文由服务端按引用提供
@@ -2008,6 +2012,31 @@ export interface FeedPost {
   starred?: boolean;
   /** 用户还没看过；划进画面一半算看过 */
   unread?: boolean;
+  /** 只有「替你做了」有：助手在对话里告诉用户的那条消息，点进去回到那里。旧的没有，正文只有标题 */
+  itemId?: string;
+  /** 只有「替你做了」有：同一轮里发给用户的文件 */
+  files?: { path: string; name: string; meta?: string }[];
+}
+
+/**
+ * 灵感：助手想到、觉得用户会喜欢、但要他点头才开始的一件事。摆在那里让他挑，不点就什么都不发生。
+ * 不分类型：Hob 做得到的都算，可能是聊一场，也可能开一个任务，点了以后由助手自己判断。
+ */
+export interface Idea {
+  id: string;
+  /** 谁提的，也是点了以后去和谁说 */
+  assistantId: string;
+  /** 助手对用户说的一句话 */
+  text: string;
+  /** 按钮上的字，跟着这件事走 */
+  action: string;
+  /** 点下去等于用户说的那句话 */
+  say: string;
+  /** 从哪想到的；没有就不写 */
+  why?: string;
+  at: Iso;
+  /** 有时效的：过了就撤下 */
+  until?: Iso;
 }
 
 /** 关注清单里一项盯的是什么：GitHub 仓库、RSS、会更新的网页，或者搜索词。 */
@@ -2405,6 +2434,8 @@ export interface BackgroundSettings {
   followUp: boolean;
   /** 首页推荐：首页输入框下面那排胶囊 */
   homeSuggestions: boolean;
+  /** 灵感：每天最多整理一次，摆在首页和「灵感」页 */
+  ideas: boolean;
   /** 任务结束后在结果里提示助手回顾、沉淀技能 */
   sedimentHint: boolean;
   /** 话题没写标题时，用第一条消息自动起名 */
@@ -2525,7 +2556,7 @@ export interface UsageSettings {
 
 /**
  * 用量的来源：助手自己的对话、任务的会话，以及后台功能自己调模型的那几种。
- * 对话、任务、沉淀技能、定时任务、会话压缩和动态从会话文件统计；主动联系按轮次标记统计；
+ * 对话、任务、沉淀技能、定时任务、会话压缩、动态和灵感从会话文件统计；主动联系按轮次标记统计；
  * 推荐提问、首页推荐、话题起名、头像标志物、头像构思记在 system/background-usage.jsonl。
  */
 export type UsageSource =
@@ -2535,6 +2566,7 @@ export type UsageSource =
   | "routine"
   | "compaction"
   | "feed"
+  | "ideas"
   | "proactive"
   | "follow-up"
   | "home"
@@ -3025,6 +3057,7 @@ export interface Bootstrap {
   faces?: Face[];
   /** 从手上的事里想出来的首页推荐；后台生成，变了才重来 */
   homeSuggestions?: HomeSuggestion[];
+  ideas?: Idea[];
   /** 当前静态网页版本指纹（dist/web 切换后供前端重连比对） */
   webVersion?: string;
   /** 动态未读数（侧栏/标签栏红点用，启动时不拉全量动态列表） */
@@ -3065,6 +3098,7 @@ export type HobEvent =
   | { type: "delegation"; delegation: Delegation }
   | { type: "job_step"; jobId: string; step: JobStep } // 新的一步，或按 id 替换（输出流式更新、跑完补结果）
   | { type: "router-activity"; assistantId: string; topicId?: string; activity: RouterActivity | null }
+  | { type: "turn"; assistantId: string; topicId?: string; itemId?: string; jobId?: string; answer?: true } // 助手开始回应一件事：itemId 是读到的用户消息，jobId 是交回情况的任务，answer 是用户答了提问或点了卡片；都没有是别的事
   | { type: "activity"; jobId: string; line: ActivityLine; stats: Job["stats"] }
   | { type: "job-context"; jobId: string; contextPercent?: number; compacting?: boolean } // 任务会话的上下文比例和压缩态：工具推进、压缩开始和结束时推
   | { type: "approval"; approval: Approval }
@@ -3088,15 +3122,24 @@ export type HobEvent =
   | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
   | { type: "faces"; faces: Face[] } // 自己做的头像增减（换整份）
   | { type: "home-suggestions"; items: HomeSuggestion[] } // 首页推荐重新生成（换整份）
+  | { type: "ideas"; items: Idea[] } // 灵感有增减（换整份，新的在前）
   | { type: "backup" } // 备份状态或待恢复状态变化
   | { type: "storage"; stats: StorageStats } // 存储空间占用或定期清理结果变化
   | { type: "settings"; settings: SettingsFile }; // 设置（含主题、语言、模型、各能力配置）变化
+
+/** 通过 ACP 等外部客户端发来消息时附带的客户端信息。 */
+export interface ClientContext {
+  name: string;
+  cwd?: string;
+  computer?: string;
+}
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {
   text: string;
   quote?: { itemId: string; text: string };
   files?: string[]; // /api/uploads 返回的路径
+  client?: ClientContext;
   /** 服务端内部用：消息来源平台 id（HTTP 接口不接收此字段）。 */
   via?: string;
 }

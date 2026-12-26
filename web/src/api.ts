@@ -1,6 +1,6 @@
 // 真实客户端：REST 路由见 docs/architecture.md，事件契约见 shared/types.ts。
 import type { MultiUserPatch, MultiUserView } from "../../shared/accounts.ts";
-import type { AdoptedFolders, ComputerPairing, ComputersView, ComputerView } from "../../shared/computers.ts";
+import type { AdoptedFolders, CodingAgentAccess, ComputerAgent, ComputerPairing, ComputersView, ComputerView } from "../../shared/computers.ts";
 import type { Me } from "../../shared/accounts.ts";
 import { t } from "../../shared/i18n.ts";
 import { appUrl, wsUrl } from "./base-url.ts";
@@ -326,6 +326,9 @@ export interface HobApi {
   feedReaction(id: string, reaction: NonNullable<FeedPost["reaction"]> | null): Promise<{ post: FeedPost }>;
   /** 看过这条；点「聊聊」时 chat 填 true，下一轮知道它被拿去聊过 */
   feedSeen(id: string, chat?: boolean): Promise<{ post: FeedPost }>;
+  /** 点灵感的主按钮：服务端把那句话发进这个助手的对话 */
+  startIdea(id: string): Promise<{ assistantId: string }>;
+  dismissIdea(id: string): Promise<unknown>;
   /** 应用：助手替用户挂着的后台进程，带网页的从 AppSummary.url 打开。服务端接口见票 326 */
   apps(): Promise<{ apps: AppSummary[] }>;
   /** 应用从哪个地址提供（只读，改在启动配置 config.json 的 apps 段里改） */
@@ -615,7 +618,8 @@ export interface HobApi {
   resetMember(id: string): Promise<{ url: string } | { sent: true }>;
   computers(): Promise<ComputersView>;
   pairComputer(address?: string): Promise<ComputerPairing>;
-  patchComputer(id: string, body: { name?: string; assistants?: string[] | null }): Promise<ComputerView>;
+  patchComputer(id: string, body: { name?: string; assistants?: string[] | null; agents?: Record<string, CodingAgentAccess> }): Promise<ComputerView>;
+  computerAgents(id: string): Promise<ComputerAgent[]>;
   deleteComputer(id: string): Promise<{ ok: true }>;
   adoptFolders(id: string): Promise<AdoptedFolders>;
   remoteAccess(): Promise<RemoteAccessView>;
@@ -732,6 +736,8 @@ export const realApi: HobApi = {
     req<FeedWatchView>(`api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}/resume`, { method: "POST" }),
   feedReaction: (id, reaction) => req<{ post: FeedPost }>(`api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
   feedSeen: (id, chat) => req<{ post: FeedPost }>(`api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
+  startIdea: (id) => req<{ assistantId: string }>(`api/ideas/${encodeURIComponent(id)}/start`, json({})),
+  dismissIdea: (id) => req(`api/ideas/${encodeURIComponent(id)}/dismiss`, json({})),
   apps: () => req<{ apps: AppSummary[] }>("api/apps"),
   appsSettings: () => req<AppsSettings>("api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`api/apps/${encodeURIComponent(id)}/log`),
@@ -1145,6 +1151,7 @@ export const realApi: HobApi = {
   computers: () => req<ComputersView>("api/computers"),
   pairComputer: (address) => req<ComputerPairing>("api/computers/pairings", address ? json({ address }) : { method: "POST" }),
   patchComputer: (id, body) => req<ComputerView>(`api/computers/${encodeURIComponent(id)}`, json(body, "PATCH")),
+  computerAgents: (id) => req<ComputerAgent[]>(`api/computers/${encodeURIComponent(id)}/agents`, { method: "POST" }),
   adoptFolders: (id) => req<AdoptedFolders>(`api/computers/${encodeURIComponent(id)}/folders`, { method: "POST" }),
   deleteComputer: (id) => req<{ ok: true }>(`api/computers/${encodeURIComponent(id)}`, { method: "DELETE" }),
   remoteAccess: () => req<RemoteAccessView>("api/remote-access"),

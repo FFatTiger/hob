@@ -1,5 +1,5 @@
 // 对话条目的渲染：气泡、选择题、任务卡、草稿卡、文件卡、灰字提示。
-import { activityParts, noteShown } from "../../../shared/activity-text.ts";
+import { activityParts, asksUser, noteShown } from "../../../shared/activity-text.ts";
 import { t, tIn } from "../../../shared/i18n.ts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -10,7 +10,7 @@ import { isRoutineDueNote } from "../../../shared/routine-note.ts";
 import { Markdown } from "./Markdown.tsx";
 import { splitTables } from "../markdown.ts";
 import { AppCard } from "./Apps.tsx";
-import { MediaCard } from "./MediaCard.tsx";
+import { FileAttachment, MediaCard } from "./MediaCard.tsx";
 import { ImageGenCard } from "./ImageGen.tsx";
 import { Brief } from "./Brief.tsx";
 import { spokenPreview, topicFace } from "../topics.ts";
@@ -19,6 +19,7 @@ import { HOLD_MS } from "./hold-menu.ts";
 import { StopJobButton } from "./StopJobButton.tsx";
 import { Avatar } from "../sprites.tsx";
 import { Icon, type IconName } from "../icons.tsx";
+import { AgentTag } from "../brand-icons.tsx";
 import { ChannelBadge } from "../channel-icons.tsx";
 import { VirtualList, type VirtualRow, type VirtualViewportProps } from "./VirtualList.tsx";
 import { fileIcon } from "../file-icons.ts";
@@ -401,6 +402,7 @@ const JobCard = memo(function JobCard({ job: current, round, fresh, itemId, join
           <span className="stline">
             <StatusTag meta={jobStatusMeta(job, waitJobs)} card animated swapped={swapped}>
               {running ? ` · ${fmtElapsed(job.startedAt ?? job.createdAt)}` : took(job) ? ` · ${t("用时 {duration}", { duration: took(job)! })}` : null}
+              {job.agent ? <> · <AgentTag agent={job.agent} /></> : null}
               {/* 在跑的任务正在做哪一步，和右栏「正在做」同一句 */}
               {step ? <span className="jstep"> · {step}</span> : null}
             </StatusTag>
@@ -514,7 +516,7 @@ const DelegationCard = memo(function DelegationCard({ delegation, fresh, itemId,
   const name = target?.name ?? delegation.to;
   const jobs = useAppSelect((s) => delegation.jobIds.map((id) => s.jobs[id]), sameArrayRef);
   const approvals = useAppSelect(
-    (s) => Object.values(s.approvals).filter((approval) => approval.status === "pending" && (delegation.approvalIds ?? []).includes(approval.id) && approval.source !== "job"),
+    (s) => Object.values(s.approvals).filter((approval) => approval.status === "pending" && (delegation.approvalIds ?? []).includes(approval.id) && asksUser(approval)),
     sameArrayRef,
   );
   return (
@@ -540,7 +542,7 @@ const DelegationCard = memo(function DelegationCard({ delegation, fresh, itemId,
           return job ? (
             <button className={`delegation-job ${job.status}`} key={id} onClick={() => openJob(id)} title={JOB_STATUS[job.status].text}>
               {jobStatusIcon(job.status, 14, 2)}
-              <span>{job.title}</span>
+              <span><AgentTag agent={job.agent} named={false} />{job.title}</span>
               <Icon name="chev" size={14} className="go" />
             </button>
           ) : null;
@@ -982,31 +984,6 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
   );
 }
 
-function FileCard({ name, path, meta, fresh, itemId }: { name: string; path: string; meta?: string; fresh: boolean; itemId: string }) {
-  return (
-    <button className={`att filecard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={e => openFilePreview(path, name, { origin: e.currentTarget })}>
-      <span className="ico">
-        <Icon name={fileIcon(path)} size={18} />
-      </span>
-      <span>
-        <span className="n" style={{ display: "block" }}>
-          {name}
-        </span>
-        {meta ? <span className="m">{meta}</span> : null}
-      </span>
-    </button>
-  );
-}
-
-/** 图片条目：缩略图，点开文件预览（预览里再点可以放大）。 */
-function ImageCard({ name, path, fresh, itemId }: { name: string; path: string; fresh: boolean; itemId: string }) {
-  return (
-    <button className={`imgcard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={e => openFilePreview(path, name, { origin: e.currentTarget })} title={name}>
-      <img src={photoUrl(path)} alt={name} loading="lazy" />
-    </button>
-  );
-}
-
 /**
  * 折行的气泡收到最长那一行：浏览器按最大宽度折行，折完盒子还是最大宽度，右边会空出一截。
  * 量出每行文字的最右端，把 max-width 收到那里；每行都放得下，折行位置不变，变了就退回去。
@@ -1326,7 +1303,8 @@ const ItemView = memo(function ItemView({
     },
     shallow,
   );
-  const showVia = Boolean(item.via);
+  const channelVia = item.via && item.via !== "acp" ? item.via : undefined;
+  const showVia = Boolean(channelVia);
 
   if (item.kind === "user") {
     const photos = item.files?.filter(isImagePath) ?? [];
@@ -1375,7 +1353,7 @@ const ItemView = memo(function ItemView({
           {/* 其他附件是气泡里的一行文件卡 */}
           {item.text ? <span className={`u-text${item.from ? " u-brief" : ""}`}>{item.from ? <Brief text={item.text} /> : item.text}</span> : null}
           {others.map((f) => (f.startsWith("pending/") ? <Fragment key={f}>{fileRow(f)}</Fragment> : <MediaCard key={f} path={f} name={attachmentName(f)} fallback={fileRow(f)} />))}
-          {!pend && item.via ? <ChannelBadge platform={item.via} size={10} className="message-via" /> : null}
+          {!pend && channelVia ? <ChannelBadge platform={channelVia} size={10} className="message-via" /> : null}
         </div>
         ) : null}
         {pend?.status === "failed" ? (
@@ -1386,7 +1364,7 @@ const ItemView = memo(function ItemView({
           </div>
         ) : null}
         {pend || !item.reactions?.length ? null : <Reactions itemId={item.id} reactions={item.reactions} group={Boolean(mentions)} />}
-        {!hasBubble && !pend && item.via ? <ChannelBadge platform={item.via} size={10} className="message-via message-via-media" /> : null}
+        {!hasBubble && !pend && channelVia ? <ChannelBadge platform={channelVia} size={10} className="message-via message-via-media" /> : null}
         {pend ? null : <Tools text={item.text} itemId={item.id} />}
         </div>
       </div>
@@ -1441,10 +1419,10 @@ const ItemView = memo(function ItemView({
               {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
               <Markdown text={entry.part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
-              {i === viaBubbleIndex && item.via ? <ChannelBadge platform={item.via} size={10} className="message-via" /> : null}
+              {i === viaBubbleIndex && channelVia ? <ChannelBadge platform={channelVia} size={10} className="message-via" /> : null}
             </div>
           ))}
-          {viaBubbleIndex < 0 && item.via ? <ChannelBadge platform={item.via} size={10} className="message-via message-via-card" /> : null}
+          {viaBubbleIndex < 0 && channelVia ? <ChannelBadge platform={channelVia} size={10} className="message-via message-via-card" /> : null}
           <Tools
             text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text}
             getCopyText={() => itemCopyText(item)}
@@ -1466,7 +1444,8 @@ const ItemView = memo(function ItemView({
     if (item.icon === "routine" && isRoutineDueNote(item.text, item.routineId)) {
       return <div className={`sys routine-note${fresh ? " enter-fade" : ""}`} data-item-id={item.id}><Icon name="clock" size={14} /><span>{item.text.replace(/，检查到：[\s\S]*$/u, "")}</span></div>;
     }
-    const openSetup = !item.handbackId && !item.targetGroupId && !item.targetTopicId && item.icon === "info" && getState().me?.role !== "member" && item.text.includes("尚未配置模型");
+    const ownKeyNote = t("尚无可用模型。请在「设置 → 服务商」中添加自己的 API Key。");
+    const openSetup = !item.handbackId && !item.targetGroupId && !item.targetTopicId && item.icon === "info" && (item.text === ownKeyNote || getState().me?.role !== "member" && item.text.includes("尚未配置模型"));
     const openTarget = !item.handbackId && !(item.icon === "skill" && item.path)
       ? item.targetGroupId
         ? () => void openNoteGroup(item.targetGroupId!)
@@ -1478,7 +1457,7 @@ const ItemView = memo(function ItemView({
     if (item.detail) return <NoteWithDetail icon={item.icon} text={item.text} detail={item.detail} fresh={fresh} itemId={item.id} onOpenTarget={openTarget} />;
     return (
       <div className={`sys${fresh ? " enter-fade" : ""}`} id={item.handbackId ? `handback-${item.handbackId}` : undefined} data-item-id={item.id}>
-        {openTarget ? <button className="sys-group" onClick={openTarget}>{item.icon !== "split" ? <Icon name={NOTE_ICON[item.icon]} size={14} /> : null}{item.text}</button> : openSetup ? <button type="button" className="sys-group sys-setup" onClick={() => openAddProvider()}><Icon name={NOTE_ICON[item.icon]} size={14} /><span>{t("尚未配置模型。请在「设置 → 服务商」中添加服务商，再到「设置 → 模型」选择模型")}</span></button> : <>
+        {openTarget ? <button className="sys-group" onClick={openTarget}>{item.icon !== "split" ? <Icon name={NOTE_ICON[item.icon]} size={14} /> : null}{item.text}</button> : openSetup ? <button type="button" className="sys-group sys-setup" onClick={() => openAddProvider()}><Icon name={NOTE_ICON[item.icon]} size={14} /><span>{item.text === ownKeyNote ? ownKeyNote : t("尚未配置模型。请在「设置 → 服务商」中添加服务商，再到「设置 → 模型」选择模型")}</span></button> : <>
           {item.icon !== "split" ? <Icon name={NOTE_ICON[item.icon]} size={14} /> : null}
           {item.handbackId ? <button onClick={() => void jumpToHandback("hob", item.handbackId!, true)}>{item.text}</button> : item.icon === "skill" && item.path ? <button onClick={() => openFilePreview(item.path!)}>{item.text}</button> : item.icon === "memory" ? <span className="sys-memory" title={item.text}>{item.text.replace(/[:：,，;；、]+\s*$/u, "")}</span> : item.text}
         </>}
@@ -1523,11 +1502,7 @@ const ItemView = memo(function ItemView({
     );
   }
 
-  return isImagePath(item.path) ? (
-    <ImageCard path={item.path} name={item.name} fresh={fresh} itemId={item.id} />
-  ) : (
-    <MediaCard path={item.path} name={item.name} itemId={item.id} fallback={<FileCard path={item.path} name={item.name} meta={item.meta} fresh={fresh} itemId={item.id} />} />
-  );
+  return <FileAttachment path={item.path} name={item.name} meta={item.meta} fresh={fresh} itemId={item.id} />;
 });
 
 const GestureCard = memo(function GestureCard({ item, touch, onTouchStartItem, children }: { item: Item; touch: boolean; onTouchStartItem?: (item: Item | GroupItem, event: React.PointerEvent) => void; children: ReactNode }) {

@@ -41,7 +41,8 @@ import { t } from "../../shared/i18n.ts";
 import { guessModelScores } from "../../shared/model-note.ts";
 import { sharedName } from "../../shared/service.ts";
 import { thinkingPlan } from "../../shared/thinking.ts";
-import { fitThinking, SHARED_PROVIDER, type ModelCatalog } from "./models.ts";
+import { fitThinking, givenModels, SHARED_PROVIDER, type ModelCatalog } from "./models.ts";
+import { ownKeysOf } from "./quota.ts";
 import { isHostHome } from "./user-context.ts";
 import {
   BLOCKED_SUBSCRIPTION_OAUTH_PROVIDERS,
@@ -1924,7 +1925,8 @@ export class ProviderService {
         models[id] = list;
       }
     }
-    const given = !isHostHome(this.options.home);
+    // 一个都没有给、他能用自己的 Key 的，不列一家空的
+    const given = !isHostHome(this.options.home) && (givenModels(this.options.home) || !ownKeysOf(this.options.home));
     if (given) models[SHARED_PROVIDER] = this.thinkingViews(SHARED_PROVIDER, this.modelsOf({ kind: "builtin", id: SHARED_PROVIDER }, runtime), settings.models.thinking);
     return {
       providers: await this.views(runtime),

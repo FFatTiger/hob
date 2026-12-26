@@ -280,7 +280,7 @@ export function updateTodosTool(runtime: HobRuntime, target: TodosTarget): ToolD
   return {
     name: "update_todos",
     label: "更新待办",
-    description: "列出或更新手上这件事的待办，用户在界面上看得到每一项做到哪儿。每次传完整的一份，替换原来的；传空列表就是清掉。更新以后没再做别的，这一轮结束了它也留着；更新以后又接着做事或收到了结果、到这一轮结束都没再更新，并且没有在跑的任务、没有等结果的转交或交给群的话题、也没有等用户回答的提问，它会自动收起。",
+    description: "列出或更新手上这件事的待办，用户在界面上看得到每一项做到哪儿。每次传完整的一份，替换原来的；传空列表就是清掉。都做完以后界面会自动收起。",
     parameters: Type.Object({
       items: Type.Array(
         Type.Object({

@@ -77,8 +77,8 @@ async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
 describe("后台功能的设置", () => {
   it("新设置全部为开；旧设置缺这一节或只有几项时，缺的按开补", () => {
     expect(defaultSettings("Asia/Shanghai").general.background).toEqual(DEFAULT_BACKGROUND);
-    expect(backgroundSettings({})).toEqual({ followUp: true, homeSuggestions: true, sedimentHint: true, topicName: true, lookEmblem: true });
-    expect(backgroundSettings({ background: { followUp: false } })).toEqual({ followUp: false, homeSuggestions: true, sedimentHint: true, topicName: true, lookEmblem: true });
+    expect(backgroundSettings({})).toEqual({ followUp: true, homeSuggestions: true, ideas: true, sedimentHint: true, topicName: true, lookEmblem: true });
+    expect(backgroundSettings({ background: { followUp: false } })).toEqual({ followUp: false, homeSuggestions: true, ideas: true, sedimentHint: true, topicName: true, lookEmblem: true });
     expect(backgroundSettings({ background: { topicName: false, lookEmblem: "yes" } as unknown as Partial<BackgroundSettings> })).toMatchObject({ topicName: false, lookEmblem: true });
   });
 

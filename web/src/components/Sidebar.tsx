@@ -1,6 +1,7 @@
 // 左栏：搜索和回首页 + 置顶助手和群 + 首页各组（待确认 / 进行中 / 对话 / 最近任务 / 定时任务）。
 // 收藏、知识库、插件、设置在竖栏底部「我」的菜单里；左栏只放对话列表。
 // 置顶跟着整栏一起滚；置顶头像可以按住拖着换位置。
+import { asksUser } from "../../../shared/activity-text.ts";
 import { memo, useMemo } from "react";
 import { createPortal } from "react-dom";
 import type { Me } from "../../../shared/accounts.ts";
@@ -128,7 +129,7 @@ export const Rail = memo(function Rail({ fixed }: { fixed?: boolean }) {
   const fresh = s.feedUnreadCount ?? s.feed.filter((post) => post.unread).length;
   // 首页那格和手机标签栏一样，写等你处理的件数（审批、回答、登录）
   const waiting = useMemo(
-    () => Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length,
+    () => Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && asksUser(a)).length,
     [s.approvals],
   );
   const desktopUpdate = s.desktop?.needsUpdate === true;

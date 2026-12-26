@@ -1,4 +1,5 @@
 // 手机（宽 < 768px）：底部标签栏（首页、对话、动态、应用、我）的三个根页 + 右栏内容的整页。
+import { asksUser } from "../../../shared/activity-text.ts";
 import { memo, useMemo, useRef, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { useLayerMotion } from "../motion.ts";
@@ -125,7 +126,7 @@ const TabBar = memo(function TabBar({ tab }: { tab: MobileTab }) {
   const s = useAppSelect(pickTabBar, shallow);
   const news = useHostedNews();
   const waiting = useMemo(
-    () => (s.query.trim() ? 0 : Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length),
+    () => (s.query.trim() ? 0 : Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && asksUser(a)).length),
     [s.approvals, s.query],
   );
   const fresh = s.feedUnreadCount ?? s.feed.filter((post) => post.unread).length;

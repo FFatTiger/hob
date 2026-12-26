@@ -1697,7 +1697,7 @@ export class GroupManager {
   }
 
   /** 条目更新（图片画完、失败）：同一个 id 再写一行，读的时候后者覆盖前者。 */
-  updateImageItem(gid: string, id: string, update: { status: "done" | "failed"; path?: string; error?: string }): GroupItem | undefined {
+  updateImageItem(gid: string, id: string, update: { status: "done" | "failed"; path?: string; size?: string; error?: string }): GroupItem | undefined {
     const timeline = this.store.groupTimeline(gid);
     const item = readGroupWindowFromLog(timeline, { around: id, limit: 5 }).items.find((entry) => entry.id === id && entry.kind === "image")
       ?? this.store.groupItems(gid).find((entry) => entry.id === id && entry.kind === "image");

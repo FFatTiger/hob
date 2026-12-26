@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AppSummary, Approval, AssistantSummary, HobEvent, Job } from "../../shared/types.ts";
-import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient, type LiveStatusData } from "./cli-client.ts";
+import { formatAuthRequired, isAuthError, resolveCliConnection, type CliClient, type CliClientOptions, type LiveStatusData } from "./cli-client.ts";
 import { createStyler, displayWidth, padDisplayEnd, renderTerminalFlame, supportsColor, truncateDisplay } from "./cli-sprite.ts";
 import { layoutFile } from "./config.ts";
 import { existingDb } from "./db.ts";
@@ -13,6 +13,7 @@ export type StatusFormat = "text" | "json" | "waybar";
 
 export interface StatusSummary {
   running: boolean;
+  signedIn?: boolean;
   version: string;
   url: string;
   home: string;
@@ -202,8 +203,35 @@ export function buildOfflineStatusSummary(input: {
   };
 }
 
+export function buildAuthRequiredStatusSummary(input: {
+  version: string;
+  url: string;
+  home: string;
+  error: string;
+}): StatusSummary {
+  return {
+    running: true,
+    signedIn: false,
+    version: input.version,
+    url: input.url,
+    home: input.home,
+    assistants: { total: 0, busy: 0, unread: 0 },
+    approvals: { pending: 0, items: [] },
+    jobs: { running: 0, queued: 0, waiting: 0, done: 0, problem: 0, active: [] },
+    apps: { running: 0, failed: 0, total: 0 },
+    error: input.error,
+  };
+}
+
 /** 生成 Waybar custom module 兼容的 JSON 负载，状态分级对齐 docs/copy.md 角标语义。 */
 export function buildWaybarPayload(summary: StatusSummary): WaybarPayload {
+  if (summary.running && summary.signedIn === false) {
+    return {
+      text: "Hob 需要登录",
+      tooltip: `Hob v${summary.version}\n状态：需要登录\n地址：${summary.url}`,
+      class: "offline",
+    };
+  }
   if (!summary.running) {
     return {
       text: "Hob 已停止",
@@ -249,6 +277,25 @@ function clampCardWidth(columns?: number): number {
   return Math.max(60, Math.min(78, Math.floor(columns)));
 }
 
+function wrapDisplayLines(text: string, maxWidth: number): string[] {
+  const out: string[] = [];
+  let line = "";
+  let width = 0;
+  for (const ch of text) {
+    const w = displayWidth(ch);
+    if (width + w > maxWidth && line) {
+      out.push(line);
+      line = ch;
+      width = w;
+    } else {
+      line += ch;
+      width += w;
+    }
+  }
+  if (line) out.push(line);
+  return out;
+}
+
 export function formatStatusText(summary: StatusSummary, options: {
   color: boolean;
   faces?: LiveStatusData["bootstrap"]["faces"];
@@ -278,9 +325,12 @@ export function formatStatusText(summary: StatusSummary, options: {
     : "";
   const headerLeftPlain = truncateDisplay(`Hob v${summary.version}${titleSuffix}`, Math.max(16, innerWidth - 18));
   const headerLeft = s.bold(headerLeftPlain);
-  const stateBadge = summary.running
-    ? `${s.ok("●")} ${s.ok("运行中")}`
-    : `${s.muted("○")} ${s.muted("未运行")}`;
+  const needsLogin = summary.running && summary.signedIn === false;
+  const stateBadge = needsLogin
+    ? `${s.accent("○")} ${s.accent("需要登录")}`
+    : summary.running
+      ? `${s.ok("●")} ${s.ok("运行中")}`
+      : `${s.muted("○")} ${s.muted("未运行")}`;
 
   const topFill = Math.max(2, innerWidth - displayWidth(headerLeft) - displayWidth(stateBadge) - 5);
   const topBorder = `${border("╭─")} ${headerLeft} ${border("─".repeat(topFill))} ${stateBadge}`;
@@ -301,12 +351,18 @@ export function formatStatusText(summary: StatusSummary, options: {
   const layoutText = summary.layoutVersion ? ` (v${summary.layoutVersion})` : "";
   const homeDisplay = `${shortenHomePath(summary.home)}${layoutText}`;
 
-  const info: string[] = [
-    kv("地址", truncateDisplay(summary.url, valueWidth)),
-    kv("目录", truncateDisplay(homeDisplay, valueWidth)),
-  ];
+  const info: string[] = needsLogin
+    ? [
+      kv("地址", truncateDisplay(summary.url, valueWidth)),
+      kv("状态", s.accent("需要登录")),
+    ]
+    : [
+      kv("地址", truncateDisplay(summary.url, valueWidth)),
+      // 连的是登录过的服务器：它的数据目录不在这台电脑上
+      ...(summary.home ? [kv("目录", truncateDisplay(homeDisplay, valueWidth))] : []),
+    ];
 
-  if (summary.running) {
+  if (summary.running && !needsLogin) {
     const assistantParts = [
       `${summary.assistants.total} 个`,
       summary.assistants.busy > 0 ? s.live(`${summary.assistants.busy} 进行中`) : s.muted("全部空闲"),
@@ -339,7 +395,7 @@ export function formatStatusText(summary: StatusSummary, options: {
     } else {
       info.push(kv("应用", s.muted("0 个")));
     }
-  } else {
+  } else if (!needsLogin) {
     info.push(kv("助手", `${summary.assistants.total} 个${s.dim("（本地档案）")}`));
     if (summary.error) {
       info.push(kv("状态", s.danger(truncateDisplay(summary.error, valueWidth))));
@@ -358,6 +414,12 @@ export function formatStatusText(summary: StatusSummary, options: {
     const leftCell = padDisplayEnd(f, flameWidth);
     const rowContent = r ? `${leftCell}${" ".repeat(heroGap)}${r}` : leftCell;
     lines.push(boxRow(rowContent));
+  }
+
+  if (needsLogin && summary.error) {
+    for (const line of wrapDisplayLines(summary.error, contentWidth)) {
+      lines.push(boxRow(s.dim(line)));
+    }
   }
 
   if (summary.jobs.active.length) {
@@ -510,6 +572,7 @@ function applyEventToLiveData(live: LiveStatusData, event: HobEvent): boolean {
 
 export interface RunStatusOptions {
   home: string;
+  homeExplicit?: boolean;
   version: string;
   url?: string;
   assistantId?: string;
@@ -522,7 +585,7 @@ export interface RunStatusOptions {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   fetchImpl?: typeof fetch;
-  clientFactory?: (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }) => CliClient;
+  clientFactory?: (opts: CliClientOptions) => CliClient;
   notifier?: Notifier;
   signal?: AbortSignal;
 }
@@ -548,24 +611,37 @@ export async function runStatus(options: RunStatusOptions): Promise<number> {
   const env = options.env ?? process.env;
   const isTTY = options.isTTY ?? Boolean(process.stdout.isTTY);
   const color = options.color ?? supportsColor(env, isTTY);
-  const localConfig = readLocalConfigSnapshot(options.home, env);
-  const targetUrl = (options.url ?? localConfig.url).replace(/\/+$/, "");
-  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
-  const factory = options.clientFactory ?? createCliClient;
-  const client = factory({ url: targetUrl, cookie, fetchImpl: options.fetchImpl });
+  const conn = resolveCliConnection({
+    home: options.home,
+    homeExplicit: options.homeExplicit,
+    url: options.url,
+    env,
+    fetchImpl: options.fetchImpl,
+    clientFactory: options.clientFactory,
+  });
+  const targetUrl = conn.url;
+  const client = conn.client;
 
   let live: LiveStatusData | undefined;
   let lastError: string | undefined;
+  let authRequired = false;
   try {
     live = await client.fetchLiveStatus();
   } catch (error) {
-    lastError = error instanceof Error ? error.message : String(error);
+    if (isAuthError(error)) {
+      authRequired = true;
+      lastError = formatAuthRequired(targetUrl, conn.usedSavedToken);
+    } else {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
   }
 
   const makeSummary = (): StatusSummary => (
     live
-      ? buildLiveStatusSummary({ version: options.version, url: targetUrl, home: options.home, live, assistantId: options.assistantId })
-      : buildOfflineStatusSummary({ version: options.version, url: targetUrl, home: options.home, assistantId: options.assistantId, error: lastError })
+      ? buildLiveStatusSummary({ version: options.version, url: targetUrl, home: conn.usedSavedToken ? "" : options.home, live, assistantId: options.assistantId })
+      : authRequired
+        ? buildAuthRequiredStatusSummary({ version: options.version, url: targetUrl, home: options.home, error: lastError! })
+        : buildOfflineStatusSummary({ version: options.version, url: targetUrl, home: options.home, assistantId: options.assistantId, error: lastError })
   );
 
   const emit = (watching: boolean) => {
@@ -611,6 +687,7 @@ export async function runStatus(options: RunStatusOptions): Promise<number> {
       onOpen: () => {
         void client.fetchLiveStatus().then((fresh) => {
           live = fresh;
+          authRequired = false;
           lastError = undefined;
           tracker.seed(fresh);
           scheduleRender();

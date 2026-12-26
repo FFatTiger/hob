@@ -3,6 +3,7 @@
 // 两边的头部（我的 / 搜索框 / 新建）各自保留。
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { AgentTag } from "../brand-icons.tsx";
 import { activityParts } from "../../../shared/activity-text.ts";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
@@ -246,7 +247,7 @@ function JobRow({
   return (
     <button className="list-row home-row job" onClick={onClick}>
       <Face owner={owner} size={size} moving={moving} />
-      <span className="nm">{job.routineId ? <Icon name="clock" size={14} /> : null}{job.title}</span>
+      <span className="nm">{job.routineId ? <Icon name="clock" size={14} /> : null}<AgentTag agent={job.agent} named={false} />{job.title}</span>
       <span className="tm">{time}</span>
       <span className="pv">{plainText(text)}</span>
       <StatusTag meta={jobStatusMeta(job, s.jobs)} />

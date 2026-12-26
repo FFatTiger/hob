@@ -160,7 +160,7 @@ export interface PushSendOptions {
 }
 
 /** 没填邮箱时的 VAPID subject：Apple 不认 mailto:…@localhost（回 403 BadJwtToken） */
-const DEFAULT_SUBJECT = "https://github.com/FFatTiger/hob";
+const DEFAULT_SUBJECT = "https://github.com/hob-bot/hob-bot";
 
 export interface PushServiceOptions {
   home: string;

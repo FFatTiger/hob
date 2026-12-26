@@ -809,7 +809,9 @@ describe("访问密钥", () => {
     await staticSite("same", { access: "key" });
     const same = await serve(get(`${HOB}/apps/same/?hob_key=${keyOf("same")}`), "hob");
     expect(same!.headers.get("set-cookie")).toContain("Path=/apps/same/; HttpOnly");
-    expect((await serve(get(`${HOB}/apps/same/`, { cookie: keyCookie(same!) }), "hob"))!.status).toBe(200);
+    const opened = await serve(get(`${HOB}/apps/same/`, { cookie: keyCookie(same!) }), "hob");
+    expect(opened!.status).toBe(200);
+    expect(opened!.headers.get("x-robots-tag")).toBe("noindex");
   });
 
   it("没登录也没 cookie：不跳 Hob 的登录页，而是填密钥的页（经握手跳回来）；页上有应用名、输入框和按钮，表单 POST 到 .hob/key", async () => {

@@ -342,7 +342,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   const news = useHostedNews();
   const desktopUpdate = s.desktop?.needsUpdate === true;
   const primary = (s.assistants ?? []).find((a) => a.primary);
-  const canAskPrimary = Boolean(primary && hasConfiguredChatModel(s.settings?.settings?.models));
+  const canAskPrimary = Boolean(primary && hasConfiguredChatModel(s.settings?.settings?.models, s.me));
   // 换分栏、进出子页都从顶上看起
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -814,7 +814,7 @@ function DesktopSection() {
                 <button className="hob-btn hob-btn-primary" disabled={busy || !view} onClick={() => void save()}>{t("保存")}</button>
               </div>
             </div>
-            <div className="note">{t("部署说明见")} <a href="https://github.com/FFatTiger/hob#云桌面" target="_blank" rel="noreferrer">{t("云桌面文档")}</a>{t("。测试连接会检查地址、令牌和云桌面是否可用。")}</div>
+            <div className="note">{t("部署说明见")} <a href="https://github.com/hob-bot/hob-bot#云桌面" target="_blank" rel="noreferrer">{t("云桌面文档")}</a>{t("。测试连接会检查地址、令牌和云桌面是否可用。")}</div>
           </Group>
         </>
       )}
@@ -853,7 +853,7 @@ export function DesktopVersionStatus({ view }: { view: DesktopView | null }) {
             <div className="badline">{t("当前版本 {current}，需要 {required}。", { current, required: REQUIRED_DESKTOP_VERSION })}</div>
             <div className="note">{t("Hob 不能替你更新，请在部署云桌面的那台机器上执行：")}</div>
             <code>docker compose pull desktop &amp;&amp; docker compose up -d desktop</code>
-            <div className="note">{t("如果使用单独 docker run 部署，请拉取 ghcr.io/ffattiger/hob-desktop:latest（或对应版本标签），按原来的参数重建容器；数据卷里的登录状态和文件不会丢。")}</div>
+            <div className="note">{t("如果使用单独 docker run 部署，请拉取 ghcr.io/hob-bot/hob-desktop:latest（或对应版本标签），按原来的参数重建容器；数据卷里的登录状态和文件不会丢。")}</div>
           </div>
         ) : (
           <div className="note">{t("云桌面镜像已是最新版本。")}</div>
@@ -2861,14 +2861,14 @@ function ProviderForm({
     if (draft.isNew) { patch({ models }); return; }
     const existing = view.providers.find((provider) => provider.id === draft.id);
     if (!existing || existing.kind !== "custom") return;
-    const hadModel = hasConfiguredChatModel(s.settings.settings.models);
+    const hadModel = hasConfiguredChatModel(s.settings.settings.models, s.me);
     setBusy(true);
     setError(null);
     const { id, keyConfigured, oauth: _oauth, ...body } = existing;
     const result = await saveProvider(id, { ...body, models });
     setBusy(false);
     if (!result.ok) { setError(result.error); return; }
-    if (!hadModel && hasConfiguredChatModel(result.view.settings.settings.models)) {
+    if (!hadModel && hasConfiguredChatModel(result.view.settings.settings.models, s.me)) {
       onSaved(result.view, t("已保存"), true);
       return;
     }
@@ -2946,7 +2946,7 @@ function ProviderForm({
 
   const commit = async () => {
     if (busy) return;
-    const hadModel = hasConfiguredChatModel(s.settings.settings.models);
+    const hadModel = hasConfiguredChatModel(s.settings.settings.models, s.me);
     setBusy(true);
     setError(null);
     setTestError(null);
@@ -2991,7 +2991,7 @@ function ProviderForm({
       return;
     }
     if (canTestBeforeSave) onConnection(id, "connected");
-    const becameReady = !hadModel && hasConfiguredChatModel(result.view.settings.settings.models);
+    const becameReady = !hadModel && hasConfiguredChatModel(result.view.settings.settings.models, s.me);
     onSaved(result.view, t("已保存"), becameReady);
   };
 
@@ -3509,7 +3509,7 @@ function backgroundCategoryLabel(category: BackgroundModelCategory): string {
 function backgroundCategoryDesc(category: BackgroundModelCategory, compactionBasic = false): string {
   switch (category) {
     case "assist":
-      return t("推荐提问、首页推荐、话题自动起名、头像标志物、头像构思");
+      return t("推荐提问、首页推荐、灵感、话题自动起名、头像标志物、头像构思");
     case "feed":
       return t("动态生成与挑选判断");
     case "upkeep":
@@ -4163,6 +4163,13 @@ function BackgroundSection() {
             background.homeSuggestions,
             () => saveBackground({ homeSuggestions: !background.homeSuggestions }),
             "home",
+          )}
+          {featureRow(
+            "ideas",
+            t("灵感"),
+            t("每天最多整理一次，提出几件可以一起做的事，显示在首页和灵感页。"),
+            background.ideas,
+            () => saveBackground({ ideas: !background.ideas }),
           )}
           {featureRow(
             "sediment",
@@ -5436,7 +5443,7 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
   );
 }
 
-const REPO_URL = "https://github.com/FFatTiger/hob";
+const REPO_URL = "https://github.com/hob-bot/hob-bot";
 
 /** 关于页：版本、更新状态、数据目录，以及仓库入口。 */
 export function AboutView({ about }: { about: AboutInfo | null }) {
@@ -5480,7 +5487,7 @@ export function AboutView({ about }: { about: AboutInfo | null }) {
           <span className="k">{t("数据目录")}</span>
           <span className="v">{about.home}</span>
         </div> : null}
-        <LinkRow icon="github" label="GitHub" value="FFatTiger/hob" href={REPO_URL} />
+        <LinkRow icon="github" label="GitHub" value="hob-bot/hob-bot" href={REPO_URL} />
       </div>
     </>
   );

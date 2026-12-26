@@ -287,7 +287,7 @@ describe("应用", () => {
         app={apps[0]!}
         onClose={vi.fn()}
         initialSources={[
-          { id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", git: true, official: true },
+          { id: "official", name: "Hob 官方", url: "https://github.com/hob-bot/hob-plugins", git: true, official: true },
           { id: "json-1", name: "只读 JSON", url: "https://example.com/index.json", git: false },
         ]}
       />,
@@ -301,7 +301,7 @@ describe("应用", () => {
         app={apps[0]!}
         onClose={vi.fn()}
         initialSources={[
-          { id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", git: true, official: true },
+          { id: "official", name: "Hob 官方", url: "https://github.com/hob-bot/hob-plugins", git: true, official: true },
           { id: "mine", name: "tester/hob-plugins", subtitle: "Hob 官方", url: "https://github.com/tester/hob-plugins", git: true },
         ]}
       />,

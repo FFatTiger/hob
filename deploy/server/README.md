@@ -24,7 +24,7 @@
 
 ```sh
 mkdir hob && cd hob
-docker run --rm ghcr.io/ffattiger/hob:latest tar -C /app/deploy/server -c . | tar -x
+docker run --rm ghcr.io/hob-bot/hob:latest tar -C /app/deploy/server -c . | tar -x
 ./hob.sh up      # 生成 .env，提示你填三项
 nano .env        # 填 HOB_PUBLIC_URL、HOB_APPS_URL、HOB_OWNER_EMAIL
 ./hob.sh up
@@ -202,7 +202,7 @@ cp -p backups/<备份>/deploy/{.env,.env.example,*} .
 
    ```sh
    docker run --rm -u 0 -v /path/to/.hob:/from:ro -v hob-server_data:/data \
-     ghcr.io/ffattiger/hob:latest rsync -a --chown=1000:1000 --exclude=/cache /from/ /data/
+     ghcr.io/hob-bot/hob:latest rsync -a --chown=1000:1000 --exclude=/cache /from/ /data/
    ```
 4. `./hob.sh up`，用 `.env` 里填的邮箱和原来的密码登录。
 

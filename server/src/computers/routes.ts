@@ -5,6 +5,7 @@ import { forwardedPrefix, requestOrigin } from "../apps.ts";
 import { AttemptLimit } from "../auth/attempt-limit.ts";
 import { pickHobAddress } from "../hob-address.ts";
 import type { HobRuntime } from "../runtime.ts";
+import { isRunningInContainer } from "../tailscale.ts";
 import { userError } from "../user-facing.ts";
 import { adoptFolders, missingFolders } from "./adopt.ts";
 
@@ -17,7 +18,15 @@ export function registerComputerRoutes(app: Hono, runtime: HobRuntime): void {
   const missing = (c: Context) => c.json({ error: t("没有这台电脑。") }, 404);
   const body = async (c: Context) => (await c.req.json().catch(() => null) ?? {}) as Record<string, unknown>;
 
-  app.get("/api/computers", (c) => c.json({ computers: computers.list(), missingFolders: missingFolders(runtime) }));
+  app.get("/api/computers", (c) => {
+    const here = computers.hereView();
+    return c.json({
+      computers: computers.list(),
+      ...(here ? { here } : {}),
+      ...(here && isRunningInContainer() ? { container: true as const } : {}),
+      missingFolders: missingFolders(runtime),
+    });
+  });
   app.post("/api/computers/pairings", async (c) => {
     try {
       const data = await body(c);
@@ -34,8 +43,14 @@ export function registerComputerRoutes(app: Hono, runtime: HobRuntime): void {
   });
   app.patch("/api/computers/:id", async (c) => {
     try {
-      const view = computers.update(c.req.param("id"), await body(c));
+      const view = await computers.patch(c.req.param("id"), await body(c));
       return view ? c.json(view) : missing(c);
+    } catch (error) { return failed(c, error); }
+  });
+  app.post("/api/computers/:id/agents", async (c) => {
+    try {
+      const agents = await computers.detectAgents(c.req.param("id"));
+      return agents ? c.json(agents) : missing(c);
     } catch (error) { return failed(c, error); }
   });
   app.post("/api/computers/:id/folders", async (c) => {

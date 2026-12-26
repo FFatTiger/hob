@@ -9,6 +9,7 @@ import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Job, JobFilesView, JobStatus, JobStep } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
+import { AgentIcon, AgentTag } from "../brand-icons.tsx";
 import { isPreviewImage } from "../image-group.ts";
 import { fileIcon } from "../file-icons.ts";
 import { Avatar } from "../sprites.tsx";
@@ -42,7 +43,7 @@ import { StopJobButton } from "./StopJobButton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf } from "../panel-stack.ts";
-import { JOB_STATUS, StatusTag, jobStatusIcon, sedimentText } from "./status-meta.tsx";
+import { JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
 import { Details, FileCards, NowHead, ProcessList, ProcessSection, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
 import { fmtClock } from "../run-steps.ts";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
@@ -355,7 +356,8 @@ function RoundBodyView({ part, last, index }: RoundProps) {
   const sedimentSteps = part.steps && sedimentIndex >= 0 ? part.steps.slice(sedimentIndex + 1) : undefined;
   const rows = useMemo(() => procRows(mainSteps, startedAt, running), [mainSteps, startedAt, running]);
   const ctx = useAppSelect((s) => s.jobContext?.[job.id]);
-  const model = useModelName(job.model);
+  const model = useModelName(job.agent ? undefined : job.model);
+  const agent = job.agent ? <span className="jagent"><AgentIcon id={job.agent.id} size={13} plain />{[job.agent.name, job.agent.modelName, job.agent.thinking, job.agent.computer].filter(Boolean).join(" · ")}</span> : undefined;
   const process = useProcess(false);
   const [open, setOpen] = useState<{ report?: boolean; brief?: boolean }>({});
   useEffect(() => {
@@ -380,11 +382,11 @@ function RoundBodyView({ part, last, index }: RoundProps) {
     return (
       <>
         {running ? (
-          <Summary head={<NowHead label={now_.label} obj={now_.obj} mono={now_.mono} />} time={fmtClock(elapsedMs)} count={tool} model={model} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)}>
+          <Summary head={<NowHead label={now_.label} obj={now_.obj} mono={now_.mono} />} time={fmtClock(elapsedMs)} count={tool} model={model} agent={agent} contextPercent={ctx?.percent} compacting={Boolean(ctx?.compacting)}>
             {bars}
           </Summary>
         ) : (
-          <Summary head={<StateHead tone="mute" text={JOB_STATUS[job.status].text} />} note={reason} />
+          <Summary head={<StateHead tone="mute" text={job.status === "waiting" ? jobStatusMeta(job, {}).text : JOB_STATUS[job.status].text} />} note={reason} />
         )}
         <Details>
           {!running && job.after?.length ? <AfterList ids={job.after} /> : null}
@@ -404,6 +406,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
         noteTone={job.status === "failed" ? "bad" : undefined}
         count={tool}
         model={model}
+        agent={agent}
         contextPercent={job.contextPercent}
       >
         {bars}
@@ -494,7 +497,7 @@ function RunMenu({ job, info }: { job: Job; info: string[] }) {
               <button type="button" className={`tog${job.keepWork ? "" : " off"}`} aria-label={t("保留工作目录")} aria-pressed={Boolean(job.keepWork)} disabled={busy} onClick={() => void toggleKeep()} />
             </div>
           )}
-          {job.status === "done" ? (
+          {job.status === "done" && !job.agent ? (
             <button type="button" className="run-menu-item" role="menuitem" disabled={job.sediment?.status === "running"} onClick={() => { setOpen(false); void sedimentJob(job.id); }}>
               <Icon name="book" size={14} />
               {job.sediment?.status === "running" ? t("正在沉淀…") : t("沉淀成技能")}
@@ -668,9 +671,9 @@ function WorklogPage() {
                 {owner ? <Avatar assistantId={owner.id} sprite={owner.sprite} size={26} /> : <span style={{ width: 26 }} />}
                 <span className="history-content">
                   <span className="n">{job.title}</span>
-                  <span className="tm">{fmtWhen(job.startedAt ?? job.createdAt)}{job.durationMs !== undefined ? ` · ${fmtDuration(job.durationMs)}` : active(job) ? ` · ${fmtElapsed(job.startedAt ?? job.createdAt)}` : ""}{group ? ` · ${group.name}` : ""}</span>
+                  <span className="tm">{job.agent ? <><AgentTag agent={job.agent} /> · </> : null}{fmtWhen(job.startedAt ?? job.createdAt)}{job.durationMs !== undefined ? ` · ${fmtDuration(job.durationMs)}` : active(job) ? ` · ${fmtElapsed(job.startedAt ?? job.createdAt)}` : ""}{group ? ` · ${group.name}` : ""}</span>
                 </span>
-                <StatusTag meta={JOB_STATUS[job.status]} />
+                <StatusTag meta={jobStatusMeta(job, {})} />
               </button>
             );
           })}

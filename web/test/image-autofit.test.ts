@@ -82,9 +82,9 @@ describe("对话里的内联图按容器自适应", () => {
     expect(css).not.toMatch(/\.mmsgs \.album-item img\s*\{/);
   });
 
-  it("生成图卡片最宽 380px，窄屏收进容器，图不裁切", () => {
+  it("生成图卡片最宽 380px，窄屏收进容器；图框跟着图的比例，图铺满不露底色", () => {
     expect(decl(rule(".igen"), "width")).toBe("min(380px, 100%)");
-    expect(decl(rule(".igen-img img"), "object-fit")).toBe("contain");
+    expect(decl(rule(".igen-img img"), "object-fit")).toBe("cover");
   });
 
   it("助手正文里渲染出来的图片不会撑破气泡", () => {

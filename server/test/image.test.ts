@@ -15,7 +15,7 @@ import type {
 } from "../../shared/types.ts";
 import { isImagePath } from "../../shared/media.ts";
 import { createApp } from "../src/http.ts";
-import { checkImageSettings, generateImage, IMAGE_KEY_SECRET } from "../src/image.ts";
+import { checkImageSettings, generateImage, IMAGE_KEY_SECRET, imageSize } from "../src/image.ts";
 import { buildWorkerPrompt } from "../src/prompt.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { registerImageTool } from "../src/worker-tools.ts";
@@ -511,6 +511,17 @@ describe("图片进对话", () => {
     expect(isImagePath(undefined)).toBe(false);
     expect(isImagePath(null)).toBe(false);
     expect(isImagePath("")).toBe(false);
+  });
+
+  it("读得出图的实际尺寸，读不出来就没有", async () => {
+    const dir = tempDir("hob-img-");
+    try {
+      const path = join(dir, "cat.jpg");
+      writeFileSync(path, readFileSync(new URL("../../web/public/mock/photo.jpg", import.meta.url)));
+      expect(await imageSize(path)).toBe("960x640");
+      writeFileSync(path, "不是图片");
+      expect(await imageSize(path)).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("任务文件只交给助手，不直接发到对话", async () => {

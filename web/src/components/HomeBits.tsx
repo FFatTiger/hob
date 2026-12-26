@@ -2,9 +2,12 @@
 // 手机首页（PhoneHome）和电脑首页（HomeBoard）都从这里取，样式也共用 styles.css 里的 .hs-*，
 // 两个页面只在排列和间距上分开，看起来是一家人。
 import { useEffect, useState, type ReactNode } from "react";
+import { AgentTag } from "../brand-icons.tsx";
 import { t } from "../../../shared/i18n.ts";
 import { staff } from "../../../shared/service.ts";
 import { plainText } from "../../../shared/plain-text.ts";
+import { isImagePath } from "../../../shared/media.ts";
+import { fileIcon } from "../file-icons.ts";
 import { activityParts } from "../../../shared/activity-text.ts";
 import type { ActivityLine, Approval, AssistantSummary, Job } from "../../../shared/types.ts";
 import { canUseOwnKeys } from "../account.ts";
@@ -12,27 +15,23 @@ import { appUrl } from "../base-url.ts";
 import { answerHere, whereOf, type HomeFeedPreviewItem, type HomeResumeItem, type HomeStarter } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openFeed, openJob, openJobs, select, selectGroup, useApp, useAppSelect } from "../store.ts";
+import { answer, jumpToApproval, openAddProvider, openAssistantMain, openAssistantTopic, openFeed, openJob, openJobs, photoUrl, select, selectGroup, useApp, useAppSelect } from "../store.ts";
 import { fmtElapsed, fmtWhen } from "../util.ts";
 import { GroupCluster } from "./Groups.tsx";
 import { openJobRow } from "./HomeSections.tsx";
 
-/** 还没有可用的对话模型：主人去添加一个；别人的模型是管理员给的，说明情况和找谁，不叫他去配。首页和对话里各有各的样式。 */
+/** 还没有可用的对话模型：去添加一个；不能用自己 Key 的，模型是管理员给的，说明情况和找谁。首页和对话里各有各的样式。 */
 export function SetupModelCard({ home }: { home?: boolean }) {
-  const me = useAppSelect((s) => s.me), member = me?.role === "member";
+  const me = useAppSelect((s) => s.me), member = me?.role === "member", own = !member || canUseOwnKeys(me);
   return (
     <div className={home ? "home-setup" : "setup"}>
       {member ? (
         <div>
-          <div className="home-setup-t">{t("模型服务暂不可用")}</div>
-          <div className="note">{t("请稍后再试。如仍无法使用，请联系{admin}。", { admin: staff() })}</div>
+          <div className="home-setup-t">{own ? t("添加一个模型") : t("模型服务暂不可用")}</div>
+          <div className="note">{own ? t("填写自己的 API Key 后即可开始对话。") : t("请稍后再试。如仍无法使用，请联系{admin}。", { admin: staff() })}</div>
         </div>
       ) : <div className={home ? "home-setup-t" : undefined}>{t("添加一个模型")}</div>}
-      {!member || canUseOwnKeys(me) ? (
-        <button type="button" className={member ? "hob-btn" : "hob-btn hob-btn-primary"} onClick={() => openAddProvider()}>
-          {member ? t("使用自己的 API Key") : t("添加服务商")}
-        </button>
-      ) : null}
+      {own ? <button type="button" className="hob-btn hob-btn-primary" onClick={() => openAddProvider()}>{t("添加服务商")}</button> : null}
     </div>
   );
 }
@@ -99,7 +98,7 @@ export function AskCard({ approval }: { approval: Approval }) {
         <span className="hs-when">{fmtWhen(approval.createdAt)}</span>
       </button>
       <div className="hs-q">{approval.title}</div>
-      {approval.detail ? <p className="hs-d">{approval.detail}</p> : null}
+      {approval.detail ? <p className="hs-d">{plainText(approval.detail)}</p> : null}
       <div className="hs-opts" data-approval={approval.id}>
         {answerHere(approval)
           ? approval.options.map((option) => (
@@ -120,7 +119,7 @@ export function LiveRow({ job, now }: { job: Job; now: number }) {
       <Avatar assistantId={job.assistantId} sprite={owner?.sprite ?? "hob"} size={34} motion="peek" />
       <span className="hs-main">
         <span className="hs-live-top">
-          <span className="hs-t">{job.title}</span>
+          <span className="hs-t"><AgentTag agent={job.agent} named={false} />{job.title}</span>
           <span className="hs-time">{fmtElapsed(job.startedAt ?? job.createdAt, now)}</span>
         </span>
         <Step line={job.activity.at(-1)} />
@@ -173,7 +172,7 @@ export function ResumeRow({ item, assistants, now }: { item: HomeResumeItem; ass
           </span>
           <span className="hs-resume-sub">
             <span className="hs-resume-mark done" aria-hidden="true"><Icon name="check" size={12} /></span>
-            <span className="hs-resume-meta">{meta}</span>
+            <span className="hs-resume-meta">{item.kind === "job" && item.job.agent ? <><AgentTag agent={item.job.agent} /> · </> : null}{meta}</span>
           </span>
         </span>
       </button>
@@ -309,7 +308,11 @@ export function ResumeSection({
 export function FeedPreviewCard({ item, now }: { item: HomeFeedPreviewItem; now: number }) {
   const { post, assistant } = item;
   const when = fmtWhen(post.at, new Date(now));
-  const thumb = post.image ? appUrl(post.image) : post.link?.image;
+  // 「替你做了」带的文件：图片当缩略图，其余在正文下面写名字
+  const files = post.itemId ? post.files ?? [] : [];
+  const picture = files.find((file) => isImagePath(file.path));
+  const docs = files.filter((file) => !isImagePath(file.path));
+  const thumb = post.image ? appUrl(post.image) : picture ? photoUrl(picture.path) : post.link?.image;
   const linkLabel = post.link ? [post.link.site, post.link.title].filter(Boolean).join(" · ") : "";
   return (
     <button
@@ -326,7 +329,13 @@ export function FeedPreviewCard({ item, now }: { item: HomeFeedPreviewItem; now:
       </span>
       <span className="hs-feed-body">
         <span className="hs-feed-copy">
-          <span className={`hs-feed-text${linkLabel ? " clamped-2" : ""}`}>{plainText(post.text)}</span>
+          <span className={`hs-feed-text${linkLabel || docs.length ? " clamped-2" : ""}`}>{plainText(post.text)}</span>
+          {docs.length ? (
+            <span className="hs-feed-src">
+              <Icon name={fileIcon(docs[0]!.path)} size={12} />
+              <span className="hs-feed-src-text">{docs.map((file) => file.name).join(" · ")}</span>
+            </span>
+          ) : null}
           {linkLabel ? (
             <span className="hs-feed-src">
               <Icon name="globe" size={12} />

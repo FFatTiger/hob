@@ -47,6 +47,7 @@ import type {
   GroupSummary,
   HobEvent,
   HomeSuggestion,
+  Idea,
   ImageKeyView,
   ImageSettings,
   ImageTestResult,
@@ -211,7 +212,7 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen" | RunSceneId
+export type SceneId = "job-agent" | "job-agent-ask" | "job-agent-dark" | "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "desktop-delete-card" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "image-viewer" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen" | RunSceneId
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
@@ -321,6 +322,9 @@ export const SCENE_UI: Record<
   "card-showcase-qwen-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "job-agent": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "job-agent-ask": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "job-agent-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-cards-multi": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-cards-multi-answered": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -704,7 +708,7 @@ function storeCardValues(scene: SceneId, cardId: string, values: Record<string, 
 /** 消耗页的假数据：四个模型、三个助手（一个有归档），一年的用量；工作日多、周末少，最近几个月用得更多。 */
 /** 多用户里的普通用户：自己什么都没配，模型是管理员给的 */
 const GIVEN = demoMe.role === "member";
-/** &models=none：服务方的模型一个都用不了 */
+/** &models=none：一个共用模型都没有给 */
 const NO_MODELS = typeof location !== "undefined" && new URLSearchParams(location.search).get("models") === "none";
 const givenModels = () => (NO_MODELS ? [] : MOCK_MODELS.models);
 const given = (ref: string): string => (GIVEN ? `hob-shared/shared/${ref.split("/").at(-1)}` : ref);
@@ -850,7 +854,7 @@ export function desktopMockKeepDelayMs(): number {
 }
 
 const DESKTOP_HEALTH = {
-  version: "2.0.0",
+  version: "2.0.1",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
   maxScreens: 6,
@@ -1162,7 +1166,7 @@ interface Db {
  * 演示数据按界面语言出两份。只有 README 截图用到的场景有英文版：界面英文时这些场景的数据
  * 也换成英文，免得截图里一半英文一半中文。别的场景照旧只有中文数据。
  */
-const ENGLISH_DEMO_SCENES: SceneId[] = ["s1", "s6", "home-empty", "home-idle", "home-idle-day", "home-feed-only", "home-one-ask", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
+const ENGLISH_DEMO_SCENES: SceneId[] = ["job-agent", "job-agent-ask", "s1", "s6", "home-empty", "home-idle", "home-idle-day", "home-feed-only", "home-one-ask", "desktop-delete-card", "readme-interactive-cards", "readme-plugins", "readme-group-now", "readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos", "readme-assistant", "readme-apps", "readme-desktop", "cast-lineup", "avatar-pixel"];
 
 function englishDemo(scene: SceneId): boolean {
   return currentLocale() === "en" && ENGLISH_DEMO_SCENES.includes(scene);
@@ -1954,7 +1958,7 @@ function buildDb(scene: SceneId): Db {
 # 只报上次之后新开的 PR
 seen=.seen
 touch "$seen"
-curl -s "https://api.github.com/repos/FFatTiger/hob/pulls?state=open&sort=created&direction=desc" |
+curl -s "https://api.github.com/repos/hob-bot/hob-bot/pulls?state=open&sort=created&direction=desc" |
   jq -r '.[] | "#\(.number) \(.title) · \(.user.login)"' > now.txt
 grep -Fxv -f "$seen" now.txt
 cat now.txt >> "$seen"`,
@@ -1970,7 +1974,7 @@ cat now.txt >> "$seen"`,
       active: true,
       createdAt: at(6, 9, 40),
       runs: [],
-      check: { then: "job", script: "gh api repos/FFatTiger/hob/issues --jq '.[] | select(.comments | length > 0)'" },
+      check: { then: "job", script: "gh api repos/hob-bot/hob-bot/issues --jq '.[] | select(.comments | length > 0)'" },
       checks: { total: 96, hits: 1, lastAt: minsAgo(6), failing: "退出码 128：fatal: could not read Username for 'https://github.com': terminal prompts disabled" },
     },
     {
@@ -2011,7 +2015,8 @@ cp now.txt "$seen"`,
     },
   ];
 
-  if (new URLSearchParams(globalThis.location?.search).has("computers")) {
+  const computersParam = new URLSearchParams(globalThis.location?.search).get("computers");
+  if (computersParam !== null && computersParam !== "here") {
     routines.unshift({
       id: "r-new-chapter",
       assistantId: "hob",
@@ -2447,7 +2452,7 @@ cp now.txt "$seen"`,
   if (scene === "image") {
     items.hob = [
       { kind: "user", id: "image-user", at: minsAgo(3), text: "画几张图片给我看看。" },
-      { kind: "image", id: "image-done", at: minsAgo(3), startedAt: minsAgo(3), prompt: "海边的日落", size: "1536x1024", status: "done", path: "/mock/photo.jpg" },
+      { kind: "image", id: "image-done", at: minsAgo(3), startedAt: minsAgo(3), prompt: "海边的日落", size: "1024x1024", status: "done", path: "/mock/photo.jpg" },
       { kind: "image", id: "image-failed", at: minsAgo(2), startedAt: minsAgo(2), prompt: "山间的早晨", status: "failed", error: "图像服务暂时不可用，请稍后重试。" },
       { kind: "image", id: "image-pending", at: minsAgo(1), startedAt: minsAgo(1), prompt: "安静的街道", status: "pending" },
     ];
@@ -3043,6 +3048,44 @@ cp now.txt "$seen"`,
         '<item icon="clock" title="旧厂房" sub="周末档期待确认" badge="待回复" tone="warning" />',
         "</card>", "", "河畔展厅最合适。布展时间需要你定一下。", "", venueForm,
       ].join("\n") },
+    ];
+  }
+
+  if (scene.startsWith("job-agent")) {
+    // 任务交给电脑上的编程助手做：卡片和详情都是原来的，只多写一句是谁在做
+    const asking = scene === "job-agent-ask";
+    const hobEntry = assistants.find((a) => a.id === "hob");
+    if (hobEntry) { hobEntry.busy = false; hobEntry.activity = undefined; }
+    const agent = { id: "claude", name: "Claude Code", computer: "studio", model: "sonnet", modelName: "Sonnet 5.6" };
+    const lazy: Job = {
+      id: "t-agent-lazy", assistantId: "hob", title: L("文章图片改成懒加载", "Lazy-load the post images"), instruction: L("把博客文章里的图片改成懒加载，首屏那张除外。改完跑一遍测试和构建，不要提交。", "Lazy-load the images in blog posts, except the first one on screen. Run the tests and the build afterwards, and don't commit."),
+      status: asking ? "waiting" : "running", createdAt: minsAgo(5), startedAt: minsAgo(4), stats: { reads: 3, commands: 2, edits: 2 }, cwd: "studio:/home/me/code/blog", agent,
+      activity: [{ at: minsAgo(1), verb: "改", text: "src/components/Figure.tsx" }],
+    };
+    const feed: Job = {
+      id: "t-agent-feed", assistantId: "hob", title: L("修复订阅源里的时区", "Fix the time zone in the feed"), instruction: L("订阅源里的发布时间差了八小时，查一下并修好。", "Publish times in the feed are eight hours off. Find out why and fix it."),
+      status: "done", createdAt: minsAgo(52), startedAt: minsAgo(52), endedAt: minsAgo(44), durationMs: 8 * 60_000, stats: { reads: 6, commands: 3, edits: 1 }, cwd: "studio:/home/me/code/blog", agent,
+      summary: L("发布时间漏了时区，按服务器的 UTC 输出了。已改为带时区的写法，并补了一个测试。", "The publish time had no time zone and came out as the server's UTC. It now includes the zone, with a test."), activity: [],
+    };
+    for (const job of [lazy, feed]) jobs[job.id] = job;
+    runSteps["t-agent-lazy"] = [
+      { id: "ag-1", kind: "text", at: minsAgo(4), from: "assistant", text: L("先看文章页的图片是在哪里渲染的。", "First, find where the post page renders its images.") },
+      { id: "ag-2", kind: "tool", at: minsAgo(4), name: "grep", title: "搜 `<img`", args: { pattern: "<img", path: "src" }, output: "src/components/Figure.tsx:12:  return <img src={src} alt={alt} />;\nsrc/pages/post.tsx:31:      <img src={post.cover} alt=\"\" />", durationMs: 160 },
+      { id: "ag-3", kind: "tool", at: minsAgo(3), name: "read", title: "读 `src/components/Figure.tsx`", args: { path: "src/components/Figure.tsx" }, output: "export function Figure({ src, alt }: Props) {\n  return <img src={src} alt={alt} />;\n}", durationMs: 90 },
+      { id: "ag-4", kind: "tool", at: minsAgo(2), name: "edit", title: "改 `src/components/Figure.tsx`", args: { path: "src/components/Figure.tsx", edits: [{ oldText: "  return <img src={src} alt={alt} />;", newText: "  return <img src={src} alt={alt} loading={first ? undefined : \"lazy\"} decoding=\"async\" />;" }] }, output: "已修改", durationMs: 120 },
+      { id: "ag-5", kind: "tool", at: minsAgo(1), name: "bash", title: "跑 `npm test`", args: { command: "npm test" }, output: "Test Files  12 passed (12)\n     Tests  48 passed (48)", durationMs: 9400, ...(asking ? {} : { running: true, output: "" }) },
+    ];
+    if (asking) approvals["ap-agent"] = {
+      id: "ap-agent", assistantId: "hob", title: L("允许 Claude Code 运行这条命令？", "Allow Claude Code to run this command?"), detail: L("`npm install sharp`\n\n在 studio 的 `/home/me/code/blog`，用于生成不同尺寸的图片。", "`npm install sharp`\n\nIn `/home/me/code/blog` on studio, to generate images in different sizes."),
+      options: [{ key: "A", label: L("允许一次", "Allow once") }, { key: "B", label: L("允许，同类操作不再询问", "Allow and don't ask again for similar steps") }, { key: "C", label: L("不允许", "Don't allow") }], status: "pending", source: "job", jobId: lazy.id, createdAt: minsAgo(1),
+    };
+    items.hob = [
+      { kind: "user", id: "ag-u1", at: minsAgo(53), text: L("博客订阅源里的时间不对，让 Claude Code 去修一下。", "The times in the blog feed are wrong. Ask Claude Code to fix it.") },
+      { kind: "job", id: "ag-c1", at: minsAgo(52), jobId: feed.id },
+      asst("ag-a1", minsAgo(43), L("修好了：发布时间漏了时区，已补上，并加了一个测试。改动还没提交，在 studio 的 `code/blog` 里。", "Fixed: the publish time had no time zone. I added it, along with a test. The change isn't committed yet; it's in `code/blog` on studio.")),
+      { kind: "user", id: "ag-u2", at: minsAgo(5), text: L("再让它把文章里的图片改成懒加载，首屏那张不要动。", "Now have it lazy-load the images in posts, but leave the first one alone.") },
+      { kind: "job", id: "ag-c2", at: minsAgo(4), jobId: lazy.id },
+      ...(asking ? [{ kind: "question", id: "ag-q", at: minsAgo(1), approvalId: "ap-agent" } as Item] : []),
     ];
   }
 
@@ -3964,7 +4007,7 @@ cp now.txt "$seen"`,
       license: "Apache-2.0",
       sourceId: "official",
       sourceName: "Hob 官方",
-      sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+      sourceUrl: "https://github.com/hob-bot/hob-plugins",
       official: true,
       assistantId: "hob",
       assistantName: "Hob",
@@ -4036,7 +4079,7 @@ cp now.txt "$seen"`,
         license: "Apache-2.0",
         sourceId: "official",
         sourceName: "Hob 官方",
-        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        sourceUrl: "https://github.com/hob-bot/hob-plugins",
         official: true,
         assistantId: "hob",
         assistantName: "Hob",
@@ -4073,7 +4116,7 @@ cp now.txt "$seen"`,
         license: "MIT",
         sourceId: "official",
         sourceName: "Hob 官方",
-        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        sourceUrl: "https://github.com/hob-bot/hob-plugins",
         official: true,
         assistantId: "hob",
         assistantName: "Hob",
@@ -5817,11 +5860,21 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         { assistantId: "coin", text: L("超支的那两笔标出来", "Flag the two categories that went over") },
       ]
     : [];
+  // 灵感：几件要点头才开始的事，跨开不同的领域；第一条带来由
+  let ideas: Idea[] = scene === "s1" || scene === "s6"
+    ? [
+        { id: "idea-rehearse", assistantId: "hob", at: minsAgo(60), text: L("要不要我扮一位只有十分钟的采购负责人，挑挑你那份报价方案的毛病？", "Want me to play a buyer with only ten minutes and poke holes in your proposal?"), action: L("来吧", "Let's go"), say: L("来吧，你扮采购负责人，挑我方案的毛病。", "Let's go. Play the buyer and challenge my proposal."), why: L("你昨天说周四要去见客户，还没找人对练过。", "Yesterday you said you're meeting the client on Thursday and haven't rehearsed with anyone.") },
+        { id: "idea-hike", assistantId: "travel", at: minsAgo(70), text: L("周末山里是晴天，我可以排一条当天往返、不用早起的路线。", "It'll be sunny in the hills this weekend. I can plan a day trip that doesn't need an early start."), action: L("先排一条", "Plan one"), say: L("排一条周末当天往返、不用早起的徒步路线。", "Plan a weekend day hike that doesn't need an early start.") },
+        { id: "idea-calendar", assistantId: "house", at: minsAgo(80), text: L("相册里今年有两百多张家里人的照片，挑十二张排成一份年历？", "You have over two hundred family photos from this year. Pick twelve for a calendar?"), action: L("挑挑看", "Pick some"), say: L("从今年的照片里挑十二张，排一份年历给我看。", "Pick twelve photos from this year and lay out a calendar for me.") },
+        { id: "idea-chapter", assistantId: "book", at: minsAgo(90), text: L("那本书停在第三章两个月了，我用十分钟讲给你听，再决定要不要接着读。", "That book has sat at chapter three for two months. Let me talk you through it in ten minutes, then you decide whether to go on."), action: L("讲给我听", "Tell me"), say: L("把第三章讲给我听，十分钟那种。", "Talk me through chapter three in about ten minutes.") },
+      ]
+    : [];
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态、纯空闲历史与仅动态场景不挂演示应用
   const appList = scene === "home-empty" || scene === "home-idle" || scene === "home-feed-only" ? [] : demoApps(at, minsAgo, scene, L);
-  const withComputers = new URLSearchParams(globalThis.location?.search).has("computers");
-  if (withComputers) appList.unshift(...demoComputerApps(at, L));
+  const computersParam = new URLSearchParams(globalThis.location?.search).get("computers");
+  const computersMode = computersParam === "here" ? "here" : computersParam !== null ? "all" : "none";
+  if (computersMode === "all") appList.unshift(...demoComputerApps(at, L));
   /** 上传应用 zip 后的演示预览：和真后端同一个形状（票 490 截图用） */
   const mockAppUploadPreview = (filename: string): AppUploadPreview => ({
     id: "demo-upload",
@@ -5860,7 +5913,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene === "job-cards" || scene === "setup-cards" || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("job-agent") || scene === "job-cards" || scene === "setup-cards" || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene.startsWith("app-market-env-cards") || scene === "mermaid" || scene === "mermaid-dark" || scene === "card-icons" || scene === "login-cards-screens" || scene === "image-viewer" || scene === "desktop-delete-card" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -5979,8 +6032,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       stats: { reads: 4, commands: 0, edits: 1 }, activity: [],
       summary: L("已按保暖、照明、记录三组整理装备清单。出发前核对云量和场地公告，按清单逐项准备即可。", "The checklist groups equipment into warmth, lighting, and notes. Check cloud cover and venue notices before departure, then pack each item."),
     };
-    feedPosts.unshift({ id: "feed-proactive-observation", kind: "done", jobId, assistantId: "hob", at: minsAgo(4), unread: true,
-      text: L("下周观测活动的准备清单整理好了，分为保暖、照明和记录三组。打开任务查看完整清单，出发前再核对云量和场地公告，就可以逐项准备。", "Your checklist for next week's observation outing is ready, grouped into warmth, lighting, and notes. Open the task for the full checklist, then check cloud cover and venue notices before departure.") });
+    // 助手在对话里告诉用户的那几句，同一段话就是动态里的短卡
+    const told = L("你说下周要去天文社的观测活动，我把准备清单整理好了：保暖最要紧，山上夜里会降到 5 度。出发前一天我再帮你看一次云量。", "You mentioned the astronomy club outing next week, so I put the checklist together. Warm layers matter most: it drops to 5°C up there at night. I'll check cloud cover again the day before.");
+    const list = { path: "/mock/observation-checklist.md", name: L("观测准备清单.md", "observation-checklist.md"), meta: L("三组，14 项", "Three groups, 14 items") };
+    const hobItems = (db.items.hob ??= []);
+    hobItems.push(
+      { kind: "assistant", id: "item-proactive-told", at: minsAgo(4), text: told, lead: true },
+      { kind: "file", id: "item-proactive-file", at: minsAgo(4), ...list },
+    );
+    feedPosts.unshift({ id: "feed-proactive-observation", kind: "done", jobId, itemId: "item-proactive-told", files: [list], assistantId: "hob", at: minsAgo(4), unread: true, text: told });
+    // 改版以前发的：正文只有标题，还是从任务里看产出
+    feedPosts.splice(1, 0, { id: "feed-proactive-old", kind: "done", jobId, assistantId: "hob", at: minsAgo(26 * 60), text: L("整理观测准备清单", "Prepare an observation checklist") });
   }
   if (scene === "home-empty" || scene === "home-feed-only") {
     // 337：刚装好、还没有活干过（或仅留动态无历史）：没有任务、问题、定时，也没有应用；对话和群都还没说过话
@@ -6128,7 +6190,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     db.groups = []; db.jobs = {}; db.approvals = {}; db.delegations = {}; db.routines = []; db.items = {};
   }
   const pluginViews: PluginView[] = [];
-  const pluginSources: import("../../shared/types.ts").PluginSourceView[] = [{ id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", official: true }];
+  const pluginSources: import("../../shared/types.ts").PluginSourceView[] = [{ id: "official", name: "Hob 官方", url: "https://github.com/hob-bot/hob-plugins", official: true }];
   const pluginAppsCatalog: import("../../shared/types.ts").CatalogAppItem[] = [];
   const pluginCatalog: import("../../shared/types.ts").PluginCatalogView["plugins"] = [
     { id: "github", version: scene === "plugin-demo" ? "1.0.0" : "1.2.0", manifest: { name: "GitHub", description: "查看和管理代码仓库、议题与拉取请求。", mockIcon: githubIcon, extensions: { "com.hob.plugins": { publisher: "GitHub", categories: ["development"] } } }, installed: false },
@@ -7236,10 +7298,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   if (GIVEN) {
     const settings = db.settings.settings;
     settings.providers = [];
-    settings.image = { source: "given" };
-    settings.knowledge = { embedding: { source: "given", model: "demo" } };
+    settings.image = { source: NO_MODELS ? "off" : "given" };
+    settings.knowledge = { embedding: NO_MODELS ? { source: "off" } : { source: "given", model: "demo" } };
     settings.search = defaultSearch();
-    settings.models = { ...settings.models, roster: givenModels().map(({ ref }) => ({ ref: given(ref), note: "" })), conversation: { ref: NO_MODELS ? "" : given("faux/fast"), thinking: "off" }, work: { ref: given("faux/smart"), thinking: "high" } };
+    settings.models = { ...settings.models, roster: givenModels().map(({ ref }) => ({ ref: given(ref), note: "" })), conversation: { ref: NO_MODELS ? "" : given("faux/fast"), thinking: "off" }, work: { ref: NO_MODELS ? "" : given("faux/smart"), thinking: "high" } };
   }
   if (scene === "topic-panel") {
     const longClaude = "anthropic/claude-sonnet-4-6-20260901-enterprise-preview";
@@ -7344,7 +7406,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   }
   let globalRules: Rule[] = [
     ...[
-      L("删除或覆盖文件、数据和备份之前，先问我。", "Ask me before deleting or overwriting files, data or backups."),
+      L("删除文件、数据和备份，或者用新内容整个盖掉原来的内容之前，先问我。", "Ask me before deleting files, data or backups, or replacing existing content entirely."),
       L("对外发消息、发邮件、发布内容，或者付费、充值、改计费之前，先问我。", "Ask me before sending messages or emails, publishing content, or paying, topping up or changing billing."),
       L("停止或重启别人正在用的服务和设备之前，先问我。", "Ask me before stopping or restarting services or devices that others are using."),
       L("改网络、防火墙、登录方式这类可能让我连不上的设置之前，先问我。", "Ask me before changing network, firewall or sign-in settings that could cut off my access."),
@@ -7569,7 +7631,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const listeners = new Set<(ev: HobEvent) => void>();
   const emit = (ev: HobEvent) => listeners.forEach((l) => l(ev));
   const channelMock = mockChannels({ db, emit, L, scene });
-  const computerMock = mockComputers(emit, withComputers);
+  const computerMock = mockComputers(emit, computersMode);
   const remotePreset = new URLSearchParams(globalThis.location?.search ?? "").get("remote") ?? "ready";
   const remoteDemoUrl = "https://hob-box.tail9a21.ts.net";
   let remoteState: RemoteAccessView = remotePreset === "on"
@@ -7717,7 +7779,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       };
     }),
     ...(mockPluginProviderSummaries.length ? { pluginProviders: clone(mockPluginProviderSummaries) } : {}),
-    ...(GIVEN ? { given: { name: sharedName() } } : {}),
+    ...(GIVEN && (!NO_MODELS || !demoMe.can.ownKeys) ? { given: { name: sharedName() } } : {}),
     builtin: clone(MOCK_BUILTIN),
     settings: clone(db.settings),
     models: {
@@ -8040,6 +8102,22 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (reaction) post.reaction = reaction; else delete post.reaction;
       emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       return { post: clone(post) };
+    },
+    startIdea: async (id) => {
+      const idea = ideas.find((entry) => entry.id === id);
+      if (!idea) throw new ApiError(404, "这条灵感已不在");
+      const at = new Date().toISOString();
+      pushItem(idea.assistantId, { kind: "user", id: uid("mock-u"), at, text: idea.say });
+      pushItem(idea.assistantId, { kind: "assistant", id: uid("mock-a"), at, text: L("好，这就开始。", "Sure, starting now.") });
+      touch(idea.assistantId, L("好，这就开始。", "Sure, starting now."));
+      ideas = ideas.filter((entry) => entry.id !== id);
+      emit({ type: "ideas", items: clone(ideas) });
+      return { assistantId: idea.assistantId };
+    },
+    dismissIdea: async (id) => {
+      ideas = ideas.filter((entry) => entry.id !== id);
+      emit({ type: "ideas", items: clone(ideas) });
+      return { ok: true };
     },
     feedSeen: async (id) => {
       const post = feedPosts.find((entry) => entry.id === id);
@@ -8371,6 +8449,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       settings: clone(db.settings),
       desktop: clone(desktop),
       homeSuggestions: clone(homeSuggestions),
+      ideas: clone(ideas),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
       appUpdates: clone(mockAppUpdates),
@@ -11364,7 +11443,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return path;
     },
     fileUrl: (path, opts) =>
-      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? appUrl("mock/readme-page.html") : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? appUrl(path) : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
+      path === "/mock/observation-checklist.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent(L("# 观测准备清单\n\n- 保暖：羽绒服、毛线帽、手套、热饮\n- 照明：红光手电、备用电池\n- 记录：观测本、铅笔、星图", "# Observation checklist\n\n- Warmth: down jacket, beanie, gloves, a hot drink\n- Light: red flashlight, spare batteries\n- Notes: logbook, pencil, star chart"))}` : path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? appUrl("mock/readme-page.html") : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? appUrl(path) : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
     fileMeta: async (path) => {
       const name = path.split("/").pop() ?? path;
       const dot = name.lastIndexOf(".");

@@ -40,6 +40,7 @@ export async function startRuntime(runtime: HobRuntime): Promise<void> {
   runtime.routines.start();
   runtime.proactive.start();
   runtime.homeSuggestions.start();
+  runtime.ideas.start();
   runtime.feed.start();
   runtime.jobs.startWatchdog();
   runtime.desktopEvents.restart();
@@ -71,6 +72,7 @@ export async function stopRuntime(runtime: HobRuntime, options: { recordInterrup
     runtime.routines.stop();
     runtime.proactive.stop();
     runtime.homeSuggestions.stop();
+    runtime.ideas.stop();
     runtime.feed.stop();
     runtime.scriptTools.close();
     await runtime.apps.close();
@@ -108,6 +110,7 @@ export function isIdle(runtime: HobRuntime): boolean {
     || runtime.routines.ticking
     || runtime.feed.running
     || runtime.homeSuggestions.running
+    || runtime.ideas.running
     || runtime.backup.running
     || runtime.cleanup.isCleaning()
     || runtime.store.pendingApprovals().length
@@ -125,6 +128,7 @@ export function nextWake(runtime: HobRuntime): Date | undefined {
     ...runtime.proactive.state().deferred.map((entry) => entry.dueAt),
     runtime.proactive.nextLookAt(),
     runtime.feed.nextRunAt(),
+    runtime.ideas.nextRunAt(),
     runtime.backup.nextRunAt(),
   ].flatMap((at) => (at ? [new Date(at).getTime()] : [])).filter(Number.isFinite);
   return times.length ? new Date(Math.min(...times)) : undefined;

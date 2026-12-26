@@ -1,6 +1,7 @@
-// CLI 本地客户端：只读读取 HOB_HOME/system/config.json 并按服务端同一规则在内存签发请求 Cookie。
+// CLI 客户端：支持本机 config.json 签发 Cookie 与 ~/.hob-login.json 的 Bearer 令牌。
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import type { AppSummary, Bootstrap, HobEvent } from "../../shared/types.ts";
@@ -159,17 +160,145 @@ export function readLocalConfigSnapshot(home: string, env: NodeJS.ProcessEnv = p
   }
 }
 
+export interface SavedLogin {
+  url: string;
+  token: string;
+  /** 单用户没有这一项；多用户有（微信/飞书无邮箱时为空字符串） */
+  email?: string;
+}
+
+export function userHomeDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.HOME?.trim() || (process.platform === "win32" ? env.USERPROFILE?.trim() : "") || homedir();
+}
+
+export function loginFilePath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(userHomeDir(env), ".hob-login.json");
+}
+
+export function readSavedLogin(env: NodeJS.ProcessEnv = process.env): SavedLogin | undefined {
+  const file = loginFilePath(env);
+  if (!existsSync(file)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const url = typeof raw.url === "string" ? raw.url.trim().replace(/\/+$/, "") : "";
+    const token = typeof raw.token === "string" ? raw.token.trim() : "";
+    if (!url || !token) return undefined;
+    return { url, token, ...(typeof raw.email === "string" ? { email: raw.email } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeSavedLogin(login: SavedLogin, env: NodeJS.ProcessEnv = process.env): string {
+  const file = loginFilePath(env);
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const payload: SavedLogin = {
+    url: login.url.replace(/\/+$/, ""),
+    token: login.token,
+    ...(login.email !== undefined ? { email: login.email } : {}),
+  };
+  writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+  if (process.platform !== "win32") chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
+  return file;
+}
+
+export function deleteSavedLogin(env: NodeJS.ProcessEnv = process.env): void {
+  rmSync(loginFilePath(env), { force: true });
+}
+
+export function sameOrigin(a: string, b: string): boolean {
+  try {
+    const ua = new URL(a);
+    const ub = new URL(b);
+    return (ua.protocol === "http:" || ua.protocol === "https:") && ua.origin === ub.origin;
+  } catch {
+    return false;
+  }
+}
+
+export function isAuthError(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && (error as { status?: unknown }).status === 401);
+}
+
+export function formatAuthRequired(url: string, usedSavedToken: boolean): string {
+  return usedSavedToken
+    ? `登录已失效。运行 hob login ${url} 重新登录。`
+    : `服务正在运行，需要登录。运行 hob login ${url} 登录。`;
+}
+
 export interface CliClientOptions {
   url: string;
   cookie?: string;
+  token?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+}
+
+export interface ResolvedCliConnection {
+  url: string;
+  client: CliClient;
+  localConfig: LocalConfigSnapshot;
+  usedSavedToken: boolean;
+}
+
+/**
+ * 统一解析 CLI 目标地址与认证方式：
+ * 1. 给了 --url：同源用保存的令牌，否则照旧（同机用本机 Cookie，别的不带身份）。
+ * 2. 给了 --home（或 doctor 查本机）：连本机，不用登录信息。
+ * 3. 登录过：连登录的服务器，用令牌。
+ * 4. 都没有：连本机。
+ */
+export function resolveCliConnection(options: {
+  home: string;
+  homeExplicit?: boolean;
+  url?: string;
+  env?: NodeJS.ProcessEnv;
+  ignoreSavedLogin?: boolean;
+  fetchImpl?: typeof fetch;
+  clientFactory?: (opts: CliClientOptions) => CliClient;
+}): ResolvedCliConnection {
+  const env = options.env ?? process.env;
+  const localConfig = readLocalConfigSnapshot(options.home, env);
+  const saved = options.ignoreSavedLogin ? undefined : readSavedLogin(env);
+
+  let targetUrl: string;
+  let token: string | undefined;
+  let cookie: string | undefined;
+
+  if (options.url) {
+    targetUrl = options.url.replace(/\/+$/, "");
+    if (saved && sameOrigin(targetUrl, saved.url)) {
+      token = saved.token;
+    } else {
+      cookie = resolveLocalAuthCookie(targetUrl, localConfig);
+    }
+  } else if (options.homeExplicit || options.ignoreSavedLogin) {
+    targetUrl = localConfig.url.replace(/\/+$/, "");
+    cookie = resolveLocalAuthCookie(targetUrl, localConfig);
+  } else if (saved) {
+    targetUrl = saved.url.replace(/\/+$/, "");
+    token = saved.token;
+  } else {
+    targetUrl = localConfig.url.replace(/\/+$/, "");
+    cookie = resolveLocalAuthCookie(targetUrl, localConfig);
+  }
+
+  const client = (options.clientFactory ?? createCliClient)({
+    url: targetUrl,
+    ...(token ? { token } : {}),
+    ...(cookie ? { cookie } : {}),
+    fetchImpl: options.fetchImpl,
+  });
+
+  return { url: targetUrl, client, localConfig, usedSavedToken: Boolean(token) };
 }
 
 export interface CliClient {
   url: string;
   getJson: <T>(pathname: string) => Promise<T>;
   postJson: <T>(pathname: string, body?: unknown) => Promise<T>;
+  postForm?: <T>(pathname: string, form: FormData) => Promise<T>;
   ping: () => Promise<{ ok: true } | { ok: false; status?: number; error: string }>;
   fetchLiveStatus: () => Promise<LiveStatusData>;
   subscribeEvents: (handlers: {
@@ -198,18 +327,13 @@ export function createCliClient(options: CliClientOptions): CliClient {
   const baseUrl = options.url.replace(/\/+$/, "");
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? 5_000;
-
-  const headers = (): Record<string, string> => (
-    options.cookie ? { cookie: `hob=${options.cookie}` } : {}
-  );
+  const authHeaders: Record<string, string> = options.token ? { authorization: `Bearer ${options.token}` } : options.cookie ? { cookie: `hob=${options.cookie}` } : {};
 
   const requestJson = async <T>(method: "GET" | "POST", pathname: string, body?: unknown): Promise<T> => {
-    const reqHeaders: Record<string, string> = { ...headers() };
-    const init: RequestInit = {
-      method,
-      headers: reqHeaders,
-      signal: AbortSignal.timeout(timeoutMs),
-    };
+    // 跳转去了别的源，fetch 自己会去掉 Authorization 和 Cookie
+    const reqHeaders: Record<string, string> = { ...authHeaders };
+    // 刚启动的服务收第一条消息要先读对话，几秒不够：没等到确认，消息其实已经送到了
+    const init: RequestInit = { method, headers: reqHeaders, signal: AbortSignal.timeout(method === "POST" ? Math.max(timeoutMs, 30_000) : timeoutMs) };
     if (body !== undefined) {
       reqHeaders["content-type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -232,6 +356,30 @@ export function createCliClient(options: CliClientOptions): CliClient {
 
   const getJson = async <T>(pathname: string): Promise<T> => requestJson<T>("GET", pathname);
   const postJson = async <T>(pathname: string, body?: unknown): Promise<T> => requestJson<T>("POST", pathname, body);
+
+  const postForm = async <T>(pathname: string, form: FormData): Promise<T> => {
+    const target = new URL(`${baseUrl}${pathname}`);
+    let response: Response;
+    try {
+      response = await fetchImpl(target.toString(), {
+        method: "POST",
+        headers: { ...authHeaders },
+        body: form,
+        redirect: "manual",
+        signal: AbortSignal.timeout(Math.max(timeoutMs, 30_000)),
+      });
+    } catch (error) {
+      throw new Error(describeNetworkError(error), { cause: error });
+    }
+    if (!response.ok) {
+      const parsed = await response.text().then((text) => JSON.parse(text, terminalSafe)).catch(() => null) as { error?: unknown } | null;
+      const detail = typeof parsed?.error === "string" && parsed.error ? parsed.error : `HTTP ${response.status}`;
+      const error = new Error(detail) as Error & { status?: number };
+      error.status = response.status;
+      throw error;
+    }
+    return JSON.parse(await response.text(), terminalSafe) as T;
+  };
 
   const ping = async (): Promise<{ ok: true } | { ok: false; status?: number; error: string }> => {
     try {
@@ -272,7 +420,7 @@ export function createCliClient(options: CliClientOptions): CliClient {
       wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
       // 不传 clientId，避免干扰浏览器/移动端的 Web Push 延迟投递判断。
       socket = new WebSocket(wsUrl.toString(), {
-        headers: headers(),
+        headers: authHeaders,
         perMessageDeflate: false,
       });
       socket.on("open", () => {
@@ -303,10 +451,13 @@ export function createCliClient(options: CliClientOptions): CliClient {
     return () => {
       closed = true;
       if (timer) clearTimeout(timer);
-      try { socket?.close(); } catch { /* 忽略已断开的连接 */ }
+      try {
+        if (socket?.readyState === WebSocket.CONNECTING) socket.terminate();
+        else socket?.close();
+      } catch { /* 忽略已断开的连接 */ }
       socket = undefined;
     };
   };
 
-  return { url: baseUrl, getJson, postJson, ping, fetchLiveStatus, subscribeEvents };
+  return { url: baseUrl, getJson, postJson, postForm, ping, fetchLiveStatus, subscribeEvents };
 }

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import { MULTI_SCREEN_CAPABILITIES } from "../src/desktop-screens.ts";
 import { DESKTOP_APPS_CAPABILITY, DesktopToolSession, desktopScreenUsers, openDesktopBrowser } from "../src/desktop-tools.ts";
-import { DESKTOP_WINDOWS_CAPABILITY, applyCoordScale, parseScreenshotMetaHeader } from "../src/desktop-windows.ts";
+import { DESKTOP_WINDOWS_CAPABILITY, applyCoordScale, desktopActionParams, parseScreenshotMetaHeader } from "../src/desktop-windows.ts";
 import { activityLabel } from "../src/router-activity.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { toolTitle } from "../src/transcript.ts";
@@ -1386,6 +1386,22 @@ describe("Hob 云桌面非浏览器 GUI 窗口工具（P2B-4）", () => {
     } finally {
       await desktopd.close();
       hob.close();
+    }
+  });
+
+  it("desktop_action 的所有参数字段都有非空说明", () => {
+    const top = desktopActionParams.properties as Record<string, { description?: string; items?: { properties?: Record<string, { description?: string; properties?: Record<string, { description?: string }> }> } }>;
+    for (const [key, schema] of Object.entries(top)) {
+      expect(schema.description?.trim(), `top-level ${key}`).toBeTruthy();
+    }
+    const itemProps = top.actions!.items!.properties!;
+    for (const [key, schema] of Object.entries(itemProps)) {
+      expect(schema.description?.trim(), `actions[].${key}`).toBeTruthy();
+      if (schema.properties) {
+        for (const [subKey, subSchema] of Object.entries(schema.properties)) {
+          expect(subSchema.description?.trim(), `actions[].${key}.${subKey}`).toBeTruthy();
+        }
+      }
     }
   });
 });

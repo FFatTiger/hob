@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { appTools } from "../src/apps-tools.ts";
 import { runCli } from "../src/cli.ts";
-import { composeAskPrompt, MAX_STDIN_CHARS, readDefaultStdin, type AskResult } from "../src/cli-ask.ts";
+import { composeAskPrompt, MAX_STDIN_CHARS, readDefaultStdin, runAsk, type AskResult } from "../src/cli-ask.ts";
 import { formatAppLogs } from "../src/cli-apps.ts";
 import { createCliClient, type CliClient } from "../src/cli-client.ts";
 import { writeConfig } from "../src/config.ts";
@@ -568,5 +568,22 @@ describe("hob CLI 二期互动命令（ask、approve、apps）", () => {
     const emojiBuf = Buffer.from("你好😀世界", "utf8");
     const splitStream = Readable.from([emojiBuf.subarray(0, 7), emojiBuf.subarray(7)]);
     expect(await readDefaultStdin(splitStream)).toBe("你好😀世界");
+  });
+
+  it("发消息没等到确认时，说可能已经送到，不说发送失败", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-ask-timeout-"));
+    tempDirs.push(home);
+    const ask = async (failure: Error) => {
+      let err = "";
+      const fetchImpl = (async (_url: string, init?: RequestInit) => {
+        if (init?.method === "POST") throw failure;
+        return Response.json({ assistants: [{ id: "hob", name: "Hob" }] });
+      }) as unknown as typeof fetch;
+      const code = await runAsk({ home, url: "http://127.0.0.1:9", message: "你好", stdinIsTTY: true, raw: true, json: false, noWait: true, timeoutSec: 1, env: { HOME: home }, stdout: () => {}, stderr: (line) => { err += line; }, fetchImpl });
+      expect(code).toBe(1);
+      return err;
+    };
+    expect(await ask(new DOMException("timed out", "TimeoutError") as unknown as Error)).toContain("可能已经送到");
+    expect(await ask(Object.assign(new Error("refused"), { code: "ECONNREFUSED" }))).toContain("发送消息失败");
   });
 });

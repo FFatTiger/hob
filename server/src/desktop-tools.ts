@@ -901,7 +901,7 @@ export class DesktopToolSession {
       description:
         "托管运行在云桌面容器 X11 屏幕内的非浏览器 GUI 程序（支持自动退避重启、开机自启与保活防空闲回收；网页和后台服务用 start_app）。" +
         "action=list 列出本助手屏幕上的应用；start 注册并启动（传入已有 id 时更新配置并重启）；stop 停止；restart 重启；logs 查看状态与最近输出日志；remove 停止并移除注册项。" +
-        "默认绑定当前会话屏幕，也可传 screen_id 指定本助手名下其他存活屏幕；临时屏（ephemeral）禁止 autostart=true，一次性 GUI 程序可设 autostart=false 与 restart=\"never\"。",
+        "默认绑定当前会话屏幕，也可传 screen_id 指定本助手名下其他存活屏幕；临时屏（ephemeral）不支持 autostart=true，一次性 GUI 程序可设 autostart=false 与 restart=\"never\"。",
       parameters: Type.Object({
         action: Type.Union(
           [
@@ -918,9 +918,9 @@ export class DesktopToolSession {
         name: Type.Optional(Type.String({ description: "应用名称（1–40 字）：start 新建时必填。" })),
         command: Type.Optional(Type.String({ description: "容器内启动命令（自动绑定目标屏幕 DISPLAY）：start 新建时必填。" })),
         cwd: Type.Optional(Type.String({ description: "容器内工作目录（绝对路径），默认 /data/home。" })),
-        env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "附加环境变量（禁止 DESKTOP_* / HOB_* / PATH）。" })),
+        env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "附加环境变量（不能设置 DESKTOP_* / HOB_* / PATH）。" })),
         screen_id: Type.Optional(Type.String({ description: "本助手名下的目标屏幕 ID；不填默认当前绑定屏幕，list 不填时列出本助手全部屏幕的应用。" })),
-        autostart: Type.Optional(Type.Boolean({ default: true, description: "容器重启后是否自动拉起，默认 true；临时屏（ephemeral）禁止为 true。" })),
+        autostart: Type.Optional(Type.Boolean({ default: true, description: "容器重启后是否自动拉起，默认 true；临时屏（ephemeral）不支持设为 true。" })),
         restart: Type.Optional(
           Type.Union(
             [Type.Literal("on-failure"), Type.Literal("always"), Type.Literal("never")],
@@ -1033,7 +1033,7 @@ export class DesktopToolSession {
                 : (existingApp ? existingApp.restartPolicy : "on-failure");
               if (targetScreen.kind === "ephemeral" && (effectiveAutostart || effectiveRestart !== "never")) {
                 throw new Error(
-                  "临时屏幕会随任务或会话结束自动销毁，禁止绑定 autostart=true 或自动重启（restart != \"never\"）的常驻桌面应用；请改用长期屏幕或主屏，或将 autostart 设为 false 且 restart 设为 \"never\" 运行一次性 GUI 程序。",
+                  "临时屏幕会随任务或会话结束自动销毁，不支持绑定 autostart=true 或自动重启（restart != \"never\"）的常驻桌面应用；请改用长期屏幕或主屏，或将 autostart 设为 false 且 restart 设为 \"never\" 运行一次性 GUI 程序。",
                 );
               }
 

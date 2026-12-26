@@ -2,7 +2,7 @@
 // 用法：
 //   npm run update-default-plugins
 //   npm run update-default-plugins -- --source /path/to/hob-plugins
-//   npm run update-default-plugins -- --source https://github.com/FFatTiger/hob-plugins
+//   npm run update-default-plugins -- --source https://github.com/hob-bot/hob-plugins
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_PLUGINS = ["github"];
-const OFFICIAL_URL = "https://github.com/FFatTiger/hob-plugins";
+const OFFICIAL_URL = "https://github.com/hob-bot/hob-plugins";
 
 let source = OFFICIAL_URL;
 for (let i = 2; i < process.argv.length; i += 1) {

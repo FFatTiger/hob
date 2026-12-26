@@ -709,7 +709,8 @@ export class AppHost {
         this.stop(rec);
         return;
       }
-      if (rec.command) await this.spawn(rec);
+      // 电脑连上时会接连来几次变化：等配置文件的这一会儿，前一次可能已经起好了，再起就多出一个没人管的进程
+      if (rec.command && !this.alive(rec.id)) await this.spawn(rec);
     } catch (error) {
       // 起到一半电脑断开了，或者这时候又被停了：不是它起不来
       if (!rec.running || this.away(rec)) return;

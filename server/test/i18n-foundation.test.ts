@@ -42,7 +42,7 @@ describe("locale-dependent defaults", () => {
     zhStore.init("zh-CN");
     const zhSaved = JSON.parse(readFileSync(join(zhHome, "rules.json"), "utf8")) as { text: string }[];
     expect(zhSaved.map((r) => r.text)).toEqual([
-      "删除或覆盖文件、数据和备份之前，先问我。",
+      "删除文件、数据和备份，或者用新内容整个盖掉原来的内容之前，先问我。",
       "对外发消息、发邮件、发布内容，或者付费、充值、改计费之前，先问我。",
       "停止或重启别人正在用的服务和设备之前，先问我。",
       "改网络、防火墙、登录方式这类可能让我连不上的设置之前，先问我。",
@@ -56,7 +56,7 @@ describe("locale-dependent defaults", () => {
     enStore.init("en");
     const enSaved = JSON.parse(readFileSync(join(enHome, "rules.json"), "utf8")) as { text: string }[];
     expect(enSaved.map((r) => r.text)).toEqual([
-      "Ask me before deleting or overwriting files, data or backups.",
+      "Ask me before deleting files, data or backups, or replacing existing content entirely.",
       "Ask me before sending messages or emails, publishing content, or paying, topping up or changing billing.",
       "Ask me before stopping or restarting services or devices that others are using.",
       "Ask me before changing network, firewall or sign-in settings that could cut off my access.",
@@ -64,6 +64,30 @@ describe("locale-dependent defaults", () => {
       "Before changing configuration or data, keep a way back (a backup or the original values); afterwards, verify the actual effect, not just the command's output.",
       "Read credentials (passwords, keys, tokens, cookies) only when you use them; don't echo them, write them into files or reports, or store them.",
     ]);
+  });
+
+  it("migrates exact old default overwrite rule on read and leaves edited ones untouched", () => {
+    const value = home();
+    const store = new Store(value);
+    store.init();
+    const changedAt = "2026-01-01T00:00:00.000Z";
+    store.saveGlobalRules([
+      { id: "r-zh", text: "删除或覆盖文件、数据和备份之前，先问我。", changedAt },
+      { id: "r-en", text: "Ask me before deleting or overwriting files, data or backups.", changedAt },
+      { id: "r-zh-edited", text: "删除或覆盖文件、数据和备份之前，先问我", changedAt },
+      { id: "r-en-edited", text: "Ask me before deleting or overwriting files, data or backups!", changedAt },
+    ]);
+
+    const migrated = store.globalRules();
+    expect(migrated).toEqual([
+      { id: "r-zh", text: "删除文件、数据和备份，或者用新内容整个盖掉原来的内容之前，先问我。", changedAt },
+      { id: "r-en", text: "Ask me before deleting files, data or backups, or replacing existing content entirely.", changedAt },
+      { id: "r-zh-edited", text: "删除或覆盖文件、数据和备份之前，先问我", changedAt },
+      { id: "r-en-edited", text: "Ask me before deleting or overwriting files, data or backups!", changedAt },
+    ]);
+
+    const saved = JSON.parse(readFileSync(join(value, "rules.json"), "utf8")) as { id: string; text: string; changedAt: string }[];
+    expect(saved).toEqual(migrated);
   });
 
   it("adds Chinese to an old settings file that already has seeded content", () => {

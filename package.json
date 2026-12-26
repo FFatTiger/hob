@@ -1,12 +1,13 @@
 {
   "name": "hob-bot",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "A self-hosted personal assistant that runs real work as background jobs.",
   "license": "SEE LICENSE IN LICENSE",
+  "keywords": ["ai-assistant", "ai-agent", "personal-assistant", "self-hosted", "background-jobs", "cloud-desktop", "browser-automation", "mcp", "hob", "hob-bot"],
   "homepage": "https://hob-bot.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/FFatTiger/hob.git"
+    "url": "git+https://github.com/hob-bot/hob-bot.git"
   },
   "type": "module",
   "engines": {
@@ -77,6 +78,7 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
     "@electric-sql/pglite": "^0.6.4",
     "@grammyjs/types": "5.2.0",
     "@types/katex": "^0.16.8",

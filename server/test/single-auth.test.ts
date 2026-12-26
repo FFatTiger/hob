@@ -27,7 +27,9 @@ beforeEach(() => {
 afterEach(() => hob.close());
 
 it("不用登录就能问是哪种登录；App 用密码换令牌，令牌和 Cookie 一样用，内嵌网页另要一个 Cookie", async () => {
-  expect((await ask("/api/auth/info")).body).toMatchObject({ mode: "single", password: true, signUp: "closed", providers: [] });
+  const info = (await ask("/api/auth/info")).body;
+  expect(info).toMatchObject({ mode: "single", password: true, signUp: "closed", providers: [] });
+  expect(info.cliLogin).toBeUndefined();
   expect((await ask("/api/me")).status).toBe(401);
   expect(await ask("/api/auth/app/password", { body: { password: "nope" } })).toMatchObject({ status: 401, body: { code: "auth.wrong_password" } });
   const { body } = await ask("/api/auth/app/password", { body: { password: "test", device: { name: "Test phone" } } });

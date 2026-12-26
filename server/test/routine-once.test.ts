@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../../shared/types.ts";
 import { cronToChinese, timePointText } from "../../shared/cron-text.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { roughSchedule } from "../src/routines.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
 
 /** 只假 Date：定时器、子进程照常走真的，时间点靠 fake system time 走过去。 */
@@ -205,7 +206,7 @@ describe("定时任务：具体时间点和一次就停", () => {
     const hob = makeHob();
     try {
       const tools = buildRouterTools(hob.runtime, "hob");
-      const expected = "一个或多个；可以是 cron 表达式，也可以是具体时间（如 2026-11-08T09:00），到执行时间只运行一次。";
+      const expected = "一个或多个；可以是 cron 表达式，也可以是具体时间（如 2026-11-08T09:00），到执行时间只运行一次。按用户的时区算，和【现在】一样。";
       for (const name of ["create_routine", "update_routine"]) {
         const found = tools.find((item) => item.name === name)!;
         expect(found.parameters.properties.schedules.description, name).toBe(expected);
@@ -223,5 +224,39 @@ describe("定时任务：具体时间点和一次就停", () => {
     expect(cronToChinese(`${year}-11-08T09:00`)).toBe("11月8日 09:00（一次）");
     expect(cronToChinese(`${year}-11-08T09:00:30`)).toBe("11月8日 09:00（一次）");
     expect(cronToChinese("0 9 * * *")).toBe("每天 09:00");
+  });
+});
+
+describe("大概时候就行的定时", () => {
+  it("往后挑一个时刻：不落在整点和半点、不跨天，步进和列表不动", () => {
+    for (let step = 0; step < 100; step += 1) {
+      const random = () => step / 100;
+      expect(roughSchedule("2026-11-28T09:00", random)).toMatch(/^2026-11-28T09:(0[3-9]|[124]\d|3[1-9]|50)$/);
+      expect(roughSchedule("2026-11-28T23:50", random)).toMatch(/^2026-11-28T23:5[3-9]$/);
+      expect(Number(roughSchedule("0 18 * * 5", random).split(" ")[0])).toBeGreaterThanOrEqual(3);
+      expect(roughSchedule("30 8 * * *", random)).toMatch(/^(3[3-9]|[45]\d) 8 \* \* \*$/);
+    }
+    for (const kept of ["2026-11-28T23:59", "*/15 * * * *", "0,30 9 * * *", "59 9 * * *", "@daily"]) expect(roughSchedule(kept, () => 0)).toBe(kept);
+  });
+
+  it("填 around 的换算后存下，返回给模型的是换算后的时刻；不填的一分不差", async () => {
+    setNow("2026-11-27T01:00:00.000Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.runtime.proactive.random = () => 0;
+      const create = tool(hob, "create_routine");
+      const rough = await create({ name: "问问准备得怎样", instruction: "问一句", schedules: ["2026-11-28T15:00"], once: true, around: true });
+      expect(rough.content[0]!.text).toContain("15:03");
+      expect(hob.runtime.store.routines().at(-1)!.schedules).toEqual(["2026-11-28T15:03"]);
+      const weekly = await create({ name: "周末看看", instruction: "看一眼", schedules: ["0 18 * * 5"], around: true });
+      expect(weekly.content[0]!.text).toContain("实际执行时间是");
+      await create({ name: "九点提醒", instruction: "提醒", schedules: ["2026-11-28T09:00"] });
+      expect(hob.runtime.store.routines().map((routine) => routine.schedules[0])).toContain("2026-11-28T09:00");
+      const id = hob.runtime.store.routines().find((routine) => routine.name === "九点提醒")!.id;
+      await tool(hob, "update_routine")({ routineId: id, schedules: ["2026-11-29T10:00"], around: true });
+      expect(hob.runtime.store.routine(id)!.schedules).toEqual(["2026-11-29T10:03"]);
+    } finally {
+      hob.close();
+    }
   });
 });

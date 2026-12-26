@@ -313,6 +313,7 @@ function normalizeBackground(raw: unknown, base: BackgroundSettings): Background
   return {
     followUp: typeof input.followUp === "boolean" ? input.followUp : base.followUp,
     homeSuggestions: typeof input.homeSuggestions === "boolean" ? input.homeSuggestions : base.homeSuggestions,
+    ideas: typeof input.ideas === "boolean" ? input.ideas : base.ideas,
     sedimentHint: typeof input.sedimentHint === "boolean" ? input.sedimentHint : base.sedimentHint,
     topicName: typeof input.topicName === "boolean" ? input.topicName : base.topicName,
     lookEmblem: typeof input.lookEmblem === "boolean" ? input.lookEmblem : base.lookEmblem,

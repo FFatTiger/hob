@@ -97,7 +97,7 @@ export function AskCard({ approval }: { approval: Approval }) {
         <span className="hs-when">{fmtWhen(approval.createdAt)}</span>
       </button>
       <div className="hs-q">{approval.title}</div>
-      {approval.detail ? <p className="hs-d">{approval.detail}</p> : null}
+      {approval.detail ? <p className="hs-d">{plainText(approval.detail)}</p> : null}
       <div className="hs-opts" data-approval={approval.id}>
         {answerHere(approval)
           ? approval.options.map((option) => (

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { appsResponse } from "../src/apps-serve.ts";
 import { appTools } from "../src/apps-tools.ts";
 import { createApp } from "../src/http.ts";
+import { hobAddresses } from "../src/hob-address.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { answerConfirmCard } from "../src/setup-cards.ts";
 import type { TailscaleExec } from "../src/tailscale.ts";
@@ -249,5 +250,129 @@ describe("远程访问接口、应用地址与 baseUrl", () => {
     await answerConfirmCard(hob.runtime, offCard, { action: { kind: "confirm" }, button_text: "关闭" });
     expect(hob.runtime.settings.own.tailscale).toBeUndefined();
     expect(delivered).toContain("远程访问已关闭");
+  });
+
+  it("manual 模式：HTTP 校验、持久化、hob-address/channels/apps 边界与助手设置工具", async () => {
+    const work = mkdtempSync(join(tmpdir(), "hob-manual-app-"));
+    cleanups.push(() => rmSync(work, { recursive: true, force: true }));
+    const siteDir = join(work, "site");
+    mkdirSync(siteDir, { recursive: true });
+    writeFileSync(join(siteDir, "index.html"), "<h1>manual app</h1>");
+
+    const hob = setup({}, {
+      tailscale: {
+        exec: async () => { throw new Error("should not call tailscale CLI in manual mode"); },
+        inContainer: () => true,
+      },
+    });
+    hob.runtime.apps.hobPort = 31877;
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await loginCookie(app);
+
+    // 非法 URL 返回 400 中文错误
+    for (const badUrl of [
+      "",
+      "ftp://hob.example.com",
+      "https://user:pass@hob.example.com",
+      "https://hob.example.com?a=1",
+      "https://hob.example.com#frag",
+      "https://$(id).example.com",
+      "https://hob.example.com/$(id)",
+    ]) {
+      const badRes = await app.request("http://127.0.0.1:30148/api/remote-access", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ mode: "manual", url: badUrl }),
+      });
+      expect(badRes.status).toBe(400);
+      const errBody = await badRes.json() as { error?: string };
+      expect(errBody.error).toBeTruthy();
+    }
+
+    // 正常设置 manual 模式（带末尾斜杠会自动去掉）
+    const okRes = await app.request("http://127.0.0.1:30148/api/remote-access", {
+      method: "PUT",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ mode: "manual", url: "http://100.91.30.86:30148/" }),
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({
+      state: "ready",
+      mode: "manual",
+      url: "http://100.91.30.86:30148",
+    });
+    expect(hob.runtime.settings.own.tailscale).toBe("manual");
+    expect(hob.runtime.settings.own.remoteAccessUrl).toBe("http://100.91.30.86:30148");
+
+    // 其他 settings.patch 不应冲掉 remoteAccessUrl
+    const rev = hob.runtime.settings.get().revision;
+    hob.runtime.settings.patch(rev, { general: { theme: "dark" } });
+    expect(hob.runtime.settings.own.tailscale).toBe("manual");
+    expect(hob.runtime.settings.own.remoteAccessUrl).toBe("http://100.91.30.86:30148");
+
+    // hob-address 能取到 manual 地址并识别为 tailscale（100.64.0.0/10）
+    const addresses = hobAddresses(hob.runtime, "http://127.0.0.1:31877", { inContainer: () => true });
+    expect(addresses.some((a) => a.url === "http://100.91.30.86:30148" && a.kind === "tailscale")).toBe(true);
+
+    // channels / webhooks 不把 manual 当 funnelUrl
+    expect(hob.runtime.tailscale.funnelUrl).toBeUndefined();
+    expect(hob.runtime.channels.baseUrl()).toBeUndefined();
+    expect(hob.runtime.webhooks.baseUrl("http://127.0.0.1:31877")).toBe("http://127.0.0.1:31877");
+
+    // apps.ts 不会把 manual 当 Tailscale 主机去拼 :8443
+    expect(hob.runtime.tailscale.hostname).toBeUndefined();
+    const rec = await createStaticApp(hob, "site", siteDir);
+    hob.runtime.apps.recordOrigin(new Request("http://127.0.0.1:31877/", {
+      headers: { host: "100.91.30.86:30148", "x-forwarded-proto": "http", "x-forwarded-host": "100.91.30.86:30148" },
+    }));
+    const addr = hob.runtime.apps.address(rec);
+    expect(addr.url).not.toContain(":8443");
+
+    // 助手 update_settings 改 manual 先发确认卡，不直接生效
+    const tools = buildRouterTools(hob.runtime, "hob");
+    const update = tools.find((t) => t.name === "update_settings")!;
+    const manualRes = await update.execute("m1", { area: "remote-access", changes: { mode: "manual", url: "https://hob.example.com/" } } as never, undefined as never, undefined as never, undefined as never);
+    expect((manualRes as { terminate?: boolean }).terminate).toBe(true);
+    expect(hob.runtime.settings.own.remoteAccessUrl).toBe("http://100.91.30.86:30148");
+    const manualCard = hob.runtime.store.cards().find((c) => c.status === "open" && c.confirm?.action === "remote-access.set")!;
+    expect(manualCard.confirm?.args).toEqual({ mode: "manual", url: "https://hob.example.com" });
+    expect(manualCard.card.header?.title).toBe("修改远程访问地址");
+    expect(JSON.stringify(manualCard.card)).toContain("地址：https://hob.example.com");
+    expect(JSON.stringify(manualCard.card)).not.toContain("http 地址不加密");
+    expect(JSON.stringify(manualCard.card)).not.toContain("当前的 Tailscale 远程访问会关闭");
+    expect(JSON.stringify(manualCard.card)).toContain('"type":"primary_filled"');
+
+    let delivered = "";
+    hob.runtime.router.deliverCardAnswer = async (cardId) => {
+      delivered = hob.runtime.store.card(cardId)?.pendingDelivery?.text ?? "";
+    };
+    const confirmedManual = await answerConfirmCard(hob.runtime, manualCard, { action: { kind: "confirm" }, button_text: "保存" });
+    expect(confirmedManual.status).toBe(200);
+    expect(hob.runtime.settings.own.tailscale).toBe("manual");
+    expect(hob.runtime.settings.own.remoteAccessUrl).toBe("https://hob.example.com");
+    expect(delivered).toBe("用户同意，远程访问地址已改为 https://hob.example.com。");
+
+    // 当前为 serve 且改成 http manual 时：确认卡带不加密提示、关闭 Tailscale 提示及 danger 按钮
+    const hobTs = setup({}, { tailscale: { exec: makeFakeExec(), inContainer: () => false } });
+    await hobTs.runtime.tailscale.setMode("serve");
+    const tsUpdate = buildRouterTools(hobTs.runtime, "hob").find((t) => t.name === "update_settings")!;
+    const httpRes = await tsUpdate.execute("m2", { area: "remote-access", changes: { mode: "manual", url: "http://100.64.0.10:30148/" } } as never, undefined as never, undefined as never, undefined as never);
+    expect((httpRes as { terminate?: boolean }).terminate).toBe(true);
+    expect(hobTs.runtime.settings.own.tailscale).toBe("serve");
+    const httpCard = hobTs.runtime.store.cards().find((c) => c.status === "open" && c.confirm?.action === "remote-access.set")!;
+    const cardJson = JSON.stringify(httpCard.card);
+    expect(cardJson).toContain("地址：http://100.64.0.10:30148");
+    expect(cardJson).toContain("http 地址不加密，请只在可信的局域网或 VPN 中使用。");
+    expect(cardJson).toContain("当前的 Tailscale 远程访问会关闭，通过它打开的 Hob 会断开。");
+    expect(cardJson).toContain('"type":"danger"');
+
+    let tsDelivered = "";
+    hobTs.runtime.router.deliverCardAnswer = async (cardId) => {
+      tsDelivered = hobTs.runtime.store.card(cardId)?.pendingDelivery?.text ?? "";
+    };
+    await answerConfirmCard(hobTs.runtime, httpCard, { action: { kind: "confirm" }, button_text: "保存" });
+    expect(hobTs.runtime.settings.own.tailscale).toBe("manual");
+    expect(hobTs.runtime.settings.own.remoteAccessUrl).toBe("http://100.64.0.10:30148");
+    expect(tsDelivered).toBe("用户同意，远程访问地址已改为 http://100.64.0.10:30148。");
   });
 });

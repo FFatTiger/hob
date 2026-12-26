@@ -15209,7 +15209,10 @@ html .hc .hc-error-summary { color: var(--danger-text); }
 .ra-busy { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--text3); font-size: var(--fs-sm); }
 .ra-desc { margin: 0; color: var(--text); font-size: var(--fs-md); line-height: 1.6; }
 .ra-note { margin: 0; }
+.ra-note.warn { color: var(--warn-text); }
 .ra-url-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-4) var(--sp-5); border-radius: var(--r-md); background: var(--bg); }
+.ra-manual-form { display: flex; flex-direction: column; gap: var(--sp-3); }
+.ra-manual-input { flex: 1; min-width: 0; }
 .ra-url-row .hob-btn:not(.hob-btn-primary):not(.hob-btn-danger) { background: var(--field); flex: none; }
 .ra-url { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--text); font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: var(--fs-md); text-decoration: none; overflow-wrap: anywhere; min-width: 0; flex: 1; }
 .ra-url:hover { text-decoration: underline; }
@@ -15221,7 +15224,9 @@ html .hc .hc-error-summary { color: var(--danger-text); }
   .cwd-place { grid-template-columns: 1fr; }
   .cp-row .cp-state { white-space: normal; text-align: right; max-width: 40%; }
   .ra-card { padding: var(--sp-6); }
-  .ra-card .seg { width: 100%; }
+  .ra-card .seg { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ra-card .seg::before { display: none; }
   .ra-card .seg > button { font-size: var(--fs-xs); padding-inline: var(--sp-2); white-space: nowrap; }
+  .ra-card .seg > button.on { background: var(--bg); }
   .ra-url { font-size: var(--fs-sm); }
 }

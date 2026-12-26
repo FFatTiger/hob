@@ -2640,11 +2640,13 @@ export interface Settings {
   usage?: UsageSettings;
   /** 定期备份：计划、加密、目标与保留策略（口令和密钥存在 secrets.json） */
   backup?: BackupSettings;
-  /** 远程访问：通过 Tailscale serve / funnel 暴露 Hob（没有就是关闭） */
-  tailscale?: "serve" | "funnel";
+  /** 远程访问：通过 Tailscale serve / funnel 暴露 Hob，或 manual 手动填写地址（没有就是关闭） */
+  tailscale?: "serve" | "funnel" | "manual";
+  /** manual 模式下的自定义访问地址（不含末尾斜杠） */
+  remoteAccessUrl?: string;
 }
 
-export type RemoteAccessMode = "off" | "serve" | "funnel";
+export type RemoteAccessMode = "off" | "serve" | "funnel" | "manual";
 
 export interface RemoteAccessProblem {
   text: string;

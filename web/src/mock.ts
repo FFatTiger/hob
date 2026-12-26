@@ -9,6 +9,7 @@ import { configuredBackgroundModels, mergeBackgroundModels } from "../../shared/
 import { parseComputerPlace } from "../../shared/computers.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { proactiveSettings } from "../../shared/proactive.ts";
+import { normalizeRemoteAccessUrl } from "../../shared/remote-access.ts";
 import type {
   Approval,
   ApprovalQuestion,
@@ -7575,7 +7576,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ? { state: "ready", mode: "serve", url: remoteDemoUrl }
     : remotePreset === "funnel"
       ? { state: "ready", mode: "funnel", url: remoteDemoUrl }
-      : remotePreset === "missing"
+      : remotePreset === "manual"
+        ? { state: "ready", mode: "manual", url: "https://hob.example.com" }
+        : remotePreset === "manual-http"
+          ? { state: "ready", mode: "manual", url: "http://100.64.0.10:30148" }
+          : remotePreset === "missing"
         ? { state: "missing", mode: "off" }
         : remotePreset === "offline"
           ? { state: "offline", mode: "off" }
@@ -11219,8 +11224,12 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ...channelMock,
     ...computerMock,
     remoteAccess: async () => clone(remoteState),
-    setRemoteAccess: async (mode: RemoteAccessMode) => {
+    setRemoteAccess: async (mode: RemoteAccessMode, url?: string) => {
       await new Promise((resolve) => setTimeout(resolve, 150));
+      if (mode === "manual") {
+        remoteState = { state: "ready", mode: "manual", url: normalizeRemoteAccessUrl(url) };
+        return clone(remoteState);
+      }
       if (remotePreset === "denied" && mode !== "off") {
         remoteState = {
           state: "ready",

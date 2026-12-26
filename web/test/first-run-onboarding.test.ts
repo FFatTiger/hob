@@ -173,6 +173,7 @@ describe("全新安装首次配模型端到端", () => {
       await page.waitForSelector(".home-setup");
       expect(await page.locator(".home-setup-t").innerText()).toBe("添加一个模型");
       expect(await page.locator(".home-ask").count()).toBe(0);
+      expect(await page.locator(".home-sug").count()).toBe(0);
       expect(await page.locator(".hs-tiles").count()).toBe(0);
       expect(await page.locator(".push-prompt").count()).toBe(0);
 

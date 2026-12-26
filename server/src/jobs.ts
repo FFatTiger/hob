@@ -1,3 +1,4 @@
+import { pushApproval } from "./push.ts";
 import { ACTION_MINUTES } from "./proactive.ts";
 import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "./proactive-tools.ts";
 import { homedir } from "node:os";
@@ -2177,6 +2178,8 @@ export class JobManager {
       return input.abortReply;
     }
     this.bus.emit({ type: "approval", approval });
+    if (approval.groupId) this.runtime.groups.publish(approval.groupId);
+    pushApproval({ push: this.runtime.push, store: this.store }, approval);
     const resumeTimeout = pauseToolTimeoutForUser(signal);
     let resolveAnswer!: (answer: string) => void;
     const answer = new Promise<string>((resolve) => {

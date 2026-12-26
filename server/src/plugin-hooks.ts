@@ -1,6 +1,7 @@
 // 插件钩子：插件在助手工作的固定时刻被叫到。清单里声明（见 shared/plugin-hooks.ts），处理程序是插件自己 MCP 服务的一个工具。
 // 会话里的时机都从 extensions() 给的 pi 扩展来：主对话、话题、群成员、任务的会话打开时挂上，各处不用自己找位置叫；
 // 任务开始结束、等用户确认这三个不在会话里，从事件总线听（watch）。
+import { asksUser } from "../../shared/activity-text.ts";
 import type { ExtensionFactory, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { t } from "../../shared/i18n.ts";
@@ -342,11 +343,6 @@ export class PluginHooks {
 /** 任务会话和任务事件的 scope */
 export function jobScope(job: Job): HookScope {
   return { assistantId: job.assistantId, place: placeOf(job), job: { id: job.id, title: job.title } };
-}
-
-/** 任务里的提问先交给助手；登录、浏览器里的确认、发布确认和外部编程助手批准才是直接等用户。 */
-function asksUser(approval: Approval): boolean {
-  return approval.source === "router" || Boolean(approval.login ?? approval.browserUi ?? approval.browserHandoff ?? approval.appRelease ?? approval.agentAsk);
 }
 
 function plain(content: unknown): string {

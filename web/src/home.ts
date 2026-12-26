@@ -1,5 +1,6 @@
 // 首页各组的数据筛选：手机首页（Mobile）和桌面左栏（Sidebar）共用一份规则，渲染在
 // components/HomeSections.tsx。这里只算数据，不碰界面，好单测。
+import { asksUser } from "../../shared/activity-text.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
@@ -105,7 +106,7 @@ export function conversations(
         unread: g.unread + topics.reduce((sum, t) => sum + t.unread, 0),
         busy: [...new Set([...g.busy, ...topics.flatMap((t) => t.busy)])],
         waiting:
-          Object.values(approvals).some((a) => a.status === "pending" && a.source !== "job" && (a.groupId === g.id || topics.some((t) => t.id === a.groupId))) ||
+          Object.values(approvals).some((a) => a.status === "pending" && asksUser(a) && (a.groupId === g.id || topics.some((t) => t.id === a.groupId))) ||
           Object.values(delegations).some((d) => d.status === "waiting" && Boolean(d.fromGroupId && (d.fromGroupId === g.id || topics.some((t) => t.id === d.fromGroupId)))),
       },
       pinned: Boolean(g.pinnedAt),
@@ -334,7 +335,7 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
   const asks: Approval[] = searching
     ? []
     : Object.values(s.approvals)
-        .filter((a) => a.status === "pending" && a.source !== "job")
+        .filter((a) => a.status === "pending" && asksUser(a))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const live = searching ? [] : jobs.filter(isLive).sort(byStarted);
   const recent = searching
@@ -512,7 +513,7 @@ export function nextToday(schedule: string, now = new Date()): number | null {
 export function homeFeed(s: HomeFeedSource, now = Date.now()): HomeFeed {
   const jobs = Object.values(s.jobs ?? {});
   const asks = Object.values(s.approvals ?? {})
-    .filter((a) => a.status === "pending" && a.source !== "job")
+    .filter((a) => a.status === "pending" && asksUser(a))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const live = jobs.filter(isLive).sort(byStarted);
   const midnight = new Date(now);
@@ -880,7 +881,7 @@ export function homeResume(
 /** 是否有任何可见的工作或对话历史（不含隐藏/已收起助手、已删除对象或已关闭话题）。 */
 export function hasHomeHistory(s: HomeFeedSource): boolean {
   const approvals = Object.values(s.approvals ?? {});
-  if (approvals.some((a) => a.status === "pending" && a.source !== "job")) return true;
+  if (approvals.some((a) => a.status === "pending" && asksUser(a))) return true;
   const jobs = Object.values(s.jobs ?? {});
   if (jobs.some(isLive)) return true;
   const ctx = visibleHomeContext(s);

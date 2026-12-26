@@ -43,7 +43,7 @@ import { StopJobButton } from "./StopJobButton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { desktopCatalogOf } from "../panel-stack.ts";
-import { JOB_STATUS, StatusTag, jobStatusIcon, sedimentText } from "./status-meta.tsx";
+import { JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
 import { Details, FileCards, NowHead, ProcessList, ProcessSection, StageBars, StageHead, StateHead, Summary, charCount, nowOf, useModelName, useNow, useProcess } from "./RunPage.tsx";
 import { fmtClock } from "../run-steps.ts";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
@@ -386,7 +386,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
             {bars}
           </Summary>
         ) : (
-          <Summary head={<StateHead tone="mute" text={JOB_STATUS[job.status].text} />} note={reason} />
+          <Summary head={<StateHead tone="mute" text={job.status === "waiting" ? jobStatusMeta(job, {}).text : JOB_STATUS[job.status].text} />} note={reason} />
         )}
         <Details>
           {!running && job.after?.length ? <AfterList ids={job.after} /> : null}
@@ -673,7 +673,7 @@ function WorklogPage() {
                   <span className="n">{job.title}</span>
                   <span className="tm">{fmtWhen(job.startedAt ?? job.createdAt)}{job.durationMs !== undefined ? ` · ${fmtDuration(job.durationMs)}` : active(job) ? ` · ${fmtElapsed(job.startedAt ?? job.createdAt)}` : ""}{group ? ` · ${group.name}` : ""}</span>
                 </span>
-                <StatusTag meta={JOB_STATUS[job.status]} />
+                <StatusTag meta={jobStatusMeta(job, {})} />
               </button>
             );
           })}

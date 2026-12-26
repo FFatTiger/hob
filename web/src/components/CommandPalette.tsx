@@ -36,7 +36,7 @@ import {
 import { cronText, fmtWhen } from "../util.ts";
 import { sideHiddenOf } from "../side-fit.ts";
 import { GroupCluster } from "./Groups.tsx";
-import { JOB_STATUS } from "./status-meta.tsx";
+import { jobStatusMeta } from "./status-meta.tsx";
 import { exportConversationMarkdown } from "../download.ts";
 import { humanizeError } from "./ErrorState.tsx";
 
@@ -196,7 +196,7 @@ export function buildLocalPaletteItems(
   let jobCount = 0;
   for (const job of candidateJobs) {
     const owner = ownerOf(job.assistantId);
-    const statusText = JOB_STATUS[job.status].text;
+    const statusText = jobStatusMeta(job, {}).text;
     const keywords = `${owner?.name ?? ""} ${job.summary ?? ""} ${statusText} ${job.id}`;
     if (!matchesWords(words, job.title, keywords)) continue;
     out.push({

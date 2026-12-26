@@ -275,9 +275,9 @@ export function diffText(diffs: readonly AcpDiffItem[]): string {
 function permissionOptionLabel(kind: string, fallbackName: string): string {
   switch (kind) {
     case "allow_once": return t("允许一次");
-    case "allow_always": return t("这个任务里都允许");
+    case "allow_always": return t("允许，同类操作不再询问");
     case "reject_once": return t("不允许");
-    case "reject_always": return t("这个任务里都不允许");
+    case "reject_always": return t("不允许，同类操作不再询问");
     default: return fallbackName || kind;
   }
 }

@@ -298,6 +298,7 @@ describe("外部编程助手任务（ACP）", () => {
       hob.faux.setResponses([text("已收到最终结果。")]);
 
       const routerEventSpy = vi.spyOn(hob.runtime.router, "event");
+      const pushed = vi.spyOn(hob.runtime.push, "send").mockResolvedValue(undefined as never);
 
       const job = await hob.runtime.jobs.start("hob", {
         title: "跑测试",
@@ -311,11 +312,14 @@ describe("外部编程助手任务（ACP）", () => {
       const approval = hob.runtime.store.pendingApprovals().find((a) => a.jobId === job.id)!;
       expect(approval.agentAsk).toBe(true);
       expect(approval.title).toBe("允许 Claude Code 运行这条命令？");
+      // 直接问用户的卡：重开页面还在，算进「等你处理」，并且发通知
+      expect(hob.runtime.router.bootstrap().approvals.some((a) => a.id === approval.id)).toBe(true);
+      expect(pushed).toHaveBeenCalled();
       expect(approval.detail).toContain("npm test");
       expect(approval.detail).toContain("书房");
       expect(approval.options).toEqual([
         { key: "A", label: "允许一次" },
-        { key: "B", label: "这个任务里都允许" },
+        { key: "B", label: "允许，同类操作不再询问" },
         { key: "C", label: "不允许" },
       ]);
       expect(hob.runtime.store.job(job.id)?.status).toBe("waiting");

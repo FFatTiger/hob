@@ -1,5 +1,5 @@
 // 对话条目的渲染：气泡、选择题、任务卡、草稿卡、文件卡、灰字提示。
-import { activityParts, noteShown } from "../../../shared/activity-text.ts";
+import { activityParts, asksUser, noteShown } from "../../../shared/activity-text.ts";
 import { t, tIn } from "../../../shared/i18n.ts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -516,7 +516,7 @@ const DelegationCard = memo(function DelegationCard({ delegation, fresh, itemId,
   const name = target?.name ?? delegation.to;
   const jobs = useAppSelect((s) => delegation.jobIds.map((id) => s.jobs[id]), sameArrayRef);
   const approvals = useAppSelect(
-    (s) => Object.values(s.approvals).filter((approval) => approval.status === "pending" && (delegation.approvalIds ?? []).includes(approval.id) && approval.source !== "job"),
+    (s) => Object.values(s.approvals).filter((approval) => approval.status === "pending" && (delegation.approvalIds ?? []).includes(approval.id) && asksUser(approval)),
     sameArrayRef,
   );
   return (

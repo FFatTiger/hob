@@ -1,3 +1,4 @@
+import { asksUser } from "../../shared/activity-text.ts";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { guardProactiveTools, proactiveContactReason, proactiveToolGate } from "./proactive-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginElicitationHandler } from "./plugin-host.ts";
@@ -4670,7 +4671,7 @@ export class RouterManager {
       assistantTopics: this.runtime.assistantTopics.allSummaries(),
       jobs: this.runtime.jobs.bootstrapJobs(jobCutoff),
       routines: this.store.routines(),
-      approvals: this.store.pendingApprovals().filter((approval) => approval.status === "pending" && approval.source !== "job"),
+      approvals: this.store.pendingApprovals().filter((approval) => approval.status === "pending" && asksUser(approval)),
       delegations: this.store.delegations(),
       settings: this.runtime.settings.get(),
       desktop: { ...this.runtime.desktop.clientView(), ...this.runtime.desktopScreens.desktopVersionState() },

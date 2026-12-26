@@ -3076,7 +3076,7 @@ cp now.txt "$seen"`,
     ];
     if (asking) approvals["ap-agent"] = {
       id: "ap-agent", assistantId: "hob", title: "允许 Claude Code 运行这条命令？", detail: "`npm install sharp`\n\n在 studio 的 `/home/me/code/blog`，用于生成不同尺寸的图片。",
-      options: [{ key: "A", label: "允许一次" }, { key: "B", label: "这个任务里都允许" }, { key: "C", label: "不允许" }], status: "pending", source: "job", jobId: lazy.id, createdAt: minsAgo(1),
+      options: [{ key: "A", label: "允许一次" }, { key: "B", label: "允许，同类操作不再询问" }, { key: "C", label: "不允许" }], status: "pending", source: "job", jobId: lazy.id, createdAt: minsAgo(1),
     };
     items.hob = [
       { kind: "user", id: "ag-u1", at: minsAgo(53), text: "博客订阅源里的时间不对，让 Claude Code 去修一下。" },

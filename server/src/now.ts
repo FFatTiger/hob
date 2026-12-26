@@ -1,3 +1,4 @@
+import { asksUser } from "../../shared/activity-text.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { nowText } from "./time.ts";
 import { nodeOf } from "./ownership.ts";
@@ -170,7 +171,7 @@ export function nowBlock(runtime: HobRuntime, assistantId: string, current?: Pla
   if (handedOver.length) lines.push(`交给群的：${handedOver.join("；")}`);
 
   const pending = runtime.store.pendingApprovals().filter((item) => {
-    if (item.status !== "pending" || item.source === "job") return false;
+    if (item.status !== "pending" || !asksUser(item)) return false;
     if (isGroup) {
       if (isGroupTopic) return item.groupId === current!.groupId;
       return runtime.store.groupMatches(current!.groupId!, item.groupId);

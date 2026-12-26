@@ -1,4 +1,5 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
+import { asksUser } from "../../shared/activity-text.ts";
 import type { AdoptedFolders, CodingAgentAccess, ComputerView } from "../../shared/computers.ts";
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
@@ -4074,7 +4075,7 @@ async function jumpToConversationTarget(options: {
 export async function jumpToApproval(approvalId: string) {
   const approval = state.approvals[approvalId];
   if (!approval) return;
-  if (approval.source === "job" && approval.jobId) {
+  if (!asksUser(approval) && approval.jobId) {
     await jumpToJob(approval.jobId);
     return;
   }
@@ -4091,7 +4092,7 @@ export async function jumpToApproval(approvalId: string) {
 
 export function openAssistant(id: string) {
   const approval = Object.values(state.approvals)
-    .filter((item) => item.status === "pending" && item.assistantId === id && !item.groupId && item.source !== "job")
+    .filter((item) => item.status === "pending" && item.assistantId === id && !item.groupId && asksUser(item))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
   // 点助手进的是它的对话：有等用户回答的问题卡就停在卡上。任务在等（多半是等助手回复）不算，任务从「任务」那一行进
   if (approval) return void jumpToApproval(approval.id);
@@ -4122,7 +4123,7 @@ function activeTopic(id: string): string | null {
 export function openGroup(id: string) {
   const topics = state.groups.filter((group) => group.parentId === id).map((group) => group.id);
   const approval = Object.values(state.approvals)
-    .filter((item) => item.status === "pending" && item.groupId && (item.groupId === id || topics.includes(item.groupId)) && item.source !== "job")
+    .filter((item) => item.status === "pending" && item.groupId && (item.groupId === id || topics.includes(item.groupId)) && asksUser(item))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
   if (approval) void jumpToApproval(approval.id);
   else void selectGroup(id);

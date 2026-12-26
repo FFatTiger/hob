@@ -40,7 +40,8 @@ metadata:
   # 2026-12-26 核过：远程访问新增「手动填写地址」模式，不依赖 tailscale 命令，助手修改需确认（远程访问一篇已改）
   # 2026-12-26 核过：灵感的例子只给还没聊过的人，聊过的升级后先整理第一批（动态与主动联系一篇已改）
   # 2026-12-26 核过：应用默认不进搜索引擎（应用一篇已改）
-  checked: 2026-12-26 08:21
+  # 2026-12-26 核过：新增 hob login / hob logout（复用 PKCE 浏览器确认流程连接多用户服务器，设备列表显示命令行设备），通用设置与多用户两篇已改
+  checked: 2026-12-26 08:55
   sources: server/src/router.ts server/src/approval-answer.ts server/src/proactive.ts server/src/proactive-tools.ts server/src/feed.ts server/src/feed-watch.ts server/src/ideas.ts server/src/jobs.ts shared/proactive.ts web/src/settings-nav.ts web/src/route.ts web/src/components/ web/src/run-steps.ts server/src/settings-areas.ts server/src/settings-tools.ts server/src/auth/multi-user.ts server/src/imports.ts server/src/oauth-policy.ts server/src/providers.ts server/src/pi.ts server/src/secrets.ts server/src/passwords.ts server/src/backup-archive.ts server/src/backup-restore.ts server/src/relocate.ts server/src/db-remote.ts server/src/file-mirror.ts server/src/storage-files.ts server/src/storage-cli.ts server/src/desktop-tools.ts server/src/desktop-agent-glow.ts server/src/desktop-browser-activity.ts server/src/desktop-browser-ui.ts server/src/desktop-screen-tools.ts server/src/desktop-files.ts server/src/desktop-windows.ts server/src/desktop-screens.ts server/src/desktop-browser-observe.ts server/src/login.ts server/src/login-flow.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/compaction/ server/src/memory/pre-compact.ts server/src/memory/providers/ server/src/desktop-proxy.ts shared/plugin-hooks.ts server/src/plugin-hooks.ts server/src/channels/ server/src/computers/ server/src/tailscale.ts server/src/hob-address.ts shared/remote-access.ts desktop/ server/src/plugin-sources.ts server/src/plugin-store.ts server/src/quota.ts server/src/search-plugins.ts
 ---
 

@@ -1,11 +1,12 @@
 // hob approve：在终端查看并回复待确认审批卡片，免去切换浏览器。
 import { createInterface } from "node:readline/promises";
 import type { AnswerApprovalBody, Approval, ApprovalOption, Bootstrap } from "../../shared/types.ts";
-import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
+import { formatAuthRequired, isAuthError, resolveCliConnection, type CliClient, type CliClientOptions } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 
 export interface RunApproveOptions {
   home: string;
+  homeExplicit?: boolean;
   url?: string;
   approvalId?: string;
   choiceKey?: string;
@@ -20,7 +21,7 @@ export interface RunApproveOptions {
   stderr: (text: string) => void;
   promptLine?: (question: string) => Promise<string>;
   fetchImpl?: typeof fetch;
-  clientFactory?: (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }) => CliClient;
+  clientFactory?: (opts: CliClientOptions) => CliClient;
 }
 
 function isSimpleChoiceApproval(approval: Approval): boolean {
@@ -94,20 +95,26 @@ export async function runApprove(options: RunApproveOptions): Promise<number> {
   const color = options.color ?? supportsColor(env, isTTY);
   const s = createStyler(color);
 
-  const localConfig = readLocalConfigSnapshot(options.home, env);
-  const targetUrl = (options.url ?? localConfig.url).replace(/\/+$/, "");
-  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
-  const client = (options.clientFactory ?? createCliClient)({
-    url: targetUrl,
-    cookie,
+  const conn = resolveCliConnection({
+    home: options.home,
+    homeExplicit: options.homeExplicit,
+    url: options.url,
+    env,
     fetchImpl: options.fetchImpl,
+    clientFactory: options.clientFactory,
   });
+  const targetUrl = conn.url;
+  const client = conn.client;
 
   let bootstrap: Bootstrap;
   try {
     bootstrap = await client.getJson<Bootstrap>("/api/bootstrap");
   } catch (error) {
-    options.stderr(`无法连接 Hob 服务（${targetUrl}）：${error instanceof Error ? error.message : String(error)}\n`);
+    options.stderr(
+      isAuthError(error)
+        ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
+        : `无法连接 Hob 服务（${targetUrl}）：${error instanceof Error ? error.message : String(error)}\n`,
+    );
     return 1;
   }
 
@@ -127,7 +134,11 @@ export async function runApprove(options: RunApproveOptions): Promise<number> {
       }
       return 0;
     } catch (error) {
-      options.stderr(`提交确认失败：${error instanceof Error ? error.message : String(error)}\n`);
+      options.stderr(
+        isAuthError(error)
+          ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
+          : `提交确认失败：${error instanceof Error ? error.message : String(error)}\n`,
+      );
       return 1;
     }
   };

@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
+import { formatAuthRequired, resolveCliConnection, type CliClient, type CliClientOptions } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 import { LAYOUT_VERSION, layoutFile, systemDir } from "./config.ts";
 import { dbFile, existingDb } from "./db.ts";
@@ -37,7 +37,7 @@ export interface RunDoctorOptions {
   nodeVersion?: string;
   stdout: (text: string) => void;
   fetchImpl?: typeof fetch;
-  clientFactory?: (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }) => CliClient;
+  clientFactory?: (opts: CliClientOptions) => CliClient;
   hasCommand?: (name: string) => boolean;
 }
 
@@ -277,8 +277,16 @@ export async function collectDoctorReport(options: Omit<RunDoctorOptions, "json"
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const hasCommand = options.hasCommand ?? defaultHasCommand;
-  const localConfig = readLocalConfigSnapshot(options.home, env);
-  const targetUrl = (options.url ?? localConfig.url).replace(/\/+$/, "");
+  // hob doctor 查的是本机，始终按本机来，不受 ~/.hob-login.json 影响。
+  const conn = resolveCliConnection({
+    home: options.home,
+    url: options.url,
+    env,
+    ignoreSavedLogin: true,
+    fetchImpl: options.fetchImpl,
+    clientFactory: options.clientFactory,
+  });
+  const { localConfig, url: targetUrl, client } = conn;
 
   const checks: DoctorCheck[] = [
     checkNodeVersion(options.nodeVersion ?? process.version),
@@ -303,13 +311,6 @@ export async function collectDoctorReport(options: Omit<RunDoctorOptions, "json"
     });
   }
 
-  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
-  const client = (options.clientFactory ?? createCliClient)({
-    url: targetUrl,
-    cookie,
-    fetchImpl: options.fetchImpl,
-  });
-
   const ping = await client.ping();
   if (ping.ok) {
     checks.push({
@@ -323,8 +324,8 @@ export async function collectDoctorReport(options: Omit<RunDoctorOptions, "json"
       id: "service",
       label: "Hob 服务",
       level: "warn",
-      message: `服务已响应（${targetUrl}），但当前本机配置无法自动通过认证`,
-      hint: "请确认 --home 指向正在运行的 Hob 数据目录。",
+      message: formatAuthRequired(targetUrl, false),
+      hint: "如果本机以多用户模式运行，可运行 hob login 登录；否则请确认 --home 指向正在运行的 Hob 数据目录。",
     });
   } else {
     checks.push({

@@ -15,6 +15,7 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/cards-plugin.test.ts",
   "server/test/channels-sandbox.test.ts",
   "server/test/claude-bridge.test.ts",
+  "server/test/cli-login.test.ts",
   "server/test/computers.test.ts",
   "server/test/default-plugins.test.ts",
   "server/test/desktop-agent-glow.test.ts",

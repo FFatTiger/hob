@@ -29,6 +29,21 @@ const COMMON_CLIENT_FLAGS: readonly FlagSpec[] = [
 
 export const CLI_COMMANDS: readonly CommandSpec[] = [
   {
+    name: "login",
+    desc: "登录 Hob 服务器",
+    flags: [
+      { long: "home", desc: "指定 Hob 数据目录", kind: "dir" },
+      { long: "help", short: "h", desc: "显示帮助信息", kind: "none" },
+    ],
+  },
+  {
+    name: "logout",
+    desc: "退出当前登录的 Hob 服务器",
+    flags: [
+      { long: "help", short: "h", desc: "显示帮助信息", kind: "none" },
+    ],
+  },
+  {
     name: "status",
     desc: "查看运行状态与助手看板",
     flags: [

@@ -2,7 +2,7 @@
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { AssistantSummary, Bootstrap, HobEvent, Item } from "../../shared/types.ts";
-import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
+import { formatAuthRequired, isAuthError, resolveCliConnection, type CliClient, type CliClientOptions } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 
 /** 从管道读入的上下文最大字符数，避免意外灌入超大文件撑爆对话上下文。 */
@@ -25,6 +25,7 @@ export interface AskResult {
 
 export interface RunAskOptions {
   home: string;
+  homeExplicit?: boolean;
   url?: string;
   assistant?: string;
   message: string;
@@ -41,7 +42,7 @@ export interface RunAskOptions {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   fetchImpl?: typeof fetch;
-  clientFactory?: (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }) => CliClient;
+  clientFactory?: (opts: CliClientOptions) => CliClient;
   signal?: AbortSignal;
 }
 
@@ -177,20 +178,26 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
     options.stderr(s.muted(`提示：管道输入超过 ${MAX_STDIN_CHARS} 字符，已自动截断。\n`));
   }
 
-  const localConfig = readLocalConfigSnapshot(options.home, env);
-  const targetUrl = (options.url ?? localConfig.url).replace(/\/+$/, "");
-  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
-  const client = (options.clientFactory ?? createCliClient)({
-    url: targetUrl,
-    cookie,
+  const conn = resolveCliConnection({
+    home: options.home,
+    homeExplicit: options.homeExplicit,
+    url: options.url,
+    env,
     fetchImpl: options.fetchImpl,
+    clientFactory: options.clientFactory,
   });
+  const targetUrl = conn.url;
+  const client = conn.client;
 
   let bootstrap: Bootstrap;
   try {
     bootstrap = await client.getJson<Bootstrap>("/api/bootstrap");
   } catch (error) {
-    options.stderr(`无法连接 Hob 服务（${targetUrl}）：${error instanceof Error ? error.message : String(error)}\n`);
+    options.stderr(
+      isAuthError(error)
+        ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
+        : `无法连接 Hob 服务（${targetUrl}）：${error instanceof Error ? error.message : String(error)}\n`,
+    );
     return 1;
   }
 
@@ -235,7 +242,11 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
       }
       return 0;
     } catch (error) {
-      options.stderr(`发送消息失败：${error instanceof Error ? error.message : String(error)}\n`);
+      options.stderr(
+        isAuthError(error)
+          ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
+          : `发送消息失败：${error instanceof Error ? error.message : String(error)}\n`,
+      );
       return 1;
     }
   }
@@ -413,7 +424,11 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
           turnStarted = true;
         })
         .catch((error) => {
-          options.stderr(`发送消息失败：${error instanceof Error ? error.message : String(error)}\n`);
+          options.stderr(
+            isAuthError(error)
+              ? `${formatAuthRequired(targetUrl, conn.usedSavedToken)}\n`
+              : `发送消息失败：${error instanceof Error ? error.message : String(error)}\n`,
+          );
           finish(1);
         });
     };

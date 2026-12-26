@@ -40,7 +40,7 @@
      - **npm 全局安装**：`npm update -g hob-bot` 后重启 Hob 服务。
      - **源码构建**：拉取新版本代码后执行 `npm install && npm run build`，再重启服务。
      - **Docker**：执行 `docker compose pull && docker compose up -d`。
-   - **命令行辅助工具**：停止或运行中均可执行 `hob status` 查看助手和任务状态，`hob doctor` 只读检查 Node 版本、`HOB_HOME` 权限、连通性与配置。
+   - **命令行辅助工具**：停止或运行中均可执行 `hob status` 查看助手和任务状态，`hob doctor` 只读检查 Node 版本、`HOB_HOME` 权限、连通性与配置；要连接多用户或远程服务器，先运行 `hob login [地址]` 登录（多用户走浏览器一次性代码，单用户终端输入密码），令牌以 600 权限保存在 `~/.hob-login.json`，之后的 `hob status / ask / approve / apps` 默认连接该服务器；运行 `hob logout` 退出并删除本机令牌（多用户也可在「设置 → 账号 → 已登录的设备」中退出）。
 
 ## 助手能代办什么
 

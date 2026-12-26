@@ -4,7 +4,7 @@ description: 写一个应用、改已有应用的程序，或者给应用换图�
 metadata:
   title: 做应用
   requires: exec
-  checked: 2026-12-25 17:05
+  checked: 2026-12-26 18:12
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-env.ts server/src/app-cards.ts server/src/search-market-apps.ts server/src/app-market.ts server/src/app-zip.ts server/src/app-publish.ts server/src/app-manifest.ts server/src/secret-scan.ts server/src/zip.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 

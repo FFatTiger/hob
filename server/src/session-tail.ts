@@ -28,6 +28,7 @@ export interface ImageUpdateData {
   id: string;
   status: "done" | "failed";
   path?: string;
+  size?: string;
   error?: string;
 }
 
@@ -121,6 +122,7 @@ function applyItemUpdate(items: Item[], update: { id: string } & ItemUpdatePatch
       ...next,
       status: update.status,
       ...(update.path !== undefined ? { path: update.path } : {}),
+      ...(update.size !== undefined ? { size: update.size } : {}),
       ...(update.error !== undefined ? { error: update.error } : {}),
     };
   }

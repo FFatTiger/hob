@@ -158,6 +158,28 @@ describe("coding-agents detect / install / command", () => {
     expect(codexFound[0]!.problem).toContain("0.166.0");
   });
 
+  it("Antigravity CLI 看 login --status 的退出码，pi 不看登录；两个都自带协议，不装适配器", async () => {
+    let signedIn = true;
+    const { link, calls } = makeFakeLink((file, args) => {
+      if (file === "sh" && args[1] === "command -v agy") return { stdout: "/usr/local/bin/agy\n" };
+      if (file === "sh" && args[1] === "command -v pi") return { stdout: "/usr/local/bin/pi\n" };
+      if (file === "/usr/local/bin/agy" && args[0] === "--version") return { stdout: "1.6.2\n" };
+      if (file === "/usr/local/bin/agy" && args.join(" ") === "login --status") return { code: signedIn ? 0 : 1 };
+      if (file === "/usr/local/bin/pi" && args[0] === "--version") return { stdout: "1.10.0\n" };
+      return { code: 1 };
+    });
+    expect(await detect(link)).toEqual([
+      { id: "agy", name: "Antigravity CLI", path: "/usr/local/bin/agy", version: "1.6.2" },
+      { id: "pi", name: "pi", path: "/usr/local/bin/pi", version: "1.10.0" },
+    ]);
+    expect(await command(link, "agy")).toMatchObject({ file: "/usr/local/bin/agy", args: ["acp", "--process-per-session"], env: {} });
+    expect(await command(link, "pi")).toMatchObject({ file: "/usr/local/bin/pi", args: ["--mode", "rpc"], env: {} });
+    expect(calls.some(({ file }) => file === "npm" || file === "node")).toBe(false);
+
+    signedIn = false;
+    expect((await detect(link))[0]?.problem).toBe("未登录，请先在该电脑上登录");
+  });
+
   it("returns empty on Windows without running commands", async () => {
     const { link, calls } = makeFakeLink(() => ({ code: 0 }), { platform: "win32", shell: "powershell" });
     expect(await detect(link)).toEqual([]);
@@ -194,7 +216,7 @@ describe("coding-agents detect / install / command", () => {
       "--ignore-scripts",
       "--no-audit",
       "--no-fund",
-      `${CODING_AGENTS[0]!.pkg}@${CODING_AGENTS[0]!.pkgVersion}`,
+      `${CODING_AGENTS[0]!.adapter!.pkg}@${CODING_AGENTS[0]!.adapter!.version}`,
     ]);
 
     // 已经是目标版本时跳过 npm install
@@ -234,11 +256,11 @@ describe("coding-agents detect / install / command", () => {
     });
 
     const claudeCmd = await command(link, "claude");
-    expect(claudeCmd.file).toBe("/data/@agentclientprotocol/claude-agent-acp/index.js");
+    expect([claudeCmd.file, ...claudeCmd.args]).toEqual(["node", "/data/@agentclientprotocol/claude-agent-acp/index.js"]);
     expect(claudeCmd.env).toEqual({ CLAUDE_CODE_EXECUTABLE: "/opt/claude" });
 
     const codexCmd = await command(link, "codex", { codexWithChatGpt: true });
-    expect(codexCmd.file).toBe("/data/@agentclientprotocol/codex-acp/index.js");
+    expect([codexCmd.file, ...codexCmd.args]).toEqual(["node", "/data/@agentclientprotocol/codex-acp/index.js"]);
     expect(codexCmd.env).toEqual({ CODEX_PATH: "/opt/codex", NO_BROWSER: "1" });
 
     await expect(command(link, "codex", { codexWithChatGpt: false })).rejects.toThrow("ChatGPT");

@@ -1,4 +1,4 @@
-// 电脑上装着的编程助手（Claude Code / Codex）：检测、安装官方 ACP 适配器、给出启动命令。
+// 电脑上装着的编程助手（Claude Code、Codex、Antigravity CLI、pi）：检测、安装要用的适配器、给出启动命令。
 // 所有检测与安装都通过 link.spawn 在那台电脑上执行，不在连上时自动跑，也不存或打印登录命令的原始输出。
 import type { CodingAgentAccess } from "../../../shared/computers.ts";
 import { t } from "../../../shared/i18n.ts";
@@ -7,41 +7,64 @@ import { codexWithChatGpt as defaultCodexWithChatGpt } from "../../../shared/ser
 import type { ComputerLink } from "./hub.ts";
 
 export interface CodingAgentSpec {
-  readonly id: "claude" | "codex";
+  readonly id: "claude" | "codex" | "agy" | "pi";
   readonly name: string;
-  readonly pkg: string;
-  readonly pkgVersion: string;
   readonly bin: string;
-  readonly envVar: string;
-  readonly extraEnv?: Readonly<Record<string, string>>;
   readonly minVersion: string;
-  readonly authArgs: readonly string[];
-  readonly modes: Readonly<Record<CodingAgentAccess, string>>;
+  /** 和它说话用的协议：acp 见 agent-session.ts，pi 是 pi 自带的 RPC，见 pi-session.ts */
+  readonly protocol: "acp" | "pi";
+  /** 自己不讲 ACP 的，要在那台电脑上装的适配器；env 是告诉适配器程序在哪的变量 */
+  readonly adapter?: { readonly pkg: string; readonly version: string; readonly env: string; readonly extraEnv?: Readonly<Record<string, string>> };
+  /** 自带协议的，用什么参数启动 */
+  readonly args?: readonly string[];
+  /** 完全访问要另加的启动参数 */
+  readonly fullArgs?: readonly string[];
+  /** 看登录状态的命令 */
+  readonly authArgs?: readonly string[];
+  /** 开会话后要切到的 ACP 模式；没写的那一档不用切 */
+  readonly modes?: Readonly<Partial<Record<CodingAgentAccess, string>>>;
 }
 
 export const CODING_AGENTS: readonly CodingAgentSpec[] = [
   {
     id: "claude",
     name: "Claude Code",
-    pkg: "@agentclientprotocol/claude-agent-acp",
-    pkgVersion: "0.119.2",
     bin: "claude",
-    envVar: "CLAUDE_CODE_EXECUTABLE",
     minVersion: "2.1.300",
+    protocol: "acp",
+    adapter: { pkg: "@agentclientprotocol/claude-agent-acp", version: "0.119.2", env: "CLAUDE_CODE_EXECUTABLE" },
     authArgs: ["auth", "status"],
     modes: { full: "bypassPermissions", ask: "default" },
   },
   {
     id: "codex",
     name: "Codex",
-    pkg: "@agentclientprotocol/codex-acp",
-    pkgVersion: "2.18.0",
     bin: "codex",
-    envVar: "CODEX_PATH",
-    extraEnv: { NO_BROWSER: "1" },
     minVersion: "0.166.0",
+    protocol: "acp",
+    adapter: { pkg: "@agentclientprotocol/codex-acp", version: "2.18.0", env: "CODEX_PATH", extraEnv: { NO_BROWSER: "1" } },
     authArgs: ["login", "status"],
     modes: { full: "agent-full-access", ask: "read-only" },
+  },
+  {
+    // 1.5.28 起有 login --status，1.5.30 起 ACP 会照用户自己存的允许、禁止规则来
+    id: "agy",
+    name: "Antigravity CLI",
+    bin: "agy",
+    minVersion: "1.5.30",
+    protocol: "acp",
+    args: ["acp", "--process-per-session"],
+    fullArgs: ["--dangerously-skip-permissions"],
+    authArgs: ["login", "--status"],
+    modes: { ask: "default" },
+  },
+  {
+    id: "pi",
+    name: "pi",
+    bin: "pi",
+    minVersion: "0.99.0",
+    protocol: "pi",
+    args: ["--mode", "rpc"],
   },
 ];
 
@@ -61,6 +84,7 @@ export interface DetectedCodingAgent {
 export interface CodingAgentCommand {
   agent: CodingAgentSpec;
   file: string;
+  args: readonly string[];
   env: Record<string, string>;
   path: string;
   version?: string;
@@ -172,10 +196,12 @@ async function probeAgent(
     };
   }
 
+  // pi 用的是用户自己配的模型服务，没有登录这一说；配没配好，开会话时才知道
+  if (!spec.authArgs) return { id: spec.id, name: spec.name, path: exePath, ...(version ? { version } : {}) };
   // 登录命令的输出里含账号信息，只判断状态，不保存也不写日志
   const auth = await runOnComputer(link, exePath, spec.authArgs, timeoutMs);
-  if (spec.id === "claude") {
-    const loggedIn = !auth.error && !auth.timedOut && parseClaudeLoggedIn(auth.stdout);
+  if (spec.id !== "codex") {
+    const loggedIn = !auth.error && !auth.timedOut && (spec.id === "claude" ? parseClaudeLoggedIn(auth.stdout) : auth.code === 0);
     return {
       id: spec.id,
       name: spec.name,
@@ -241,10 +267,10 @@ process.stdout.write(JSON.stringify({ nodeVersion, major, entry }));
 
 async function inspectAdapter(
   link: ComputerLink,
-  spec: CodingAgentSpec,
+  adapter: NonNullable<CodingAgentSpec["adapter"]>,
   timeoutMs: number,
 ): Promise<{ nodeVersion: string; major: number; entry: string | null }> {
-  const res = await runOnComputer(link, "node", ["-e", INSPECT_ADAPTER_SCRIPT, spec.pkg, spec.pkgVersion], timeoutMs);
+  const res = await runOnComputer(link, "node", ["-e", INSPECT_ADAPTER_SCRIPT, adapter.pkg, adapter.version], timeoutMs);
   if (res.error?.code === "ENOENT") {
     throw new Error(t("这台电脑上找不到 node，请安装 Node.js {min} 或更高版本。", { min: MIN_NODE_MAJOR }));
   }
@@ -261,23 +287,25 @@ async function inspectAdapter(
   return parsed;
 }
 
-/** 在电脑的应用数据目录（coding-agents）安装指定适配器；已是目标版本则跳过，返回入口文件路径。 */
+/** 在电脑的应用数据目录（coding-agents）安装它的适配器，返回入口文件路径；已是目标版本就跳过，不用适配器的什么都不做。 */
 export async function install(
   link: ComputerLink,
   id: string,
   options: { timeoutMs?: number; installTimeoutMs?: number } = {},
-): Promise<string> {
+): Promise<string | undefined> {
   const spec = codingAgentSpec(id);
   if (!spec) throw new Error(t("不支持的编程助手：{id}", { id }));
   if (link.info.platform === "win32") throw new Error(t("暂不支持在 Windows 电脑上使用编程助手。"));
+  const { adapter } = spec;
+  if (!adapter) return undefined;
   const checkTimeout = options.timeoutMs ?? COMMAND_TIMEOUT_MS;
-  const before = await inspectAdapter(link, spec, checkTimeout);
+  const before = await inspectAdapter(link, adapter, checkTimeout);
   if (before.entry) return before.entry;
 
   const res = await runOnComputer(
     link,
     "npm",
-    ["install", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund", `${spec.pkg}@${spec.pkgVersion}`],
+    ["install", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund", `${adapter.pkg}@${adapter.version}`],
     options.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
   );
   if (res.error?.code === "ENOENT") {
@@ -293,14 +321,14 @@ export async function install(
     const detail = redactSensitiveText((res.stderr || res.stdout).trim(), undefined, true).slice(-1000);
     throw new Error(t("安装 {name} 连接组件失败：{reason}", { name: spec.name, reason: detail || `exit ${res.code}` }));
   }
-  const after = await inspectAdapter(link, spec, checkTimeout);
+  const after = await inspectAdapter(link, adapter, checkTimeout);
   if (!after.entry) {
     throw new Error(t("安装 {name} 连接组件后未找到入口文件。", { name: spec.name }));
   }
   return after.entry;
 }
 
-/** 启动任务时用：确认程序存在、版本和登录都正常，确保适配器已安装，返回 node 入口文件和额外环境变量。 */
+/** 启动任务时用：确认程序存在、版本和登录都正常，适配器已安装，返回怎么启动它。 */
 export async function command(
   link: ComputerLink,
   id: string,
@@ -312,15 +340,13 @@ export async function command(
   const probe = await probeAgent(link, spec, options);
   if (!probe) throw new Error(t("电脑上找不到 {name}，请先在该电脑上安装后再试。", { name: spec.name }));
   if (probe.problem) throw new Error(`${spec.name}：${probe.problem}`);
-  const file = await install(link, id, options);
-  const env: Record<string, string> = {
-    [spec.envVar]: probe.path,
-    ...(spec.extraEnv ?? {}),
-  };
+  const entry = await install(link, id, options);
+  const { adapter } = spec;
   return {
     agent: spec,
-    file,
-    env,
+    file: entry ? "node" : probe.path,
+    args: entry ? [entry] : spec.args ?? [],
+    env: adapter ? { [adapter.env]: probe.path, ...adapter.extraEnv } : {},
     path: probe.path,
     ...(probe.version ? { version: probe.version } : {}),
   };

@@ -600,7 +600,7 @@ describe("外部编程助手任务（ACP）", () => {
       const on = `现在开启的：claude@${comp.id}（电脑「书房」上的 Claude Code，完全访问）。`;
       expect(promptOf()).toContain(on);
       const wrong = await startAfter.execute("call-00", { title: "改代码", note: "改一下", cwd: `${comp.id}:${comp.projectDir}`, agent: `${comp.id}:claude` }, undefined, undefined, undefined as never);
-      expect((wrong.content[0] as { text: string }).text).toContain(`${on}没有开启的：codex@${comp.id}。`);
+      expect((wrong.content[0] as { text: string }).text).toContain(`${on}没有开启的：codex@${comp.id}、agy@${comp.id}、pi@${comp.id}。`);
 
       // cwd 不在那台电脑上 → 报错并说明怎么填
       const wrongCwd = await startAfter.execute("call-1", {

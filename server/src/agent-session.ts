@@ -6,6 +6,7 @@ import { shownPath, type CodingAgentAccess } from "../../shared/computers.ts";
 import { t } from "../../shared/i18n.ts";
 import { redactSensitiveText } from "../../shared/redact.ts";
 import type { ApprovalOption, JobStep } from "../../shared/types.ts";
+import { pickAgentChoice, type AgentChoice, type AgentPick } from "./agent-options.ts";
 import { RPC_AUTH_REQUIRED, RpcError, startRpcTransport, type RpcTransport } from "./cli-acp-rpc.ts";
 import type { CodingAgentCommand } from "./computers/coding-agents.ts";
 import type { ComputerLink } from "./computers/hub.ts";
@@ -18,6 +19,8 @@ export type WorkerSession = Pick<
   "prompt" | "abort" | "subscribe" | "isStreaming" | "getContextUsage" | "dispose" | "model"
 > & {
   steer(text: string): Promise<unknown>;
+  /** 编程助手的会话：按用户的要求换成了哪个模型、哪一档 */
+  picked?: AgentPick;
 };
 
 /** 交给外部编程助手的第一句话末尾附带的说明（原文照抄）。 */
@@ -56,7 +59,10 @@ export interface OpenCodingAgentSessionOptions {
   cwd: string;
   computer: { id: string; name: string };
   manager: SessionManager;
-  /** 续做时传入上一轮保存的 ACP 会话编号 */
+  /** 用户指定的模型和思考强度，写成他说的或它认的都行；没有就用它自己的设置 */
+  model?: string;
+  thinking?: string;
+  /** 续做时传入上一轮保存的会话编号 */
   resumeSessionId?: string;
   /** session/resume 找不到会话时，开新会话补带的上下文 */
   fallbackContext?: { instruction: string; previousSummary?: string };
@@ -131,7 +137,8 @@ function extractPath(tc: ToolCallState): string {
   const diffPath = tc.diffs.find((diff) => typeof diff.path === "string" && diff.path)?.path;
   if (diffPath) return diffPath;
   const raw = asRecord(tc.rawInput);
-  for (const key of ["path", "file_path", "filePath", "target_file", "filename"]) {
+  // 后面几个是 Antigravity CLI 的写法，下面取命令、内容时也认
+  for (const key of ["path", "file_path", "filePath", "target_file", "filename", "Path", "AbsolutePath", "TargetFile"]) {
     if (typeof raw?.[key] === "string" && raw[key]) return raw[key] as string;
   }
   return "";
@@ -143,7 +150,7 @@ function extractCommand(rawInput: unknown, fallback: string): string {
   if (typeof raw?.command === "string" && fallback && /^\S*\b(?:ba|z)?sh -l?c /.test(raw.command)) return fallback;
   if (typeof raw?.command === "string" && raw.command.trim()) return raw.command;
   if (Array.isArray(raw?.command) && raw.command.length) return raw.command.map(String).join(" ");
-  if (typeof raw?.cmd === "string" && raw.cmd.trim()) return raw.cmd;
+  for (const other of [raw?.cmd, raw?.CommandLine]) if (typeof other === "string" && other.trim()) return other;
   if (typeof rawInput === "string" && rawInput.trim()) return rawInput;
   return fallback;
 }
@@ -199,6 +206,8 @@ function mapTool(tc: ToolCallState): { name: string; args: Record<string, unknow
         (typeof raw?.pattern === "string" && raw.pattern) ||
         (typeof raw?.query === "string" && raw.query) ||
         (typeof raw?.glob === "string" && raw.glob) ||
+        (typeof raw?.Query === "string" && raw.Query) ||
+        (typeof raw?.Pattern === "string" && raw.Pattern) ||
         tc.title;
       return { name: "grep", args: { pattern, ...(path ? { path } : {}) } };
     }
@@ -206,6 +215,7 @@ function mapTool(tc: ToolCallState): { name: string; args: Record<string, unknow
       const url =
         (typeof raw?.url === "string" && raw.url) ||
         (typeof raw?.uri === "string" && raw.uri) ||
+        (typeof raw?.Url === "string" && raw.Url) ||
         tc.title;
       return { name: "web_fetch", args: { url } };
     }
@@ -242,11 +252,20 @@ function extractToolOutput(tc: ToolCallState): string {
   if (typeof tc.rawOutput === "string") return tc.rawOutput;
   const out = asRecord(tc.rawOutput);
   if (out) {
-    const lines = [out.stdout, out.output, out.text, out.stderr]
+    const lines = [out.stdout, out.output, out.text, out.combinedOutput ?? out.combined_output, out.stderr]
       .filter((v): v is string => typeof v === "string" && v.length > 0);
     if (lines.length) return lines.join("\n");
   }
   return "";
+}
+
+/** 会话选项里某一类（model、thought_level、mode）的那一项，选项可能分了组 */
+function configOption(options: unknown, category: string): { id: string; choices: AgentChoice[] } | undefined {
+  const found = (Array.isArray(options) ? options : []).map(asRecord).find((item) => item?.type === "select" && item.category === category);
+  if (typeof found?.id !== "string" || !Array.isArray(found.options)) return undefined;
+  const choices = found.options.flatMap((item) => { const group = asRecord(item)?.options; return Array.isArray(group) ? group : [item]; }).map(asRecord)
+    .flatMap((item) => (typeof item?.value === "string" ? [{ value: item.value, name: typeof item.name === "string" && item.name ? item.name : item.value }] : []));
+  return { id: found.id, choices };
 }
 
 const DIFF_LINES = 60;
@@ -288,13 +307,13 @@ function isAuthError(error: unknown): boolean {
   return /\bauth_required\b/i.test(msg);
 }
 
-/** 打开一个连到用户电脑上 ACP 适配器的外部助手会话。 */
+/** 打开一个讲 ACP 的编程助手会话，它跑在用户的电脑上。 */
 export async function openCodingAgentSession(options: OpenCodingAgentSessionOptions): Promise<WorkerSession> {
   const { link, command, access, cwd, computer, manager, onSessionId, onNote, onPermission } = options;
   const agentName = command.agent.name;
   const agentId = command.agent.id;
 
-  const child: SandboxChild = link.spawn("node", [command.file], {
+  const child: SandboxChild = link.spawn(command.file, [...command.args, ...(access === "full" ? command.agent.fullArgs ?? [] : [])], {
     cwd,
     env: command.env,
     stdin: "pipe",
@@ -681,7 +700,8 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     }
   };
 
-  // 握手：initialize + session/new 或 session/resume + session/set_mode
+  // 握手：initialize + session/new 或 session/resume，再按权限和用户的要求设模式、模型、思考强度
+  const picked: AgentPick = {};
   try {
     const initResult = await transport.sendRequest<Record<string, unknown>>("initialize", {
       protocolVersion: 1,
@@ -736,27 +756,46 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
             .filter((id): id is string => typeof id === "string" && id.length > 0),
         )
       : undefined;
+    let configOptions: unknown = sessionSetupResult?.configOptions;
+    // 对方回的是改完以后的全部选项：换了模型，能选的思考强度可能跟着变
+    const setOption = async (configId: string, value: string) => {
+      const result = asRecord(await transport.sendRequest("session/set_config_option", { sessionId, configId, value }).promise);
+      if (Array.isArray(result?.configOptions)) configOptions = result.configOptions;
+    };
+    // 规范让先用会话选项，session/set_mode 以后会去掉；只报了 modes 的照旧用它
     const setMode = async (modeId: string): Promise<boolean> => {
-      if (!availableModes?.has(modeId)) return false;
+      const option = configOption(configOptions, "mode");
+      const listed = option?.choices.some(({ value }) => value === modeId);
+      if (!listed && !availableModes?.has(modeId)) return false;
       try {
-        await transport.sendRequest("session/set_mode", { sessionId, modeId }).promise;
+        if (listed) await setOption(option!.id, modeId);
+        else await transport.sendRequest("session/set_mode", { sessionId, modeId }).promise;
         return true;
       } catch (error) {
         if (isAuthError(error) || child.lost || childExited || spawnError) throw error;
         return false;
       }
     };
-    const { full, ask } = command.agent.modes;
-    if (access === "full" && !(await setMode(full))) {
-      await setMode(ask);
+    const { full, ask } = command.agent.modes ?? {};
+    if (access === "full" && full && !(await setMode(full))) {
+      if (ask) await setMode(ask);
       const text = t("这台电脑上的 {name} 不允许完全访问，需要批准的步骤会询问你。", { name: agentName });
       const entryId = manager.appendCustomEntry(JOB_NOTE_TYPE, { text });
       const at = manager.getEntry(entryId)?.timestamp ?? new Date().toISOString();
       onNote?.({ id: `n${entryId}`, kind: "text", at, from: "hob", text });
-    } else if (access === "ask" && !(await setMode(ask))) {
+    } else if (access === "ask" && !(ask && await setMode(ask))) {
       // 切不过去就按那台电脑自己的设置跑，可能根本不问：宁可不开始
       throw new Error(t("{name} 无法切换到需要批准的模式，任务没有开始。可以在「设置 → 电脑」将它的权限改为完全访问。", { name: agentName }));
     }
+    const pick = async (category: string, what: "模型" | "思考强度", wanted: string | undefined): Promise<AgentChoice | undefined> => {
+      if (!wanted) return undefined;
+      const option = configOption(configOptions, category);
+      const choice = pickAgentChoice(wanted, option?.choices ?? [], what, agentName);
+      await setOption(option!.id, choice.value);
+      return choice;
+    };
+    picked.model = await pick("model", "模型", options.model);
+    picked.thinking = await pick("thought_level", "思考强度", options.thinking);
   } catch (error) {
     await waitForChildExitIfClosed(error);
     killProcess();
@@ -844,6 +883,7 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
   let firstTurn = true;
   const session: WorkerSession = {
     model: undefined,
+    picked,
     get isStreaming() {
       return streaming;
     },

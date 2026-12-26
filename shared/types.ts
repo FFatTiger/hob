@@ -1461,7 +1461,9 @@ export interface Job {
   files?: string[]; // 产出文件（绝对路径）
   cwd?: string; // 工作目录（缺省为 HOB_HOME/jobs/<id>/work）
   model?: string; // 这个任务用的模型（"provider/id"）
-  agent?: { id: string; name: string; computer?: string; session?: string }; // 交给电脑上的编程助手做的：是哪一个、在哪台电脑（名字）、ACP 会话编号；没有就是助手自己做
+  // 交给电脑上的编程助手做的：是哪一个、在哪台电脑（名字）、它那边的会话编号；没有就是助手自己做。
+  // model、thinking 只在用户指定了的时候有：model 是它认的写法，modelName 是给人看的名字
+  agent?: { id: string; name: string; computer?: string; session?: string; model?: string; modelName?: string; thinking?: string };
   thinking?: ThinkingLevel; // 这个任务的思考档
   modelReason?: string; // 换了模型的原因，如「需要看图，换成了 X」
   inputs?: string[]; // 交给任务的附件（绝对路径）

@@ -56,6 +56,7 @@ exports[`单聊与群的系统提示词和工具名单快照（Place 重构基�
 - hob-apps「做应用」 · 通用 · 只读，来自 Hob 自带：写一个应用、改已有应用的程序，或者给应用换图标、换谁能打开之前读：端口、数据放哪、程序里怎么调你的工具、怎么确认它在干活、图标怎么做。（<BUILTIN_SKILLS_DIR>/hob-apps/SKILL.md）
 - hob-cards「写卡片」 · 通用 · 只读，来自 Hob 自带：在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。（<BUILTIN_SKILLS_DIR>/hob-cards/SKILL.md）
 - hob-guide「Hob 使用手册」 · 通用 · 只读，来自 Hob 自带：用户问 Hob 自己的功能怎么用、在哪设置、某一版更新了什么，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。（<BUILTIN_SKILLS_DIR>/hob-guide/SKILL.md）
+- hob-plugins「写插件」 · 通用 · 只读，来自 Hob 自带：自己写一个 Hob 插件之前读：把外部服务接成工具、到固定时机自动运行的钩子、接一个新的聊天平台，清单怎么写、怎么试、怎么打包给用户装。（<BUILTIN_SKILLS_DIR>/hob-plugins/SKILL.md）
 - hob-routine-check「写检查脚本」 · 通用 · 只读，来自 Hob 自带：给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。（<BUILTIN_SKILLS_DIR>/hob-routine-check/SKILL.md）
 - hob-skill-writing「写技能」 · 通用 · 只读，来自 Hob 自带：自己动手写一份技能、或者改一份技能的正文之前读：技能写什么不写什么、文件夹怎么放、怎么验证过再存。（<BUILTIN_SKILLS_DIR>/hob-skill-writing/SKILL.md）
 
@@ -232,6 +233,7 @@ You are powered by the model faux-1 (provider: hob-faux).
 - hob-apps「做应用」 · 通用 · 只读，来自 Hob 自带：写一个应用、改已有应用的程序，或者给应用换图标、换谁能打开之前读：端口、数据放哪、程序里怎么调你的工具、怎么确认它在干活、图标怎么做。（<BUILTIN_SKILLS_DIR>/hob-apps/SKILL.md）
 - hob-cards「写卡片」 · 通用 · 只读，来自 Hob 自带：在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。（<BUILTIN_SKILLS_DIR>/hob-cards/SKILL.md）
 - hob-guide「Hob 使用手册」 · 通用 · 只读，来自 Hob 自带：用户问 Hob 自己的功能怎么用、在哪设置、某一版更新了什么，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。（<BUILTIN_SKILLS_DIR>/hob-guide/SKILL.md）
+- hob-plugins「写插件」 · 通用 · 只读，来自 Hob 自带：自己写一个 Hob 插件之前读：把外部服务接成工具、到固定时机自动运行的钩子、接一个新的聊天平台，清单怎么写、怎么试、怎么打包给用户装。（<BUILTIN_SKILLS_DIR>/hob-plugins/SKILL.md）
 - hob-routine-check「写检查脚本」 · 通用 · 只读，来自 Hob 自带：给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。（<BUILTIN_SKILLS_DIR>/hob-routine-check/SKILL.md）
 - hob-skill-writing「写技能」 · 通用 · 只读，来自 Hob 自带：自己动手写一份技能、或者改一份技能的正文之前读：技能写什么不写什么、文件夹怎么放、怎么验证过再存。（<BUILTIN_SKILLS_DIR>/hob-skill-writing/SKILL.md）
 
@@ -426,6 +428,7 @@ You are powered by the model faux-1 (provider: hob-faux).
 - hob-apps「做应用」 · 通用 · 只读，来自 Hob 自带：写一个应用、改已有应用的程序，或者给应用换图标、换谁能打开之前读：端口、数据放哪、程序里怎么调你的工具、怎么确认它在干活、图标怎么做。（<BUILTIN_SKILLS_DIR>/hob-apps/SKILL.md）
 - hob-cards「写卡片」 · 通用 · 只读，来自 Hob 自带：在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。（<BUILTIN_SKILLS_DIR>/hob-cards/SKILL.md）
 - hob-guide「Hob 使用手册」 · 通用 · 只读，来自 Hob 自带：用户问 Hob 自己的功能怎么用、在哪设置、某一版更新了什么，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。（<BUILTIN_SKILLS_DIR>/hob-guide/SKILL.md）
+- hob-plugins「写插件」 · 通用 · 只读，来自 Hob 自带：自己写一个 Hob 插件之前读：把外部服务接成工具、到固定时机自动运行的钩子、接一个新的聊天平台，清单怎么写、怎么试、怎么打包给用户装。（<BUILTIN_SKILLS_DIR>/hob-plugins/SKILL.md）
 - hob-routine-check「写检查脚本」 · 通用 · 只读，来自 Hob 自带：给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。（<BUILTIN_SKILLS_DIR>/hob-routine-check/SKILL.md）
 - hob-skill-writing「写技能」 · 通用 · 只读，来自 Hob 自带：自己动手写一份技能、或者改一份技能的正文之前读：技能写什么不写什么、文件夹怎么放、怎么验证过再存。（<BUILTIN_SKILLS_DIR>/hob-skill-writing/SKILL.md）
 
@@ -649,6 +652,7 @@ You are powered by the model faux-1 (provider: hob-faux).
 - hob-apps「做应用」 · 通用 · 只读，来自 Hob 自带：写一个应用、改已有应用的程序，或者给应用换图标、换谁能打开之前读：端口、数据放哪、程序里怎么调你的工具、怎么确认它在干活、图标怎么做。（<BUILTIN_SKILLS_DIR>/hob-apps/SKILL.md）
 - hob-cards「写卡片」 · 通用 · 只读，来自 Hob 自带：在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。（<BUILTIN_SKILLS_DIR>/hob-cards/SKILL.md）
 - hob-guide「Hob 使用手册」 · 通用 · 只读，来自 Hob 自带：用户问 Hob 自己的功能怎么用、在哪设置、某一版更新了什么，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。（<BUILTIN_SKILLS_DIR>/hob-guide/SKILL.md）
+- hob-plugins「写插件」 · 通用 · 只读，来自 Hob 自带：自己写一个 Hob 插件之前读：把外部服务接成工具、到固定时机自动运行的钩子、接一个新的聊天平台，清单怎么写、怎么试、怎么打包给用户装。（<BUILTIN_SKILLS_DIR>/hob-plugins/SKILL.md）
 - hob-routine-check「写检查脚本」 · 通用 · 只读，来自 Hob 自带：给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。（<BUILTIN_SKILLS_DIR>/hob-routine-check/SKILL.md）
 - hob-skill-writing「写技能」 · 通用 · 只读，来自 Hob 自带：自己动手写一份技能、或者改一份技能的正文之前读：技能写什么不写什么、文件夹怎么放、怎么验证过再存。（<BUILTIN_SKILLS_DIR>/hob-skill-writing/SKILL.md）
 
@@ -854,6 +858,7 @@ You are powered by the model faux-1 (provider: hob-faux).
 - hob-apps「做应用」 · 通用 · 只读，来自 Hob 自带：写一个应用、改已有应用的程序，或者给应用换图标、换谁能打开之前读：端口、数据放哪、程序里怎么调你的工具、怎么确认它在干活、图标怎么做。（<BUILTIN_SKILLS_DIR>/hob-apps/SKILL.md）
 - hob-cards「写卡片」 · 通用 · 只读，来自 Hob 自带：在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。（<BUILTIN_SKILLS_DIR>/hob-cards/SKILL.md）
 - hob-guide「Hob 使用手册」 · 通用 · 只读，来自 Hob 自带：用户问 Hob 自己的功能怎么用、在哪设置、某一版更新了什么，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。（<BUILTIN_SKILLS_DIR>/hob-guide/SKILL.md）
+- hob-plugins「写插件」 · 通用 · 只读，来自 Hob 自带：自己写一个 Hob 插件之前读：把外部服务接成工具、到固定时机自动运行的钩子、接一个新的聊天平台，清单怎么写、怎么试、怎么打包给用户装。（<BUILTIN_SKILLS_DIR>/hob-plugins/SKILL.md）
 - hob-routine-check「写检查脚本」 · 通用 · 只读，来自 Hob 自带：给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。（<BUILTIN_SKILLS_DIR>/hob-routine-check/SKILL.md）
 - hob-skill-writing「写技能」 · 通用 · 只读，来自 Hob 自带：自己动手写一份技能、或者改一份技能的正文之前读：技能写什么不写什么、文件夹怎么放、怎么验证过再存。（<BUILTIN_SKILLS_DIR>/hob-skill-writing/SKILL.md）
 
@@ -1034,6 +1039,7 @@ You are powered by the model faux-1 (provider: hob-faux).
 - hob-apps「做应用」 · 通用 · 只读，来自 Hob 自带：写一个应用、改已有应用的程序，或者给应用换图标、换谁能打开之前读：端口、数据放哪、程序里怎么调你的工具、怎么确认它在干活、图标怎么做。（<BUILTIN_SKILLS_DIR>/hob-apps/SKILL.md）
 - hob-cards「写卡片」 · 通用 · 只读，来自 Hob 自带：在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。（<BUILTIN_SKILLS_DIR>/hob-cards/SKILL.md）
 - hob-guide「Hob 使用手册」 · 通用 · 只读，来自 Hob 自带：用户问 Hob 自己的功能怎么用、在哪设置、某一版更新了什么，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。（<BUILTIN_SKILLS_DIR>/hob-guide/SKILL.md）
+- hob-plugins「写插件」 · 通用 · 只读，来自 Hob 自带：自己写一个 Hob 插件之前读：把外部服务接成工具、到固定时机自动运行的钩子、接一个新的聊天平台，清单怎么写、怎么试、怎么打包给用户装。（<BUILTIN_SKILLS_DIR>/hob-plugins/SKILL.md）
 - hob-routine-check「写检查脚本」 · 通用 · 只读，来自 Hob 自带：给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。（<BUILTIN_SKILLS_DIR>/hob-routine-check/SKILL.md）
 - hob-skill-writing「写技能」 · 通用 · 只读，来自 Hob 自带：自己动手写一份技能、或者改一份技能的正文之前读：技能写什么不写什么、文件夹怎么放、怎么验证过再存。（<BUILTIN_SKILLS_DIR>/hob-skill-writing/SKILL.md）
 

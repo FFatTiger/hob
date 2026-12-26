@@ -415,17 +415,17 @@ describe("现在", () => {
 
       // 3. 有 cwd，但电脑离线 / 未允许 / 未接入 -> 兜底文案
       computers = [{ id: "laptop", name: "笔记本", online: false }];
-      const offline = nowBlock(runtime, "dev", { topicId: "tp-1" }, "acp");
-      expect(offline).toBe([
+      const unreachable = [
         "【现在】2026-11-04 17:07 周三",
         "用户在 T3 Code 里发来这条，你的回复显示在那里。那里只显示 Markdown 文字，看不到卡片、图表、应用和图片：结果写成文字，要给他看的页面和文件附上链接。他打开的项目在他自己电脑的 /work/demo，你现在读不到那里的文件（没有接入 Hob、没有连上，或没有允许你使用），只有他附在消息里的内容。确实需要时，请他在 设置 → 电脑 里接入那台电脑。",
-      ].join("\n"));
+      ].join("\n");
+      expect(nowBlock(runtime, "dev", { topicId: "tp-1" }, "acp")).toBe(`${unreachable}\n离线的电脑：laptop`);
 
       computers = [{ id: "laptop", name: "笔记本", online: true, assistants: ["other"] }];
-      expect(nowBlock(runtime, "dev", { topicId: "tp-1" }, "acp")).toBe(offline);
+      expect(nowBlock(runtime, "dev", { topicId: "tp-1" }, "acp")).toBe(unreachable);
 
       computers = [];
-      expect(nowBlock(runtime, "dev", { topicId: "tp-1" }, "acp")).toBe(offline);
+      expect(nowBlock(runtime, "dev", { topicId: "tp-1" }, "acp")).toBe(unreachable);
 
       // 4. 事件触发回合（via 未传），最近一条用户消息是 via: "acp" -> 带 ACP 文案
       const eventTurn = nowBlock(runtime, "hob");

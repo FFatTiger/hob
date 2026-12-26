@@ -871,7 +871,7 @@ describe("market updates missingConfig, custom env preservation, obsolete secret
         appId: rec.id,
         sourceId: "official",
         sourceName: "Hob 官方",
-        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        sourceUrl: "https://github.com/hob-bot/hob-plugins",
       },
     });
 

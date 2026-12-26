@@ -57,4 +57,4 @@ metadata:
 
 - **到固定时机自动运行**（开工前补资料、执行命令前检查、一轮结束记一笔）：读 `references/hooks.md`。
 - **接一个新的聊天平台**：读 `references/channels.md`。
-- **放进自己的插件源、发布到官方市场**：见 https://github.com/FFatTiger/hob-plugins/blob/main/CONTRIBUTING.zh-CN.md 。
+- **放进自己的插件源、发布到官方市场**：见 https://github.com/hob-bot/hob-plugins/blob/main/CONTRIBUTING.zh-CN.md 。

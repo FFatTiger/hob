@@ -12,11 +12,11 @@ const page = () => renderToStaticMarkup(<AboutView about={{ version: "1.5.0", ho
 describe("设置页的关于", () => {
   it("带一个指向仓库的 GitHub 入口，点击在新窗口打开", () => {
     const html = page();
-    expect(html).toContain('href="https://github.com/FFatTiger/hob"');
+    expect(html).toContain('href="https://github.com/hob-bot/hob-bot"');
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noreferrer"');
     expect(html).toContain(">GitHub</span>");
-    expect(html).toContain("FFatTiger/hob");
+    expect(html).toContain("hob-bot/hob-bot");
   });
 
   it("图标是内联 SVG，除了仓库地址不再引用外部资源", () => {
@@ -30,7 +30,7 @@ describe("设置页的关于", () => {
     const html = renderToStaticMarkup(<DesktopVersionStatus view={{ revision: 1, url: "http://desktop:6080", enabled: true, deployed: true, tokenConfigured: true, version: "1.29.0", needsUpdate: true }} />);
     expect(html).toContain("当前版本 1.29.0，需要 2.0.0");
     expect(html).toContain("docker compose pull desktop &amp;&amp; docker compose up -d desktop");
-    expect(html).toContain("ghcr.io/ffattiger/hob-desktop:latest");
+    expect(html).toContain("ghcr.io/hob-bot/hob-desktop:latest");
   });
 
   it("云桌面设置显示最新状态", () => {
@@ -68,7 +68,7 @@ describe("设置页的关于", () => {
     );
     expect(html).toContain("有新版本 1.15.0");
     expect(html).toContain("查看更新内容");
-    expect(html).toContain('href="https://github.com/FFatTiger/hob/releases/tag/v1.15.0"');
+    expect(html).toContain('href="https://github.com/hob-bot/hob-bot/releases/tag/v1.15.0"');
     expect(html.indexOf(">Hob 版本<")).toBeLessThan(html.indexOf("有新版本 1.15.0"));
     expect(html.indexOf("有新版本 1.15.0")).toBeLessThan(html.indexOf(">数据目录<"));
   });

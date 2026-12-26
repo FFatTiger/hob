@@ -26,7 +26,7 @@ set_setting() {
 }
 random() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 
-image() { local name; name=$(setting HOB_IMAGE); printf '%s' "${name:-ghcr.io/ffattiger/hob}"; }
+image() { local name; name=$(setting HOB_IMAGE); printf '%s' "${name:-ghcr.io/hob-bot/hob}"; }
 # 最新版是几：拉 latest，看它里面写的版本号
 latest() {
   docker pull -q "$(image):latest" >/dev/null || fail "拉不到 $(image):latest，看看这台机器能不能连上镜像仓库。也可以自己写版本：./hob.sh upgrade 1.40.0"

@@ -8,7 +8,7 @@
 ## 在哪
 
 - 界面：设置 → 关于，点新版本链接打开 GitHub 上的发布说明。
-- 这里写到 1.30.0。更早的在 `https://github.com/FFatTiger/hob/releases/tag/v<版本号>`，用抓取网页的工具读。
+- 这里写到 1.30.0。更早的在 `https://github.com/hob-bot/hob-bot/releases/tag/v<版本号>`，用抓取网页的工具读。
 
 ## 怎么用
 

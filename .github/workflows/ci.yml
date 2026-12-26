@@ -63,7 +63,7 @@ jobs:
         with:
           context: desktop
           load: true
-          tags: ghcr.io/ffattiger/hob-desktop:${{ steps.desktop.outputs.version }}
+          tags: ghcr.io/hob-bot/hob-desktop:${{ steps.desktop.outputs.version }}
           cache-from: type=gha,scope=desktop
           cache-to: type=gha,mode=max,scope=desktop
       - run: scripts/rehearse-server.sh hob:ci

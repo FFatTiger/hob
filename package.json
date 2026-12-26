@@ -7,7 +7,7 @@
   "homepage": "https://hob-bot.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/FFatTiger/hob.git"
+    "url": "git+https://github.com/hob-bot/hob-bot.git"
   },
   "type": "module",
   "engines": {

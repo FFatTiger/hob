@@ -270,7 +270,7 @@ export function SourceDialog({ sources, refresh, onClose }: { sources: NonNullab
       </div>
     </div>}
     <input className="field plugin-source-input" placeholder={t("仓库地址或索引 JSON 地址")} value={url} onChange={event => { setUrl(event.target.value); setError(""); }} />
-    <div className="plugin-note">{t("fork 官方仓库 FFatTiger/hob-plugins 就能建自己的源。")}</div>
+    <div className="plugin-note">{t("fork 官方仓库 hob-bot/hob-plugins 就能建自己的源。")}</div>
     {error && <div className="badline" role="alert">{error}</div>}
   </DialogShell>;
 }

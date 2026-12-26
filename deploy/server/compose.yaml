@@ -13,7 +13,7 @@ x-service: &service
 services:
   hob:
     <<: *service
-    image: &hob-image ${HOB_IMAGE:-ghcr.io/ffattiger/hob}:${HOB_VERSION:?先运行 ./hob.sh up}
+    image: &hob-image ${HOB_IMAGE:-ghcr.io/hob-bot/hob}:${HOB_VERSION:?先运行 ./hob.sh up}
     env_file: .env
     environment:
       HOB_MULTI_USER: "1"

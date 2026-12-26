@@ -3,7 +3,7 @@ import type { CatalogAppItem, PluginCatalogView } from "../../shared/types.ts";
 import { MARKET_PAGE_SIZE, filterMarket, type CatalogPluginItem, type MarketTypeFilter } from "../src/components/plugin-market.ts";
 
 const sources: NonNullable<PluginCatalogView["sources"]> = [
-  { id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", official: true },
+  { id: "official", name: "Hob 官方", url: "https://github.com/hob-bot/hob-plugins", official: true },
   { id: "team", name: "团队仓库", url: "https://github.com/example/team-plugins" },
 ];
 

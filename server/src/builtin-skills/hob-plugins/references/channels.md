@@ -62,7 +62,7 @@
 
 每次调用都带 `line`：`{ id, config, secrets, state, webhookUrl? }`。插件自己不用存东西，要记的（收到哪一条了）放进返回的 `state`，下次会带回来。出错就抛错，把平台说的原因写清楚；凭据会自动遮掉。没发出去的消息不用自己重发，Hob 会隔一阵再试。平台说收下了却没给消息编号，多半没有送到，也抛错。
 
-`message`：`{ chat: { chatId, threadId? }, text, blocks, file?, buttons?, replyTo?, silent?, speaker?, draft? }`。一次 `send` 就是一条消息，长度已经拆好。平台不自己排版就发 `text`；想自己排版，照 `blocks` 写，每种块的形状见 [Hob 源码的 `types.ts`](https://github.com/FFatTiger/hob/blob/main/server/src/channels/types.ts)，`server/test/fixtures/channels/` 里有两个能跑的例子。只看的卡片到这里已经是一张图，不用找平台的卡片去对应；要操作的才用平台的按钮和输入项。`file.data` 是 base64。`buttons` 是一行行的 `{ label, token?, url?, style?, confirm? }`，把 `token` 原样放进平台的按钮里。
+`message`：`{ chat: { chatId, threadId? }, text, blocks, file?, buttons?, replyTo?, silent?, speaker?, draft? }`。一次 `send` 就是一条消息，长度已经拆好。平台不自己排版就发 `text`；想自己排版，照 `blocks` 写，每种块的形状见 [Hob 源码的 `types.ts`](https://github.com/hob-bot/hob-bot/blob/main/server/src/channels/types.ts)，`server/test/fixtures/channels/` 里有两个能跑的例子。只看的卡片到这里已经是一张图，不用找平台的卡片去对应；要操作的才用平台的按钮和输入项。`file.data` 是 base64。`buttons` 是一行行的 `{ label, token?, url?, style?, confirm? }`，把 `token` 原样放进平台的按钮里。
 
 ### 一件事从头到尾，平台要会什么
 

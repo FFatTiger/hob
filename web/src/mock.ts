@@ -1958,7 +1958,7 @@ function buildDb(scene: SceneId): Db {
 # 只报上次之后新开的 PR
 seen=.seen
 touch "$seen"
-curl -s "https://api.github.com/repos/FFatTiger/hob/pulls?state=open&sort=created&direction=desc" |
+curl -s "https://api.github.com/repos/hob-bot/hob-bot/pulls?state=open&sort=created&direction=desc" |
   jq -r '.[] | "#\(.number) \(.title) · \(.user.login)"' > now.txt
 grep -Fxv -f "$seen" now.txt
 cat now.txt >> "$seen"`,
@@ -1974,7 +1974,7 @@ cat now.txt >> "$seen"`,
       active: true,
       createdAt: at(6, 9, 40),
       runs: [],
-      check: { then: "job", script: "gh api repos/FFatTiger/hob/issues --jq '.[] | select(.comments | length > 0)'" },
+      check: { then: "job", script: "gh api repos/hob-bot/hob-bot/issues --jq '.[] | select(.comments | length > 0)'" },
       checks: { total: 96, hits: 1, lastAt: minsAgo(6), failing: "退出码 128：fatal: could not read Username for 'https://github.com': terminal prompts disabled" },
     },
     {
@@ -4007,7 +4007,7 @@ cp now.txt "$seen"`,
       license: "Apache-2.0",
       sourceId: "official",
       sourceName: "Hob 官方",
-      sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+      sourceUrl: "https://github.com/hob-bot/hob-plugins",
       official: true,
       assistantId: "hob",
       assistantName: "Hob",
@@ -4079,7 +4079,7 @@ cp now.txt "$seen"`,
         license: "Apache-2.0",
         sourceId: "official",
         sourceName: "Hob 官方",
-        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        sourceUrl: "https://github.com/hob-bot/hob-plugins",
         official: true,
         assistantId: "hob",
         assistantName: "Hob",
@@ -4116,7 +4116,7 @@ cp now.txt "$seen"`,
         license: "MIT",
         sourceId: "official",
         sourceName: "Hob 官方",
-        sourceUrl: "https://github.com/FFatTiger/hob-plugins",
+        sourceUrl: "https://github.com/hob-bot/hob-plugins",
         official: true,
         assistantId: "hob",
         assistantName: "Hob",
@@ -6190,7 +6190,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     db.groups = []; db.jobs = {}; db.approvals = {}; db.delegations = {}; db.routines = []; db.items = {};
   }
   const pluginViews: PluginView[] = [];
-  const pluginSources: import("../../shared/types.ts").PluginSourceView[] = [{ id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", official: true }];
+  const pluginSources: import("../../shared/types.ts").PluginSourceView[] = [{ id: "official", name: "Hob 官方", url: "https://github.com/hob-bot/hob-plugins", official: true }];
   const pluginAppsCatalog: import("../../shared/types.ts").CatalogAppItem[] = [];
   const pluginCatalog: import("../../shared/types.ts").PluginCatalogView["plugins"] = [
     { id: "github", version: scene === "plugin-demo" ? "1.0.0" : "1.2.0", manifest: { name: "GitHub", description: "查看和管理代码仓库、议题与拉取请求。", mockIcon: githubIcon, extensions: { "com.hob.plugins": { publisher: "GitHub", categories: ["development"] } } }, installed: false },

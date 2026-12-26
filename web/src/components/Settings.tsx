@@ -814,7 +814,7 @@ function DesktopSection() {
                 <button className="hob-btn hob-btn-primary" disabled={busy || !view} onClick={() => void save()}>{t("保存")}</button>
               </div>
             </div>
-            <div className="note">{t("部署说明见")} <a href="https://github.com/FFatTiger/hob#云桌面" target="_blank" rel="noreferrer">{t("云桌面文档")}</a>{t("。测试连接会检查地址、令牌和云桌面是否可用。")}</div>
+            <div className="note">{t("部署说明见")} <a href="https://github.com/hob-bot/hob-bot#云桌面" target="_blank" rel="noreferrer">{t("云桌面文档")}</a>{t("。测试连接会检查地址、令牌和云桌面是否可用。")}</div>
           </Group>
         </>
       )}
@@ -853,7 +853,7 @@ export function DesktopVersionStatus({ view }: { view: DesktopView | null }) {
             <div className="badline">{t("当前版本 {current}，需要 {required}。", { current, required: REQUIRED_DESKTOP_VERSION })}</div>
             <div className="note">{t("Hob 不能替你更新，请在部署云桌面的那台机器上执行：")}</div>
             <code>docker compose pull desktop &amp;&amp; docker compose up -d desktop</code>
-            <div className="note">{t("如果使用单独 docker run 部署，请拉取 ghcr.io/ffattiger/hob-desktop:latest（或对应版本标签），按原来的参数重建容器；数据卷里的登录状态和文件不会丢。")}</div>
+            <div className="note">{t("如果使用单独 docker run 部署，请拉取 ghcr.io/hob-bot/hob-desktop:latest（或对应版本标签），按原来的参数重建容器；数据卷里的登录状态和文件不会丢。")}</div>
           </div>
         ) : (
           <div className="note">{t("云桌面镜像已是最新版本。")}</div>
@@ -5443,7 +5443,7 @@ function SearchProviderDetail({ provider, configured, busy, save }: { provider: 
   );
 }
 
-const REPO_URL = "https://github.com/FFatTiger/hob";
+const REPO_URL = "https://github.com/hob-bot/hob-bot";
 
 /** 关于页：版本、更新状态、数据目录，以及仓库入口。 */
 export function AboutView({ about }: { about: AboutInfo | null }) {
@@ -5487,7 +5487,7 @@ export function AboutView({ about }: { about: AboutInfo | null }) {
           <span className="k">{t("数据目录")}</span>
           <span className="v">{about.home}</span>
         </div> : null}
-        <LinkRow icon="github" label="GitHub" value="FFatTiger/hob" href={REPO_URL} />
+        <LinkRow icon="github" label="GitHub" value="hob-bot/hob-bot" href={REPO_URL} />
       </div>
     </>
   );

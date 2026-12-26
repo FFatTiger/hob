@@ -16,7 +16,7 @@ import { readZip } from "./zip.ts";
 
 export const OFFICIAL_SOURCE = "official";
 export const OFFICIAL_SOURCE_URL = "https://hob-bot.com/market/index.json";
-export const OFFICIAL_FALLBACK_GIT_URL = "https://github.com/FFatTiger/hob-plugins";
+export const OFFICIAL_FALLBACK_GIT_URL = "https://github.com/hob-bot/hob-plugins";
 /** 官方市场索引的验签公钥（Ed25519，SPKI）。两把都认：第二把备用，哪天第一把要换，已经装出去的版本照样能读。 */
 export const OFFICIAL_MARKET_KEYS: readonly string[] = [
   "MCowBQYDK2VwAyEAjKQDJhAjGdK/9cyzk/qk1I+At4Dj1moggjHrGsewXlI=",

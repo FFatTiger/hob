@@ -61,7 +61,7 @@
 - **旧版 `hob-desktop` 镜像升级提示**
   缺少多屏、文件、命令（`link`）、托管、保持运行（`screen-keep-running`）、临时屏转长期屏（`screen-promote`）、代理（`screen-proxy`）、默认出口代理（`screen-default-proxy`）或区域（`screen-locale`）能力时，拉取或重建最新镜像并重启容器。旧版仍可用主屏与浏览器。缺 `windows` 时不支持窗口控制、窗口/区域裁剪缩放截图和窗口定向输入，仍可不带参数整屏截图、按屏幕绝对坐标点击。
 - **镜像版本更新**
-  云桌面镜像单独于 Hob 更新。Hob 会在健康检查中读取镜像版本；版本过旧或旧镜像没有可解析版本时，设置中的云桌面页、关于页和导航入口会提示更新，并显示当前版本、需要的版本和更新方式。Compose 部署在部署云桌面的机器上执行 `docker compose pull desktop && docker compose up -d desktop`；单独 `docker run` 部署请拉取 `ghcr.io/ffattiger/hob-desktop:latest`（或对应版本标签），按原参数重建容器，数据卷里的登录状态和文件会保留。
+  云桌面镜像单独于 Hob 更新。Hob 会在健康检查中读取镜像版本；版本过旧或旧镜像没有可解析版本时，设置中的云桌面页、关于页和导航入口会提示更新，并显示当前版本、需要的版本和更新方式。Compose 部署在部署云桌面的机器上执行 `docker compose pull desktop && docker compose up -d desktop`；单独 `docker run` 部署请拉取 `ghcr.io/hob-bot/hob-desktop:latest`（或对应版本标签），按原参数重建容器，数据卷里的登录状态和文件会保留。
 - 代理屏启动失败时，检查预设是否还在、需要认证的预设是否已填凭据。缺预设或所需凭据时拒绝启动，不自动切回直连。
 - 429 时先关闲置屏。文件传输失败时检查配额、写权限和下载进度，等 `.crdownload` 完成。
 - 软件补装失败先查权限、软件源和包清单。登录失败时核对域名。两步验证只显示二维码时点「手动输入」显示文字密钥。通行密钥挂载超时请重新调用 `login`。

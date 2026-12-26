@@ -158,7 +158,7 @@ describe("推送存储", () => {
     try {
       hob.runtime.push.subscribe(subscription("a"), "iPhone");
       await hob.runtime.push.test();
-      expect(fake.sent[0]?.subject).toBe("https://github.com/FFatTiger/hob");
+      expect(fake.sent[0]?.subject).toBe("https://github.com/hob-bot/hob-bot");
 
       const current = hob.runtime.settings.get();
       hob.runtime.settings.patch(current.revision, { push: { email: "me@example.com" } });

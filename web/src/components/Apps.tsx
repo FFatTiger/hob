@@ -904,7 +904,7 @@ export function PublishDialog({
         <div className="app-dialog-note">{t("正在加载来源…")}</div>
       ) : gitSources.length === 0 ? (
         <div className="app-publish-tip">
-          {t("没有可用的 Git 仓库来源。请先 fork 官方仓库 FFatTiger/hob-plugins，再把 fork 地址加为市场来源。")}
+          {t("没有可用的 Git 仓库来源。请先 fork 官方仓库 hob-bot/hob-plugins，再把 fork 地址加为市场来源。")}
         </div>
       ) : (
         <div className="app-publish-sources" role="radiogroup" aria-label={t("发布到哪个来源")}>
@@ -941,7 +941,7 @@ export function PublishDialog({
       )}
       {!loading && gitSources.length > 0 && writableSources.length === 0 ? (
         <div className="app-publish-tip">
-          {t("暂无可写的自有来源。如需发布到自己的来源，请先 fork 官方仓库 FFatTiger/hob-plugins，再在「插件 → 市场 → 来源」中添加 fork 地址。")}
+          {t("暂无可写的自有来源。如需发布到自己的来源，请先 fork 官方仓库 hob-bot/hob-plugins，再在「插件 → 市场 → 来源」中添加 fork 地址。")}
         </div>
       ) : null}
       <div className="gcreate-label">{t("本次更新内容")}</div>

@@ -29,7 +29,52 @@ export const AGENT_BACKGROUND_NOTE =
 
 const CANCEL_WAIT_MS = 5_000;
 const STDERR_TAIL_MAX = 2048;
-const OPTION_KEYS: readonly ApprovalOption["key"][] = ["A", "B", "C", "D"];
+export const OPTION_KEYS: readonly ApprovalOption["key"][] = ["A", "B", "C", "D"];
+
+/** 指向那台电脑上文件的链接在 Hob 里打不开，只留文件名 */
+export function stripRemoteFileLinks(text: string): string {
+  return text.replace(/!?\[([^\]\n]+)\]\((?:file:\/\/)?\/[^)\n]*\)/g, "$1");
+}
+
+/** 续做找不到旧会话、改开新会话时，给第一句话补带的说明 */
+export function fallbackPromptText(
+  text: string,
+  fallbackContext: NonNullable<OpenCodingAgentSessionOptions["fallbackContext"]>,
+): string {
+  return [
+    `原始任务说明：\n${fallbackContext.instruction}`,
+    fallbackContext.previousSummary ? `上一轮的结果：\n${fallbackContext.previousSummary}` : "",
+    `新的补充：\n${text}`,
+    AGENT_BACKGROUND_NOTE,
+  ].filter(Boolean).join("\n\n");
+}
+
+export function agentFailureDetail(
+  state: {
+    agentName: string;
+    computerName: string;
+    lost?: boolean;
+    stderrTail: string;
+    spawnError?: Error;
+    childExited: boolean;
+    exitCode: number | null;
+    exitSignal: NodeJS.Signals | null;
+  },
+  fallback?: string,
+): string {
+  if (state.lost) return t("电脑「{computer}」断开了连接", { computer: state.computerName });
+  const cleanStderr = redactSensitiveText(state.stderrTail.trim(), undefined, true);
+  if (state.spawnError) {
+    const base = t("{name} 启动失败：{reason}", { name: state.agentName, reason: redactSensitiveText(state.spawnError.message, undefined, true) });
+    return cleanStderr ? `${base}\n${cleanStderr}` : base;
+  }
+  if (state.childExited) {
+    const why = state.exitCode ?? state.exitSignal ?? "?";
+    const base = t("{name} 意外退出（{code}）", { name: state.agentName, code: String(why) });
+    return cleanStderr ? `${base}\n${cleanStderr}` : base;
+  }
+  return fallback ?? t("{name} 出错", { name: state.agentName });
+}
 
 let cachedVersion: string | undefined;
 function hobVersion(): string {
@@ -356,20 +401,8 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
 
   const authMessage = () => t("{name} 在电脑「{computer}」上没有登录，请在那台电脑上登录后重试", { name: agentName, computer: computer.name });
 
-  const failureDetail = (fallback?: string): string => {
-    if (child.lost) return t("电脑「{computer}」断开了连接", { computer: computer.name });
-    const cleanStderr = redactSensitiveText(stderrTail.trim(), undefined, true);
-    if (spawnError) {
-      const base = t("{name} 启动失败：{reason}", { name: agentName, reason: redactSensitiveText(spawnError.message, undefined, true) });
-      return cleanStderr ? `${base}\n${cleanStderr}` : base;
-    }
-    if (childExited) {
-      const why = exitCode ?? exitSignal ?? "?";
-      const base = t("{name} 意外退出（{code}）", { name: agentName, code: String(why) });
-      return cleanStderr ? `${base}\n${cleanStderr}` : base;
-    }
-    return fallback ?? t("{name} 出错", { name: agentName });
-  };
+  const failureDetail = (fallback?: string): string =>
+    agentFailureDetail({ agentName, computerName: computer.name, lost: child.lost, stderrTail, spawnError, childExited, exitCode, exitSignal }, fallback);
 
   const listeners = new Set<(event: AgentSessionEvent) => void>();
   const emit = (event: unknown) => {
@@ -418,7 +451,7 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
     const blocks: Record<string, unknown>[] = [];
     if (thoughtBuf.trim()) blocks.push({ type: "thinking", thinking: thoughtBuf });
     // 指向那台电脑上文件的链接在 Hob 里打不开，只留文件名
-    if (textBuf.trim()) blocks.push({ type: "text", text: textBuf.replace(/!?\[([^\]\n]+)\]\((?:file:\/\/)?\/[^)\n]*\)/g, "$1") });
+    if (textBuf.trim()) blocks.push({ type: "text", text: stripRemoteFileLinks(textBuf) });
     thoughtBuf = "";
     textBuf = "";
     return blocks;
@@ -905,13 +938,7 @@ export async function openCodingAgentSession(options: OpenCodingAgentSessionOpti
       try {
         let acpText = text;
         if (firstTurn && !resumedExisting && options.fallbackContext) {
-          const parts = [
-            `原始任务说明：\n${options.fallbackContext.instruction}`,
-            options.fallbackContext.previousSummary ? `上一轮的结果：\n${options.fallbackContext.previousSummary}` : "",
-            `新的补充：\n${text}`,
-            AGENT_BACKGROUND_NOTE,
-          ].filter(Boolean);
-          acpText = parts.join("\n\n");
+          acpText = fallbackPromptText(text, options.fallbackContext);
         }
         firstTurn = false;
 

@@ -68,6 +68,7 @@ export const computersEn: Record<string, TranslationEntry> = {
   "这台电脑上的 {name} 不允许完全访问，需要批准的步骤会询问你。": "{name} on this computer doesn't allow full access. Steps that need approval will ask you.",
   "交给编程助手的任务不支持回顾沉淀。": "Jobs handed to a coding agent can't be reviewed to save skills.",
   "{name} 在电脑「{computer}」上没有登录，请在那台电脑上登录后重试": "{name} isn't signed in on “{computer}”. Sign in on that computer and try again",
+  "{name} 在电脑「{computer}」上没有可用的模型，请在那台电脑上配置后重试": "{name} has no available models on “{computer}”. Configure a model on that computer and try again",
   "电脑「{computer}」断开了连接": "“{computer}” disconnected",
   "{name} 启动失败：{reason}": "{name} couldn't start: {reason}",
   "{name} 意外退出（{code}）": "{name} exited unexpectedly ({code})",

@@ -291,9 +291,9 @@ export interface State {
   /** 聊天渠道（平台、线路、Hob 的网址），设置页和各对话右栏共用 */
   /** 接进来的电脑；还没拉过是 null */
   computers: ComputerView[] | null;
-  /** 运行 Hob 的这台电脑自己（可以跑编程助手时有） */
+  /** 本机：Hob 自己运行的地方 */
   hereComputer: ComputerView | null;
-  /** Hob 运行在容器中且是机器主人时为 true */
+  /** 本机是一个容器 */
   computersContainer: boolean;
   /** 绑定着、Hob 所在的电脑上却没有的文件夹有几个 */
   missingFolders: number;

@@ -417,7 +417,8 @@ describe("ComputerManager + routes for coding agents", () => {
     computers.here = true;
     const hereView = computers.hereView();
     expect(hereView).toMatchObject({ id: "hob", online: true });
-    expect(hereView?.name).not.toMatch(/\.(local|lan|home)$/);
+    expect(hereView?.name).toBe("本机");
+    expect(hereView?.hostname).not.toMatch(/\.(local|lan|home)$/);
     expect(hereView?.home).toBeTruthy();
     expect(computers.list().some((item) => item.id === "hob")).toBe(false);
     expect(computers.usable("hob").some((item) => item.id === "hob")).toBe(false);

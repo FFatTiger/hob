@@ -428,7 +428,7 @@ export function buildRouterTools(
 
   const codingAgents = runtime.computers.codingAgents(...(groupId ? store.group(groupId)?.members ?? [assistantId] : [assistantId]));
   const codingAgentDescription = codingAgents.length
-    ? `可选。用户点名要用哪个编程助手才填，写成 ${CODING_AGENTS.map(({ id, name }) => `${id}@电脑 id（${name}）`).join("、")}；cwd 填那台电脑上的项目目录。用户还说了用它的哪个模型、想得多深，就照他的说法填 model、thinking，比如 sonnet、high；没说就不填，用它自己的设置。怎么交接、怎么验收，先读技能 ${hobBuiltinSkillFile("hob-coding-agents")}`
+    ? `可选。用户点名要用哪个编程助手才填，写成 ${CODING_AGENTS.map(({ id, name }) => `${id}@电脑 id（${name}）`).join("、")}；电脑 id 是 hob 的是本机，就是 Hob 运行的地方。cwd 填那台电脑上的项目目录。用户还说了用它的哪个模型、想得多深，就照他的说法填 model、thinking，比如 sonnet、最高，对不上会返回能选哪些；没说就不填，用它自己的设置。怎么交接、怎么验收，先读技能 ${hobBuiltinSkillFile("hob-coding-agents")}`
     : undefined;
 
   const checkFile = (path: string) => {

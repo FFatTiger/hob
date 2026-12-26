@@ -198,13 +198,14 @@ function CodingAgentsField({
           );
         })}
       </div>
-      <p className="note">{t("开启后，助手可以按你的要求将任务交给它们，使用该电脑上已登录的账号。首次开启会在该电脑上安装连接组件（约 90 MB）。")}</p>
+      <p className="note">{t("开启后，助手可以按你的要求将任务交给它们，使用该电脑上已有的账号和模型。首次开启 Claude Code 或 Codex 时，会在该电脑上安装连接组件（约 90 MB）。")}</p>
     </div>
   );
 }
 
 function Edit({ computer, isHere = false, onClose }: { computer: ComputerView; isHere?: boolean; onClose: () => void }) {
   const assistants = useAppSelect((s) => s.assistants);
+  const computersContainer = useAppSelect((s) => s.computersContainer);
   const [name, setName] = useState(computer.name);
   const [some, setSome] = useState(Boolean(computer.assistants));
   const [picked, setPicked] = useState<string[]>(computer.assistants ?? []);
@@ -259,7 +260,9 @@ function Edit({ computer, isHere = false, onClose }: { computer: ComputerView; i
           error={agentsError}
           access={agentAccess}
           busy={busy}
-          emptyNote={t("未在这台电脑上找到支持的编程助手（Claude Code、Codex、Antigravity CLI、pi）。安装后重新打开此窗口。")}
+          emptyNote={computersContainer
+            ? t("运行 Hob 的容器中没有支持的编程助手（Claude Code、Codex、Antigravity CLI、pi）。要使用安装在其他电脑上的编程助手，包括容器所在的宿主机，请接入那台电脑。")
+            : t("未在这台电脑上找到支持的编程助手（Claude Code、Codex、Antigravity CLI、pi）。安装后重新打开此窗口。")}
           onChange={setAgentAccess}
         />
       ) : (
@@ -340,7 +343,7 @@ export function ComputersSection() {
               <span className="hob-row-ic"><Icon name="term" size={16} /></span>
               <span className="cp-text">
                 <strong>{hereComputer.name}</strong>
-                <small>{`${SYSTEMS[hereComputer.platform]} · ${t("运行 Hob 的电脑")}`}</small>
+                <small>{computersContainer ? t("运行 Hob 的容器") : `${SYSTEMS[hereComputer.platform]} · ${hereComputer.hostname}`}</small>
               </span>
               <Icon name="chev" size={14} />
             </button>
@@ -358,7 +361,6 @@ export function ComputersSection() {
           ))}
         </div>
       ) : <EmptyState icon="term" title={t("暂无电脑")} />}
-      {!error && computers && computersContainer ? <p className="note">{t("Hob 运行在容器中，无法直接使用宿主机上的程序。需要使用宿主机上的 Claude Code 等编程助手时，请将宿主机接入为一台电脑。")}</p> : null}
       {computers?.length ? <p className="note">{t("新建助手、群或话题时，可以将工作目录绑定到电脑上的文件夹。未绑定时，也可以在对话中指定电脑。")}</p> : null}
       {computers?.length && missingFolders ? <p className="note">{t("有 {n} 个工作目录在 Hob 所在的电脑上不存在。打开对应的电脑，可以改为绑定到该电脑。", { n: missingFolders })}</p> : null}
       {adding ? <Pair onClose={() => setAdding(false)} /> : null}

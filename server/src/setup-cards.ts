@@ -2,7 +2,7 @@
 // - 接入卡（setup）：用户自己动手的那一步在卡上做，接好了卡自己变成完成，结果回到对话；
 // - 确认卡（confirm）：助手要做的事先请用户点头，点了由服务端来做，助手只收到结果。
 import { t } from "../../shared/i18n.ts";
-import { CODING_AGENT_ACCESS, SYSTEMS, type CodingAgentAccess, type ComputerSetup, type ComputerView } from "../../shared/computers.ts";
+import { CODING_AGENT_ACCESS, HOB_SIDE, SYSTEMS, type CodingAgentAccess, type ComputerSetup, type ComputerView } from "../../shared/computers.ts";
 import type { Card, CardActionRequest, CardRecord, ChannelSetup, Place } from "../../shared/types.ts";
 import { nextCardVersion } from "./app-cards.ts";
 import { publicCardRecord } from "./cards.ts";
@@ -14,6 +14,7 @@ import type { OwnerNode } from "./ownership.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { sanitizeErrorSummary } from "./text.ts";
+import { isRunningInContainer } from "./tailscale.ts";
 
 type Answer = { status: number; body: unknown };
 
@@ -130,7 +131,7 @@ export async function askCodingAgent(runtime: HobRuntime, assistantId: string, p
   let found;
   try { found = (await runtime.computers.detectAgents(computer.id))?.find(({ id }) => id === agent.id); }
   catch (error) { throw new Error(`${where} 还没有开启，现在也开不了：${error instanceof Error ? error.message : String(error)}${next}`); }
-  if (!found) throw new Error(`${where} 用不了：那台电脑上没有找到它，多半是没有安装。${next}`);
+  if (!found) throw new Error(`${where} 用不了：${computer.id === HOB_SIDE && isRunningInContainer() ? "Hob 运行在容器里，本机就是这个容器，里面没有装它。用户装在自己电脑上的，要先用 connect_computer 把那台电脑接进来。" : "那台电脑上没有找到它，多半是没有安装。"}${next}`);
   if (found.problem) throw new Error(`${where} 用不了：${found.problem}${found.version ? `（现在是 ${found.version}）` : ""}。${next}`);
   await askConfirm(runtime, assistantId, place, {
     action: "computers.agent", args: { computer: computer.id, agent: agent.id },

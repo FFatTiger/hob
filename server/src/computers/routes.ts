@@ -6,7 +6,6 @@ import { AttemptLimit } from "../auth/attempt-limit.ts";
 import { pickHobAddress } from "../hob-address.ts";
 import type { HobRuntime } from "../runtime.ts";
 import { isRunningInContainer } from "../tailscale.ts";
-import { isHostHome } from "../user-context.ts";
 import { userError } from "../user-facing.ts";
 import { adoptFolders, missingFolders } from "./adopt.ts";
 
@@ -21,11 +20,10 @@ export function registerComputerRoutes(app: Hono, runtime: HobRuntime): void {
 
   app.get("/api/computers", (c) => {
     const here = computers.hereView();
-    const container = !here && isRunningInContainer() && isHostHome(runtime.home);
     return c.json({
       computers: computers.list(),
       ...(here ? { here } : {}),
-      ...(container ? { container: true as const } : {}),
+      ...(here && isRunningInContainer() ? { container: true as const } : {}),
       missingFolders: missingFolders(runtime),
     });
   });

@@ -30,7 +30,7 @@ export function mockComputers(emit: (event: HobEvent) => void, mode: MockCompute
   const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
   const here: ComputerView | undefined = resolved === "none" ? undefined : {
     id: HOB_SIDE,
-    name: "homeserver",
+    name: "本机",
     hostname: "homeserver",
     platform: "linux",
     user: "me",

@@ -916,7 +916,7 @@ exit 1
       // 接一台别的电脑用来验证 cwd 写错电脑时的报错
       const comp = attachFakeComputer(hob, { name: "书房", enableClaude: false });
       const startJob = buildRouterTools(hob.runtime, "hob").find((item) => item.name === "start_job")!;
-      const expectedCwdErr = `交给这台机器（${hereView.name}）上的 Claude Code 时，cwd 写 Hob 这边的项目目录，绝对路径（例如 ${hereView.home}/project）。`;
+      const expectedCwdErr = `交给本机上的 Claude Code 时，cwd 写 Hob 这边的项目目录，绝对路径（例如 ${hereView.home}/project）。`;
 
       const wrongComputer = await startJob.execute("c1", {
         title: "错目录",

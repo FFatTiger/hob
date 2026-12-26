@@ -31,7 +31,8 @@ import type {
 } from "../../shared/types.ts";
 import { IMAGE_TYPES, isImagePath } from "../../shared/media.ts";
 import { redactDeep, redactSensitiveText, redactWebhookSecrets } from "../../shared/redact.ts";
-import { AGENT_BACKGROUND_NOTE, openCodingAgentSession, type AgentPermissionCardInput, type WorkerSession } from "./agent-session.ts";
+import { AGENT_BACKGROUND_NOTE, openCodingAgentSession, type AgentPermissionCardInput, type OpenCodingAgentSessionOptions, type WorkerSession } from "./agent-session.ts";
+import { openPiAgentSession } from "./pi-session.ts";
 import { command as codingAgentCommand } from "./computers/coding-agents.ts";
 import { CodingAgentOff, codingAgentsOn } from "./computers/manager.ts";
 import { newId } from "./ids.ts";
@@ -332,6 +333,10 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
 /** 开始任务前问编程助手有哪些模型，最多等这么久 */
 const AGENT_ASK_MS = 60_000;
 
+/** 编程助手在哪台电脑的哪个目录里做：没写电脑的就是运行 Hob 的这台 */
+const agentPlace = (cwd: string) => parseComputerPlace(cwd) ?? { computer: HOB_SIDE, path: cwd };
+const openAgentSession = (options: OpenCodingAgentSessionOptions) => (options.command.agent.protocol === "pi" ? openPiAgentSession : openCodingAgentSession)(options);
+
 export class JobManager {
   private workers = new Map<string, WorkerState>();
   private active = new Map<string, Job>();
@@ -506,7 +511,7 @@ export class JobManager {
         if (!targetCwd || targetPlace) {
           const exampleDir = `${pickedAgent.computer.home ?? "/home/user"}/project`;
           throw new Error(
-            `交给这台机器（${pickedAgent.computer.name}）上的 ${pickedAgent.agent.name} 时，cwd 写 Hob 这边的项目目录，绝对路径（例如 ${exampleDir}）。`,
+            `交给本机上的 ${pickedAgent.agent.name} 时，cwd 写 Hob 这边的项目目录，绝对路径（例如 ${exampleDir}）。`,
           );
         }
       } else if (!targetPlace || targetPlace.computer !== pickedAgent.computer.id) {
@@ -1071,10 +1076,10 @@ export class JobManager {
 
   /** 用户指定了编程助手的模型或思考强度：开一个会话问它认哪些，对得上才建任务，对不上把能选的告诉助手 */
   private async pickAgentModel(assistantId: string, cwd: string, agentId: string, { model, thinking }: Pick<StartJobInput, "model" | "thinking">): Promise<Pick<NonNullable<Job["agent"]>, "model" | "modelName" | "thinking">> {
-    const place = parseComputerPlace(cwd)!;
-    const link = this.runtime.computers.use(assistantId, place.computer);
+    const place = agentPlace(cwd);
+    const link = await this.runtime.computers.linkFor(place.computer, assistantId);
     const command = await codingAgentCommand(link, agentId);
-    const opening = openCodingAgentSession({
+    const opening = openAgentSession({
       link, command, access: this.runtime.computers.agentAccess(place.computer, agentId)!, cwd: place.path, computer: { id: place.computer, name: place.computer }, manager: SessionManager.inMemory(),
       ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), onSessionId: () => {}, onPermission: async () => "",
     });
@@ -1091,10 +1096,8 @@ export class JobManager {
     isFollowUp: boolean,
   ): Promise<{ session: WorkerSession; manager: SessionManager; mcpServers: Record<string, string>; scriptRevokes: Set<() => void>; inputPaths: string[] }> {
     const agent = job.agent!;
-    const place = parseComputerPlace(job.cwd ?? "");
-    if (!place && !job.cwd) throw new Error("编程助手任务缺少电脑上的工作目录。");
-    const computerId = place?.computer ?? HOB_SIDE;
-    const workCwd = place?.path ?? job.cwd!;
+    if (!job.cwd) throw new Error("编程助手任务缺少电脑上的工作目录。");
+    const { computer: computerId, path: workCwd } = agentPlace(job.cwd);
     const link = await this.runtime.computers.linkFor(computerId, job.assistantId, true);
     const access = this.runtime.computers.agentAccess(computerId, agent.id);
     if (!access) throw new Error(t("{name} 在「设置 → 电脑」里已经关闭，开启后才能继续。", { name: agent.name }));
@@ -1117,7 +1120,7 @@ export class JobManager {
     }
     const ownDir = this.store.workDir(job.id, job.assistantId);
     const manager = this.store.workerLog(job.id).open(ownDir);
-    const session = await openCodingAgentSession({
+    const session = await openAgentSession({
       link,
       command: resolvedCmd,
       access,

@@ -3056,7 +3056,7 @@ cp now.txt "$seen"`,
     const asking = scene === "job-agent-ask";
     const hobEntry = assistants.find((a) => a.id === "hob");
     if (hobEntry) { hobEntry.busy = false; hobEntry.activity = undefined; }
-    const agent = { id: "claude", name: "Claude Code", computer: "studio" };
+    const agent = { id: "claude", name: "Claude Code", computer: "studio", model: "sonnet", modelName: "Sonnet 5.6" };
     const lazy: Job = {
       id: "t-agent-lazy", assistantId: "hob", title: "文章图片改成懒加载", instruction: "把博客文章里的图片改成懒加载，首屏那张除外。改完跑一遍测试和构建，不要提交。",
       status: asking ? "waiting" : "running", createdAt: minsAgo(5), startedAt: minsAgo(4), stats: { reads: 3, commands: 2, edits: 2 }, cwd: "studio:/home/me/code/blog", agent,

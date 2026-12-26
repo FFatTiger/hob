@@ -16,7 +16,6 @@ import { assistantFilesDir } from "../config.ts";
 import { dataDoc } from "../db.ts";
 import { checkSensitivePath } from "../files.ts";
 import { sandboxFor } from "../sandbox/index.ts";
-import { isRunningInContainer } from "../tailscale.ts";
 import { isHostHome } from "../user-context.ts";
 import { trimAgentsFile } from "../workspace.ts";
 import { connectCommands } from "./commands.ts";
@@ -84,7 +83,7 @@ export class ComputerManager {
   private readonly pairings = new Map<string, { until: number; card?: string }>();
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE, perMessageDeflate: false });
   readonly hub: ComputerHub;
-  /** 这台跑着 Hob 的机器自己也能用编程助手（非 Windows、机器主人、无容器沙箱、不在容器里） */
+  /** 本机：Hob 自己运行的地方，直接装的是这台电脑，Docker 里的是那个容器。只有机器主人有，Windows 上还不支持 */
   here: boolean;
   private hereCurrent?: HereLink;
   private hereOpening?: Promise<HereLink>;
@@ -98,7 +97,7 @@ export class ComputerManager {
   private readonly unread = new Set<string>();
 
   constructor(private readonly home: string, private readonly bus: Bus, private readonly nameOf: (assistantId: string) => string) {
-    this.here = process.platform !== "win32" && isHostHome(home) && sandboxFor(home).kind === "local" && !isRunningInContainer();
+    this.here = process.platform !== "win32" && isHostHome(home) && sandboxFor(home).kind === "local";
     this.doc = dataDoc(home, "system/computers.json");
     const stored = this.doc.read<ComputersDoc>({ computers: [] });
     this.records = stored.computers ?? [];
@@ -132,7 +131,7 @@ export class ComputerManager {
     });
   }
 
-  /** 运行 Hob 的这台机器自己；不进 list() 和 usable() */
+  /** 本机；不进 list() 和 usable() */
   hereView(): ComputerView | undefined {
     if (!this.here) return undefined;
     const host = hostname();
@@ -140,8 +139,8 @@ export class ComputerManager {
     try { user = userInfo().username; } catch { user = process.env.USER; }
     return {
       id: HOB_SIDE,
-      name: host.replace(/\.(local|lan|home)$/, "") || host,
-      hostname: host,
+      name: t("本机"),
+      hostname: host.replace(/\.(local|lan|home)$/, "") || host,
       platform: process.platform === "darwin" ? "darwin" : "linux",
       ...(user ? { user } : {}),
       home: slashPath(homedir()),
@@ -177,7 +176,7 @@ export class ComputerManager {
   async linkFor(id: string): Promise<ComputerLink | undefined>;
   async linkFor(id: string, assistantId?: string, log = false): Promise<ComputerLink | undefined> {
     if (id === HOB_SIDE) {
-      if (!this.here) throw new ComputerError("这台机器上的编程助手当前不可用。");
+      if (!this.here) throw new ComputerError("本机上的编程助手当前不可用。");
       return this.openHere();
     }
     return assistantId ? this.use(assistantId, id, log) : this.hub.link(id);

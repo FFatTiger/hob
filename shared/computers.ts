@@ -40,9 +40,9 @@ export interface ComputerAgent {
 /** GET /api/computers */
 export interface ComputersView {
   computers: ComputerView[];
-  /** 运行 Hob 的这台电脑自己（非 Windows、机器主人、无容器沙箱、不在容器里） */
+  /** 本机：Hob 自己运行的地方。多人使用时只有机器主人有 */
   here?: ComputerView;
-  /** Hob 运行在容器中且是机器主人时为 true */
+  /** 本机是一个容器 */
   container?: true;
   /** 绑定在 Hob 所在的电脑、那里却没有的文件夹有几个 */
   missingFolders: number;

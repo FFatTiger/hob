@@ -43,6 +43,7 @@ export const computersEn: Record<string, TranslationEntry> = {
   "未登录，请先在该电脑上登录": "Not signed in. Sign in on that computer first",
   "此服务不支持用 ChatGPT 账号登录的 Codex": "Codex signed in with a ChatGPT account isn't supported on this service",
   "这台电脑上找不到 node，请安装 Node.js {min} 或更高版本。": "node wasn't found on this computer. Install Node.js {min} or later.",
+  "本机": "This machine",
   "检查连接组件超时，请稍后重试。": "Checking the connector component timed out. Try again later.",
   "检查连接组件失败（退出码 {code}）。": "Failed to check the connector component (exit code {code}).",
   "这台电脑上的 Node.js 版本过旧（{version}），需要 Node.js {min} 或更高版本。": "Node.js on this computer is too old ({version}). Node.js {min} or later is required.",

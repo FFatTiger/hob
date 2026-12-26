@@ -1065,13 +1065,13 @@ export class JobManager {
   private async openAgentWorkerSession(
     job: Job,
     isFollowUp: boolean,
-  ): Promise<{ session: WorkerSession; manager: SessionManager; mcpServers: Record<string, string>; scriptRevokes: Set<() => void>; remoteInputs: string[] }> {
+  ): Promise<{ session: WorkerSession; manager: SessionManager; mcpServers: Record<string, string>; scriptRevokes: Set<() => void>; inputPaths: string[] }> {
     const agent = job.agent!;
     const place = parseComputerPlace(job.cwd ?? "");
     if (!place) throw new Error("编程助手任务缺少电脑上的工作目录。");
     const link = this.runtime.computers.use(job.assistantId, place.computer, true);
     const resolvedCmd = await codingAgentCommand(link, agent.id);
-    const remoteInputs: string[] = [];
+    const inputPaths: string[] = [];
     if (!isFollowUp && job.inputs?.length) {
       const dataBase = link.info.data ?? posix.join(link.info.home, ".hob-connect", "data");
       const remoteDir = posix.join(dataBase, "agents", "files", job.id);
@@ -1084,7 +1084,7 @@ export class JobManager {
         usedNames.add(name);
         const remotePath = posix.join(remoteDir, name);
         await link.writeFile(remotePath, readInside(this.runtime.home, localPath));
-        remoteInputs.push(remotePath);
+        inputPaths.push(remotePath);
       }
     }
     const ownDir = this.store.workDir(job.id, job.assistantId);
@@ -1108,7 +1108,7 @@ export class JobManager {
       },
       onPermission: (card, signal) => this.askAgentPermission(job.id, card, signal),
     });
-    return { session, manager, mcpServers: {}, scriptRevokes: new Set(), remoteInputs };
+    return { session, manager, mcpServers: {}, scriptRevokes: new Set(), inputPaths };
   }
 
   private async launch(job: Job, followUp?: string): Promise<void> {
@@ -1125,27 +1125,9 @@ export class JobManager {
     this.store.saveJob(running);
     this.bus.emit({ type: "job", job: running });
 
-    let session: WorkerSession;
-    let manager: SessionManager;
-    let mcpServers: Record<string, string>;
-    let scriptRevokes: Set<() => void>;
-    let desktop: DesktopToolSession | undefined;
-    let remoteInputs: string[] = [];
-    if (running.agent) {
-      const opened = await this.openAgentWorkerSession(running, followUp !== undefined);
-      session = opened.session;
-      manager = opened.manager;
-      mcpServers = opened.mcpServers;
-      scriptRevokes = opened.scriptRevokes;
-      remoteInputs = opened.remoteInputs;
-    } else {
-      const opened = await this.openWorkerSession(running);
-      session = opened.session;
-      manager = opened.manager;
-      mcpServers = opened.mcpServers;
-      scriptRevokes = opened.scriptRevokes;
-      desktop = opened.desktop;
-    }
+    const { session, manager, mcpServers, desktop, scriptRevokes, inputPaths } = running.agent
+      ? { ...await this.openAgentWorkerSession(running, followUp !== undefined), desktop: undefined }
+      : { ...await this.openWorkerSession(running), inputPaths: running.inputs ?? [] };
     const latestJob = this.store.job(running.id);
     if (latestJob?.status !== "running") {
       this.expireJobApprovals(running.id);
@@ -1312,8 +1294,7 @@ export class JobManager {
       if (event.type === "agent_settled") void this.onSettled(worker);
     });
 
-    const inputList = running.agent ? remoteInputs : (running.inputs ?? []);
-    const inputFiles = inputList.length ? `附带文件：\n${inputList.map((file) => `- ${file}`).join("\n")}` : "";
+    const inputFiles = inputPaths.length ? `附带文件：\n${inputPaths.map((file) => `- ${file}`).join("\n")}` : "";
     const instruction = followUp ?? [running.instruction, inputFiles, this.afterBrief(running), running.agent ? AGENT_BACKGROUND_NOTE : ""].filter(Boolean).join("\n\n");
     void session
       .prompt(instruction, images.length ? { images } : undefined)

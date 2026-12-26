@@ -21,7 +21,8 @@ metadata:
   # 2026-12-23 核过：router-tools.ts 只改成只读还没答的审批，scriptToolList 和检查脚本不变。
   # 2026-12-24 核过：router-tools.ts 只改主助手记完规则后的返回说明，不进入 scriptToolList，检查脚本不受影响。
   # 2026-12-25 核过：定时工具加了 around 参数、主助手加了 notify_user，都不进入 scriptToolList，检查脚本不变。
-  checked: 2026-12-25 19:55
+  # 2026-12-26 核过：router-tools.ts 为 start_job 新增可选 agent 参数，不进入 scriptToolList，检查脚本接口与工具集合不变。
+  checked: 2026-12-26 10:20
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

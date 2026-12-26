@@ -21,7 +21,8 @@ metadata:
   # 2026-12-23 核过：定时的说法改用 shared/cron-text.ts，不影响卡片写法。
   # 2026-12-23 核过：actions.ts 只改成只读还没答的审批，不影响卡片写法。
   # 2026-12-24 核过：cards.ts / actions.ts 加了接入电脑的卡和确认卡，由工具发出，不影响回复正文内联卡片写法。
-  checked: 2026-12-24 14:20
+  # 2026-12-26 核过：actions.ts 新增外部编程助手批准卡（agentAsk）答复分支，由任务侧发卡，不影响回复正文内联卡片写法。
+  checked: 2026-12-26 10:20
   sources: server/src/cards.ts server/src/actions.ts
 ---
 

@@ -8,12 +8,14 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CodingAgentAccess } from "../../shared/computers.ts";
 import type { HobEvent, JobStep } from "../../shared/types.ts";
-import { answerApproval } from "../src/actions.ts";
+import { answerApproval, answerCard } from "../src/actions.ts";
 import { diffText } from "../src/agent-session.ts";
 import type { ComputerInfo, ComputerLink, ComputerSpawnOptions } from "../src/computers/hub.ts";
 import { nowBlock } from "../src/now.ts";
+import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import type { SandboxChild } from "../src/sandbox/index.ts";
+import { visibleSkills } from "../src/skills.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 import { fileOf, readFileSync as readStoredFile } from "./stored-files.ts";
 
@@ -504,6 +506,68 @@ describe("外部编程助手任务（ACP）", () => {
     }
   });
 
+  it("点名没开启的编程助手：能用就发卡请用户开启，点了才开；用不了说原因，不发卡", async () => {
+    const hob = makeHob();
+    try {
+      const told: string[] = [];
+      vi.spyOn(hob.runtime.router, "deliverCardAnswer").mockImplementation(async (id) => { told.push(hob.runtime.store.card(id)!.pendingDelivery!.text); });
+      const comp = attachFakeComputer(hob, { name: "书房" });
+      await hob.runtime.computers.patch(comp.id, { name: "书房", agents: { claude: "ask" } });
+      const call = async () => {
+        const result = await buildRouterTools(hob.runtime, "hob").find((t) => t.name === "start_job")!
+          .execute("c", { title: "整理测试", note: "跑一遍", cwd: `${comp.id}:${comp.projectDir}`, agent: `codex@${comp.id}` }, undefined, undefined, undefined as never) as { content: { text: string }[]; terminate?: boolean; isError?: boolean };
+        return { text: result.content[0]!.text, end: result.terminate === true, failed: result.isError === true };
+      };
+      const open = () => hob.runtime.store.cards().filter(({ status }) => status === "open");
+
+      expect(await call()).toMatchObject({ end: true, failed: false, text: expect.stringContaining("已发卡片请他本人开启") });
+      expect(JSON.stringify(open()[0]!.card)).toContain("整理测试");
+      expect(hob.runtime.store.jobs()).toEqual([]);
+      // 点之前没有开；同一件事不发第二张
+      expect(hob.runtime.computers.agentAccess(comp.id, "codex")).toBeUndefined();
+      expect((await call()).text).toContain("已经有一张");
+      await answerCard(hob.runtime, open()[0]!.id, { action: { kind: "cancel" } } as never);
+      expect(told.at(-1)).toContain("没有同意");
+      expect(hob.runtime.computers.agentAccess(comp.id, "codex")).toBeUndefined();
+
+      // 开启后按他选的权限，别的编程助手的设置不动；卡片先收起，装好了再告诉助手
+      await call();
+      const answered = await answerCard(hob.runtime, open()[0]!.id, { action: { kind: "confirm", access: "ask" } } as never);
+      expect(answered).toMatchObject({ status: 200, body: { card: { status: "done" } } });
+      await vi.waitFor(() => expect(told.at(-1)).toContain(`agent 填 codex@${comp.id}`));
+      expect(told.at(-1)).toContain("需要批准");
+      expect(hob.runtime.computers.allowedAgents(comp.id)).toEqual({ claude: "ask", codex: "ask" });
+
+      // 装不上：没有开启，原因交给助手
+      await hob.runtime.computers.patch(comp.id, { agents: { claude: "ask" } });
+      await call();
+      const spawn = comp.link.spawn.bind(comp.link);
+      comp.link.spawn = (file, args, options) => (file === "node" ? makeStaticChild({ code: 1, stderr: "磁盘已满" }) : spawn(file, args, options));
+      await answerCard(hob.runtime, open()[0]!.id, { action: { kind: "confirm" } } as never);
+      await vi.waitFor(() => expect(told.at(-1)).toMatch(/没有做成：.*磁盘已满/));
+      expect(hob.runtime.computers.agentAccess(comp.id, "codex")).toBeUndefined();
+
+      // 版本太旧、没有安装、电脑离线：直接说原因
+      const cases: [(file: string, args: readonly string[]) => ReturnType<typeof makeStaticChild> | undefined, string][] = [
+        [(file, args) => (file.endsWith("/codex") && args[0] === "--version" ? makeStaticChild({ stdout: "codex-cli 0.100.0" }) : undefined), "版本过旧，请更新到 0.166.0"],
+        [(file, args) => (file === "sh" && String(args[1]).includes("codex") ? makeStaticChild({ code: 1 }) : undefined), "没有找到它"],
+      ];
+      for (const [fake, reason] of cases) {
+        comp.link.spawn = (file, args, options) => fake(file, args) ?? spawn(file, args, options);
+        expect(await call()).toMatchObject({ end: false, failed: true, text: expect.stringContaining(reason) });
+      }
+      hob.runtime.computers.hub.link = () => undefined;
+      expect((await call()).text).toContain("离线");
+      expect(open()).toEqual([]);
+
+      // 不是用户当面提的（Webhook 触发）：不发卡
+      vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValueOnce({ externalDriven: true } as never);
+      expect((await call()).text).toContain("由用户明确要求");
+    } finally {
+      hob.close();
+    }
+  });
+
   it("start_job 参数暴露与校验：没开启的也列出来，填了说清原因；开启后校验 cwd、互斥项、主动做与 Webhook", async () => {
     const hob = makeHob();
     try {
@@ -516,11 +580,11 @@ describe("外部编程助手任务（ACP）", () => {
       expect(properties()).not.toHaveProperty("agent");
       await hob.runtime.computers.patch(comp.id, { assistants: null });
 
-      // 没开启也列出来，填了就报错，说清在哪开启、先问用户
-      expect(properties().agent?.description).toContain(`claude@${comp.id}（电脑「书房」上的 Claude Code，没有开启）`);
-      const off = await startOf().execute("call-0", { title: "改代码", note: "改一下", cwd: `${comp.id}:${comp.projectDir}`, agent: `claude@${comp.id}` }, undefined, undefined, undefined as never);
-      expect((off as { isError?: boolean }).isError).toBe(true);
-      expect((off.content[0] as { text: string }).text).toMatch(/没有开启电脑「书房」上的 Claude Code，任务没有开始.*设置 → 电脑.*等他定了再动手/s);
+      // 参数说明只写怎么填，长短和电脑多少无关；开着哪几个写在系统提示词里
+      expect(properties().agent?.description).toContain("claude@电脑 id（Claude Code）");
+      const promptOf = () => buildSystemPrompt(hob.runtime.store, "hob", { timezone: "Asia/Shanghai", locale: "zh", aboutYou: { name: "", language: "", other: "" }, memory: "local", codingAgents: hob.runtime.computers.codingAgents("hob") } as never);
+      expect(promptOf()).toContain("现在一个都没有开启。");
+      expect(visibleSkills(hob.runtime, "hob").map(({ name }) => name)).toContain("hob-coding-agents");
 
       // 离线了还列着，每轮带的状态里写明离线
       expect(nowBlock(hob.runtime, "hob")).not.toContain("离线的电脑");
@@ -530,12 +594,13 @@ describe("外部编程助手任务（ACP）", () => {
       expect(properties()).toHaveProperty("agent");
       hub.link = link;
 
-      // 开启后写明权限；点名没开启的那个，提到开着的可以换
+      // 开启后提示词里写明是哪个、什么权限；填错了名字，报错里也写
       await hob.runtime.computers.patch(comp.id, { name: "书房", agents: { claude: "full" } });
       const startAfter = startOf();
-      expect(properties().agent?.description).toContain(`claude@${comp.id}（电脑「书房」上的 Claude Code，完全访问）`);
-      const codex = await startAfter.execute("call-00", { title: "改代码", note: "改一下", cwd: `${comp.id}:${comp.projectDir}`, agent: `codex@${comp.id}` }, undefined, undefined, undefined as never);
-      expect((codex.content[0] as { text: string }).text).toContain("换成电脑「书房」上的 Claude Code");
+      const on = `现在开启的：claude@${comp.id}（电脑「书房」上的 Claude Code，完全访问）。`;
+      expect(promptOf()).toContain(on);
+      const wrong = await startAfter.execute("call-00", { title: "改代码", note: "改一下", cwd: `${comp.id}:${comp.projectDir}`, agent: `${comp.id}:claude` }, undefined, undefined, undefined as never);
+      expect((wrong.content[0] as { text: string }).text).toContain(`${on}没有开启的：codex@${comp.id}。`);
 
       // cwd 不在那台电脑上 → 报错并说明怎么填
       const wrongCwd = await startAfter.execute("call-1", {
@@ -558,6 +623,7 @@ describe("外部编程助手任务（ACP）", () => {
       expect((withModel.content[0] as { text: string }).text).toContain("不能同时填写");
 
       // 主动做时不许用
+      vi.spyOn(hob.runtime.proactive as unknown as { isQuiet(): boolean }, "isQuiet").mockReturnValue(false);
       vi.spyOn(hob.runtime.router, "turnOrigin").mockReturnValueOnce({ proactive: true, externalDriven: false });
       const proactiveRes = await startAfter.execute("call-3", {
         title: "改代码",

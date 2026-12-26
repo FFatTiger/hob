@@ -7,7 +7,7 @@ import { join, posix } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import { t } from "../../../shared/i18n.ts";
-import { DESKTOP, HOB_SIDE, parseComputerPlace, SYSTEMS, type CodingAgentAccess, type ComputerAgent, type ComputerPairing, type ComputerPlace, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
+import { CODING_AGENT_ACCESS, DESKTOP, HOB_SIDE, parseComputerPlace, SYSTEMS, type CodingAgentAccess, type ComputerAgent, type ComputerPairing, type ComputerPlace, type ComputerView, type HobAddress } from "../../../shared/computers.ts";
 import { CODING_AGENTS, codingAgentSpec, detect as detectCodingAgents, install as installCodingAgent, type CodingAgentSpec } from "./coding-agents.ts";
 import type { Bus } from "../bus.ts";
 import type { DesktopToolSession } from "../desktop-tools.ts";
@@ -51,6 +51,19 @@ export function computerId(hostname: string, taken: ReadonlySet<string>): string
   const base = hostname.toLowerCase().replace(/\.(local|lan|home)$/, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 27).replace(/-+$/, "");
   const name = base.length >= 2 && base !== HOB_SIDE ? base : "computer";
   for (let n = 1; ; n++) { const id = n === 1 ? name : `${name}-${n}`; if (!taken.has(id) && id !== DESKTOP) return id; }
+}
+
+/** 现在开着哪几个编程助手，写给模型看 */
+export function codingAgentsOn(agents: ReadonlyArray<{ id: string; computer: Pick<ComputerView, "name">; agent: Pick<CodingAgentSpec, "name">; access?: CodingAgentAccess }>): string {
+  const on = agents.flatMap(({ id, computer, agent, access }) => access ? [`${id}（电脑「${computer.name}」上的 ${agent.name}，${CODING_AGENT_ACCESS[access]}）`] : []);
+  return on.length ? `现在开启的：${on.join("、")}。` : "现在一个都没有开启。";
+}
+
+/** 用户点名的编程助手还没有开启。start_job 收到它就请用户开启（setup-cards.ts 的 askCodingAgent） */
+export class CodingAgentOff extends Error {
+  constructor(readonly computer: ComputerView, readonly agent: CodingAgentSpec) {
+    super(`用户没有开启电脑「${computer.name}」上的 ${agent.name}，任务没有开始。`);
+  }
 }
 
 export class ComputerManager {
@@ -109,7 +122,7 @@ export class ComputerManager {
     return record?.agents?.[agentId];
   }
 
-  /** 这个助手能用的电脑上，任务可以交给哪些编程助手。没开启的（没有 access）、电脑离线的也列出来：模型要知道有它、为什么用不了 */
+  /** 这个助手能用的电脑上，任务可以交给哪些编程助手。没开启的（没有 access）、电脑离线的也列出来：点名了要能说清为什么用不了 */
   codingAgents(...assistantIds: string[]): { id: string; computer: ComputerView; agent: CodingAgentSpec; access?: CodingAgentAccess }[] {
     return this.list().filter(({ platform, assistants }) => platform !== "win32" && (!assistants || assistantIds.some((id) => assistants.includes(id)))).flatMap((computer) => {
       const allowed = this.allowedAgents(computer.id);
@@ -117,7 +130,7 @@ export class ComputerManager {
     });
   }
 
-  /** 查询这台电脑上安装了哪些编程助手；仅在设置窗口打开时按需调用 */
+  /** 查询这台电脑上安装了哪些编程助手；只在设置窗口打开、或者用户点名的还没开启时按需调用 */
   async detectAgents(id: string, detector = detectCodingAgents): Promise<ComputerAgent[] | undefined> {
     const record = this.records.find((item) => item.id === id);
     if (!record) return undefined;

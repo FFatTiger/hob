@@ -1501,7 +1501,7 @@ export class RouterManager {
           passkeysEnabled: desktopEnabled && passkeysAvailable(this.runtime, assistant.id),
           models: this.promptModels(assistant.id, place),
           skills: visibleSkills(this.runtime, assistant.id, group),
-          codingAgents: this.runtime.computers.codingAgents(...(group?.members ?? [assistant.id])).length > 0,
+          codingAgents: this.runtime.computers.codingAgents(...(group?.members ?? [assistant.id])),
           thinkingChoice: this.runtime.settings.settings.models.thinkingChoice,
           abilities,
           knowledgeNames: state.knowledgeNames,

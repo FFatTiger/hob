@@ -33,6 +33,7 @@ import { IMAGE_TYPES, isImagePath } from "../../shared/media.ts";
 import { redactDeep, redactSensitiveText, redactWebhookSecrets } from "../../shared/redact.ts";
 import { AGENT_BACKGROUND_NOTE, openCodingAgentSession, type AgentPermissionCardInput, type WorkerSession } from "./agent-session.ts";
 import { command as codingAgentCommand } from "./computers/coding-agents.ts";
+import { CodingAgentOff, codingAgentsOn } from "./computers/manager.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
@@ -493,11 +494,11 @@ export class JobManager {
       }
       const choices = this.runtime.computers.codingAgents(assistantId);
       const pickedAgent = choices.find(({ id }) => id === rawAgent);
-      if (!pickedAgent) throw new Error(`没有「${rawAgent}」这个编程助手。${choices.length ? `可以填：${choices.map(({ id }) => id).join("、")}。` : "没有可以用它的电脑：要先接入一台 macOS 或 Linux 电脑，并允许这个助手使用。"}`);
-      if (!pickedAgent.access) {
-        const others = choices.filter(({ access }) => access).map(({ agent, computer }) => `电脑「${computer.name}」上的 ${agent.name}`);
-        throw new Error(`用户没有开启电脑「${pickedAgent.computer.name}」上的 ${pickedAgent.agent.name}，任务没有开始。告诉用户：在「设置 → 电脑」里点开「${pickedAgent.computer.name}」，在「编程助手」中开启；再问他是开启以后交给它${others.length ? `，换成${others.join("、")}` : ""}，还是由你来做，等他定了再动手。`);
+      if (!pickedAgent) {
+        const off = choices.filter(({ access }) => !access).map(({ id }) => id);
+        throw new Error(`没有「${rawAgent}」这个编程助手。${choices.length ? `${codingAgentsOn(choices)}${off.length ? `没有开启的：${off.join("、")}。` : ""}` : "没有可以用它的电脑：要先接入一台 macOS 或 Linux 电脑，并允许这个助手使用。"}`);
       }
+      if (!pickedAgent.access) throw new CodingAgentOff(pickedAgent.computer, pickedAgent.agent);
       const targetCwd = explicitCwd ?? boundCwd;
       const targetPlace = parseComputerPlace(targetCwd ?? "");
       if (!targetPlace || targetPlace.computer !== pickedAgent.computer.id) {

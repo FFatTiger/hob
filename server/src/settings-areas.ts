@@ -69,6 +69,8 @@ import {
 import { checkEmbeddingSettings, embed, embeddingKey, embeddingModel, EMBEDDING_KEY_SECRET } from "./embedding.ts";
 import { bindProblem, nodeTitle } from "./channels/binding.ts";
 import { adoptFolders, missingFolders } from "./computers/adopt.ts";
+import { CODING_AGENTS } from "./computers/coding-agents.ts";
+import { CODING_AGENT_ACCESS } from "../../shared/computers.ts";
 import { newId } from "./ids.ts";
 import { checkImageSettings, generateImage, imageConfigured, imageKey, IMAGE_KEY_SECRET } from "./image.ts";
 import { kiokuConnection, saveKiokuConnection, KiokuService } from "./memory/providers/kioku-client.ts";
@@ -1470,7 +1472,7 @@ const REMOTE_ACCESS_AREA: SettingsArea = {
 const COMPUTERS_AREA: SettingsArea = {
   id: "computers",
   name: "电脑",
-  summary: "用户接进来的电脑：在不在线、叫什么、哪些助手能用、移除。",
+  summary: "用户接进来的电脑：在不在线、叫什么、哪些助手能用、上面的编程助手开没开启、移除。",
   where: "设置 → 电脑",
   editable: true,
   fields: [
@@ -1480,9 +1482,15 @@ const COMPUTERS_AREA: SettingsArea = {
     { name: "bindFolders", label: "查找并绑定工作目录", type: "boolean", description: "写 true：绑定在 Hob 这边、这边却没有的工作目录（missingFolders 是有几个），在这台电脑上找得到的改成绑定到它，路径不变。电脑要在线" },
     { name: "remove", label: "移除", type: "boolean", description: "写 true：把这台电脑从 Hob 移除，会先出一张卡请用户确认；电脑上的文件不受影响" },
   ],
-  notes: ["接入新的电脑用 connect_computer 工具。"],
+  notes: ["接入新的电脑用 connect_computer 工具。", "编程助手的开启和权限由用户本人定，这里只能看。用户要用还没开启的，照常用 start_job 的 agent 点名，Hob 会发卡片请他开启；改权限、关掉，请他到「设置 → 电脑」里操作。"],
   read: async (ctx) => ({ values: {
-    computers: ctx.runtime.computers.list().map(({ id, name, platform, online, lastSeenAt, assistants, folders }) => ({ id, name, platform, online, lastSeenAt, assistants: assistants ?? "全部", folders })),
+    computers: ctx.runtime.computers.list().map(({ id, name, platform, online, lastSeenAt, assistants, folders }) => {
+      const access = ctx.runtime.computers.allowedAgents(id);
+      return {
+        id, name, platform, online, lastSeenAt, assistants: assistants ?? "全部", folders,
+        ...(platform === "win32" ? {} : { codingAgents: Object.fromEntries(CODING_AGENTS.map((agent) => [agent.name, access[agent.id] ? CODING_AGENT_ACCESS[access[agent.id]!] : "没有开启"])) }),
+      };
+    }),
     missingFolders: missingFolders(ctx.runtime),
   } }),
   update: async ({ runtime }, changes) => {

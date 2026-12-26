@@ -99,15 +99,16 @@ function builtinSkill(dir: string, file: string): VisibleSkill[] {
 }
 
 /**
- * 自带技能：Hob 自己的那几份，其中 browser 只在云桌面开着且允许执行命令时有。
+ * 自带技能：Hob 自己的那几份，其中 browser 只在云桌面开着且允许执行命令时有，hob-coding-agents 只在有能装编程助手的电脑时有。
  * 技能讲的事要某项能力才做得了时，frontmatter 的 metadata.requires 写那项能力（exec、write、image，和助手设置里的一样）：
  * 助手没开这项能力，这份就不列。
  */
-function builtinSkills(desktop: boolean, abilities: Partial<NonNullable<Assistant["abilities"]>>): VisibleSkill[] {
+function builtinSkills(desktop: boolean, codingAgents: boolean, abilities: Partial<NonNullable<Assistant["abilities"]>>): VisibleSkill[] {
   const out: VisibleSkill[] = [];
   const root = hobBuiltinSkillsDir();
   for (const name of listSubdirs(root).sort((a, b) => a.localeCompare(b))) {
     if (name === "browser" && !(desktop && abilities.exec !== false)) continue;
+    if (name === "hob-coding-agents" && !codingAgents) continue;
     const file = join(root, name, "SKILL.md");
     if (!isFilePath(file)) continue;
     let requires: unknown;
@@ -165,7 +166,7 @@ export function visibleSkills(runtime: HobRuntime, assistantId: string, group?: 
     if (pass) for (const skill of generalItems) add(skill);
   }
   const desktop = runtime.desktop?.view();
-  for (const skill of builtinSkills(!!(desktop?.enabled && desktop.url && desktop.tokenConfigured), runtime.store.assistant(assistantId)?.abilities ?? {})) add(skill);
+  for (const skill of builtinSkills(!!(desktop?.enabled && desktop.url && desktop.tokenConfigured), !!runtime.computers?.codingAgents(assistantId, ...(group?.members ?? [])).length, runtime.store.assistant(assistantId)?.abilities ?? {})) add(skill);
   for (const { source, root } of externalMemorySkillRoots(runtime)) {
     for (const skill of readOnly(root, source)) if (!disabled.includes(`${source}:${skill.name}`)) add(skill);
   }

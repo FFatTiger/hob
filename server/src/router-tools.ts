@@ -55,7 +55,10 @@ import { handOffTodos, readTodos, sessionTodos, updateTodosTool } from "./todos.
 import { searchHistory } from "./history.ts";
 import { saveSkillTool } from "./save-skill.ts";
 import { lockedByParent, resolveCwd } from "./ownership.ts";
-import { CODING_AGENT_ACCESS, computerPlace, parseComputerPlace } from "../../shared/computers.ts";
+import { computerPlace, parseComputerPlace } from "../../shared/computers.ts";
+import { CODING_AGENTS } from "./computers/coding-agents.ts";
+import { CodingAgentOff } from "./computers/manager.ts";
+import { askCodingAgent } from "./setup-cards.ts";
 import { bringHere, computerParameter } from "./computers/session-tools.ts";
 import type { DesktopToolSession } from "./desktop-tools.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, localCwd, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
@@ -425,7 +428,7 @@ export function buildRouterTools(
 
   const codingAgents = runtime.computers.codingAgents(...(groupId ? store.group(groupId)?.members ?? [assistantId] : [assistantId]));
   const codingAgentDescription = codingAgents.length
-    ? `可选。用户点名要用哪个编程助手，就填它，由它在那台电脑上做这个任务。cwd 填那台电脑上的项目目录。项目里的情况它自己会看，note 里写清要什么结果、用户的要求、做到什么程度算完；它最后写的总结就是任务结果。可以填：\n${codingAgents.map(({ id, computer, agent, access }) => `${id}（电脑「${computer.name}」上的 ${agent.name}，${access ? CODING_AGENT_ACCESS[access] : "没有开启"}）`).join("\n")}`
+    ? `可选。用户点名要用哪个编程助手才填，写成 ${CODING_AGENTS.map(({ id, name }) => `${id}@电脑 id（${name}）`).join("、")}；cwd 填那台电脑上的项目目录。怎么交接、怎么验收，先读技能 ${hobBuiltinSkillFile("hob-coding-agents")}`
     : undefined;
 
   const checkFile = (path: string) => {
@@ -674,6 +677,12 @@ export function buildRouterTools(
             `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。${job.agent ? usedModel : ""}${desktopNote}`,
           );
         } catch (error) {
+          if (error instanceof CodingAgentOff) {
+            try {
+              await askCodingAgent(runtime, assistantId, place, { computer: error.computer, agent: error.agent, title: String(params.title) });
+              return endTurn(`用户还没有开启电脑「${error.computer.name}」上的 ${error.agent.name}，任务没有开始。已发卡片请他本人开启；这一轮先到这里，他点了以后结果会回到对话。`);
+            } catch (reason) { return fail(reason instanceof Error ? reason.message : String(reason)); }
+          }
           return fail(error instanceof Error ? error.message : String(error));
         }
       },
